@@ -1,5 +1,6 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
-import { GlobalRegistrator } from "@happy-dom/global-registrator";
+import { registerDom, unregisterDom } from "./dom";
+
 import type {
   GitCommit,
   GitCommitDetail,
@@ -12,10 +13,10 @@ import type { Writable } from "@/contract";
 import type { GitTabLocation } from "@/components/nf/git/git-tab";
 
 const bunFetch = globalThis.fetch;
-GlobalRegistrator.register({ url: "http://localhost/", width: 1600, height: 1000 });
+const screen = registerDom("http://localhost/", { width: 1600, height: 1000 });
 
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
-const { cleanup, fireEvent, render, screen, within } = await import("@testing-library/react");
+const { cleanup, fireEvent, render, within } = await import("@testing-library/react");
 const { useState } = await import("react");
 const { boardHref } = await import("@/board-data");
 const { GitTab } = await import("@/components/nf/git/git-tab");
@@ -252,10 +253,7 @@ afterEach(() => {
   globalThis.fetch = bunFetch;
 });
 
-afterAll(async () => {
-  await new Promise((resolve) => setTimeout(resolve, 50));
-  await GlobalRegistrator.unregister();
-});
+afterAll(unregisterDom);
 
 describe("git tab", () => {
   test("a failed working-tree read shows the server's message, and Retry reads it again", async () => {
