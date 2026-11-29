@@ -216,10 +216,10 @@ async function main() {
   });
   check(existsSync(NF), `npm did not install the nf launcher at ${NF}`);
   const installed = [
-    join(PREFIX, "lib", "node_modules", "@p-otero", "nf-stack"),
-    join(PREFIX, "node_modules", "@p-otero", "nf-stack"),
+    join(PREFIX, "lib", "node_modules", "@p.otero", "nf-stack"),
+    join(PREFIX, "node_modules", "@p.otero", "nf-stack"),
   ].find((dir) => existsSync(dir));
-  check(installed !== undefined, `npm installed no @p-otero/nf-stack under ${PREFIX}`);
+  check(installed !== undefined, `npm installed no @p.otero/nf-stack under ${PREFIX}`);
   const installedBin = join(installed, "bin", "nf.js");
 
   out("");

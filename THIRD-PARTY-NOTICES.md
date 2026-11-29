@@ -1,7 +1,7 @@
 # Third-party notices
 
 NF-Stack itself is MIT licensed (see [LICENSE](LICENSE)). The repository and the published
-`@p-otero/nf-stack` package redistribute the third-party work below. Each component lists the version
+`@p.otero/nf-stack` package redistribute the third-party work below. Each component lists the version
 this tree resolves and the copyright line its own package states; the license texts follow.
 
 ## Published package

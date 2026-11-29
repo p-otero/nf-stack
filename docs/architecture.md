@@ -21,7 +21,7 @@ Sources compared: T3 Code (`AGENTS.md`, `docs/internals/effect-services.md`, `pa
 | `packages/core/src/git`                     | Read-only git views for `nf serve`: workspace repositories, branches, log, commits, compare, worktree, task branch | —                                                                            |
 | `packages/cli` (`@nf/cli`)                  | Thin transport: parse argv, call core, format, map errors to exit codes                             | T3 "transports stay thin"                                                    |
 | `packages/board` (`@nf/board`)              | React entry and the Eskais UI Agent Task Board (shadcn, pinned registry), prebuilt to one HTML page | Eskais UI contract v1                                                        |
-| `packages/nf` (`@p-otero/nf-stack`)         | The published package: `bun build` bundles the CLI and `@nf/*` into `dist/main.js` (so no `.ts` loads from `node_modules`), copies the board page, the model traits and `skills/nf-*`, and `prepack` rebuilds all of it | — |
+| `packages/nf` (`@p.otero/nf-stack`)         | The published package: `bun build` bundles the CLI and `@nf/*` into `dist/main.js` (so no `.ts` loads from `node_modules`), copies the board page, the model traits and `skills/nf-*`, and `prepack` rebuilds all of it | — |
 
 Files are kebab-case and modules with store queries end in `.persistence.ts` (Eskais); the layer
 and migration wiring sits next to them. Workspace packages export TypeScript sources; Node 24 strips

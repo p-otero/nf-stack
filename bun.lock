@@ -82,7 +82,7 @@
       },
     },
     "packages/nf": {
-      "name": "@p-otero/nf-stack",
+      "name": "@p.otero/nf-stack",
       "version": "0.1.0",
       "bin": {
         "nf": "./bin/nf.js",
@@ -373,9 +373,9 @@
 
     "@oxlint/plugins": ["@oxlint/plugins@1.92.0", "", {}, "sha512-+8wfampUIDYgvWX+QOd4RFk0fTLCquBnkCSdb9MiK+H0BaFQtgq445s+yJnb5/qjjyaWGfX4j7yJOdijXv79qg=="],
 
-    "@p-otero/nf-stack": ["@p-otero/nf-stack@workspace:packages/nf"],
-
     "@p-otero/oxlint-rules": ["@p-otero/oxlint-rules@github:p-otero/oxlint-rules#835a22b", { "dependencies": { "@oxlint/plugins": "1.92.0", "oxc-parser": "0.158.0" }, "peerDependencies": { "@effect/tsgo": ">=0.67.0" }, "optionalPeers": ["@effect/tsgo"] }, "p-otero-oxlint-rules-835a22b", "sha512-9dSNZB/IYQF++v/G+zpGhGaAa1UCliM8o2FqK36LADN7PPOBQqcTpIYIhqJoat+9r9Jk0FY0gXaCwOkwqOgiWQ=="],
+
+    "@p.otero/nf-stack": ["@p.otero/nf-stack@workspace:packages/nf"],
 
     "@reduxjs/toolkit": ["@reduxjs/toolkit@2.14.0", "", { "dependencies": { "@standard-schema/spec": "^1.0.0", "@standard-schema/utils": "^0.3.0", "immer": "^11.2.9", "redux": "^5.0.1", "redux-thunk": "^3.1.0", "reselect": "^5.1.0" }, "peerDependencies": { "@types/react": "*", "react": "^16.9.0 || ^17.0.0 || ^18 || ^19", "react-redux": "^7.2.1 || ^8.1.3 || ^9.0.0" }, "optionalPeers": ["@types/react", "react", "react-redux"] }, "sha512-m/PxMwRe0xLL6XUsAgy0YjInklHcfi9uMwFhJk+QINqjxqPvyc89T5cMjszA5bDmTE0gwGc7zr9LRO4gL+mhaw=="],
 
