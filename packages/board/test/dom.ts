@@ -1,4 +1,5 @@
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
+import { within } from "@testing-library/dom";
 
 const TIMERS = [
   "queueMicrotask",
@@ -13,10 +14,13 @@ const TIMERS = [
 export const registerDom = (
   url: string,
   size: { width: number; height: number } = { width: 1440, height: 1000 },
-): void => {
+): ReturnType<typeof within> => {
   const native = TIMERS.map((name) => [name, globalThis[name]] as const);
   GlobalRegistrator.register({ url, ...size });
   for (const [name, timer] of native) Object.assign(globalThis, { [name]: timer });
+  // @testing-library's `screen` binds to the body of the window that is current when it is first
+  // imported and keeps it after that window is unregistered, so each file queries its own body.
+  return within(document.body);
 };
 
 export const unregisterDom = async (): Promise<void> => {
