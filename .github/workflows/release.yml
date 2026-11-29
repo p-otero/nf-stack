@@ -31,10 +31,10 @@ jobs:
         run: |
           published="$(node -p 'require("./packages/nf/package.json").version')"
           if [ "v${published}" != "${GITHUB_REF_NAME}" ]; then
-            echo "::error::tag ${GITHUB_REF_NAME} does not name @p-otero/nf-stack ${published}"
+            echo "::error::tag ${GITHUB_REF_NAME} does not name @p.otero/nf-stack ${published}"
             exit 1
           fi
-          echo "@p-otero/nf-stack ${published}"
+          echo "@p.otero/nf-stack ${published}"
       - name: Build
         run: bun run package:build
       - name: Authenticate npm

@@ -14,8 +14,8 @@ const shipped = manifest(join(PACKAGE, "package.json"));
 const cli = manifest(join(PACKAGES, "cli", "package.json"));
 
 describe("the published package", () => {
-  test("is the scoped @p-otero/nf-stack with the nf bin", () => {
-    expect(shipped["name"]).toBe("@p-otero/nf-stack");
+  test("is the scoped @p.otero/nf-stack with the nf bin", () => {
+    expect(shipped["name"]).toBe("@p.otero/nf-stack");
     expect(shipped["bin"]).toEqual({ nf: "./bin/nf.js" });
     expect(shipped["engines"]).toEqual({ node: ">=24.13" });
     expect(shipped["publishConfig"]).toEqual({ access: "public", provenance: true });

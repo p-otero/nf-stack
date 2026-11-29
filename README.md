@@ -13,7 +13,7 @@ worktrees, scheduling, model catalog); NF owns tasks, acceptance, dependencies a
   `.nf/tasks.json`; without `nf` on PATH they fall back to that file.
 - `packages/board` (`@nf/board`): the Eskais UI Agent Task Board and the prebuilt page `nf board`
   fills with a snapshot.
-- `packages/nf` (`@p-otero/nf-stack`): the published package: the CLI and `@nf/*` as one Node
+- `packages/nf` (`@p.otero/nf-stack`): the published package: the CLI and `@nf/*` as one Node
   bundle, the prebuilt board and the `nf-*` skills, installed with `npm i -g`.
 - `.agents/skills`: the installed board UI skills `eskais-ui`, `eskais-perf`, `eskais-mockup` and
   `ui-sdk`; [`AGENTS.md`](AGENTS.md) holds the commands that refresh them after a re-pin.
@@ -23,7 +23,7 @@ worktrees, scheduling, model catalog); NF owns tasks, acceptance, dependencies a
 Requires Node 24.13+; `git` is required and `gh` optional, for pull request state on the board.
 
 ```sh
-npm i -g @p-otero/nf-stack
+npm i -g @p.otero/nf-stack
 nf setup
 ```
 
@@ -618,7 +618,7 @@ dialog says it has no branch data.
 
 ## Releasing
 
-The published package is `packages/nf` (`@p-otero/nf-stack`); a `v*` tag publishes it from GitHub
+The published package is `packages/nf` (`@p.otero/nf-stack`); a `v*` tag publishes it from GitHub
 Actions. Bump `packages/nf/package.json` and `packages/cli/package.json` to the same version (a test
 keeps them equal, and `nf --version` reports the published one), then tag and push:
 

@@ -144,5 +144,5 @@ export const boardPage = Effect.fn("Board.boardPage")(function* (options: {
  * so a page that is missing or not an NF Board page means a broken install.
  */
 export const shippedBoardPage = Effect.fn("Board.shippedBoardPage")(function* (path: string) {
-  return yield* readPage(path, "reinstall @p-otero/nf-stack");
+  return yield* readPage(path, "reinstall @p.otero/nf-stack");
 });
