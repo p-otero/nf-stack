@@ -1,6 +1,7 @@
 export * from "@nf/contracts";
 export * from "./attempts/attach-artifact.ts";
 export * from "./attempts/attempt-liveness.ts";
+export * from "./attempts/detach-artifact.ts";
 export * from "./attempts/ui-change.ts";
 export * from "./board/attachment-view.ts";
 export * from "./board/board-data.ts";

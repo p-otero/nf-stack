@@ -1,6 +1,14 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -236,6 +244,64 @@ describe("nf ui tasks", () => {
     ]);
     expect(noTheme.code).toBe(1);
     expect(noTheme.err).toContain("--theme light|dark");
+  });
+
+  test("attempt detach removes an attachment from the board and task show", () => {
+    const { home, cwd } = project();
+    nf(home, cwd, [
+      "task",
+      "add",
+      "--title",
+      "A screen",
+      "--goal",
+      "it renders",
+      "--acceptance",
+      "it renders",
+      "--ui",
+    ]);
+    startUi(home, cwd);
+    attachThemes(home, cwd);
+    const shown = JSON.parse(
+      nf(home, cwd, ["attempt", "show", "T-001-A1", "--attachments", "--json"]),
+    ) as { attachments: { id: string; theme: string; path: string }[] };
+    const light = shown.attachments.find((attachment) => attachment.theme === "light");
+
+    const detached = nf(home, cwd, ["attempt", "detach", "T-001-A1", light?.id ?? "", "--json"]);
+    expect(JSON.parse(detached)).toMatchObject([{ id: light?.id }]);
+    expect(existsSync(light?.path ?? "")).toBe(true);
+
+    const unknown = run(home, cwd, ["attempt", "detach", "T-001-A1", "ghost"]);
+    expect(unknown.code).toBe(1);
+    expect(unknown.err).toContain("attachment 'ghost' is not on T-001-A1; it has board");
+
+    const byName = nf(home, cwd, ["attempt", "detach", "T-001-A1", "board", "--json"]);
+    expect(JSON.parse(byName)).toHaveLength(1);
+    const after = JSON.parse(
+      nf(home, cwd, ["attempt", "show", "T-001-A1", "--attachments", "--json"]),
+    ) as { attachments: unknown[] };
+    expect(after.attachments).toEqual([]);
+
+    const boardFile = join(cwd, "board.json");
+    nf(home, cwd, ["board", "--json-only", "--out", boardFile]);
+    const tasks = JSON.parse(readFileSync(boardFile, "utf8")) as { attachments?: unknown }[];
+    expect(tasks[0]?.attachments).toBeUndefined();
+    expect(nf(home, cwd, ["task", "show", "T-001", "--events"])).toContain("attachment_detached");
+
+    attachThemes(home, cwd);
+    const deleted = nf(home, cwd, [
+      "attempt",
+      "detach",
+      "T-001-A1",
+      "board",
+      "--delete-file",
+      "--json",
+    ]);
+    const removed = JSON.parse(deleted) as { path: string }[];
+    expect(removed).toHaveLength(2);
+    for (const attachment of removed) expect(existsSync(attachment.path)).toBe(false);
+    const empty = run(home, cwd, ["attempt", "detach", "T-001-A1", "board"]);
+    expect(empty.code).toBe(1);
+    expect(empty.err).toContain("T-001-A1 has no attachments");
   });
 
   test("task accept refuses a ui task until screenshots and --approved-by-user are there", () => {

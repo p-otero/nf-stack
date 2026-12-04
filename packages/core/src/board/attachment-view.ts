@@ -3,7 +3,7 @@ import { pathToFileURL } from "node:url";
 import * as Effect from "effect/Effect";
 import sharp from "sharp";
 import { ATTACHMENT_KIND, ATTACHMENT_THEME, ATTACHMENT_VIEW_KIND } from "@nf/contracts";
-import type { AttemptAttachment, AttachmentView } from "@nf/contracts";
+import type { Attempt, AttemptAttachment, AttachmentView } from "@nf/contracts";
 import { isScreenshotFile } from "../domain/attachment.ts";
 
 /** A snapshot's thumbnails are this wide at most: the strip shows them at 80 px, the lightbox links the file. */
@@ -187,4 +187,23 @@ export const attachmentViews = Effect.fn("Board.attachmentViews")(function* (
     views.push(singleView(attachment, source));
   }
   return views;
+});
+
+/**
+ * The views of each attempt's own artifacts, tagged with the attempt key, in attempt order; a
+ * screen pairs its themes inside one attempt only.
+ */
+export const attemptAttachmentViews = Effect.fn("Board.attemptAttachmentViews")(function* (
+  attempts: readonly Attempt[],
+  rows: readonly (readonly AttemptAttachment[])[],
+  options: { budget: AttachmentBudget; base?: string | undefined },
+) {
+  const groups = yield* Effect.forEach(
+    attempts.map((attempt, position) => ({ attempt, attachments: rows[position] ?? [] })),
+    ({ attempt, attachments }) =>
+      Effect.map(attachmentViews(attachments, options.budget, options.base), (views) =>
+        views.map((view) => ({ ...view, attempt: attempt.key })),
+      ),
+  );
+  return groups.flat();
 });

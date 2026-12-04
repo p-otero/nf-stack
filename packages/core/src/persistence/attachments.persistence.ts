@@ -113,6 +113,45 @@ export const attachmentStore = (
     return rows.map((stored) => withAttemptKey(decodeAttachment(stored), row.key));
   });
 
+  /**
+   * Rows removed by an id, or by a name with every theme of that screen. The files stay on disk.
+   */
+  const removeAttachments = Effect.fn("TaskStore.removeAttachments")(function* (
+    projectId: string,
+    attemptKey: string,
+    reference: string,
+    actor: ActorRole = ACTOR_ROLE.WORKER,
+  ) {
+    const row = yield* findAttemptRow(projectId, attemptKey);
+    const rows = yield* sql`SELECT id, attempt_id, kind, theme, name, path, bytes, sha256,
+        created_at FROM attempt_attachments WHERE attempt_id = ${row.id}
+      ORDER BY created_at, id`;
+    const attachments = rows.map((stored) => withAttemptKey(decodeAttachment(stored), row.key));
+    const byId = attachments.filter((attachment) => attachment.id === reference);
+    const matched =
+      byId.length > 0 ? byId : attachments.filter((attachment) => attachment.name === reference);
+    if (matched.length === 0) {
+      const names = [...new Set(attachments.map((attachment) => attachment.name))];
+      return yield* fail(
+        "not_found",
+        names.length === 0
+          ? `${row.key} has no attachments`
+          : `attachment '${reference}' is not on ${row.key}; it has ${names.join(", ")}`,
+      );
+    }
+    yield* sql`DELETE FROM attempt_attachments WHERE attempt_id = ${row.id}
+      AND id IN ${sql.in(matched.map((attachment) => attachment.id))}`;
+    for (const attachment of matched) {
+      yield* event(row.task_id, "attachment_detached", actor, {
+        attemptId: row.id,
+        note: `${row.key}: detached ${attachment.kind}${
+          attachment.theme === null ? "" : ` ${attachment.theme}`
+        } ${attachment.name}`,
+      });
+    }
+    return matched;
+  }, sql.withTransaction);
+
   /** One recorded artifact by its id, `null` when no attachment of this store has it. */
   const findAttachment = Effect.fn("TaskStore.findAttachment")(function* (id: string) {
     const row = yield* one(sql`SELECT a.id, a.attempt_id, a.kind, a.theme, a.name, a.path, a.bytes,
@@ -123,7 +162,7 @@ export const attachmentStore = (
     return withAttemptKey(decodeAttachment(row), decodeAttachmentAttemptKey(row).attempt_key);
   });
 
-  return { addAttachment, listAttachments, findAttachment };
+  return { addAttachment, listAttachments, findAttachment, removeAttachments };
 };
 
 export type AttachmentStoreFamily = ReturnType<typeof attachmentStore>;

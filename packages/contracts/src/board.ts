@@ -119,6 +119,8 @@ export const AttachmentViewKind = Schema.Literals(Object.values(ATTACHMENT_VIEW_
 /** An attachment as the board shows it: `src`/`thumbnail` for the image, `href` for the file. */
 export const AttachmentView = Schema.Struct({
   id: Schema.String,
+  /** The attempt that recorded it, so the dialog groups evidence by attempt. */
+  attempt: Schema.optionalKey(Schema.String),
   name: Schema.String,
   kind: AttachmentViewKind,
   src: Schema.String,

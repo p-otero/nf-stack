@@ -68,10 +68,12 @@ recorded base or commit) counts as large. Acceptance records the verdict as a `u
 event (`packages/core/src/attempts/ui-change.ts`), shown as `ui change: …` by `nf task show` and as
 `TaskView.uiChange` on the board; both compute it from git when no verdict is recorded yet, so a
 review shows its size before the decision. `TaskView.attachments` follows the same
-pattern (`{ id, name, kind, src, srcDark?, thumbnail?, thumbnailDark?, alt, href? }`, from
-`packages/core/src/board/attachment-view.ts`): a light and a dark screenshot of the same name pair
-into `src`/`srcDark`, recordings and other files stay `kind: "file"`, and `href` is always the
-absolute `file://` URL of the full-size artifact. An attachment whose file is missing becomes a
+pattern (`{ id, attempt?, name, kind, src, srcDark?, thumbnail?, thumbnailDark?, alt, href? }`, from
+`packages/core/src/board/attachment-view.ts`): `attempt` is the attempt key that recorded the item,
+a light and a dark screenshot of the same name on that attempt pair into `src`/`srcDark` (a
+capture on another attempt never pairs), recordings and other files stay `kind: "file"`, and
+`href` is always the absolute `file://` URL of the full-size artifact. The board's dialog shows
+the latest attempt with attachments and collapses each earlier attempt's strip under one toggle. An attachment whose file is missing becomes a
 `kind: "file"` item named after it with no `href`, so a snapshot or a live board shows a
 placeholder instead of a broken image. A UI task also carries the `UI` label. The
 snapshot embeds a 320 px JPEG thumbnail as a data URI (at most 8 MiB per board) and keeps the
@@ -124,7 +126,7 @@ SQLite-only function in a query. Anything that breaks one of them is a finding b
 | `catalog_snapshots` | 1 | Last catalog a route policy was proposed from | `policy.persistence.ts` (`saveCatalog`) | `environment_id` (PK), `machine_id`, `checked_at`, `providers` (JSON), `created_at`, `updated_at` |
 | `route_blocks` | 1 | A blocked provider route | `policy.persistence.ts` (`upsertRouteBlock`, `removeRouteBlock` deletes) | `id`, `machine_id`, `provider_instance_id`, `model`, `reason` (`quota`/`auth`/`availability`/`other`), `reset_at`, `evidence`, `blocked_at`, `updated_at` |
 | `subagent_spawns` | 145 | A child thread a T3 thread spawned, from the sync | `subagent.persistence.ts` (`persistSpawns`, `reattributeSpawns`) | `id`, `source_key` (unique), `parent_t3_thread_id`, `parent_run_id`, `child_t3_thread_id`, `provider`, `model`, `kind` (`app_owned`/`native`), `started_at`, `ended_at`, `attempt_id`, `created_at` |
-| `attempt_attachments` | 131 | Recorded screenshots, recordings and files of an attempt | `attachments.persistence.ts` (`addAttachment`) | `id`, `machine_id`, `attempt_id`, `kind` (`screenshot`/`recording`/`file`), `theme` (`light`/`dark`), `name`, `path`, `bytes`, `sha256`, `created_at` |
+| `attempt_attachments` | 131 | Recorded screenshots, recordings and files of an attempt | `attachments.persistence.ts` (`addAttachment`, `removeAttachments`) | `id`, `machine_id`, `attempt_id`, `kind` (`screenshot`/`recording`/`file`), `theme` (`light`/`dark`), `name`, `path`, `bytes`, `sha256`, `created_at` |
 | `coordinator_threads` | 0 | Extra coordinator threads of a project (v9) | `coordinators.persistence.ts` (`registerCoordinatorThread`, which also re-derives the project's attempts without a coordinator) | `project_id`, `thread_id` (PK with project), `created_at` |
 
 A writing attempt (`implementation`, `integration`) steps its task along the contract: `startAttempt`
