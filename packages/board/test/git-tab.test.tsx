@@ -26,8 +26,10 @@ beforeAll(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: false });
 });
 
+const noop = (): void => {};
+
 type Reply = { status: number; body: unknown };
-type Routes = Record<string, (params: URLSearchParams) => Reply>;
+type Routes = Record<string, (params: URLSearchParams) => Reply | Promise<Reply>>;
 
 const ok = (body: unknown): Reply => ({ status: 200, body });
 
@@ -110,7 +112,7 @@ const serve = (routes: Routes) => {
     const reply =
       handler === undefined
         ? { status: 404, body: { error: "no route" } }
-        : handler(url.searchParams);
+        : await handler(url.searchParams);
     return new Response(JSON.stringify(reply.body), {
       status: reply.status,
       headers: { "Content-Type": "application/json" },
@@ -256,6 +258,69 @@ afterEach(() => {
 afterAll(unregisterDom);
 
 describe("git tab", () => {
+  test("the first frame already has the final layout, with skeletons for the picker, the file tree and the diff", async () => {
+    const patch = [
+      "diff --git a/src/api.ts b/src/api.ts",
+      "--- a/src/api.ts",
+      "+++ b/src/api.ts",
+      "@@ -1 +1 @@",
+      "-old",
+      "+new",
+      "diff --git a/src/status.ts b/src/status.ts",
+      "--- a/src/status.ts",
+      "+++ b/src/status.ts",
+      "@@ -1 +1 @@",
+      "-gone",
+      "+kept",
+      "",
+    ].join("\n");
+    let release = noop;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    serve(
+      baseRoutes({
+        repos: async () => {
+          await held;
+          return ok([repo()]);
+        },
+        worktrees: twoWorktrees,
+        commit: (params) => ok({ ...detail(params.get("sha") ?? HEAD), patch }),
+      }),
+    );
+    renderTab();
+
+    const tab = document.querySelector<HTMLElement>('[data-slot="nf-git-tab"]');
+    expect(tab?.getAttribute("aria-busy")).toBe("true");
+    const columns = tab?.querySelector<HTMLElement>('[data-slot="git-tab-columns"]');
+    expect(columns?.className).toContain("h-200");
+    expect(columns?.children).toHaveLength(2);
+    expect(columns?.children[1]?.className).toContain("flex-1");
+    const history = tab?.querySelector<HTMLElement>('[data-slot="git-history-skeleton"]');
+    expect(history?.className).toContain("w-2/5");
+    expect(history?.className).toContain("min-w-136");
+    expect(tab?.querySelector('[data-slot="git-worktree-picker-skeleton"]')).not.toBeNull();
+    expect(tab?.querySelector('[data-slot="git-file-tree-skeleton"]')).not.toBeNull();
+    expect(tab?.querySelector('[data-slot="git-diff-text-skeleton"]')).not.toBeNull();
+
+    release();
+    const loadedHistory = await screen.findByRole("region", { name: "History of services/api" });
+    await screen.findByRole("heading", { name: "Bump the api to 0.3.0" });
+    const loadedTab = document.querySelector<HTMLElement>('[data-slot="nf-git-tab"]');
+    const loadedColumns = loadedTab?.querySelector<HTMLElement>('[data-slot="git-tab-columns"]');
+    expect(loadedTab?.getAttribute("aria-busy")).toBeNull();
+    expect(loadedColumns?.className).toBe(columns?.className);
+    expect(loadedColumns?.children).toHaveLength(2);
+    expect(loadedColumns?.children[0]).toBe(loadedHistory);
+    expect(loadedColumns?.children[1]?.className).toContain("flex-1");
+    expect(loadedHistory?.className).toContain("w-2/5");
+    expect(loadedHistory?.className).toContain("min-w-136");
+    expect(screen.getByRole("combobox", { name: "Worktree" })).toBeDefined();
+    expect(loadedTab?.querySelector('[data-slot="git-history-skeleton"]')).toBeNull();
+    expect(loadedTab?.querySelector('[data-slot="git-file-tree-skeleton"]')).toBeNull();
+    expect(loadedTab?.querySelector('[data-slot="git-diff"]')).not.toBeNull();
+  });
+
   test("a failed working-tree read shows the server's message, and Retry reads it again", async () => {
     let failing = true;
     serve(
