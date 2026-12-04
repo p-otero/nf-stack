@@ -128,11 +128,14 @@ SQLite-only function in a query. Anything that breaks one of them is a finding b
 | `coordinator_threads` | 0 | Extra coordinator threads of a project (v9) | `coordinators.persistence.ts` (`registerCoordinatorThread`, which also re-derives the project's attempts without a coordinator) | `project_id`, `thread_id` (PK with project), `created_at` |
 
 A writing attempt (`implementation`, `integration`) steps its task along the contract: `startAttempt`
-moves it `todo` → `working` and a `succeeded` attempt moves it `working` → `review`, each with a
-`status` task event whose note is the attempt key. A `failed`, `cancelled` or `superseded` attempt
-leaves the task `working`; a task a person, a rejection or an integration already moved elsewhere is
-never forced along, and research, design and review attempts change no status. Every step is one the
-transition table already allows.
+moves it `todo` or `review` → `working` and a `succeeded` attempt moves it `working` → `review`, each
+with a `status` task event whose note names the attempt (and the attempt it reuses or repairs). The
+step out of `review` is how a repair of a delivered task starts: the board shows the task being
+worked on, not waiting for a person. A `failed`, `cancelled` or `superseded` attempt leaves the task
+`working`; a task a person, a rejection or an integration already moved elsewhere is never forced
+along, and research, design and review attempts change no status. A finish keeps the task `working`
+while another writing attempt on it is still live, so the last one to finish moves it to `review`.
+Every step is one the transition table already allows.
 
 ### Indexes
 

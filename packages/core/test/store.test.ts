@@ -522,6 +522,56 @@ describe("attempts", () => {
     expect((await f.store.acceptTask(f.projectId, t.key)).status).toBe("done");
   });
 
+  test("a writing attempt on a review task moves it back to working, audited", async () => {
+    const f = await fixture();
+    const t = await addTask(f);
+    const first = await startImpl(f, t.key);
+    await f.store.finishAttempt(f.projectId, first.key, { status: "succeeded" });
+    expect((await f.store.getTask(f.projectId, t.key)).status).toBe("review");
+
+    const repair = await startImpl(f, t.key, { repairOf: first.key });
+    expect((await f.store.getTask(f.projectId, t.key)).status).toBe("working");
+    const note = `${repair.key} repair of ${first.key}`;
+    expect(
+      (await f.store.listEvents(f.projectId, t.key)).map((e) => [
+        e.kind,
+        e.from_status,
+        e.to_status,
+        e.note,
+      ]),
+    ).toEqual([
+      ["created", null, "todo", null],
+      ["attempt_started", null, null, first.key],
+      ["status", "todo", "working", first.key],
+      ["attempt_finished", "dispatching", "succeeded", first.key],
+      ["status", "working", "review", first.key],
+      ["attempt_started", null, null, note],
+      ["status", "review", "working", note],
+    ]);
+    await f.store.finishAttempt(f.projectId, repair.key, { status: "succeeded" });
+    expect((await f.store.getTask(f.projectId, t.key)).status).toBe("review");
+  });
+
+  test("only the last live writing attempt moves the task to review", async () => {
+    const f = await fixture();
+    const t = await addTask(f);
+    const first = await startImpl(f, t.key);
+    // The SQLite store allows one live writer per task; a store without that partial index can
+    // hold two, and the finish keeps the task working until the last one ends.
+    await f.sql("DROP INDEX attempts_one_live_writer");
+    await f.sql(
+      `INSERT INTO attempts (id, machine_id, task_id, seq, key, kind, status, mechanism,
+         started_at, updated_at) VALUES ('X', 'm', ?, 2, 'T-001-A2', 'implementation', 'active',
+         'fork', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')`,
+      t.id,
+    );
+
+    await f.store.finishAttempt(f.projectId, first.key, { status: "succeeded" });
+    expect((await f.store.getTask(f.projectId, t.key)).status).toBe("working");
+    await f.store.finishAttempt(f.projectId, "T-001-A2", { status: "succeeded" });
+    expect((await f.store.getTask(f.projectId, t.key)).status).toBe("review");
+  });
+
   test("an integration attempt moves the task too", async () => {
     const f = await fixture();
     const t = await addTask(f);

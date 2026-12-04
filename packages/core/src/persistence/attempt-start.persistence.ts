@@ -62,6 +62,7 @@ interface AttemptStartHelpers {
     to: TaskStatus,
     attempt: { readonly id: string; readonly key: string },
     actor: ActorRole,
+    note?: string,
   ) => Effect.Effect<void, StoreError>;
 }
 
@@ -203,12 +204,14 @@ export const attemptStartStore = (
       }
     }
     let repairId: string | null = null;
+    let repairOf: string | null = null;
     if (input.repairOf) {
       const repaired = yield* findAttemptRow(projectId, input.repairOf);
       if (repaired.task_id !== taskId) {
         return yield* fail("invalid_value", `repair-of ${input.repairOf} belongs to another task`);
       }
       repairId = repaired.id;
+      repairOf = repaired.key;
     }
     const options =
       input.options !== undefined && input.options !== null ? JSON.stringify(input.options) : null;
@@ -249,12 +252,18 @@ export const attemptStartStore = (
       updated_at: at,
     })}`;
     const actor = input.actor ?? ACTOR_ROLE.COORDINATOR;
-    yield* event(taskId, "attempt_started", actor, {
-      attemptId: id,
-      note: reuse.sourceKey === null ? key : `${key} reuse ${reuse.sourceKey}`,
-    });
-    if (writing)
-      yield* stepTaskStatus(task, TASK_STATUS.TODO, TASK_STATUS.WORKING, { id, key }, actor);
+    const note = [
+      reuse.sourceKey === null ? key : `${key} reuse ${reuse.sourceKey}`,
+      repairOf === null ? null : `repair of ${repairOf}`,
+    ]
+      .filter((part) => part !== null)
+      .join(" ");
+    yield* event(taskId, "attempt_started", actor, { attemptId: id, note });
+    if (writing) {
+      const from = task.status;
+      if (from === TASK_STATUS.TODO || from === TASK_STATUS.REVIEW)
+        yield* stepTaskStatus(task, from, TASK_STATUS.WORKING, { id, key }, actor, note);
+    }
     return yield* getAttempt(projectId, key);
   }, sql.withTransaction);
 

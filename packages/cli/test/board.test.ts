@@ -593,4 +593,53 @@ describe("nf board", () => {
     expect(html).toContain('id="board-data"');
     expect(html).not.toContain('id="board-source"');
   });
+
+  test("a repair on a review task shows it as working, not awaiting approval", () => {
+    const home = tmp("nf-board-home-");
+    const cwd = repo();
+    nf(home, cwd, ["init", "--json", "--prefix", "T"]);
+    nf(home, cwd, [
+      "task",
+      "add",
+      "--title",
+      "A screen",
+      "--goal",
+      "g",
+      "--acceptance",
+      "a",
+      "--ui",
+    ]);
+    nfHint(home, cwd, [
+      "attempt",
+      "start",
+      "T-001",
+      "--kind",
+      "implementation",
+      "--mechanism",
+      "direct",
+    ]);
+    nf(home, cwd, ["attempt", "finish", "T-001-A1", "--status", "succeeded"]);
+
+    const reviewed = JSON.parse(
+      readFileSync(nf(home, cwd, ["board", "--json-only"]), "utf8"),
+    ) as Data["tasks"];
+    expect(reviewed[0]).toMatchObject({ id: "T-001", status: "review", awaitingApproval: true });
+
+    nfHint(home, cwd, [
+      "attempt",
+      "start",
+      "T-001",
+      "--kind",
+      "implementation",
+      "--mechanism",
+      "direct",
+      "--repair-of",
+      "T-001-A1",
+    ]);
+    const repaired = JSON.parse(
+      readFileSync(nf(home, cwd, ["board", "--json-only"]), "utf8"),
+    ) as Data["tasks"];
+    expect(repaired[0]?.status).toBe("working");
+    expect(repaired[0]?.awaitingApproval).toBeUndefined();
+  });
 });
