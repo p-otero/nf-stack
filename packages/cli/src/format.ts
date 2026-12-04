@@ -1,4 +1,4 @@
-import { routeKey, relativeAge } from "@nf/core";
+import { TASK_KIND, routeKey, relativeAge } from "@nf/core";
 import type {
   ApplyResult,
   Attempt,
@@ -24,7 +24,8 @@ import type {
 
 export function taskLine(t: Task, prefix = ""): string {
   const deps = t.depends_on.length > 0 ? `  (after ${t.depends_on.join(", ")})` : "";
-  return `${prefix}${t.key}  ${t.status.padEnd(9)} ${t.title}${t.ui ? "  [ui]" : ""}${deps}`;
+  const design = t.kind === TASK_KIND.DESIGN ? "  [design]" : "";
+  return `${prefix}${t.key}  ${t.status.padEnd(9)} ${t.title}${t.ui ? "  [ui]" : ""}${design}${deps}`;
 }
 
 export function attemptLine(a: Attempt): string {
@@ -73,6 +74,7 @@ export function taskDetail(
     kv("mode", t.analysis_mode),
     kv("strategy", t.strategy ?? "—"),
     t.ui ? "ui: yes" : null,
+    t.kind === TASK_KIND.DESIGN ? "kind: design" : null,
     kv("first-pass", t.accepted_first_pass),
     t.human_interventions > 0 ? `interventions: ${t.human_interventions}` : null,
   ].filter(Boolean);

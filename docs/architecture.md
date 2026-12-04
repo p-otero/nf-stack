@@ -97,7 +97,7 @@ favour of NF's own and the stage filter's last toggle is `NO_STAGE` with `labels
 `$NF_HOME/nf.db` is the only database NF writes; `$NF_HOME/machine-id` names the machine. Its
 `PRAGMA user_version` is the schema version: `persistence/migration-sql.ts` holds one SQL text per
 version and `persistence/migrations.ts` applies them (see [Change policy](#change-policy)).
-**v10 is the stable baseline** reviewed here. Row counts are from a copy of a real store (three
+**v11 is the stable baseline** reviewed here. Row counts are from a copy of a real store (three
 projects, 31,550 usage events, taken 2026-11-17); they show what the store holds, not a limit.
 
 Portability rules for the planned Postgres layer: TEXT ULIDs, ISO-8601 UTC timestamps, JSON as TEXT,
@@ -111,7 +111,7 @@ SQLite-only function in a query. Anything that breaks one of them is a finding b
 | Table | Rows | Purpose | Writers | Columns |
 | --- | --- | --- | --- | --- |
 | `projects` | 3 | One checkout per store; its `prefix` starts every task key | `projects.persistence.ts` (`registerProject`, `setProjectPrefix`), `project-prefix.persistence.ts` (v6 step), `import.persistence.ts` (coordinator fields) | `id`, `machine_id`, `name`, `prefix` (v6, unique), `root_path` (unique), `remote_url`, `coordinator_environment_id`, `coordinator_thread_id` (legacy main coordinator), `coordinator_thread_link` (recorded, never read), `created_at` |
-| `tasks` | 44 | One unit of delegated work and its state | `tasks.persistence.ts` (`addTask`, `updateTask`), `task-brief.persistence.ts` (`editBrief`, title and goal), `task-transitions.persistence.ts` (`setStatus`, `acceptTask`, `checkItem`, `intervene`), `attempts.persistence.ts` (`startAttempt`, `finishAttempt`), `import.persistence.ts`, `project-prefix.persistence.ts` (keys) | `id`, `machine_id`, `project_id`, `seq` (per-project ordinal), `key` (`<prefix>-<seq>`, unique with project), `title`, `goal`, `status` (7 values), `profile`, `analysis_mode` (`review`/`autonomous`), `strategy` (v4, 5 values), `ui` (v7 flag), `authorization`, `decision_needed` (text for a person), `blocker` (JSON), `evidence`, `accepted_first_pass` (0/1/NULL = no verdict), `human_interventions`, `source`, `design_ref`, `superseded_by` (self FK), `created_at`, `updated_at` |
+| `tasks` | 44 | One unit of delegated work and its state | `tasks.persistence.ts` (`addTask`, `updateTask`), `task-brief.persistence.ts` (`editBrief`, title and goal), `task-transitions.persistence.ts` (`setStatus`, `acceptTask`, `checkItem`, `intervene`), `attempts.persistence.ts` (`startAttempt`, `finishAttempt`), `import.persistence.ts`, `project-prefix.persistence.ts` (keys) | `id`, `machine_id`, `project_id`, `seq` (per-project ordinal), `key` (`<prefix>-<seq>`, unique with project), `title`, `goal`, `status` (7 values), `kind` (v11, `implementation`/`design`), `profile`, `analysis_mode` (`review`/`autonomous`), `strategy` (v4, 5 values), `ui` (v7 flag), `authorization`, `decision_needed` (text for a person), `blocker` (JSON), `evidence`, `accepted_first_pass` (0/1/NULL = no verdict), `human_interventions`, `source`, `design_ref`, `superseded_by` (self FK), `created_at`, `updated_at` |
 | `task_acceptance` | 179 | Acceptance items of a task, in order | `tasks.persistence.ts` (create), `task-brief.persistence.ts` (`editBrief`), `task-transitions.persistence.ts` (`checkItem`), `import.persistence.ts` | `task_id`, `position` (PK with task), `text`, `result` (`pass`/`fail`/`unverified`), `evidence` |
 | `task_deps` | 25 | "A needs B before it is ready" edges | `tasks.persistence.ts` (`insertDependency`), `import.persistence.ts` | `task_id`, `depends_on_task_id` (PK together, self FK, never equal) |
 | `attempts` | 48 | One dispatch of a task to a model or thread, with its recovery checkpoint | `attempts.persistence.ts` (`startAttempt`, `updateAttempt`, `finishAttempt`), `attempt-start.persistence.ts` (thread reuse and insert), `coordinators.persistence.ts` (v9 backfill and `nf sync`), `import.persistence.ts` | `id`, `machine_id`, `task_id`, `seq`, `key` (`<task key>-A<seq>`), `kind` (5), `status` (7), `mechanism` (5), `environment_id`, `thread_id`, `thread_link`, `t3_task_id`, `client_request_id` (idempotent start; defaults to `<project name>-<attempt key>`), `provider_instance_id`, `model` (configured), `options` (JSON), `executed_model`, `profile`, `strategy`, `coordinator_thread_id`, `coordinator_model`, `reason`, `fallbacks` (JSON array), `context_mode` (`fresh`/`fork`/`reuse`/`compact`), `source_thread_id`, `repair_of` (self FK), `started_at`, `ended_at`, `base_commit`, `worktree`, `branch`, `pr_url` (v8), `diff_location`, `outcome`, `failure_class`, `failure_detail`, `retry_at`, `last_verified`, `remaining`, `updated_at` |
@@ -226,7 +226,7 @@ stats plan only.
 
 ### Change policy
 
-The v10 schema is frozen. A change is a **new** migration appended to `MIGRATIONS`; an applied
+The v11 schema is frozen. A change is a **new** migration appended to `MIGRATIONS`; an applied
 migration is never edited, and no command alters the store outside `migrations.ts`.
 
 - **Additive, the default**: a table, a nullable column or one with a constant default, an index, a
@@ -275,7 +275,8 @@ migration is never edited, and no command alters the store outside `migrations.t
   project (the v9 step backfills existing attempts from their coordinator threads' usage: the turn
   at or before the attempt's start, else the first turn recorded after it, because usage lands when
   a turn completes and a dispatched attempt starts before its coordinator's turn is written), and v10
-  drops the four indexes no query reads. `persistence/migration-sql.ts` holds the versioned SQL and
+  drops the four indexes no query reads, and v11 adds the task `kind` (a constant default, so every
+  existing task stays `implementation`). `persistence/migration-sql.ts` holds the versioned SQL and
   `persistence/migrations.ts` the runner; [Schema](#schema) reviews the result. Migrations run with
   foreign key enforcement off and a `foreign_key_check` before commit, because SQLite cannot drop
   and recreate a referenced table inside an enforcing transaction. Effect's `Migrator` is not used:

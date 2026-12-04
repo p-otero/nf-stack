@@ -384,6 +384,12 @@ DROP INDEX coordinator_threads_thread;
 DROP INDEX subagent_spawns_child;
 `;
 
+/** v11 marks design tasks, whose deliverable a person accepts rather than an agent. */
+const V11 = `
+ALTER TABLE tasks ADD COLUMN kind TEXT NOT NULL DEFAULT 'implementation'
+  CHECK (kind IN ('implementation','design'));
+`;
+
 /** Index i holds the migration that brings user_version from i to i + 1. */
-export const MIGRATIONS: readonly string[] = [V1, V2, V3, V4, V5, V6, V7, V8, V9, V10];
+export const MIGRATIONS: readonly string[] = [V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11];
 export const LATEST_VERSION = MIGRATIONS.length;

@@ -133,7 +133,7 @@ describe("project prefixes", () => {
       expect((await opened.sql("PRAGMA user_version"))[0]).toEqual({
         user_version: LATEST_VERSION,
       });
-      expect(LATEST_VERSION).toBe(10);
+      expect(LATEST_VERSION).toBe(11);
       expect(await opened.sql("SELECT COUNT(*) AS n FROM tasks")).toEqual([{ n: 2 }]);
       expect(await opened.sql("SELECT COUNT(*) AS n FROM attempts")).toEqual([{ n: 1 }]);
       expect((await opened.store.resolveProject("nf-stack")).prefix).toBe("NF");

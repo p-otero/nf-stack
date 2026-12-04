@@ -12,10 +12,11 @@ usage: nf <command> [options]      add --json for machine output
   status                       counts, live attempts, ready tasks, proposals
   task add --title --goal --acceptance (repeatable) [--depends-on NF-001] [--profile]
            [--analysis-mode review|autonomous] [--strategy direct|plan|cheap|review|auto]
-           [--status proposed|todo] [--ui|--no-ui]
+           [--status proposed|todo] [--ui|--no-ui] [--kind implementation|design]
   task list [--status s] [--all-projects]      task show NF-001 [--events]      task next
   task set NF-001 [--status s] [--reason] [--reopen] [--blocker JSON] [--evidence]
-                [--strategy direct|plan|cheap|review|auto] [--ui|--no-ui] ...
+                [--strategy direct|plan|cheap|review|auto] [--ui|--no-ui]
+                [--kind implementation|design] ...
                 [--title] [--goal] [--acceptance (repeatable, replaces)]
                 [--add-acceptance (repeatable)] [--remove-acceptance N]
                                 a new or rewritten acceptance item returns to unverified;
@@ -24,7 +25,8 @@ usage: nf <command> [options]      add --json for machine output
   task approve NF-001           task accept NF-001 [--approved-by-user]
                                 (a UI task needs one screenshot per project theme on its
                                 accepted attempt; a large UI change also needs the user's
-                                approval, a small one does not — see ui.review)
+                                approval, a small one does not — see ui.review; a design task
+                                is accepted only with a person's approval)
   task reject NF-001 --comment  send a review back to working with the comment as its repair note
   task intervene NF-001 --note
   task check NF-001 --item N --result pass|fail|unverified [--evidence]

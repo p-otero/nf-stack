@@ -598,6 +598,41 @@ describe("nf board", () => {
     expect(html).not.toContain('id="board-source"');
   });
 
+  test("marks a design review as awaiting approval and labels it Design", () => {
+    const home = tmp("nf-board-home-");
+    const cwd = repo();
+    nf(home, cwd, ["init", "--json", "--prefix", "T"]);
+    nf(home, cwd, [
+      "task",
+      "add",
+      "--title",
+      "Design the checkout flow",
+      "--goal",
+      "g",
+      "--acceptance",
+      "The mockup covers the error state",
+      "--kind",
+      "design",
+    ]);
+    nf(home, cwd, ["task", "set", "T-001", "--status", "working"]);
+    nf(home, cwd, ["task", "set", "T-001", "--status", "review"]);
+
+    const viewsPath = nf(home, cwd, ["board", "--json-only"]);
+    const views = JSON.parse(readFileSync(viewsPath, "utf8")) as Data["tasks"];
+    expect(views[0]).toMatchObject({
+      id: "T-001",
+      status: "review",
+      awaitingApproval: true,
+      labels: ["Design"],
+    });
+
+    const out = join(tmp("nf-board-out-"), "snapshot.html");
+    nf(home, cwd, ["board", "--out", out]);
+    const html = readFileSync(out, "utf8");
+    expect(html).toContain("nf task accept ");
+    expect(html).toContain("--approved-by-user");
+  });
+
   test("a repair on a review task shows it as working, not awaiting approval", () => {
     const home = tmp("nf-board-home-");
     const cwd = repo();
