@@ -17,6 +17,7 @@ import {
   NfError,
   ReportKind,
   Strategy,
+  TaskKind,
   TaskStatus,
 } from "@nf/contracts";
 
@@ -77,6 +78,7 @@ const TaskRow = Schema.Struct({
   title: Schema.String,
   goal: Schema.String,
   status: TaskStatus,
+  kind: TaskKind,
   profile: NullableString,
   analysis_mode: Schema.NullOr(AnalysisMode),
   strategy: Schema.NullOr(Strategy),
@@ -234,6 +236,13 @@ export const decodeDependency = Schema.decodeUnknownSync(DependencyRow);
 
 const AcceptanceFailureRow = Schema.Struct({ position: Schema.Finite, result: AcceptanceResult });
 export const decodeAcceptanceFailure = Schema.decodeUnknownSync(AcceptanceFailureRow);
+
+const AcceptanceGateRow = Schema.Struct({
+  position: Schema.Finite,
+  text: Schema.String,
+  result: AcceptanceResult,
+});
+export const decodeAcceptanceGate = Schema.decodeUnknownSync(AcceptanceGateRow);
 
 const AttemptTaskKeyRow = Schema.Struct({ task_key: Schema.String });
 export const decodeAttemptTaskKey = Schema.decodeUnknownSync(AttemptTaskKeyRow);

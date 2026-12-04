@@ -8,6 +8,7 @@ export * from "./board/board-view.ts";
 export * from "./board/code-location.ts";
 export * from "./board/location-cache.ts";
 export * from "./board/pull-request-source.ts";
+export * from "./domain/approval.ts";
 export * from "./domain/attachment.ts";
 export * from "./domain/attribution.ts";
 export * from "./domain/errors.ts";

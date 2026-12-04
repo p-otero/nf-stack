@@ -11,7 +11,7 @@ import type {
 } from "@nf/contracts";
 import { ulid } from "../domain/ids.ts";
 import { formatTaskKey, normalizeTaskKey } from "../domain/keys.ts";
-import { fromJson, oneOf, optText, text, toJson } from "../domain/validate.ts";
+import { fromJson, oneOf, optText, taskKind, text, toJson } from "../domain/validate.ts";
 import {
   decodeAcceptance,
   decodeDependency,
@@ -40,6 +40,7 @@ export interface AddTaskInput {
   profile?: string | null | undefined;
   analysisMode?: string | null | undefined;
   strategy?: string | null | undefined;
+  kind?: string | undefined;
   ui?: boolean | undefined;
   authorization?: string | null | undefined;
   source?: string | null | undefined;
@@ -52,6 +53,7 @@ export interface TaskPatch {
   profile?: string | null | undefined;
   analysis_mode?: string | null | undefined;
   strategy?: string | null | undefined;
+  kind?: string | null | undefined;
   ui?: boolean | undefined;
   authorization?: string | null | undefined;
   decision_needed?: string | null | undefined;
@@ -67,6 +69,8 @@ export interface TransitionOptions {
   actor?: ActorRole | undefined;
   reopen?: boolean | undefined;
   kind?: string | undefined;
+  /** A design task whose criteria asking for a person's approval are met by this approval. */
+  personApproved?: boolean | undefined;
   /** A `ui` change verdict to record beside the transition, e.g. `small (42 lines, 2 files)`. */
   uiChange?: string | undefined;
 }
@@ -103,6 +107,7 @@ export const taskStore = (ctx: StoreContext, projects: Pick<ProjectStore, "getPr
       title: row.title,
       goal: row.goal,
       status: row.status,
+      kind: row.kind,
       profile: row.profile,
       analysis_mode: row.analysis_mode,
       strategy: row.strategy,
@@ -220,6 +225,7 @@ export const taskStore = (ctx: StoreContext, projects: Pick<ProjectStore, "getPr
       ? yield* oneOf("analysis mode", input.analysisMode, ANALYSIS_MODES)
       : null;
     const strategy = input.strategy ? yield* oneOf("strategy", input.strategy, STRATEGIES) : null;
+    const kind = yield* taskKind(input.kind);
     const deps = [
       ...new Set(
         yield* Effect.forEach(input.dependsOn ?? [], (ref) =>
@@ -245,6 +251,7 @@ export const taskStore = (ctx: StoreContext, projects: Pick<ProjectStore, "getPr
       title,
       goal,
       status,
+      kind,
       profile: optText(input.profile),
       analysis_mode: mode,
       strategy,
@@ -330,6 +337,7 @@ export const taskStore = (ctx: StoreContext, projects: Pick<ProjectStore, "getPr
     if ("strategy" in patch) {
       set("strategy", patch.strategy ? yield* oneOf("strategy", patch.strategy, STRATEGIES) : null);
     }
+    if ("kind" in patch) set("kind", yield* taskKind(patch.kind));
     if (patch.ui !== undefined) set("ui", patch.ui ? 1 : 0);
     if ("blocker" in patch) set("blocker", toJson(patch.blocker));
     if ("superseded_by" in patch) {

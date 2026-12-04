@@ -2,6 +2,7 @@ import * as Effect from "effect/Effect";
 import {
   TASK_STATUS,
   TASK_STATUSES,
+  asksForPersonApproval,
   isClosedStatus,
   loadProjectConfig,
   oneOf,
@@ -18,6 +19,7 @@ const FIELD_FLAGS = {
   profile: { type: "string" },
   "analysis-mode": { type: "string" },
   strategy: { type: "string" },
+  kind: { type: "string" },
   ui: { type: "boolean" },
   "no-ui": { type: "boolean" },
   authorization: { type: "string" },
@@ -29,6 +31,16 @@ const uiFlag = (a: Args): Effect.Effect<boolean | undefined, UsageError> =>
   a.bool("ui") && a.bool("no-ui")
     ? Effect.fail(new UsageError({ message: "pass either --ui or --no-ui" }))
     : Effect.succeed(a.bool("ui") ? true : a.bool("no-ui") ? false : undefined);
+
+const warnPersonApproval = (cli: Cli["Service"], texts: readonly string[]) =>
+  Effect.sync(() => {
+    for (const text of texts) {
+      if (!asksForPersonApproval(text)) continue;
+      cli.io.err(
+        `warning: acceptance asks for a person's approval (${JSON.stringify(text)}); a design task (--kind design) is accepted with Approve on the board\n`,
+      );
+    }
+  });
 
 const acceptancePositions = (values: readonly string[]): Effect.Effect<number[], UsageError> =>
   Effect.forEach(values, (value) =>
@@ -57,15 +69,17 @@ const add = Effect.fn("cli.task.add")(function* (argv: string[]) {
     0,
   );
   const project = yield* cli.project;
+  const acceptance = a.strs("acceptance");
   const created = yield* (yield* cli.store).addTask(project.id, {
     title: yield* a.need("title"),
     goal: yield* a.need("goal"),
-    acceptance: a.strs("acceptance"),
+    acceptance,
     dependsOn: a.strs("depends-on"),
     status: a.str("status"),
     profile: a.str("profile"),
     analysisMode: a.str("analysis-mode"),
     strategy: a.str("strategy"),
+    kind: a.str("kind"),
     ui: yield* uiFlag(a),
     authorization: a.str("authorization"),
     source: a.str("source"),
@@ -73,6 +87,7 @@ const add = Effect.fn("cli.task.add")(function* (argv: string[]) {
     decisionNeeded: a.str("decision-needed"),
     actor: yield* a.actor("coordinator"),
   });
+  yield* warnPersonApproval(cli, acceptance);
   yield* cli.emit(created, () => taskLine(created));
 });
 
@@ -169,6 +184,7 @@ const set = Effect.fn("cli.task.set")(function* (argv: string[]) {
   if (a.has("profile")) patch.profile = a.str("profile");
   if (a.has("analysis-mode")) patch.analysis_mode = a.str("analysis-mode") || null;
   if (a.has("strategy")) patch.strategy = a.str("strategy") || null;
+  if (a.has("kind")) patch.kind = a.str("kind") || null;
   const ui = yield* uiFlag(a);
   if (ui !== undefined) patch.ui = ui;
   if (a.has("authorization")) patch.authorization = a.str("authorization");
@@ -184,10 +200,12 @@ const set = Effect.fn("cli.task.set")(function* (argv: string[]) {
     });
   }
   const brief: BriefEdit = {};
+  const acceptance = a.strs("acceptance");
+  const addedAcceptance = a.strs("add-acceptance");
   if (a.has("title")) brief.title = a.str("title");
   if (a.has("goal")) brief.goal = a.str("goal");
-  if (a.has("acceptance")) brief.acceptance = a.strs("acceptance");
-  if (a.has("add-acceptance")) brief.addAcceptance = a.strs("add-acceptance");
+  if (a.has("acceptance")) brief.acceptance = acceptance;
+  if (a.has("add-acceptance")) brief.addAcceptance = addedAcceptance;
   const removed = yield* acceptancePositions(a.strs("remove-acceptance"));
   if (removed.length > 0) brief.removeAcceptance = removed;
   const edited = Object.keys(brief).length > 0;
@@ -221,6 +239,10 @@ const set = Effect.fn("cli.task.set")(function* (argv: string[]) {
       return yield* store.getTask(project.id, key);
     }),
   );
+  yield* warnPersonApproval(cli, [
+    ...(a.has("acceptance") ? acceptance : []),
+    ...(a.has("add-acceptance") ? addedAcceptance : []),
+  ]);
   return yield* cli.emit(updated, () => taskLine(updated));
 });
 

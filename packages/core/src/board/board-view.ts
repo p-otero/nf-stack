@@ -7,6 +7,7 @@ import {
   LIVENESS,
   NfError,
   QUALITY,
+  TASK_KIND,
   TASK_STATUS,
   TaskView,
 } from "@nf/contracts";
@@ -259,6 +260,9 @@ function toTaskView(input: {
   const rows = attempts.flatMap((attempt) => rowsByAttempt.get(attempt.id) ?? []);
   const live = attempts.findLast((attempt) => isLiveAttemptStatus(attempt.status));
   const usage = rows.length === 0 ? undefined : usageSummary(rows);
+  const design = task.kind === TASK_KIND.DESIGN;
+  const labels = [...(task.ui ? ["UI"] : []), ...(design ? ["Design"] : [])];
+  const awaitingApproval = task.status === TASK_STATUS.REVIEW && (task.ui || design);
   return {
     id: task.key,
     title: task.title,
@@ -292,7 +296,7 @@ function toTaskView(input: {
     ...(live === undefined ? {} : { activeAttemptId: live.key }),
     ...(task.decision_needed === null ? {} : { decisionNeeded: task.decision_needed }),
     ...(uiChange === null ? {} : { uiChange }),
-    ...(task.ui && task.status === TASK_STATUS.REVIEW ? { awaitingApproval: true } : {}),
+    ...(awaitingApproval ? { awaitingApproval: true } : {}),
     ...(usage === undefined ? {} : { usage }),
     counts: {
       attempts: attempts.length,
@@ -301,7 +305,7 @@ function toTaskView(input: {
       humanInterventions: task.human_interventions,
     },
     ...(task.accepted_first_pass === null ? {} : { acceptedFirstPass: task.accepted_first_pass }),
-    ...(task.ui ? { labels: ["UI"] } : {}),
+    ...(labels.length === 0 ? {} : { labels }),
     ...(attachments.length === 0 ? {} : { attachments }),
     ...(evidence.links.length === 0 ? {} : { links: [...evidence.links] }),
     ...(evidence.location === null ? {} : { location: evidence.location }),

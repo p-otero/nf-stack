@@ -245,6 +245,20 @@ measure (no git, no recorded base commit or commit, a diff git refuses) counts a
 missing measurement never accepts a change silently. The board's Approve/Reject stay available for
 both sizes.
 
+## Design tasks
+
+A task flagged `design` (`nf task add --kind design`, `nf task set --kind design|implementation`)
+records the kind in the store, shows it as `kind: design` in `nf task show`, as `kind` in `--json`,
+as `[design]` in task lists and as a `Design` label on the board card. A design task's deliverable
+is accepted by a person, never by the agent that produced it: a plain `nf task accept` refuses it,
+while the board's Approve (or `nf task accept NF-001 --approved-by-user`) accepts it once every
+criterion that describes the deliverable passes. A criterion that asks for a person's approval
+("approved by the user", "explicit human approval") does not block that approval: accepting
+records it as passing with the evidence `approved by the user`. `nf task add` and `nf task set
+--acceptance/--add-acceptance` warn, without failing, when a criterion matches, and suggest the
+design kind. Keep one verifiable criterion about the deliverable; approval is the board action.
+Tasks without the kind accept exactly as before.
+
 ## Liveness
 
 `nf attempt reconcile` answers, without reading threads, how every live attempt is doing. It reads

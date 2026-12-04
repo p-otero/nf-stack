@@ -7,6 +7,7 @@ import {
   SyncResult,
   TASK_STATUS,
   TASK_STATUSES,
+  TASK_KINDS,
   Task,
   TaskView,
   TELEMETRY_ENTITY_KINDS,
@@ -32,6 +33,7 @@ describe("contracts", () => {
       "cancelled",
     ]);
     expect(TASK_STATUS.DONE).toBe("done");
+    expect(TASK_KINDS).toEqual(["implementation", "design"]);
   });
 
   test("a stored task decodes and a bad status is rejected", () => {
@@ -42,6 +44,7 @@ describe("contracts", () => {
       title: "t",
       goal: "g",
       status: "todo",
+      kind: "implementation",
       profile: null,
       analysis_mode: null,
       strategy: null,

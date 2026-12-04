@@ -189,6 +189,8 @@ interface Payload {
     status: string;
     awaitingApproval?: boolean;
     decisionNeeded?: string;
+    labels?: string[];
+    acceptance?: { text: string; result: string; evidence?: string }[];
     attachments?: Attachment[];
   }[];
   project: string | null;
@@ -513,6 +515,93 @@ describe("nf serve", () => {
     const getAction = await fetch(`${served.origin}${path}`);
     expect(getAction.status).toBe(405);
     await getAction.text();
+  });
+
+  test("accepts a design task from the board once its deliverable is checked", async () => {
+    const home = tmp("nf-serve-home-");
+    const cwd = project(home, "design", "DG", "Design the flow");
+    expect(
+      nf(home, cwd, [
+        "task",
+        "set",
+        "DG-001",
+        "--kind",
+        "design",
+        "--acceptance",
+        "The mockup covers the error state",
+        "--acceptance",
+        "Explicit human approval",
+      ]).code,
+    ).toBe(0);
+    expect(nf(home, cwd, ["task", "set", "DG-001", "--status", "working"]).code).toBe(0);
+    expect(nf(home, cwd, ["task", "set", "DG-001", "--status", "review"]).code).toBe(0);
+    expect(nf(home, cwd, ["task", "check", "DG-001", "--item", "1", "--result", "pass"]).code).toBe(
+      0,
+    );
+    const served = await serve(home);
+    const source = await pageSource(served.origin);
+    const before = await payloadOf(served.origin, "DG");
+    expect(before.tasks[0]).toMatchObject({
+      status: "review",
+      awaitingApproval: true,
+      labels: ["Design"],
+    });
+
+    const accepted = await post(
+      served.origin,
+      "/api/tasks/DG-001/accept",
+      {
+        "Content-Type": "application/json",
+        "X-NF-Board-Token": source.token,
+        Origin: served.origin,
+      },
+      '{"comment":"The flow is right"}',
+    );
+    expect(accepted.status).toBe(200);
+    expect(JSON.parse(accepted.body)).toEqual({ key: "DG-001", action: "accept", status: "done" });
+
+    const after = await payloadOf(served.origin, "DG");
+    expect(after.tasks[0]?.status).toBe("done");
+    expect(after.tasks[0]?.acceptance).toEqual([
+      expect.objectContaining({ result: "pass" }),
+      expect.objectContaining({ result: "pass", evidence: "approved by the user" }),
+    ]);
+    const recorded = storedTask(home, "DG-001");
+    expect(recorded.events).toContainEqual(
+      expect.objectContaining({ kind: "check", actor_role: "user" }),
+    );
+    expect(recorded.events.at(-1)).toMatchObject({
+      kind: "accept",
+      actor_role: "user",
+      from_status: "review",
+      to_status: "done",
+    });
+  });
+
+  test("refuses a design task from the board while a deliverable is unchecked", async () => {
+    const home = tmp("nf-serve-home-");
+    const cwd = project(home, "design gate", "DN", "Design the empty state");
+    expect(nf(home, cwd, ["task", "set", "DN-001", "--kind", "design"]).code).toBe(0);
+    expect(nf(home, cwd, ["task", "set", "DN-001", "--status", "working"]).code).toBe(0);
+    expect(nf(home, cwd, ["task", "set", "DN-001", "--status", "review"]).code).toBe(0);
+    const served = await serve(home);
+    const source = await pageSource(served.origin);
+
+    const refused = await post(
+      served.origin,
+      "/api/tasks/DN-001/accept",
+      {
+        "Content-Type": "application/json",
+        "X-NF-Board-Token": source.token,
+        Origin: served.origin,
+      },
+      "{}",
+    );
+    expect(refused.status).toBe(409);
+    expect(JSON.parse(refused.body)).toMatchObject({
+      error: expect.stringContaining("acceptance not passing: #1 unverified"),
+    });
+    expect((await payloadOf(served.origin, "DN")).tasks[0]?.status).toBe("review");
   });
 
   test("rejects a review with a required comment and keeps it as the repair note", async () => {

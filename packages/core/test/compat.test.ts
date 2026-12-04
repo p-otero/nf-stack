@@ -88,6 +88,7 @@ function withoutNewColumns(byTable: Record<string, unknown[]>): Record<string, u
         const rest = { ...(row as Record<string, unknown>) };
         delete rest["strategy"];
         delete rest["ui"];
+        delete rest["kind"];
         delete rest["pr_url"];
         delete rest["parent_attempt_id"];
         delete rest["coordinator_thread_id"];
@@ -131,8 +132,8 @@ describe("v2 store compatibility", () => {
 
     const opened = await openStore(home);
     try {
-      expect((await opened.sql("PRAGMA user_version"))[0]).toEqual({ user_version: 10 });
-      expect(LATEST_VERSION).toBe(10);
+      expect((await opened.sql("PRAGMA user_version"))[0]).toEqual({ user_version: 11 });
+      expect(LATEST_VERSION).toBe(11);
       const project = await opened.store.resolveProject("demo");
       expect(project.prefix).toBe("DE");
       expect(opened.store.machine).toBe(project.machine_id);
@@ -185,7 +186,7 @@ describe("v2 store compatibility", () => {
     );
   });
 
-  test("a fresh store has the v2 physical schema plus the v3-v10 tables and columns", async () => {
+  test("a fresh store has the v2 physical schema plus the v3-v11 tables and columns", async () => {
     const home = tempDir("nf-fresh-");
     const opened = await openStore(home);
     await opened.close();
@@ -227,7 +228,7 @@ describe("v2 store compatibility", () => {
     ]);
     // v4 and v5 are additive strategy and subagent columns; v6 the project prefix, v7 the UI
     // flag, v8 the attempt pull request, v9 its coordinator and the coordinator thread registry,
-    // v10 the removal of the indexes no query reads.
+    // v10 the removal of the indexes no query reads, v11 the task kind.
     expect(added).toContainEqual({
       type: "index",
       name: "projects_prefix",
@@ -263,7 +264,7 @@ describe("v2 store compatibility", () => {
     expect(userVersion(join(home, "nf.db"))).toBe(3);
     const opened = await openStore(home);
     try {
-      expect((await opened.sql("PRAGMA user_version"))[0]).toEqual({ user_version: 10 });
+      expect((await opened.sql("PRAGMA user_version"))[0]).toEqual({ user_version: 11 });
       const project = await opened.store.resolveProject("demo");
       expect(project.prefix).toBe("DE");
       const tasks = await opened.store.listTasks({ projectId: project.id });
@@ -289,7 +290,7 @@ describe("v2 store compatibility", () => {
 
     const opened = await openStore(home);
     try {
-      expect((await opened.sql("PRAGMA user_version"))[0]).toEqual({ user_version: 10 });
+      expect((await opened.sql("PRAGMA user_version"))[0]).toEqual({ user_version: 11 });
       expect(await opened.sql("SELECT COUNT(*) AS n FROM subagent_spawns")).toEqual([{ n: 0 }]);
       expect(
         await opened.sql(

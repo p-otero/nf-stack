@@ -13,6 +13,12 @@ export type TaskStatus = (typeof TASK_STATUS)[keyof typeof TASK_STATUS];
 export const TASK_STATUSES: readonly TaskStatus[] = Object.values(TASK_STATUS);
 export const TaskStatus = Schema.Literals(Object.values(TASK_STATUS));
 
+/** A design task's deliverable is accepted by a person, never by the agent that wrote it. */
+export const TASK_KIND = { IMPLEMENTATION: "implementation", DESIGN: "design" } as const;
+export type TaskKind = (typeof TASK_KIND)[keyof typeof TASK_KIND];
+export const TASK_KINDS: readonly TaskKind[] = Object.values(TASK_KIND);
+export const TaskKind = Schema.Literals(Object.values(TASK_KIND));
+
 export const ANALYSIS_MODE = { REVIEW: "review", AUTONOMOUS: "autonomous" } as const;
 export type AnalysisMode = (typeof ANALYSIS_MODE)[keyof typeof ANALYSIS_MODE];
 export const ANALYSIS_MODES: readonly AnalysisMode[] = Object.values(ANALYSIS_MODE);
@@ -82,6 +88,8 @@ export const Task = Schema.Struct({
   title: Schema.String,
   goal: Schema.String,
   status: TaskStatus,
+  /** `design` tasks are accepted by a person's approval, not by an agent. */
+  kind: TaskKind,
   profile: NullableString,
   analysis_mode: Schema.NullOr(AnalysisMode),
   /** NULL for tasks recorded before strategies existed. */

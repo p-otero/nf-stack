@@ -7,15 +7,18 @@ import {
   ATTEMPT_STATUS,
   TASK_STATUS,
   TASK_STATUSES,
+  TASK_KIND,
   UI_CHANGE_SIZE,
 } from "@nf/contracts";
 import type { ActorRole, AttachmentTheme } from "@nf/contracts";
+import { asksForPersonApproval } from "../domain/approval.ts";
 import { isClosedStatus, isLegalTransition, legalTargets } from "../domain/transitions.ts";
 import { UI_CHANGE_EVENT } from "../domain/ui-change.ts";
 import type { UiChange } from "../domain/ui-change.ts";
 import { oneOf, optText, text } from "../domain/validate.ts";
 import {
   decodeAcceptanceFailure,
+  decodeAcceptanceGate,
   decodeAttachmentTheme,
   decodeAttemptIdentity,
   decodeAttemptRef,
@@ -134,8 +137,15 @@ export const taskTransitionStore = (
     }
     let firstPass: number | null | undefined;
     if (target === TASK_STATUS.DONE) {
-      const bad = yield* sql`SELECT position, result FROM task_acceptance
-          WHERE task_id = ${id} AND result <> 'pass' ORDER BY position`;
+      const unmet = (yield* sql`SELECT position, text, result FROM task_acceptance
+          WHERE task_id = ${id} AND result <> 'pass' ORDER BY position`).map((failure) =>
+        decodeAcceptanceGate(failure),
+      );
+      const approved =
+        opts.personApproved === true
+          ? unmet.filter((item) => asksForPersonApproval(item.text))
+          : [];
+      const bad = unmet.filter((item) => !approved.includes(item));
       if (bad.length > 0) {
         const list = bad
           .map((failure) => {
@@ -147,6 +157,14 @@ export const taskTransitionStore = (
           "acceptance_incomplete",
           `${key}: cannot be done; acceptance not passing: ${list}`,
         );
+      }
+      for (const item of approved) {
+        const evidence = "approved by the user";
+        yield* sql`UPDATE task_acceptance SET result = 'pass', evidence = ${evidence}
+            WHERE task_id = ${id} AND position = ${item.position}`;
+        yield* event(id, "check", ACTOR_ROLE.USER, {
+          note: `#${String(item.position)} pass: ${evidence}`,
+        });
       }
       firstPass = yield* deriveFirstPass(id);
     }
@@ -203,6 +221,13 @@ export const taskTransitionStore = (
     } = {},
   ) {
     const row = yield* findTaskRow(projectId, ref);
+    const design = row.kind === TASK_KIND.DESIGN;
+    if (design && opts.approvedByUser !== true) {
+      return yield* fail(
+        "design_needs_approval",
+        `${row.key} is a design task; a person accepts it: use Approve on the board or 'nf task accept ${row.key} --approved-by-user'`,
+      );
+    }
     const uiChange = opts.uiChange ?? null;
     if (row.ui === 1) {
       yield* requireUiEvidence(row, {
@@ -216,6 +241,7 @@ export const taskTransitionStore = (
       reason: opts.reason ?? null,
       actor: opts.actor ?? ACTOR_ROLE.COORDINATOR,
       kind: "accept",
+      personApproved: design,
       ...(row.ui === 1 && uiChange !== null ? { uiChange: uiChange.text } : {}),
     });
   });

@@ -1,6 +1,6 @@
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
-import { NfError } from "@nf/contracts";
+import { NfError, TASK_KIND, TASK_KINDS } from "@nf/contracts";
 
 const decodeLiteralOption = <T extends string>(allowed: readonly T[]) =>
   Schema.decodeUnknownOption(Schema.Literals(allowed));
@@ -19,6 +19,10 @@ export const oneOf = <T extends string>(
         message: `invalid ${what} '${value ?? ""}' (one of ${allowed.join("|")})`,
       }),
   );
+
+/** A task kind, defaulting to `implementation`. */
+export const taskKind = (value: string | null | undefined) =>
+  oneOf("kind", value ?? TASK_KIND.IMPLEMENTATION, TASK_KINDS);
 
 /** Required, trimmed text. */
 export const text = (
