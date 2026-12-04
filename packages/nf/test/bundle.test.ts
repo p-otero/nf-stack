@@ -33,6 +33,15 @@ function env(home: string): Record<string, string> {
   };
 }
 
+function filesIn(directory: string, prefix = ""): string[] {
+  return readdirSync(directory, { withFileTypes: true })
+    .flatMap((entry) => {
+      const path = join(prefix, entry.name);
+      return entry.isDirectory() ? filesIn(join(directory, entry.name), path) : [path];
+    })
+    .toSorted();
+}
+
 beforeAll(() => {
   execFileSync(process.execPath, [join(PACKAGE, "scripts", "build.mjs")], { stdio: "pipe" });
 });
@@ -59,12 +68,17 @@ describe("the built package", () => {
 
   test("ships the skill sources unchanged", () => {
     const sources = join(PACKAGE, "..", "..", "skills");
-    const bundled = readdirSync(join(PACKAGE, "skills"));
-    expect(bundled.toSorted()).toEqual(readdirSync(sources).toSorted());
-    for (const name of bundled) {
-      expect(readFileSync(join(PACKAGE, "skills", name, "SKILL.md"), "utf8")).toBe(
-        readFileSync(join(sources, name, "SKILL.md"), "utf8"),
-      );
+    const bundled = join(PACKAGE, "skills");
+    const names = readdirSync(sources).toSorted();
+    expect(readdirSync(bundled).toSorted()).toEqual(names);
+    for (const name of names) {
+      const files = filesIn(join(sources, name));
+      expect(filesIn(join(bundled, name))).toEqual(files);
+      for (const file of files) {
+        expect(readFileSync(join(bundled, name, file), "utf8")).toBe(
+          readFileSync(join(sources, name, file), "utf8"),
+        );
+      }
     }
   });
 

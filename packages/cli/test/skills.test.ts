@@ -14,6 +14,7 @@ const WORD_BUDGETS: Record<string, number> = {
   "nf-autoconfigure/SKILL.md": 230,
   "nf-direct/SKILL.md": 260,
   "nf-meta/SKILL.md": 1160,
+  "nf-meta/references/integration-brief.md": 370,
   "nf-meta/references/routing.md": 650,
   "nf-meta/references/task-contract.md": 950,
   "nf-review/SKILL.md": 280,
