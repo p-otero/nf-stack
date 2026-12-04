@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import sharp from "sharp";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
-import { MAX_ATTACHMENT_BYTES, attachArtifact, boardViews } from "../src/index.ts";
+import { MAX_ATTACHMENT_BYTES, attachArtifact, boardViews, detachArtifact } from "../src/index.ts";
 import type { Fixture } from "./helpers.ts";
 import { addTask, cleanupAll, fixture, passAll, rejection, startImpl, tempDir } from "./helpers.ts";
 
@@ -38,6 +38,10 @@ function attach(
       ...over,
     }),
   );
+}
+
+function detach(f: Fixture, attemptKey: string, reference: string, deleteFile = false) {
+  return f.run(detachArtifact(f.projectId, attemptKey, { home: f.home, reference, deleteFile }));
 }
 
 async function uiTask(f: Fixture) {
@@ -140,10 +144,11 @@ describe("attempt attachments", () => {
       name: "flow",
     });
 
-    const [view] = (await f.run(boardViews(f.projectId, AT))).map((task) => task.attachments);
+    const [view] = (await f.run(boardViews(f.projectId, AT))).map((entry) => entry.attachments);
     expect(view).toHaveLength(2);
     expect(view?.[0]).toMatchObject({
       id: light.id,
+      attempt: attempt.key,
       name: "checkout",
       kind: "image",
       alt: "checkout",
@@ -155,6 +160,7 @@ describe("attempt attachments", () => {
     expect(view?.[0]?.href).toStartWith("file://");
     expect(view?.[1]).toMatchObject({
       id: recording.id,
+      attempt: attempt.key,
       name: "flow",
       kind: "file",
       src: expect.stringMatching(/^file:\/\//),
@@ -195,7 +201,7 @@ describe("attempt attachments", () => {
       .toBuffer();
     await attach(f, attempt.key, writeFile("wide.png", wide), { name: "wide" });
 
-    const [view] = (await f.run(boardViews(f.projectId, AT))).map((task) => task.attachments);
+    const [view] = (await f.run(boardViews(f.projectId, AT))).map((entry) => entry.attachments);
     const thumbnail = view?.[0]?.thumbnail ?? "";
     expect(view?.[0]?.kind).toBe("image");
     expect(view?.[0]?.src).toStartWith("file://");
@@ -216,6 +222,85 @@ describe("attempt attachments", () => {
     expect(task?.attachments?.[0]?.kind).toBe("image");
     expect(task?.attachments?.[0]?.thumbnail).toBeUndefined();
     expect(task?.attachments?.[0]?.src).toStartWith("file://");
+  });
+
+  test("board views pair screenshots per attempt and carry the attempt key", async () => {
+    const f = await fixture();
+    const { task, attempt: first } = await uiTask(f);
+    await attach(f, first.key, writeFile("first-light.png", PNG));
+    await f.store.finishAttempt(f.projectId, first.key, { status: "failed" });
+    const second = await startImpl(f, task.key, { repairOf: first.key });
+    await attach(f, second.key, writeFile("second-dark.png", PNG_DARK), { theme: "dark" });
+
+    const [view] = (await f.run(boardViews(f.projectId, AT))).map((entry) => entry.attachments);
+    expect(view).toHaveLength(2);
+    expect(view?.[0]).toMatchObject({ attempt: first.key, name: "checkout", kind: "image" });
+    expect(view?.[0]?.srcDark).toBeUndefined();
+    expect(view?.[1]).toMatchObject({ attempt: second.key, name: "checkout", kind: "image" });
+    expect(view?.[1]?.srcDark).toBe(view?.[1]?.src);
+  });
+
+  test("detach by id or name removes the row and records it, keeping the file", async () => {
+    const f = await fixture();
+    const { task, attempt } = await uiTask(f);
+    const light = await attach(f, attempt.key, writeFile("light.png", PNG));
+    const dark = await attach(f, attempt.key, writeFile("dark.png", PNG_DARK), { theme: "dark" });
+
+    const removed = await detach(f, attempt.key, light.id);
+    expect(removed.map((item) => item.id)).toEqual([light.id]);
+    expect(existsSync(light.path)).toBe(true);
+    expect(
+      (await f.store.listAttachments(f.projectId, attempt.key)).map((item) => item.id),
+    ).toEqual([dark.id]);
+
+    const events = await f.store.listEvents(f.projectId, task.key);
+    const detached = events.filter((event) => event.kind === "attachment_detached");
+    expect(detached).toHaveLength(1);
+    expect(detached[0]).toMatchObject({
+      attempt_id: attempt.id,
+      note: `${attempt.key}: detached screenshot light checkout`,
+    });
+
+    const [board] = (await f.run(boardViews(f.projectId, AT))).map((entry) => entry.attachments);
+    expect(board).toHaveLength(1);
+    expect(board?.[0]).toMatchObject({ id: dark.id, attempt: attempt.key });
+
+    const byName = await detach(f, attempt.key, "checkout");
+    expect(byName.map((item) => item.id)).toEqual([dark.id]);
+    expect(existsSync(dark.path)).toBe(true);
+    expect(await f.store.listAttachments(f.projectId, attempt.key)).toEqual([]);
+    const [empty] = await f.run(boardViews(f.projectId, AT));
+    expect(empty?.attachments).toBeUndefined();
+  });
+
+  test("detach --delete-file removes only the artifact from $NF_HOME", async () => {
+    const f = await fixture();
+    const { attempt } = await uiTask(f);
+    const light = await attach(f, attempt.key, writeFile("light.png", PNG));
+    const dark = await attach(f, attempt.key, writeFile("dark.png", PNG_DARK), { theme: "dark" });
+
+    await detach(f, attempt.key, light.id, true);
+    expect(existsSync(light.path)).toBe(false);
+    expect(existsSync(dark.path)).toBe(true);
+  });
+
+  test("an unknown attachment fails with the names the attempt does have", async () => {
+    const f = await fixture();
+    const { attempt } = await uiTask(f);
+
+    expect(await rejectionMessage(detach(f, attempt.key, "ghost"))).toMatch(
+      new RegExp(`${attempt.key} has no attachments`),
+    );
+    await attach(f, attempt.key, writeFile("light.png", PNG));
+    await attach(f, attempt.key, writeFile("flow.webm", Buffer.from("webm")), {
+      kind: "recording",
+      theme: undefined,
+      name: "flow",
+    });
+    expect(await rejectionMessage(detach(f, attempt.key, "ghost"))).toMatch(
+      /attachment 'ghost' is not on .+-A1; it has checkout, flow/,
+    );
+    expect(await f.store.listAttachments(f.projectId, attempt.key)).toHaveLength(2);
   });
 });
 

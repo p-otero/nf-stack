@@ -162,6 +162,10 @@ export class TaskStore extends Context.Service<
       [projectId: string, attemptKey: string, input: AddAttachmentInput]
     >;
     readonly listAttachments: Op<AttemptAttachment[], [projectId: string, attemptKey: string]>;
+    readonly removeAttachments: Op<
+      AttemptAttachment[],
+      [projectId: string, attemptKey: string, reference: string, actor?: ActorRole | undefined]
+    >;
     readonly findAttachment: Op<AttemptAttachment | null, [id: string]>;
     readonly summary: Op<StatusSummary, [projectId: string]>;
   }

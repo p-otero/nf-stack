@@ -56,6 +56,10 @@ usage: nf <command> [options]      add --json for machine output
                                copy the file into $NF_HOME/artifacts and record it on the attempt
                                (one screenshot per project theme; --theme must be declared
                                in $NF_HOME/projects/<prefix>.yaml)
+  attempt detach NF-001-A1 <attachment id|name> [--delete-file]
+                               remove an attachment from the attempt and the board; a name
+                               removes every theme of that screen; the file stays in
+                               $NF_HOME/artifacts unless --delete-file is passed
   import [path]                import .nf/tasks.json (schema v1 or v2), idempotent
   sync [--source t3|pi|all] [--dry-run] [--coordinator-thread id]
                                ingest per-turn token usage from T3 Code and Pi (read-only)
@@ -132,6 +136,7 @@ export const HELP_COMMANDS: readonly string[] = [
   "attempt reconcile",
   "attempt show",
   "attempt attach",
+  "attempt detach",
   "import",
   "sync",
   "stats",

@@ -30,7 +30,7 @@ import {
   executedAgent,
   threadHrefOf,
 } from "./attempt-presentation.ts";
-import { attachmentBudget, attachmentViews } from "./attachment-view.ts";
+import { attachmentBudget, attemptAttachmentViews } from "./attachment-view.ts";
 import { codeEvidence, locationContext } from "./code-location.ts";
 import type { CodeEvidence, GitProbe } from "./code-location.ts";
 import type { PullRequestSource } from "./pull-request-source.ts";
@@ -425,10 +425,10 @@ export const boardViews = Effect.fn("Board.boardViews")(function* (
   const tasksByKey = new Map(tasks.map((task) => [task.key, task]));
   const views = yield* Effect.forEach(tasks, (task, index) =>
     Effect.gen(function* () {
-      const attachments = yield* attachmentViews(
-        (attachmentRows[index] ?? []).flat(),
-        budget,
-        options.artifactBase,
+      const attachments = yield* attemptAttachmentViews(
+        attempts[index] ?? [],
+        attachmentRows[index] ?? [],
+        { budget, base: options.artifactBase },
       );
       return toTaskView({
         task,

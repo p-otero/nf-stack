@@ -7,6 +7,7 @@ import {
   CONTEXT_MODE,
   attachArtifact,
   attemptLiveness,
+  detachArtifact,
   loadPolicy,
   loadProjectConfig,
   pullRequestHref,
@@ -277,6 +278,29 @@ const attach = Effect.fn("cli.attempt.attach")(function* (argv: string[]) {
   yield* cli.emit(attachment, () => attachmentLine(attachment));
 });
 
+const detach = Effect.fn("cli.attempt.detach")(function* (argv: string[]) {
+  const cli = yield* Cli;
+  const a = yield* parse(
+    argv,
+    {
+      "delete-file": { type: "boolean" },
+    },
+    2,
+  );
+  const project = yield* cli.project;
+  const removed: readonly AttemptAttachment[] = yield* cli.withStore(
+    detachArtifact(project.id, yield* a.pos(0, "attempt"), {
+      home: cli.home,
+      reference: yield* a.pos(1, "attachment"),
+      deleteFile: a.bool("delete-file"),
+      actor: yield* a.actor("worker"),
+    }),
+  );
+  yield* cli.emit(removed, () =>
+    removed.map((attachment) => `detached ${attachmentLine(attachment)}`).join("\n"),
+  );
+});
+
 export const attempt = Effect.fn("cli.attempt")(function* (argv: string[]) {
   const [sub, ...rest] = argv;
   switch (sub) {
@@ -292,11 +316,13 @@ export const attempt = Effect.fn("cli.attempt")(function* (argv: string[]) {
       return yield* reconcile(rest);
     case "attach":
       return yield* attach(rest);
+    case "detach":
+      return yield* detach(rest);
     case "show":
       return yield* show(rest);
     default:
       return yield* new UsageError({
-        message: `unknown attempt command '${sub ?? ""}' (start|update|finish|report|reconcile|attach|show)`,
+        message: `unknown attempt command '${sub ?? ""}' (start|update|finish|report|reconcile|attach|detach|show)`,
       });
   }
 });

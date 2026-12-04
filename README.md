@@ -203,6 +203,7 @@ produced it:
 nf attempt attach NF-019-A1 --file light.png --kind screenshot --theme light --name checkout
 nf attempt attach NF-019-A1 --file dark.png  --kind screenshot --theme dark  --name checkout
 nf attempt attach NF-019-A1 --file flow.webm --kind recording --name checkout-flow
+nf attempt detach NF-019-A1 checkout
 nf attempt show NF-019-A1 --attachments
 ```
 
@@ -213,9 +214,14 @@ needs a `--theme` that the project declares, and captures of the same `--name` p
 themes. The themes default to `light` and `dark`; `ui.themes` in the project config replaces them,
 so a project that only ships a light theme asks for one screenshot. `nf attempt start` on a `ui`
 task prints the attach commands to stderr (stdout stays the `<attempt key>  <client request id>`
-line). `nf task accept` on a `ui` task fails until its accepted (newest writing) attempt has at
-least one screenshot per configured theme, and until the user approves it when the change is
-large; the error names what is missing. Tasks without the flag accept as before.
+line). `nf attempt detach` takes an attachment id or a name (every theme of that screen), removes
+it from the attempt, the board and `nf attempt show --attachments`, and records an
+`attachment_detached` event; the file stays in `$NF_HOME/artifacts` unless `--delete-file` is
+passed. After a repair the task dialog opens on the repaired attempt's evidence and keeps the
+earlier attempts grouped under a collapsed toggle. `nf task accept` on a `ui` task fails until its
+accepted (newest writing) attempt has at least one screenshot per configured theme, and until the
+user approves it when the change is large; the error names what is missing. Tasks without the flag
+accept as before.
 
 `nf task reject NF-019 --comment "the dialog overlaps the footer"` sends a task in `review` back to
 `working`, records one `review_rejected` event as the user and keeps the comment as its repair
@@ -487,9 +493,11 @@ the live board alike; the toolbar's own project picker is hidden, because NF ren
 above the tabs, and the stage filter ends in **No code** for tasks without a derived location.
 
 `TaskView.attachments` carries the attempt evidence in the shape the registry's `attachments`
-item takes (`{ id, name, kind: "image" | "file", src, srcDark?, thumbnail?, thumbnailDark?, alt,
-href? }`): a light and a dark screenshot of the same name become one item with `src`/`srcDark`,
-and `href` always points at the full-size file. An attachment whose file is gone from
+item takes (`{ id, attempt?, name, kind: "image" | "file", src, srcDark?, thumbnail?,
+thumbnailDark?, alt, href? }`): `attempt` is the attempt key that recorded it, a light and a dark
+screenshot of the same name on that attempt become one item with `src`/`srcDark`, and `href`
+always points at the full-size file. The dialog shows the latest attempt with attachments and
+collapses the earlier attempts' strips under one toggle each. An attachment whose file is gone from
 `$NF_HOME/artifacts` becomes a `file` item named after it, with no link, rather than a broken
 image. In a snapshot the strip embeds a 320 px JPEG thumbnail (`thumbnail`/`thumbnailDark`, up to
 8 MiB per board) and `src`/`href` stay `file://` links to the full-size image; the live board
