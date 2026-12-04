@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -55,6 +55,17 @@ describe("the built package", () => {
     expect(page).toContain("<!-- nf-board-data -->");
     expect(existsSync(join(PACKAGE, "dist", "model-traits.yaml"))).toBe(true);
     expect(existsSync(join(PACKAGE, "skills", "nf-meta", "SKILL.md"))).toBe(true);
+  });
+
+  test("ships the skill sources unchanged", () => {
+    const sources = join(PACKAGE, "..", "..", "skills");
+    const bundled = readdirSync(join(PACKAGE, "skills"));
+    expect(bundled.toSorted()).toEqual(readdirSync(sources).toSorted());
+    for (const name of bundled) {
+      expect(readFileSync(join(PACKAGE, "skills", name, "SKILL.md"), "utf8")).toBe(
+        readFileSync(join(sources, name, "SKILL.md"), "utf8"),
+      );
+    }
   });
 
   test("carries the third-party notices beside the licence", () => {
