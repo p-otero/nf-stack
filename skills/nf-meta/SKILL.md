@@ -1,6 +1,6 @@
 ---
 name: nf-meta
-description: Coordinate a project's main T3 Code conversation as an NF meta-thread: create and route tasks to T3 threads, keep task state and acceptance, and never edit product code.
+description: "Coordinate a project's main T3 Code conversation as an NF meta-thread: create and route tasks to T3 threads, keep task state and acceptance, and never edit product code."
 argument-hint: "[direct|plan|cheap|review|auto] [frontier] [autonomous]"
 ---
 

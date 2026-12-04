@@ -338,6 +338,19 @@ describe("skills link", () => {
     expect(existsSync(join(home, ".claude"))).toBe(false);
   });
 
+  test("a SKILL.md whose frontmatter does not parse fails before linking", () => {
+    const skillsDir = tempDir("nf-skills-broken-");
+    mkdirSync(join(skillsDir, "nf-ledger"), { recursive: true });
+    writeFileSync(
+      join(skillsDir, "nf-ledger", "SKILL.md"),
+      "---\nname: nf-ledger\ndescription: Keep the ledger: record every entry\n---\n",
+    );
+    const home = tempDir("nf-home-fake-");
+    expect(() => linkSkills({ home, skillsDir })).toThrow(/nf-ledger/);
+    expect(existsSync(join(home, ".agents"))).toBe(false);
+    expect(existsSync(join(home, ".claude"))).toBe(false);
+  });
+
   test("a real folder or a link pointing elsewhere is skipped unless forced", () => {
     const skillsDir = skillsSource();
     const elsewhere = tempDir("nf-skills-other-");

@@ -2,6 +2,7 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
+  readFileSync,
   readdirSync,
   readlinkSync,
   realpathSync,
@@ -12,6 +13,7 @@ import {
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { parse } from "yaml";
 import { utcStamp } from "./home.ts";
 
 export interface LinkOptions {
@@ -81,6 +83,25 @@ export function listSkills(skillsDir: string): string[] {
     .toSorted();
 }
 
+const FRONTMATTER = /^---\r?\n([\s\S]*?)^---(?:\r?\n|$)/m;
+
+/** The YAML frontmatter of a SKILL.md; throws naming the skill when it does not parse. */
+export function parseSkillFrontmatter(name: string, source: string): object {
+  const match = FRONTMATTER.exec(source.replace(/^\uFEFF/, ""));
+  if (match === null) throw new Error(`${name}: SKILL.md has no frontmatter`);
+  let parsed: unknown;
+  try {
+    parsed = parse(match[1] ?? "", { strict: true });
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new Error(`${name}: SKILL.md frontmatter does not parse: ${detail}`, { cause: error });
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new Error(`${name}: SKILL.md frontmatter is not a mapping`);
+  }
+  return parsed;
+}
+
 /**
  * Link `~/.agents/skills/nf-*` and `~/.claude/skills/nf-*` to this checkout's skills.
  * Junctions on Windows (no admin needed), symlinks elsewhere. Idempotent. A target that is a
@@ -93,9 +114,13 @@ export function linkSkills(opts: LinkOptions = {}): LinkResult[] {
   const dry = opts.dryRun === true;
   const results: LinkResult[] = [];
   const kind = process.platform === "win32" ? "junction" : "dir";
+  const names = listSkills(skillsDir);
+  for (const name of names) {
+    parseSkillFrontmatter(name, readFileSync(join(skillsDir, name, "SKILL.md"), "utf8"));
+  }
 
   for (const dest of [join(home, ".agents", "skills"), join(home, ".claude", "skills")]) {
-    for (const name of listSkills(skillsDir)) {
+    for (const name of names) {
       const source = join(skillsDir, name);
       const target = join(dest, name);
       const base = { name, source, target };
