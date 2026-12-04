@@ -146,6 +146,7 @@ export const attemptStore = (
     to: TaskStatus,
     attempt: { readonly id: string; readonly key: string },
     actor: ActorRole,
+    note: string = attempt.key,
   ) {
     if (task.status === expected) {
       const at = yield* now;
@@ -154,7 +155,7 @@ export const attemptStore = (
         attemptId: attempt.id,
         from: expected,
         to,
-        note: attempt.key,
+        note,
       });
     }
   });
@@ -329,8 +330,14 @@ export const attemptStore = (
       to: status,
       note: key,
     });
-    if (status === ATTEMPT_STATUS.SUCCEEDED && WRITING_KINDS.includes(row.kind))
-      yield* stepTaskStatus(task, TASK_STATUS.WORKING, TASK_STATUS.REVIEW, row, actor);
+    if (status === ATTEMPT_STATUS.SUCCEEDED && WRITING_KINDS.includes(row.kind)) {
+      const other = yield* one(sql`SELECT 1 AS ok FROM attempts
+        WHERE task_id = ${row.task_id} AND id <> ${id}
+          AND status IN ${sql.in(LIVE_ATTEMPT_STATUSES)}
+          AND kind IN ${sql.in(WRITING_KINDS)} LIMIT 1`);
+      if (other === undefined)
+        yield* stepTaskStatus(task, TASK_STATUS.WORKING, TASK_STATUS.REVIEW, row, actor);
+    }
     return yield* getAttempt(projectId, key);
   }, sql.withTransaction);
 

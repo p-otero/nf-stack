@@ -268,6 +268,20 @@ describe("board views", () => {
     expect(view?.acceptedFirstPass).toBe(true);
   });
 
+  test("a repair on a review task shows it as working, not awaiting approval", async () => {
+    const f = await fixture();
+    const task = await addTask(f, { title: "A screen", ui: true });
+    const delivered = await startImpl(f, task.key);
+    await f.store.finishAttempt(f.projectId, delivered.key, { status: "succeeded" });
+    const [review] = await views(f);
+    expect(review).toMatchObject({ status: "review", awaitingApproval: true });
+
+    await startImpl(f, task.key, { repairOf: delivered.key });
+    const [working] = await views(f);
+    expect(working?.status).toBe("working");
+    expect(working?.awaitingApproval).toBeUndefined();
+  });
+
   test("liveness follows the live status and the newest activity", async () => {
     const f = await fixture();
     const running = await addTask(f, { title: "Running" });

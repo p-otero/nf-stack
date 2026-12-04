@@ -904,3 +904,89 @@ describe("task and attempt lifecycle", () => {
     STEP_TIMEOUT_MS,
   );
 });
+
+describe("repairing a delivered task", () => {
+  const shared: string[] = [];
+  const home = tmp("nf-home-", shared);
+  const cwd = repo(shared);
+  const nf = inProcess(home, cwd);
+
+  afterAll(() => cleanup(shared));
+
+  const start = (taskKey: string, repairOf?: string) =>
+    nf([
+      "attempt",
+      "start",
+      taskKey,
+      "--kind",
+      "implementation",
+      "--mechanism",
+      "delegate_task",
+      "--json",
+      ...(repairOf === undefined ? [] : ["--repair-of", repairOf]),
+    ]);
+
+  const addTask = (title: string) =>
+    nf(["task", "add", "--title", title, "--goal", "ship it", "--acceptance", "it works"]);
+
+  test(
+    "a writing attempt on a review task moves it back to working",
+    async () => {
+      expect((await nf(["init", "--json", "--prefix", "T"])).code).toBe(0);
+      await addTask("Delivered");
+      const delivered = (await start("T-001")).json();
+      await nf(["attempt", "finish", delivered.key, "--status", "succeeded"]);
+      expect((await nf(["task", "show", "T-001", "--json"])).json().status).toBe("review");
+
+      const repair = await start("T-001", delivered.key);
+      expect(repair.code).toBe(0);
+      const shown = (await nf(["task", "show", "T-001", "--events", "--json"])).json();
+      expect(shown.status).toBe("working");
+      expect(shown.events.at(-1)).toMatchObject({
+        kind: "status",
+        from_status: "review",
+        to_status: "working",
+        note: `${repair.json().key} repair of ${delivered.key}`,
+      });
+
+      await nf(["attempt", "finish", repair.json().key, "--status", "succeeded"]);
+      expect((await nf(["task", "show", "T-001", "--json"])).json().status).toBe("review");
+    },
+    STEP_TIMEOUT_MS,
+  );
+
+  test(
+    "the last live writing attempt to finish moves the task to review",
+    async () => {
+      await addTask("Two writers");
+      const first = (await start("T-002")).json();
+      const task = (await nf(["task", "show", "T-002", "--json"])).json();
+      // The SQLite store allows one live writer per task; a store without that partial index can
+      // hold two, and only the last finish may move the task to review.
+      const db = new DatabaseSync(join(home, "nf.db"));
+      db.exec("DROP INDEX attempts_one_live_writer");
+      db.prepare(
+        `INSERT INTO attempts (id, machine_id, task_id, seq, key, kind, status, mechanism,
+           started_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run(
+        "X",
+        "m",
+        task.id,
+        2,
+        "T-002-A2",
+        "implementation",
+        "active",
+        "delegate_task",
+        "2026-01-01T00:00:00.000Z",
+        "2026-01-01T00:00:00.000Z",
+      );
+      db.close();
+
+      await nf(["attempt", "finish", first.key, "--status", "succeeded"]);
+      expect((await nf(["task", "show", "T-002", "--json"])).json().status).toBe("working");
+      await nf(["attempt", "finish", "T-002-A2", "--status", "succeeded"]);
+      expect((await nf(["task", "show", "T-002", "--json"])).json().status).toBe("review");
+    },
+    STEP_TIMEOUT_MS,
+  );
+});
