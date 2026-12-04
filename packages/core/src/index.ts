@@ -19,6 +19,7 @@ export * from "./domain/prices.ts";
 export * from "./domain/pull-request.ts";
 export * from "./domain/schema-errors.ts";
 export * from "./domain/telemetry.ts";
+export * from "./domain/thread-link.ts";
 export * from "./domain/transitions.ts";
 export * from "./domain/ui-change.ts";
 export * from "./domain/usage.ts";
