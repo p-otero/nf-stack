@@ -54,7 +54,7 @@
     },
     "packages/cli": {
       "name": "@nf/cli",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "bin": {
         "nf": "./bin/nf.js",
       },
@@ -83,7 +83,7 @@
     },
     "packages/nf": {
       "name": "@p.otero/nf-stack",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "bin": {
         "nf": "./bin/nf.js",
       },
