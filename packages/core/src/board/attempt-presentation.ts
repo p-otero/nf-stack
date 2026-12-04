@@ -3,6 +3,7 @@ import * as Schema from "effect/Schema";
 import { AgentRef } from "@nf/contracts";
 import type { AgentRef as AgentRefType, Attempt } from "@nf/contracts";
 import type { Project } from "@nf/contracts";
+import { hasThreadLinkScheme, parseThreadLink } from "../domain/thread-link.ts";
 
 const Fallback = Schema.Struct({ agent: AgentRef, reason: Schema.String });
 const decodeFallback = Schema.decodeUnknownOption(Fallback);
@@ -48,10 +49,17 @@ export function attemptFallbacks(attempt: Attempt): { agent: AgentRefType; reaso
   return out;
 }
 
+/** The environment the attempt's thread runs on: its own, its link's, or its coordinator's. */
+function threadEnvironment(attempt: Attempt, project: Project): string | null {
+  if (attempt.environment_id !== null) return attempt.environment_id;
+  const link = attempt.thread_link === null ? null : parseThreadLink(attempt.thread_link);
+  return link?.environment ?? project.coordinator_environment_id;
+}
+
 /**
- * The thread's href: the `t3code://threads` deep link when the attempt, or its project's
- * coordinator, ran on an environment; otherwise the recorded link. On by default; a project
- * config can still turn it off.
+ * The thread's href: the `t3code://threads` deep link when the attempt's environment is known,
+ * otherwise the recorded link. On by default; a project config can still turn it off. A
+ * `t3-thread://` link is never an href: no desktop app registers that scheme.
  */
 export function threadHrefOf(
   attempt: Attempt,
@@ -59,10 +67,11 @@ export function threadHrefOf(
   deepLinks: boolean,
 ): string | undefined {
   if (deepLinks && attempt.thread_id !== null) {
-    const environment = attempt.environment_id ?? project.coordinator_environment_id;
+    const environment = threadEnvironment(attempt, project);
     if (environment !== null) {
       return `t3code://threads/${environment}/${encodeURIComponent(attempt.thread_id)}`;
     }
   }
-  return attempt.thread_link ?? undefined;
+  const link = attempt.thread_link;
+  return link !== null && !hasThreadLinkScheme(link) ? link : undefined;
 }

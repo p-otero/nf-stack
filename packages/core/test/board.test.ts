@@ -153,7 +153,7 @@ describe("board views", () => {
       contextMode: "fork",
       sourceThread: { id: "thread-origin" },
       reason: "cheapest route",
-      thread: { id: "thread-1", href: "t3-thread://v2/env/thread-1" },
+      thread: { id: "thread-1", href: "t3code://threads/env/thread-1" },
       startedAt: expect.any(String),
       endedAt: expect.any(String),
       liveness: "finished",

@@ -9,6 +9,7 @@ import type {
   UsageEventInput,
   UsageSource,
 } from "@nf/contracts";
+import { backfillAttemptEnvironments } from "../persistence/attempts.persistence.ts";
 import { backfillAttemptCoordinators } from "../persistence/coordinators.persistence.ts";
 import { TaskStore } from "../persistence/task-store.persistence.ts";
 import {
@@ -201,6 +202,7 @@ export const syncUsage = Effect.fn("UsageSync.syncUsage")(function* (opts: SyncO
     yield* reattributeSpawns(index, dryRun);
     yield* reattributeEvents(index, childAttempts, dryRun);
     if (!dryRun) yield* backfillAttemptCoordinators();
+    if (!dryRun) yield* backfillAttemptEnvironments();
     if (!dryRun) for (const result of results) yield* writeSyncState(result, at);
     return results;
   });

@@ -24,6 +24,9 @@ const BOARD_LABELS = {
   filters: { noStage: "No code" },
 };
 
+const COPY_THREAD = { idle: "Copy thread id", copied: "Thread id copied" };
+const COPY_FEEDBACK_MS = 1600;
+
 /** NF renders its own project selector, so the board's built-in one would be a second choice. */
 const FILTER_CONTROLS: readonly FilterControl[] = ["query", "profile", "model", "stage"];
 
@@ -57,7 +60,9 @@ const openLinkInNewTab = (link: TaskLink): void => {
 
 /** T3's deep link is a plain anchor: no target, no handler, so T3's browser asks before it opens. */
 const renderThreadLink = (thread: ThreadRef) =>
-  thread.href === undefined ? null : (
+  thread.href === undefined ? (
+    <CopyThreadId thread={thread} />
+  ) : (
     <Button
       data-slot="attempt-thread"
       variant="outline"
@@ -69,6 +74,41 @@ const renderThreadLink = (thread: ThreadRef) =>
       <span>{BOARD_LABELS.openThread}</span>
     </Button>
   );
+
+/**
+ * Without an environment there is no deep link to open, so the board offers the thread id: the
+ * `t3-thread:` link T3 returns has no handler on any desktop platform.
+ */
+function CopyThreadId({ thread }: { thread: ThreadRef }) {
+  const [copied, setCopied] = useState(false);
+  const copy = () => {
+    void navigator.clipboard
+      .writeText(thread.id)
+      .then(() => {
+        setCopied(true);
+        globalThis.setTimeout(() => setCopied(false), COPY_FEEDBACK_MS);
+      })
+      .catch(() => setCopied(false));
+  };
+  return (
+    <span data-slot="attempt-thread" className="flex flex-col items-start gap-inline">
+      <Button
+        variant="outline"
+        size="sm"
+        onClick={copy}
+        title={thread.id}
+        aria-label={`${COPY_THREAD.idle} ${thread.id}`}
+        className="h-control-sm self-start"
+      >
+        <T3Logo />
+        <span>{copied ? COPY_THREAD.copied : COPY_THREAD.idle}</span>
+      </Button>
+      <span aria-live="polite" className="sr-only">
+        {copied ? "Copied thread id" : ""}
+      </span>
+    </span>
+  );
+}
 
 function TaskBoard({
   tasks,

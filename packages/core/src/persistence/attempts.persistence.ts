@@ -1,4 +1,5 @@
 import * as Effect from "effect/Effect";
+import * as SqlClient from "effect/sql/SqlClient";
 import {
   ACTOR_ROLE,
   ATTEMPT_KINDS,
@@ -21,6 +22,7 @@ import type {
   TaskStatus,
 } from "@nf/contracts";
 import { formatAttemptKey, splitAttemptKey } from "../domain/keys.ts";
+import { parseThreadLink } from "../domain/thread-link.ts";
 import { isLiveAttemptStatus } from "../domain/transitions.ts";
 import { fromJson, oneOf, optText, text } from "../domain/validate.ts";
 import {
@@ -252,6 +254,19 @@ export const attemptStore = (
         changed.push(col);
       }
     }
+    const link = sets["thread_link"];
+    if (
+      link !== undefined &&
+      link !== null &&
+      !("environment_id" in patch) &&
+      row.environment_id === null
+    ) {
+      const target = parseThreadLink(link);
+      if (target !== null) {
+        sets["environment_id"] = target.environment;
+        changed.push("environment_id");
+      }
+    }
     if (patch.addFallback && patch.addFallback.length > 0) {
       const stored = fromJson(row.fallbacks);
       const list = Array.isArray(stored) ? stored : [];
@@ -353,3 +368,18 @@ export const attemptStore = (
 };
 
 export type AttemptStoreFamily = ReturnType<typeof attemptStore>;
+
+/** Fill the environment id of attempts whose recorded thread link carries one. */
+export const backfillAttemptEnvironments = Effect.fn("TaskStore.backfillAttemptEnvironments")(
+  function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql<{ id: string; thread_link: string | null }>`SELECT id, thread_link
+      FROM attempts WHERE environment_id IS NULL AND thread_link IS NOT NULL`;
+    for (const row of rows) {
+      const link = row.thread_link;
+      const target = link === null ? null : parseThreadLink(link);
+      if (target === null) continue;
+      yield* sql`UPDATE attempts SET environment_id = ${target.environment} WHERE id = ${row.id}`;
+    }
+  },
+);

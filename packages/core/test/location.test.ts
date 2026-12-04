@@ -505,7 +505,6 @@ describe("board views", () => {
     };
     expect(await ensureConfig(false)).toEqual({
       id: "thread/one",
-      href: "t3-thread://recorded",
     });
     expect(await ensureConfig(true)).toEqual({
       id: "thread/one",
@@ -526,7 +525,22 @@ describe("board views", () => {
     );
   });
 
-  test("without a known environment the recorded thread link stays", async () => {
+  test("a recorded link of another scheme stays when no environment is known", async () => {
+    const f = await fixture();
+    const { attempt } = await attemptWith(f, {
+      thread_id: "thread-1",
+      thread_link: "https://example.test/threads/thread-1",
+    });
+    mkdirSync(join(f.home, "projects"), { recursive: true });
+    writeFileSync(join(f.home, "projects", "T.yaml"), "t3DeepLinks: true\n", "utf8");
+    const [view] = await locatedViews(f);
+    expect(view?.attempts.find((item) => item.id === attempt.key)?.thread).toEqual({
+      id: "thread-1",
+      href: "https://example.test/threads/thread-1",
+    });
+  });
+
+  test("a t3-thread link is never the board's href", async () => {
     const f = await fixture();
     const { attempt } = await attemptWith(f, {
       thread_id: "thread-1",
@@ -535,9 +549,24 @@ describe("board views", () => {
     mkdirSync(join(f.home, "projects"), { recursive: true });
     writeFileSync(join(f.home, "projects", "T.yaml"), "t3DeepLinks: true\n", "utf8");
     const [view] = await locatedViews(f);
-    expect(view?.attempts.find((item) => item.id === attempt.key)?.thread?.href).toBe(
-      "t3-thread://recorded",
+    expect(view?.attempts.find((item) => item.id === attempt.key)?.thread).toEqual({
+      id: "thread-1",
+    });
+  });
+
+  test("the environment a stored link carries builds the deep link", async () => {
+    const f = await fixture();
+    const { attempt } = await attemptWith(f, { thread_id: "thread-1" });
+    await f.sql(
+      `UPDATE attempts SET thread_link = ? WHERE id = ?`,
+      "t3-thread://v2/env-from-link/thread-1",
+      attempt.id,
     );
+    const [view] = await locatedViews(f);
+    expect(view?.attempts.find((item) => item.id === attempt.key)?.thread).toEqual({
+      id: "thread-1",
+      href: "t3code://threads/env-from-link/thread-1",
+    });
   });
 
   test("the attempt's environment wins, with the project's coordinator as the fallback", async () => {

@@ -225,6 +225,10 @@ describe("nf board", () => {
       "deepseek-y",
       "--json",
     ]);
+    const shown = JSON.parse(nf(home, cwd, ["attempt", "show", "T-001-A1", "--json"])) as {
+      environment_id: string | null;
+    };
+    expect(shown.environment_id).toBe("env");
     nf(home, cwd, ["attempt", "finish", "T-001-A1", "--status", "succeeded", "--json"]);
 
     const out = join(tmp("nf-board-out-"), "snapshot.html");
@@ -265,7 +269,7 @@ describe("nf board", () => {
         effort: { name: "thinking", value: "max" },
       },
       executed: { provider: "pi", model: "deepseek-y" },
-      thread: { id: "thread-1", href: "t3-thread://v2/env/thread-1" },
+      thread: { id: "thread-1", href: "t3code://threads/env/thread-1" },
     });
 
     // The snapshot carries the telemetry tab's data for both groupings.
