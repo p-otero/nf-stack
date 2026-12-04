@@ -2,6 +2,7 @@ export * from "./attempt.ts";
 export * from "./board.ts";
 export * from "./errors.ts";
 export * from "./git.ts";
+export * from "./machine-config.ts";
 export * from "./policy.ts";
 export * from "./prices.ts";
 export * from "./project-config.ts";

@@ -1,4 +1,4 @@
-import type { TaskStage, TaskView, TelemetryView } from "@nf/contracts";
+import type { TaskStage, TaskView, SyncView, TelemetryView } from "@nf/contracts";
 
 /** The placeholder `bun run board:build` leaves in the prebuilt page for `nf` to replace. */
 export const BOARD_DATA_MARKER = "<!-- nf-board-data -->";
@@ -21,6 +21,8 @@ export interface BoardPageData {
   };
   /** The project these views belong to; `null` when they span every project in the store. */
   readonly project: string | null;
+  /** The Telemetry tab's sync state: the last stored pass and the server's live schedule. */
+  readonly sync: SyncView;
   /** Every project in the store, for the page's project selector. */
   readonly projects: readonly BoardProject[];
   /** The snapshot's "now", shown in the board's banner. */

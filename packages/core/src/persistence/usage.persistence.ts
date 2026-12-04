@@ -263,3 +263,22 @@ export const writeSyncState = Effect.fn("UsageStore.writeSyncState")(function* (
       updated = excluded.updated,
       skipped = excluded.skipped`;
 });
+
+export interface SyncStateRow {
+  source: string;
+  cursor: string | null;
+  last_run_at: string;
+  last_status: string;
+  last_error: string | null;
+  inserted: number;
+  updated: number;
+  skipped: number;
+}
+
+/** The last pass each source recorded; empty until the first sync. */
+export const readSyncState = Effect.fn("UsageStore.readSyncState")(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  return yield* sql<SyncStateRow>`
+    SELECT source, cursor, last_run_at, last_status, last_error, inserted, updated, skipped
+    FROM sync_state ORDER BY source`;
+});

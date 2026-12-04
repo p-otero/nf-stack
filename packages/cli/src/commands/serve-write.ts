@@ -161,5 +161,5 @@ async function serveTaskAction(
   }
 }
 
-export { TASK_ACTION_PATH, serveTaskAction, writeGuard };
+export { TASK_ACTION_PATH, pageMayWrite, serveTaskAction, writeGuard };
 export type { TaskActionContext, WriteGuard };

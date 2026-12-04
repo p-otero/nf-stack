@@ -1,4 +1,4 @@
-import type { TaskStage, TelemetryView, TaskView } from "@nf/contracts";
+import type { TaskStage, TelemetryView, SyncView, TaskView } from "@nf/contracts";
 import type { Writable } from "@/contract";
 
 /** One project the page can switch to, as `nf serve` lists them. */
@@ -15,6 +15,8 @@ export type BoardData = {
   };
   /** The project the views belong to; `null` when they span every project in the store. */
   project: string | null;
+  /** When the telemetry last synced, and what the server's schedule is doing. */
+  sync: Writable<SyncView>;
   /** Every project in the store, for the selector. */
   projects: BoardProject[];
   generatedAt: string;
@@ -50,6 +52,11 @@ const isProject = (value: unknown): boolean =>
 const isTelemetryView = (value: unknown): boolean =>
   isRecord(value) && Array.isArray(value["rows"]) && isRecord(value["totals"]);
 
+const isSyncView = (value: unknown): boolean =>
+  isRecord(value) &&
+  (value["lastRunAt"] === null || typeof value["lastRunAt"] === "string") &&
+  typeof value["running"] === "boolean";
+
 /**
  * Only the page envelope is checked: `nf` decoded every view against `@nf/contracts` before
  * writing it, so the browser needs to know the payload is complete, not to re-validate it.
@@ -64,6 +71,7 @@ const isBoardData = (value: unknown): value is BoardData =>
   isTelemetryView(value["telemetry"]["strategy"]) &&
   isTelemetryView(value["telemetry"]["model"]) &&
   isTelemetryView(value["telemetry"]["coordinator"]) &&
+  isSyncView(value["sync"]) &&
   (value["project"] === null || typeof value["project"] === "string") &&
   Array.isArray(value["projects"]) &&
   value["projects"].every(isProject) &&
@@ -183,5 +191,26 @@ export const reviewTask = async (
   const body: unknown = await response.json().catch(() => null);
   if (!response.ok) {
     throw new Error(errorMessage(body) ?? `the review action answered ${response.status}`);
+  }
+};
+
+/** What `nf serve` gives the page to run a sync: its board API and this server's token. */
+export interface SyncChannel {
+  readonly api: string;
+  readonly token: string;
+}
+
+const syncHref = (api: string): string =>
+  api.endsWith("/api/board") ? `${api.slice(0, -"/api/board".length)}/api/sync` : "/api/sync";
+
+/** Runs one telemetry sync and waits for it; a failed pass answers the server's message. */
+export const refreshTelemetry = async (channel: SyncChannel): Promise<void> => {
+  const response = await fetch(syncHref(channel.api), {
+    method: "POST",
+    headers: { "X-NF-Board-Token": channel.token },
+  });
+  const body: unknown = await response.json().catch(() => null);
+  if (!response.ok) {
+    throw new Error(errorMessage(body) ?? `the sync API answered ${response.status}`);
   }
 };

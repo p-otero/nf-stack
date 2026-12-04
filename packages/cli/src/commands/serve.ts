@@ -2,7 +2,8 @@ import { createHash, randomBytes } from "node:crypto";
 import { readFileSync, realpathSync } from "node:fs";
 import { createServer } from "node:http";
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
-import { resolve, sep } from "node:path";
+import { join, resolve, sep } from "node:path";
+import { homedir } from "node:os";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -12,11 +13,14 @@ import {
   boardData,
   errorText,
   isNfError,
+  loadMachineConfig,
   locationCache,
   renderBoardSource,
+  syncReportOf,
   t3StatePath,
+  usageSyncScheduler,
 } from "@nf/core";
-import type { BoardPageData, LocationCache, PriceFile } from "@nf/core";
+import type { BoardPageData, LocationCache, PriceFile, SyncReport, SyncScheduler } from "@nf/core";
 import { parse, portValue } from "../args.ts";
 import { boardTemplate } from "../board-page.ts";
 import { Cli } from "../context.ts";
@@ -24,6 +28,7 @@ import { loadBoardPrices } from "../prices.ts";
 import { version } from "../version.ts";
 import { serveGit } from "./serve-git.ts";
 import { ifNoneMatch, json, notModified, send, sendJson } from "./serve-http.ts";
+import { SYNC_PATH, serveSync } from "./serve-sync.ts";
 import { TASK_ACTION_PATH, serveTaskAction, writeGuard } from "./serve-write.ts";
 import type { WriteGuard } from "./serve-write.ts";
 
@@ -52,6 +57,8 @@ interface ServeContext {
   readonly locations: LocationCache;
   /** Cached rates, read once: a board shows what the store holds and never refreshes them. */
   readonly prices: PriceFile;
+  /** The telemetry sync behind the board: its schedule, the refresh route and the tab's progress. */
+  readonly scheduler: SyncScheduler;
 }
 
 interface Bound {
@@ -68,11 +75,14 @@ const healthOf = (cli: Cli["Service"]): Health => ({
 
 /**
  * What the ETag covers: the board's data. The render time is not data, so it is zeroed out: a
- * snapshot's `generatedAt`, and the range an empty telemetry view falls back to.
+ * snapshot's `generatedAt`, and the range an empty telemetry view falls back to. The sync's live
+ * half (a pass running, its failure or its skip) belongs to this process, not to the store, so it
+ * stays out too; the last pass that wrote the store is data and stays in.
  */
 const etagPayload = (data: BoardPageData) => ({
   ...data,
   generatedAt: "",
+  sync: { ...data.sync, running: false, error: null, skipped: null },
   telemetry: {
     strategy: { ...data.telemetry.strategy, range: { from: "", to: "" } },
     model: { ...data.telemetry.model, range: { from: "", to: "" } },
@@ -92,6 +102,16 @@ const errnoCode = (error: unknown): string | undefined =>
 
 const asNfError = (error: unknown): NfError =>
   isNfError(error) ? error : new NfError({ code: "serve_failed", message: errorText(error) });
+
+/** What this server's schedule last did: the tab's progress and the failure it shows inline. */
+const syncReport = (scheduler: SyncScheduler): Promise<SyncReport> =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const running = yield* scheduler.running;
+      const last = yield* scheduler.last;
+      return syncReportOf(running, last);
+    }),
+  );
 
 function listen(server: Server, port: number): Promise<number> {
   return new Promise((resume, reject) => {
@@ -163,6 +183,7 @@ async function serveBoard(
     const known = projects.map((project) => project.prefix).join(", ") || "none";
     return sendJson(res, 404, { error: `project '${ref}' is not registered (known: ${known})` });
   }
+  const sync = await syncReport(context.scheduler);
   const data = await Effect.runPromise(
     cli.withStore(
       boardData({
@@ -174,6 +195,7 @@ async function serveBoard(
         prices: context.prices,
         readPullRequest: context.locations.readPullRequest,
         gitProbe: context.locations.gitProbe,
+        sync,
       }),
     ),
   );
@@ -224,6 +246,17 @@ async function answer(
   res: ServerResponse,
 ): Promise<void> {
   const url = new URL(req.url ?? "/", `http://${HOST}`);
+  if (url.pathname === SYNC_PATH) {
+    if (req.method !== "POST") {
+      return sendJson(
+        res,
+        405,
+        { error: "the telemetry sync answers POST only" },
+        { Allow: "POST" },
+      );
+    }
+    return serveSync(context, guard, req, res);
+  }
   const taskAction = TASK_ACTION_PATH.exec(url.pathname);
   if (taskAction !== null) {
     const taskRef = taskAction[1];
@@ -310,7 +343,15 @@ export const serve = Effect.fn("cli.serve")(function* (argv: string[]) {
     token,
   });
   const prices = yield* loadBoardPrices(cli.home, cli.env);
-  const context: ServeContext = { cli, page, locations: locationCache(), prices };
+  const machine = yield* loadMachineConfig(cli.home);
+  const scheduler = yield* usageSyncScheduler({
+    t3State: t3StatePath(cli.env),
+    piSessions: cli.env["NF_PI_SESSIONS"] ?? join(homedir(), ".pi", "agent", "sessions"),
+    prices,
+    intervalMs: machine.syncIntervalMs,
+    provideStore: cli.withStore,
+  });
+  const context: ServeContext = { cli, page, locations: locationCache(), prices, scheduler };
   const guard = writeGuard(token, port);
   const server = createServer((req, res) => {
     void answer(context, guard, req, res)
@@ -335,7 +376,12 @@ export const serve = Effect.fn("cli.serve")(function* (argv: string[]) {
   }
   yield* cli.emit(
     { url, port: bound.port, reused: false },
-    () => `nf serve: ${url} (live board with review actions, ${HOST} only)`,
+    () => `nf serve: ${url} (live board with review actions and telemetry sync, ${HOST} only)`,
   );
-  return yield* waitForStop(server);
+  return yield* Effect.scoped(
+    Effect.gen(function* () {
+      yield* scheduler.start;
+      return yield* waitForStop(server);
+    }),
+  );
 });

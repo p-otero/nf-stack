@@ -383,3 +383,14 @@ export const backfillAttemptEnvironments = Effect.fn("TaskStore.backfillAttemptE
     }
   },
 );
+
+/**
+ * The newest recorded attempt end. The telemetry sync watches it: a later value means an attempt
+ * finished since the last pass, and the store has new usage to read.
+ */
+export const latestAttemptEnd = Effect.fn("Attempts.latestAttemptEnd")(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const rows = yield* sql<{ ended_at: string | null }>`
+    SELECT MAX(ended_at) AS ended_at FROM attempts`;
+  return rows[0]?.ended_at ?? null;
+});
