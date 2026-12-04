@@ -2,7 +2,7 @@
 
 ## Store
 
-Task keys are `<PREFIX>-001` and attempt keys `<PREFIX>-001-A1`, where the prefix is the project's (for example `NF-001`, `NF-001-A1`). `nf project set --prefix XYZ` changes the current project's prefix and re-keys its tasks and attempts.
+Task keys are `<PREFIX>-001` and attempt keys `<PREFIX>-001-A1`, where the prefix is the project's. `nf project set --prefix XYZ` changes the current project's prefix and re-keys its tasks and attempts.
 
 Reuse an authorized existing tracker if the project has one; keep only missing execution references locally. Otherwise, when `nf` is on PATH, it is the store (SQLite in `$NF_HOME`, default `~/.nf`). Only the coordinator writes tasks and attempts, and only through `nf`: never read or edit the database or `.nf/tasks.json`. Add `--json` to read. `nf` rejects illegal transitions, a second live writing attempt, cycles and `done` without every acceptance item passing. A command that migrates a store below its latest schema first copies it with `VACUUM INTO` to `$NF_HOME/backups/nf-pre-v<version>-<stamp>.db`; never edit or restore the store while an `nf` command runs.
 
@@ -38,7 +38,7 @@ A `schema_version: 1` file is upgraded in place by adding missing fields as `nul
 
 A `todo` task is ready when dependencies are `done`, decisions resolved and no attempt may still own it. Ready is derived, never stored.
 
-Transitions: `proposed` → `todo` on user approval (or in autonomous mode); `todo` → `working` when a writing attempt starts; `working` → `review` when a succeeded writing attempt ends, or `blocked` with a concrete condition; `review` → `done` only with verified acceptance and integration evidence, or back to `working` for a repair (the rejection comment stays as `decision_needed`); `blocked` → `todo` once resolved and reconciled; anything unfinished → `cancelled` after stopping its work. Reopen `done`/`cancelled` only on explicit request.
+Transitions: `proposed` → `todo` on user approval (or autonomous mode); `todo` or `review` → `working` when a writing attempt starts, its `status` event naming the attempt and any it repairs; `working` → `review` when a succeeded writing attempt ends with no other live one, or `blocked` with a concrete condition; `review` → `done` only with verified acceptance and integration evidence; `review` → `working` on `nf task reject --comment`, keeping the comment as `decision_needed`; `blocked` → `todo` once resolved; anything unfinished → `cancelled` after stopping its work. Reopen `done`/`cancelled` only on explicit request.
 
 ## Attempt
 
