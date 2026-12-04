@@ -18,6 +18,9 @@ export const WRITING_KINDS: readonly AttemptKind[] = [
   ATTEMPT_KIND.INTEGRATION,
 ];
 
+/** Independent reviews always get a new thread, never a previous attempt's conversation. */
+export const REUSE_FORBIDDEN_KINDS: readonly AttemptKind[] = [ATTEMPT_KIND.REVIEW];
+
 export const ATTEMPT_STATUS = {
   DISPATCHING: "dispatching",
   ACTIVE: "active",

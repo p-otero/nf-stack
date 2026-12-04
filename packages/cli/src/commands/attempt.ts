@@ -4,8 +4,10 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import {
+  CONTEXT_MODE,
   attachArtifact,
   attemptLiveness,
+  loadPolicy,
   loadProjectConfig,
   pullRequestHref,
   t3StatePath,
@@ -22,6 +24,17 @@ const CheckInput = Schema.Struct({
   detail: Schema.optional(Schema.NullOr(Schema.String)),
 });
 const decodeCheck = Schema.decodeUnknownOption(CheckInput);
+
+/** The policy kinds that never continue a thread; a machine without a policy still forbids reviews. */
+const reuseForbiddenKinds = Effect.fn("cli.attempt.reuseForbiddenKinds")(function* (home: string) {
+  const policy = yield* loadPolicy(home).pipe(
+    Effect.catchIf(
+      (error) => error.code === "no_policy",
+      () => Effect.succeed(null),
+    ),
+  );
+  return policy?.context_transfer.never_reuse_for ?? [];
+});
 
 const start = Effect.fn("cli.attempt.start")(function* (argv: string[]) {
   const cli = yield* Cli;
@@ -46,6 +59,9 @@ const start = Effect.fn("cli.attempt.start")(function* (argv: string[]) {
   const project = yield* cli.project;
   const taskRef = yield* a.pos(0, "task");
   const task = yield* store.getTask(project.id, taskRef);
+  const contextMode = a.str("context-mode");
+  const neverReuseFor =
+    contextMode === CONTEXT_MODE.REUSE ? yield* reuseForbiddenKinds(cli.home) : undefined;
   const evidenceThemes = task.ui
     ? (yield* loadProjectConfig(cli.home, project.prefix)).themes
     : null;
@@ -59,8 +75,9 @@ const start = Effect.fn("cli.attempt.start")(function* (argv: string[]) {
     strategy: a.str("strategy"),
     coordinatorModel: a.str("coordinator-model"),
     reason: a.str("reason"),
-    contextMode: a.str("context-mode"),
+    contextMode,
     sourceThread: a.str("source-thread"),
+    neverReuseFor,
     repairOf: a.str("repair-of"),
     clientRequestId: a.str("client-request-id"),
     baseCommit: a.str("base-commit"),

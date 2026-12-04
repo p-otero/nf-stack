@@ -421,12 +421,19 @@ describe("attempts", () => {
     const t = await addTask(f);
     const dispatched = await startImpl(f, t.key, { mechanism: "delegate_task" });
     expect(dispatched.client_request_id).toBe("demo-T-001-A1");
+    await f.store.updateAttempt(f.projectId, dispatched.key, {
+      status: "active",
+      thread_id: "thread-source",
+    });
+    await f.store.finishAttempt(f.projectId, dispatched.key, { status: "succeeded" });
     const reuse = await f.store.startAttempt(f.projectId, t.key, {
       kind: "research",
       mechanism: "thread_send_reuse",
       contextMode: "reuse",
+      sourceThread: "thread-source",
     });
     expect(reuse.client_request_id).toBe("demo-T-001-A2");
+    expect(reuse).toMatchObject({ context_mode: "reuse", thread_id: "thread-source" });
   });
 
   test("update records thread, worktree, commits, checks and fallbacks; finish closes it", async () => {

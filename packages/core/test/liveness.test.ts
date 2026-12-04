@@ -25,7 +25,6 @@ const minutesAgo = (minutes: number): string => new Date(NOW - minutes * 60_000)
 interface AttemptSpec {
   thread: string | null;
   mechanism?: "delegate_task" | "thread_send_reuse";
-  contextMode?: "fresh" | "reuse";
 }
 
 /** One task with a live research attempt per spec: research does not take the writing slot. */
@@ -40,7 +39,6 @@ async function project(specs: readonly AttemptSpec[]): Promise<Fixture> {
     const attempt = await f.store.startAttempt(f.projectId, "T-001", {
       kind: "research",
       mechanism: spec.mechanism ?? "delegate_task",
-      contextMode: spec.contextMode ?? "fresh",
       model: "gpt-x",
       reason: "test",
     });
@@ -165,7 +163,7 @@ async function classifyAll(state: T3State): Promise<Fixture> {
     { thread: "thread-ok" },
     { thread: "thread-failed" },
     { thread: "thread-gone" },
-    { thread: "thread-reuse", mechanism: "thread_send_reuse", contextMode: "reuse" },
+    { thread: "thread-reuse", mechanism: "thread_send_reuse" },
   ]);
 }
 
@@ -315,9 +313,7 @@ describe("attempt liveness from T3's projections", () => {
       requestedAt: minutesAgo(400),
       completedAt: minutesAgo(390),
     });
-    const f = await project([
-      { thread: "thread-shared", mechanism: "thread_send_reuse", contextMode: "reuse" },
-    ]);
+    const f = await project([{ thread: "thread-shared", mechanism: "thread_send_reuse" }]);
     started.db.close();
     // Started after its thread's only run ended: T3 has not started the reuse run yet.
     await f.sql("UPDATE attempts SET started_at = ? WHERE key = 'T-001-A1'", minutesAgo(200));
@@ -508,9 +504,9 @@ describe("binding a follow-up attempt to the run its send created", () => {
   test("three attempts in one conversation are judged by their own runs", async () => {
     const state = t3State();
     const f = await project([
-      { thread: null, mechanism: "thread_send_reuse", contextMode: "reuse" },
-      { thread: null, mechanism: "thread_send_reuse", contextMode: "reuse" },
-      { thread: null, mechanism: "thread_send_reuse", contextMode: "reuse" },
+      { thread: null, mechanism: "thread_send_reuse" },
+      { thread: null, mechanism: "thread_send_reuse" },
+      { thread: null, mechanism: "thread_send_reuse" },
     ]);
     await f.sql("UPDATE attempts SET started_at = ?, status = 'dispatching'", minutesAgo(60));
     const conversation = "thread-conversation";
@@ -630,9 +626,7 @@ describe("binding a follow-up attempt to the run its send created", () => {
 
   test("a send to a conversation the attempt does not use binds no run", async () => {
     const state = t3State();
-    const f = await project([
-      { thread: "thread-own", mechanism: "thread_send_reuse", contextMode: "reuse" },
-    ]);
+    const f = await project([{ thread: "thread-own", mechanism: "thread_send_reuse" }]);
     await f.sql("UPDATE attempts SET started_at = ?", minutesAgo(10));
     thread(state.db, "thread-own");
     run(state.db, {
@@ -672,13 +666,11 @@ describe("binding a follow-up attempt to the run its send created", () => {
     const encoded = await f.store.startAttempt(f.projectId, "T-001", {
       kind: "research",
       mechanism: "thread_send_reuse",
-      contextMode: "reuse",
       clientRequestId: "demo-T-001-A1",
     });
     const malformed = await f.store.startAttempt(f.projectId, "T-001", {
       kind: "research",
       mechanism: "thread_send_reuse",
-      contextMode: "reuse",
       clientRequestId: "demo-T-001-A2%ZZ",
     });
     for (const key of [encoded.key, malformed.key]) {
@@ -989,7 +981,6 @@ describe("binding a delegated attempt to the thread T3 created", () => {
     const attempt = await f.store.startAttempt(f.projectId, "T-001", {
       kind: "implementation",
       mechanism: "thread_send_reuse",
-      contextMode: "reuse",
       clientRequestId: "repo-T-001-A1",
     });
     await f.store.updateAttempt(f.projectId, attempt.key, {

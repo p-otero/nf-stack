@@ -382,8 +382,6 @@ describe("nf attempt reconcile", () => {
       "research",
       "--mechanism",
       "thread_send_reuse",
-      "--context-mode",
-      "reuse",
     ]);
     expect(started.code).toBe(0);
     expect(started.out.trim()).toBe("T-001-A1  demo-T-001-A1");

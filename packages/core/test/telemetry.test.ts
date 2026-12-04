@@ -607,7 +607,21 @@ describe("telemetry cache and daily cost", () => {
     await accept(f, fresh.key);
 
     const reused = await addTask(f, { title: "reused", strategy: "cheap" });
-    const again = await startImpl(f, reused.key, { model: "model-a", contextMode: "reuse" });
+    const reusedSource = await startImpl(f, reused.key, { kind: "research", model: "model-a" });
+    await f.store.updateAttempt(f.projectId, reusedSource.key, {
+      status: "active",
+      thread_id: "thread-reused",
+    });
+    await f.store.finishAttempt(f.projectId, reusedSource.key, {
+      status: "succeeded",
+      outcome: "context gathered",
+    });
+    const again = await startImpl(f, reused.key, {
+      model: "model-a",
+      contextMode: "reuse",
+      mechanism: "thread_send_reuse",
+      sourceThread: "thread-reused",
+    });
     await event(f, {
       key: "r1",
       attemptId: again.id,
@@ -621,7 +635,24 @@ describe("telemetry cache and daily cost", () => {
     await accept(f, reused.key);
 
     const repaired = await addTask(f, { title: "repaired", strategy: "cheap" });
-    const broken = await startImpl(f, repaired.key, { model: "model-b", contextMode: "reuse" });
+    const repairedSource = await startImpl(f, repaired.key, {
+      kind: "research",
+      model: "model-b",
+    });
+    await f.store.updateAttempt(f.projectId, repairedSource.key, {
+      status: "active",
+      thread_id: "thread-repaired",
+    });
+    await f.store.finishAttempt(f.projectId, repairedSource.key, {
+      status: "succeeded",
+      outcome: "context gathered",
+    });
+    const broken = await startImpl(f, repaired.key, {
+      model: "model-b",
+      contextMode: "reuse",
+      mechanism: "thread_send_reuse",
+      sourceThread: "thread-repaired",
+    });
     await event(f, {
       key: "b1",
       attemptId: broken.id,
@@ -633,6 +664,8 @@ describe("telemetry cache and daily cost", () => {
     const repair = await startImpl(f, repaired.key, {
       model: "model-b",
       contextMode: "reuse",
+      mechanism: "thread_send_reuse",
+      sourceThread: "thread-repaired",
       repairOf: broken.key,
     });
     await event(f, {
@@ -728,8 +761,8 @@ describe("telemetry cache and daily cost", () => {
     expect(reuseRow?.costPerAcceptedTask.value).toBeCloseTo(0.15, 12);
     expect(reuseRow?.cacheRead.value).toBe(8450);
     expect(reuseRow?.cacheShare).toBeCloseTo(8450 / 8850, 12);
-    expect(view.cache.contexts[0]?.attempts).toEqual({ newWork: 1, repair: 0 });
-    expect(view.cache.contexts[0]?.costPerAcceptedTask.value).toBe(0.5);
+    expect(view.cache.contexts[0]?.attempts).toEqual({ newWork: 3, repair: 0 });
+    expect(view.cache.contexts[0]?.costPerAcceptedTask.value).toBeCloseTo(0.5 / 3, 12);
 
     // Models by cached input, the unknown model last even when it is all a turn has.
     expect(view.cache.models.map((model) => model.id)).toEqual(["model-a", "model-c", "model-b"]);

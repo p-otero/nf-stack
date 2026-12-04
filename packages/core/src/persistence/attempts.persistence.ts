@@ -20,14 +20,11 @@ import type {
   LiveAttemptStatus,
   TaskStatus,
 } from "@nf/contracts";
-import { ulid } from "../domain/ids.ts";
 import { formatAttemptKey, splitAttemptKey } from "../domain/keys.ts";
 import { isLiveAttemptStatus } from "../domain/transitions.ts";
 import { fromJson, oneOf, optText, text } from "../domain/validate.ts";
-import { coordinatorTurnIn, selectCoordinatorThreadsIn } from "./coordinators.persistence.ts";
 import {
   decodeAttempt,
-  decodeAttemptRef,
   decodeAttemptTaskKey,
   decodeMax,
   fail,
@@ -39,6 +36,7 @@ import {
 import type { TaskStoreFamily } from "./tasks.persistence.ts";
 import type { ProjectStore } from "./projects.persistence.ts";
 import { loadAttempt } from "./attempt-read.persistence.ts";
+import { attemptStartStore, assertTaskAccepts } from "./attempt-start.persistence.ts";
 
 export interface StartAttemptInput {
   kind: string;
@@ -54,6 +52,8 @@ export interface StartAttemptInput {
   reason?: string | null | undefined;
   contextMode?: string | undefined;
   sourceThread?: string | null | undefined;
+  /** `context_transfer.never_reuse_for` of the machine policy. */
+  neverReuseFor?: readonly string[] | undefined;
   repairOf?: string | null | undefined;
   /** Idempotency key of the dispatch; defaults to `<project name>-<attempt key>`. */
   clientRequestId?: string | null | undefined;
@@ -96,9 +96,8 @@ export const attemptStore = (
   tasks: Pick<TaskStoreFamily, "findTaskRow" | "event">,
   projects: Pick<ProjectStore, "getProject">,
 ) => {
-  const { sql, machine, now } = ctx;
+  const { sql, now } = ctx;
   const { findTaskRow, event } = tasks;
-  const { getProject } = projects;
 
   const findAttempt = Effect.fnUntraced(function* (projectId: string, attemptKey: string) {
     const { taskRef, seq } = yield* splitAttemptKey(attemptKey);
@@ -160,13 +159,18 @@ export const attemptStore = (
     }
   });
 
+  const { planReuse, insertAttempt } = attemptStartStore(ctx, tasks, projects, {
+    findAttemptRow,
+    getAttempt,
+    stepTaskStatus,
+  });
+
   const startAttempt = Effect.fn("TaskStore.startAttempt")(function* (
     projectId: string,
     taskRef: string,
     input: StartAttemptInput,
   ) {
     const task = yield* findTaskRow(projectId, taskRef);
-    const taskId = task.id;
     const taskKey = task.key;
     const kind = yield* oneOf("kind", input.kind, ATTEMPT_KINDS);
     const mechanism = yield* oneOf("mechanism", input.mechanism, MECHANISMS);
@@ -182,98 +186,30 @@ export const attemptStore = (
 
     if (requested) {
       const duplicate = yield* one(
-        sql`SELECT * FROM attempts WHERE task_id = ${taskId} AND client_request_id = ${requested}`,
+        sql`SELECT * FROM attempts WHERE task_id = ${task.id} AND client_request_id = ${requested}`,
       );
       if (duplicate) return yield* loadAttempt(sql, decodeAttempt(duplicate), taskKey);
     }
 
-    const seq = maxPlusOne(
-      (yield* sql`SELECT MAX(seq) AS m FROM attempts WHERE task_id = ${taskId}`).map((row) =>
-        decodeMax(row),
-      ),
-    );
-    const key = formatAttemptKey(taskKey, seq);
-    const clientRequestId = requested ?? `${(yield* getProject(projectId)).name}-${key}`;
+    yield* assertTaskAccepts(task, kind);
 
-    const writing = WRITING_KINDS.includes(kind);
-    const status: TaskStatus = task.status;
-    if (
-      writing &&
-      status !== TASK_STATUS.TODO &&
-      status !== TASK_STATUS.WORKING &&
-      status !== TASK_STATUS.REVIEW
-    ) {
-      return yield* fail(
-        "illegal_state",
-        `${taskKey} is ${status}; a ${kind} attempt needs todo, working or review`,
-      );
+    const reuse = yield* planReuse(task, kind, contextMode, input);
+    if (reuse.refusal !== null) {
+      yield* event(task.id, "reuse_refused", input.actor ?? ACTOR_ROLE.COORDINATOR, {
+        note: reuse.refusal,
+      });
+      return yield* fail("reuse_refused", reuse.refusal);
     }
-    if (status === TASK_STATUS.CANCELLED)
-      return yield* fail("illegal_state", `${taskKey} is cancelled`);
-    if (writing) {
-      const live = yield* one(sql`SELECT key, status FROM attempts
-          WHERE task_id = ${taskId} AND status IN ('dispatching','active','unknown')
-            AND kind IN ('implementation','integration') ORDER BY seq LIMIT 1`);
-      if (live !== undefined) {
-        const attempt = decodeAttemptRef(live);
-        return yield* fail(
-          "live_writer",
-          `${taskKey} already has a writing attempt ${attempt.key} (${attempt.status}); finish or reconcile it first`,
-        );
-      }
-    }
-    let repairId: string | null = null;
-    if (input.repairOf) {
-      const repaired = yield* findAttemptRow(projectId, input.repairOf);
-      if (repaired.task_id !== taskId) {
-        return yield* fail("invalid_value", `repair-of ${input.repairOf} belongs to another task`);
-      }
-      repairId = repaired.id;
-    }
-    const options =
-      input.options !== undefined && input.options !== null ? JSON.stringify(input.options) : null;
-    const id = ulid();
-    const at = yield* now;
-    const coordinator = yield* coordinatorTurnIn(
-      sql,
-      yield* selectCoordinatorThreadsIn(sql, task.project_id),
-      at,
-    );
-    yield* sql`INSERT INTO attempts ${sql.insert({
-      id,
-      machine_id: machine,
-      task_id: taskId,
-      seq,
-      key,
+
+    return yield* insertAttempt(projectId, task, input, {
       kind,
-      status: ATTEMPT_STATUS.DISPATCHING,
       mechanism,
-      environment_id: optText(input.environmentId),
-      client_request_id: clientRequestId,
-      provider_instance_id: optText(input.provider),
-      model: optText(input.model),
-      options,
-      profile: optText(input.profile) ?? task.profile,
       strategy,
-      coordinator_thread_id: coordinator?.thread ?? null,
-      coordinator_model: optText(input.coordinatorModel) ?? coordinator?.model ?? null,
-      reason: optText(input.reason),
-      context_mode: contextMode,
-      source_thread_id: optText(input.sourceThread),
-      repair_of: repairId,
-      started_at: at,
-      base_commit: optText(input.baseCommit),
-      updated_at: at,
-    })}`;
-    const actor = input.actor ?? ACTOR_ROLE.COORDINATOR;
-    yield* event(taskId, "attempt_started", actor, {
-      attemptId: id,
-      note: key,
+      contextMode,
+      requested,
+      reuse,
     });
-    if (writing)
-      yield* stepTaskStatus(task, TASK_STATUS.TODO, TASK_STATUS.WORKING, { id, key }, actor);
-    return yield* getAttempt(projectId, key);
-  }, sql.withTransaction);
+  });
 
   const updateAttempt = Effect.fn("TaskStore.updateAttempt")(function* (
     projectId: string,

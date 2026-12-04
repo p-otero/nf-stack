@@ -32,8 +32,12 @@ usage: nf <command> [options]      add --json for machine output
   attempt start NF-001 --kind --mechanism [--provider --model --options JSON --profile
            --strategy direct|plan|cheap|review|auto (default: the task's)
            --coordinator-model (default: the model of the coordinator's closest turn)
-           --reason --context-mode --source-thread --repair-of --client-request-id --base-commit]
-                               prints the attempt key and its client request id
+           --reason --context-mode fresh|fork|reuse|compact --source-thread <previous attempt's thread>
+           --repair-of --client-request-id --base-commit]
+                               prints the attempt key and its client request id; reuse binds the
+                               new attempt to that finished attempt's thread and records why it
+                               refuses a different task, a live attempt, a changed route or a
+                               kind the policy never reuses
   attempt update NF-001-A1 [--status --thread-id --thread-link --t3-task-id --executed-model
            --worktree --branch --add-fallback JSON --add-commit sha --add-check JSON]
   attempt finish NF-001-A1 --status succeeded|failed|cancelled|superseded [--outcome
