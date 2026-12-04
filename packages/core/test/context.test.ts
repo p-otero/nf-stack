@@ -74,7 +74,10 @@ describe("context stats", () => {
     // Fresh first, then a reuse repair: the task counts in both contexts, first pass misses.
     const retried = await addTask(f, { title: "fresh then reuse" });
     const fresh = await startImpl(f, retried.key);
-    await f.store.updateAttempt(f.projectId, fresh.key, { status: "active" });
+    await f.store.updateAttempt(f.projectId, fresh.key, {
+      status: "active",
+      thread_id: "thread-a",
+    });
     await event(f, { key: "fresh", attemptId: fresh.id, cost: 0.5, quality: "reported" });
     await f.store.finishAttempt(f.projectId, fresh.key, { status: "failed", outcome: "no" });
     const reuse = await startImpl(f, retried.key, {
@@ -156,6 +159,15 @@ describe("context stats", () => {
 async function acceptedPricedBy(source: string | null): Promise<Fixture> {
   const f = await fixture();
   const task = await addTask(f, { title: "priced context" });
+  const sourceAttempt = await startImpl(f, task.key);
+  await f.store.updateAttempt(f.projectId, sourceAttempt.key, {
+    status: "active",
+    thread_id: "thread-a",
+  });
+  await f.store.finishAttempt(f.projectId, sourceAttempt.key, {
+    status: "failed",
+    outcome: "paused",
+  });
   const attempt = await startImpl(f, task.key, {
     contextMode: "reuse",
     mechanism: "thread_send_reuse",

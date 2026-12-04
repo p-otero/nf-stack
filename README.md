@@ -142,6 +142,12 @@ closest turn at or before the start; because usage is written when a turn comple
 dispatched by the coordinator starts before that turn is recorded, so with no turn at or before the
 start the first turn after it answers. `--coordinator-model` overrides both. Human output notes
 `n < 10: indicative`.
+A follow-up attempt on the same task continues its previous worker's thread with
+`nf attempt start NF-001 --context-mode reuse --source-thread <thread>`: the new attempt records
+that thread as its own, its source thread and the attempt it continues. nf refuses the reuse when
+the thread belongs to another task, its attempt is still live, the provider or model changed, or
+the kind is never reused (`context_transfer.never_reuse_for`, with independent reviews always
+fresh), and records the reason as a `reuse_refused` event so the coordinator opens a new thread.
 `nf stats task` lists an
 attempt's subagents by kind and model, with the usage of its app-owned child threads as a
 sub-bucket; a child thread that is itself an NF attempt keeps its own usage.

@@ -49,7 +49,7 @@ At most one active writing attempt per task. Record before dispatch, complete af
 - `environment_id`, `thread_id`, `thread_link`, `task_id` (T3 delegated task ID), `client_request_id`.
 - `provider_instance_id`, `model`, `options` as requested; `executed_model` when T3 reports a different one.
 - `profile`, `reason` (one line: why this model, why delegate), `fallbacks` (routes tried before, each with the failure reason and reset if known).
-- `context_mode` (`fresh`, `fork`, `reuse`, `compact`) and `source_thread_id` for fork/reuse.
+- `context_mode` (`fresh`, `fork`, `reuse`, `compact`): `reuse` needs `source_thread_id`, binds the new attempt's `thread_id` to a finished attempt of the same task, and records a `reuse_refused` event when the thread is refused.
 - `repair_of` (attempt ID) for repairs.
 - `started_at`, `ended_at`; `base_commit`, `worktree`, `branch`, `commits` or a recoverable diff location.
 - `outcome`, `failure` (class + evidence), `retry_at` (host reset), `last_verified`, `remaining`.

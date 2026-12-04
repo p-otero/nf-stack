@@ -44,10 +44,10 @@ Read files only to answer, classify, brief or assess evidence. Delegate substant
 
 1. Classify with `references/routing.md`; `nf policy resolve <profile>` (`--env` linked environment, `--exclude provider:model` skips a route). Use its candidate and target; a non-zero exit is a report, not licence to substitute.
 2. Choose the `context_mode`:
-   - `fresh` (default): new `delegate_task`, self-contained brief.
+   - `reuse` only to continue the same task: its previous attempt finished, provider and model stay the same, scope and worktree still fit. Start the attempt with `--context-mode reuse --source-thread <thread>`, then send the brief there. A different task, live attempt, changed route or a kind the policy never reuses is refused and recorded: open a new thread.
+   - `fresh` (default): new `delegate_task` with a self-contained brief.
    - `fork`: `t3_thread_transfer` when the work needs this conversation and a long brief.
-   - `reuse`: `t3_thread_send` to a finished worker on the same area, little Git change since, model still fits.
-   - Reviews always start fresh.
+   - Independent reviews always run in a new thread; a review never reuses one.
 3. `delegate_task` async; completion wakes you. One writer; two only for independent scopes. `isolation: "worktree"` for parallel or risky edits.
 4. Briefs are self-contained: task and attempt IDs, objective, acceptance, authorized actions and exclusions, paths, base/scope, verification, stop conditions, result contract. A `ui` task says `UI task` and names the project themes to capture. Point to `nf-worker` or `nf-review` and repeat their essential constraints. Never put `bun run setup` or `bun link` in a brief: in a worktree they repoint the user's global `nf` and skills.
 5. Record the attempt before dispatch (`nf attempt start`, or `.nf/tasks.json`), then add returned thread/task IDs. Tell the worker to persist checkpoints and result with `nf attempt report` when `nf` exists. Announce: profile, model, context mode.
