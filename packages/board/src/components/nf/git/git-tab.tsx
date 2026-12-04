@@ -20,8 +20,13 @@ import { readGitCommit } from "@/components/nf/git/git-client";
 import { CheckoutStatus } from "@/components/nf/git/checkout-status";
 import { CommitPane } from "@/components/nf/git/commit-pane";
 import { GitCommitView } from "@/components/nf/git/git-commit-view";
+import { GitHistorySkeleton } from "@/components/nf/git/git-history-skeleton";
 import { GitLoading } from "@/components/nf/git/git-loading";
+import { GitPaneSkeleton } from "@/components/nf/git/git-pane-skeleton";
 import { GitReadError } from "@/components/nf/git/git-read-error";
+import { GitTabFrame, gitHistoryClass, gitPaneClass } from "@/components/nf/git/git-tab-frame";
+import { GitTabSkeleton } from "@/components/nf/git/git-tab-skeleton";
+import { WorktreePickerSkeleton } from "@/components/nf/git/git-worktree-picker-skeleton";
 import { PickProject } from "@/components/nf/git/pick-project";
 import { GIT_READS, useGitTabReads } from "@/components/nf/git/hooks/use-git-tab";
 import { useWide } from "@/components/nf/git/hooks/use-wide";
@@ -53,7 +58,9 @@ function SelectedCommit({
     queryFn: () => readGitCommit(base, project, repo, sha),
     ...GIT_READS,
   });
-  if (query.isPending) return <GitLoading label="Reading the commit…" rows={5} />;
+  if (query.isPending) {
+    return <GitPaneSkeleton className={className} label="Reading the commit…" />;
+  }
   if (query.isError) {
     return (
       <GitReadError
@@ -95,7 +102,9 @@ function WorktreeChangesPane({
       />
     );
   }
-  if (worktree === undefined) return <GitLoading label="Reading the working tree…" rows={5} />;
+  if (worktree === undefined) {
+    return <GitPaneSkeleton className={className} label="Reading the working tree…" />;
+  }
   if (worktreeCounts(worktree).files === 0) {
     return (
       <p className="flex flex-1 items-center justify-center rounded-surface border px-inset-item text-caption text-muted-foreground">
@@ -171,9 +180,7 @@ function GitTab({
   };
 
   if (project === null) return <PickProject />;
-  if (reads.repos.query.isPending) {
-    return <GitLoading label="Reading the repositories…" rows={5} />;
-  }
+  if (reads.repos.query.isPending) return <GitTabSkeleton wide={wide} />;
   if (reads.repos.query.isError) {
     return (
       <GitReadError
@@ -238,9 +245,12 @@ function GitTab({
 
   const worktrees = reads.checkout.worktrees;
   const headerStart =
-    picked === undefined || worktrees === undefined || worktrees.length < 2 ? (
-      repoSelect
-    ) : (
+    worktrees === undefined ? (
+      <>
+        {repoSelect}
+        <WorktreePickerSkeleton />
+      </>
+    ) : picked !== undefined && worktrees.length > 1 ? (
       <span className="flex min-w-0 items-center gap-inline">
         {repoSelect}
         <GitWorktreeSelect
@@ -257,6 +267,8 @@ function GitTab({
           }}
         />
       </span>
+    ) : (
+      repoSelect
     );
 
   const switcher =
@@ -264,110 +276,117 @@ function GitTab({
       ? reads.branches.names
       : undefined;
 
-  const paneClass = wide ? "min-h-0 flex-1" : "h-160";
-  const pane =
-    chosen === WORKING_TREE ? (
-      <WorktreeChangesPane
-        worktree={reads.changes.worktree}
-        error={reads.changes.query.isError ? reads.changes.query.error : null}
-        onRetry={() => void reads.changes.query.refetch()}
-        className={paneClass}
-      />
-    ) : paneSha !== null && project !== null ? (
-      <SelectedCommit
-        base={reads.base}
-        project={project}
-        repo={repo.id}
-        sha={paneSha}
-        timeZone={timeZone}
-        className={paneClass}
-        onOpenFull={() => openCommit(paneSha)}
-      />
-    ) : wide ? (
-      <p className="flex flex-1 items-center justify-center rounded-surface border px-inset-item text-caption text-muted-foreground">
-        No commit selected
-      </p>
-    ) : null;
+  const historyPending = reads.history.query.isPending;
+  const paneClass = gitPaneClass(wide);
+  const pane = historyPending ? (
+    wide ? (
+      <GitPaneSkeleton className={paneClass} />
+    ) : null
+  ) : chosen === WORKING_TREE ? (
+    <WorktreeChangesPane
+      worktree={reads.changes.worktree}
+      error={reads.changes.query.isError ? reads.changes.query.error : null}
+      onRetry={() => void reads.changes.query.refetch()}
+      className={paneClass}
+    />
+  ) : paneSha !== null && project !== null ? (
+    <SelectedCommit
+      base={reads.base}
+      project={project}
+      repo={repo.id}
+      sha={paneSha}
+      timeZone={timeZone}
+      className={paneClass}
+      onOpenFull={() => openCommit(paneSha)}
+    />
+  ) : wide ? (
+    <p className="flex flex-1 items-center justify-center rounded-surface border px-inset-item text-caption text-muted-foreground">
+      No commit selected
+    </p>
+  ) : null;
 
   const counts = reads.changes.counts;
-  return (
-    <div data-slot="nf-git-tab" className="flex min-w-0 flex-col gap-group">
-      {reads.history.query.isSuccess && ownCheckout ? (
-        <CheckoutStatus repo={repo} branch={branch} commits={reads.history.rows.length} />
-      ) : null}
-      {reads.checkout.query.isError ? (
-        <GitReadError
-          what="the worktrees"
-          error={reads.checkout.query.error}
-          onRetry={() => void reads.checkout.query.refetch()}
-        />
-      ) : null}
-      {reads.branches.query.isError ? (
-        <GitReadError
-          what="the branches"
-          error={reads.branches.query.error}
-          onRetry={() => void reads.branches.query.refetch()}
-        />
-      ) : null}
-      <div className={cn("flex min-h-0 min-w-0 gap-group", wide ? "h-200" : "flex-col")}>
-        {reads.history.query.isError ? (
-          <div
-            className={cn(
-              "flex flex-col items-start gap-items",
-              wide && "w-2/5 min-w-136 shrink-0",
-            )}
-          >
-            {repoSelect}
-            <GitReadError
-              what="the history"
-              error={reads.history.query.error}
-              onRetry={() => void reads.history.query.refetch()}
-            />
-          </div>
-        ) : reads.history.query.isPending ? (
-          <GitLoading label="Reading the history…" rows={8} />
-        ) : (
-          <CommitHistory
-            aria-label={`History of ${repoName(repo)}`}
-            className={cn("min-h-0 flex-1", wide ? "w-2/5 min-w-136 shrink-0" : "max-h-160")}
-            commits={reads.history.rows}
-            count={reads.history.total}
-            branch={branch ?? undefined}
-            branches={switcher}
-            onBranchChange={
-              switcher === undefined
-                ? undefined
-                : (next) => changeLocation({ branch: next, commit: null, worktree: worktreePath })
-            }
-            headerStart={headerStart}
-            workingTree={
-              counts !== null && counts.files > 0
-                ? { staged: counts.staged, unstaged: counts.unstaged }
-                : undefined
-            }
-            upstreamHead={upstreamHeadOf(reads.history.commits, repo.upstream)}
-            selected={chosen}
-            onSelect={select}
-            hasMore={reads.history.query.hasNextPage}
-            loadingMore={reads.history.query.isFetchingNextPage}
-            onLoadMore={() => void reads.history.query.fetchNextPage()}
-            timeZone={timeZone}
-            actions={
-              <Button
-                variant="ghost"
-                size="icon"
-                aria-label="Read the repositories again"
-                onClick={refresh}
-              >
-                <RefreshCwIcon />
-              </Button>
-            }
-          />
-        )}
-        {wide ? pane : null}
-      </div>
-      {wide ? null : pane}
+  const history = reads.history.query.isError ? (
+    <div className={cn("flex flex-col items-start gap-items", wide && "w-2/5 min-w-136 shrink-0")}>
+      {repoSelect}
+      <GitReadError
+        what="the history"
+        error={reads.history.query.error}
+        onRetry={() => void reads.history.query.refetch()}
+      />
     </div>
+  ) : historyPending ? (
+    <GitHistorySkeleton
+      className={gitHistoryClass(wide)}
+      headerStart={headerStart}
+      label="Reading the history…"
+    />
+  ) : (
+    <CommitHistory
+      aria-label={`History of ${repoName(repo)}`}
+      className={gitHistoryClass(wide)}
+      commits={reads.history.rows}
+      count={reads.history.total}
+      branch={branch ?? undefined}
+      branches={switcher}
+      onBranchChange={
+        switcher === undefined
+          ? undefined
+          : (next) => changeLocation({ branch: next, commit: null, worktree: worktreePath })
+      }
+      headerStart={headerStart}
+      workingTree={
+        counts !== null && counts.files > 0
+          ? { staged: counts.staged, unstaged: counts.unstaged }
+          : undefined
+      }
+      upstreamHead={upstreamHeadOf(reads.history.commits, repo.upstream)}
+      selected={chosen}
+      onSelect={select}
+      hasMore={reads.history.query.hasNextPage}
+      loadingMore={reads.history.query.isFetchingNextPage}
+      onLoadMore={() => void reads.history.query.fetchNextPage()}
+      timeZone={timeZone}
+      actions={
+        <Button
+          variant="ghost"
+          size="icon"
+          aria-label="Read the repositories again"
+          onClick={refresh}
+        >
+          <RefreshCwIcon />
+        </Button>
+      }
+    />
+  );
+
+  return (
+    <GitTabFrame
+      wide={wide}
+      header={
+        <>
+          {reads.history.query.isSuccess && ownCheckout ? (
+            <CheckoutStatus repo={repo} branch={branch} commits={reads.history.rows.length} />
+          ) : null}
+          {reads.checkout.query.isError ? (
+            <GitReadError
+              what="the worktrees"
+              error={reads.checkout.query.error}
+              onRetry={() => void reads.checkout.query.refetch()}
+            />
+          ) : null}
+          {reads.branches.query.isError ? (
+            <GitReadError
+              what="the branches"
+              error={reads.branches.query.error}
+              onRetry={() => void reads.branches.query.refetch()}
+            />
+          ) : null}
+        </>
+      }
+      history={history}
+      pane={pane}
+    />
   );
 }
 
