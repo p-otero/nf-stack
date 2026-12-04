@@ -28,6 +28,7 @@ function env(home: string): Record<string, string> {
     ...(process.env as Record<string, string>),
     NF_HOME: home,
     NF_T3_STATE: join(home, "absent.sqlite"),
+    NF_PI_SESSIONS: join(home, "absent-sessions"),
     NF_PRICES: join(home, "absent-rates.json"),
     NF_OFFLINE: "1",
   };
@@ -134,6 +135,11 @@ describe("the built package", () => {
       expect(health).toMatchObject({ app: "nf", nfHome: home });
     } finally {
       child.kill();
+      await new Promise<void>((resume) => {
+        if (child.exitCode !== null) return resume();
+        child.once("exit", () => resume());
+        setTimeout(resume, 5_000);
+      });
     }
   });
 });

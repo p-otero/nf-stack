@@ -390,6 +390,20 @@ the project's coordinator environment; the thread id is URL-encoded. Set it to `
 attempt's recorded thread link instead. T3's in-app browser asks "Open this t3code link?" on every
 click; an external browser asks once per origin.
 
+### Machine config
+
+`$NF_HOME/config.yaml` holds settings of this machine's store rather than of one project, optional
+and validated with Effect Schema:
+
+```yaml
+sync:
+  intervalMinutes: 10 # default; 0 keeps the schedule off
+```
+
+`sync.intervalMinutes` is how often `nf serve` syncs telemetry while it runs (see
+[Live board](#live-board)). `0` turns the timer off; a finished attempt and the board's Refresh
+still sync. An unknown key or a negative interval is rejected with the path of the problem.
+
 ## Policy
 
 `$NF_HOME/policy.yaml` is this machine's routing policy: profiles of ordered candidates, disabled
@@ -532,7 +546,8 @@ strategy, model or coordinator, and a scatter sized by the task count), then a f
 card (cache read share per context transfer or model, the savings at the price chain, and the cost
 per accepted task with repairs apart) and a full-width cost per day with stacked workers and
 coordination series, a legend with both totals, and their total (the same total as `nf stats`).
-The table adds each row's cache read share.
+The table adds each row's cache read share. Above the statistics the tab says when the telemetry
+last synced, in relative time, and offers the live board's Refresh.
 
 `packages/board` holds the Eskais UI components and the entry that renders them; the NF → view
 mapping is `boardViews` in `packages/core/src/board/board-view.ts`. The board's `TaskView` has no
@@ -592,6 +607,16 @@ this server's own origin, the body must be JSON of at most 16 KiB, and no CORS h
 sent. Each decision is one transaction with its event, attributed to `user`; the page refetches
 the board once it succeeds and shows the server's message inline when it does not.
 
+While it runs, `nf serve` also keeps the telemetry from going stale: it runs the same work as
+`nf sync --source all` on a schedule (`sync.intervalMinutes` in `$NF_HOME/config.yaml`, ten minutes
+by default, `0` stops the timer) and again after an attempt finishes, which it notices by watching
+the newest recorded attempt end. It never runs two passes at once — a refresh that arrives during one
+joins it — and a machine with neither a T3 database nor a Pi sessions directory skips quietly
+instead of failing. The Telemetry tab shows when the last pass wrote the store and has a Refresh
+that runs one through `POST /api/sync`, behind the same token and origin as a review decision: the
+tab shows the pass in progress and puts a failed pass's message inline, with the ETag still over
+the data so a running sync does not invalidate the page.
+
 Register it once per project with `nf t3 init`, which merges the Board script into T3 Code's
 checked-in project file `t3.json` at the root of the registered checkout. It creates the file with
 T3's `$schema` when it is missing, updates that one script in place on a rerun, and leaves every
@@ -620,8 +645,9 @@ from another store, and a port held by anything else fails with a clear message.
 daemon: the script's terminal owns the process and stopping the script stops the server.
 
 `GET /api/board[?project=<PREFIX>]` answers the JSON the snapshot embeds: `tasks` (for one project,
-exactly what `nf board --json-only` writes), `stages`, `telemetry`, `project` (`null` for every
-project), `projects` and `generatedAt`/`timeZone`. Without `project` it is every project's board.
+exactly what `nf board --json-only` writes), `stages`, `telemetry`, `sync`, `project` (`null` for
+every project), `projects` and `generatedAt`/`timeZone`. Without `project` it is every project's
+board.
 Each request rebuilds the payload from SQLite; nothing is cached in the store and no route changes
 anything. The one thing kept between requests is the git and `gh` derivation behind a task's
 location and links, in memory for five minutes: one `gh pr list` per repository answers every

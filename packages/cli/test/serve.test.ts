@@ -23,6 +23,8 @@ const NODE = process.env["NF_TEST_NODE"] ?? "node";
 const BIN = join(import.meta.dir, "..", "bin", "nf.js");
 const FIXTURES = join(import.meta.dir, "..", "..", "core", "test", "fixtures");
 const ABSENT_T3 = join(FIXTURES, "statev2-absent.sqlite");
+// A serve that syncs reads the machine's sources: tests point both at invented ones.
+const ABSENT_PI = join(FIXTURES, "pi-sessions-absent");
 
 setDefaultTimeout(120_000);
 
@@ -83,7 +85,7 @@ function nf(home: string, cwd: string, args: string[]): Run {
   const result = spawnSync(NODE, [BIN, ...args], {
     cwd,
     encoding: "utf8",
-    env: { ...process.env, NF_HOME: home, NF_T3_STATE: ABSENT_T3 },
+    env: { ...process.env, NF_HOME: home, NF_T3_STATE: ABSENT_T3, NF_PI_SESSIONS: ABSENT_PI },
   });
   return { code: result.status ?? -1, out: result.stdout, err: result.stderr };
 }
@@ -117,7 +119,13 @@ interface Starting {
 function startServe(home: string, args: string[], env: Record<string, string> = {}): Starting {
   const child = spawn(NODE, [BIN, "serve", ...args], {
     cwd: home,
-    env: { ...process.env, NF_HOME: home, NF_T3_STATE: ABSENT_T3, ...env },
+    env: {
+      ...process.env,
+      NF_HOME: home,
+      NF_T3_STATE: ABSENT_T3,
+      NF_PI_SESSIONS: ABSENT_PI,
+      ...env,
+    },
     stdio: ["ignore", "pipe", "pipe"],
   });
   children.push(child);
@@ -197,6 +205,12 @@ interface Payload {
   projects: { prefix: string; name: string }[];
   stages: { id: string }[];
   telemetry: { strategy: { rows: unknown[] } };
+  sync: {
+    lastRunAt: string | null;
+    running: boolean;
+    error: string | null;
+    skipped: string | null;
+  };
   generatedAt: string;
   timeZone: string;
 }
@@ -832,6 +846,159 @@ describe("nf serve", () => {
     expect(repos.body).toEqual([expect.objectContaining({ id: "." })]);
   });
 });
+
+describe("nf serve telemetry sync", () => {
+  test("syncs on the page's request and reports when it last ran", async () => {
+    const home = tmp("nf-serve-home-");
+    project(home, "telemetry", "TL", "Fresh telemetry");
+    const sessions = piSessions(tmp("nf-serve-pi-"));
+    const served = await serve(home, ["--port", "0"], { NF_PI_SESSIONS: sessions });
+    const source = await pageSource(served.origin);
+
+    const refused = await post(served.origin, "/api/sync", {}, "");
+    expect(refused.status).toBe(403);
+
+    const synced = await post(
+      served.origin,
+      "/api/sync",
+      { "X-NF-Board-Token": source.token, Origin: served.origin },
+      "",
+    );
+    expect(synced.status).toBe(200);
+    const outcome = JSON.parse(synced.body) as {
+      kind: string;
+      result: { sources: { source: string; status: string }[] };
+    };
+    expect(outcome.kind).toBe("ok");
+    // No T3 database on this machine: its own source fails, the Pi pass still syncs.
+    expect(outcome.result.sources.map((entry) => entry.source).toSorted()).toEqual(["pi", "t3"]);
+    expect(storeRows(home, "SELECT COUNT(*) AS n FROM usage_events")).toEqual([{ n: 1 }]);
+
+    const payload = await payloadOf(served.origin, "TL");
+    const lastRunAt = payload.sync.lastRunAt ?? "";
+    expect(lastRunAt).toMatch(/^\d{4}-\d\d-\d\dT/);
+    expect(new Date(lastRunAt).toISOString()).toBe(lastRunAt);
+    expect(payload.sync.running).toBe(false);
+    expect(payload.sync.error).toBeNull();
+  });
+
+  test("answers a failed sync with its message and keeps it on the board", async () => {
+    const home = tmp("nf-serve-home-");
+    project(home, "broken", "BK", "Broken source");
+    const dir = tmp("nf-serve-broken-");
+    const t3State = join(dir, "statev2.sqlite");
+    writeFileSync(t3State, "not a database");
+    const served = await serve(home, ["--port", "0"], {
+      NF_T3_STATE: t3State,
+      NF_PI_SESSIONS: join(dir, "absent"),
+    });
+    const source = await pageSource(served.origin);
+
+    const failed = await post(
+      served.origin,
+      "/api/sync",
+      { "X-NF-Board-Token": source.token, Origin: served.origin },
+      "",
+    );
+    expect(failed.status).toBe(500);
+    const message = (JSON.parse(failed.body) as { error: string }).error;
+    expect(message.length).toBeGreaterThan(0);
+
+    const payload = await payloadOf(served.origin, "BK");
+    expect(payload.sync.error).toBe(message);
+  });
+
+  test("syncs after an attempt finishes, without being asked", async () => {
+    const home = tmp("nf-serve-home-");
+    const cwd = project(home, "finish", "FN", "Finished attempt");
+    const started = nf(home, cwd, [
+      "attempt",
+      "start",
+      "FN-001",
+      "--kind",
+      "implementation",
+      "--mechanism",
+      "direct",
+    ]);
+    expect(started.code).toBe(0);
+    const attempt = started.out.trim().split(/\s+/)[0] ?? "";
+    const sessions = piSessions(tmp("nf-serve-pi-"));
+    await serve(home, ["--port", "0"], { NF_PI_SESSIONS: sessions });
+
+    const firstRun = await waitForSync(home);
+    expect(firstRun).not.toBeNull();
+
+    const finished = nf(home, cwd, ["attempt", "finish", attempt, "--status", "succeeded"]);
+    expect(finished.code).toBe(0);
+
+    const afterFinish = await waitForSync(home, firstRun);
+    expect(afterFinish).not.toBe(firstRun);
+  }, 60_000);
+});
+
+/** An invented Pi session: one assistant turn with a cost Pi reported itself. */
+function piSessions(dir: string): string {
+  const root = join(dir, "sessions");
+  mkdirSync(join(root, "demo"), { recursive: true });
+  writeFileSync(
+    join(root, "demo", "session-1.jsonl"),
+    [
+      JSON.stringify({
+        type: "session",
+        version: 3,
+        id: "pi-serve-1",
+        timestamp: "2026-01-01T10:00:00Z",
+      }),
+      JSON.stringify({
+        type: "message",
+        id: "m1",
+        parentId: null,
+        timestamp: "2026-01-01T10:05:00Z",
+        message: {
+          role: "assistant",
+          provider: "pi-provider",
+          model: "demo-model",
+          responseId: "resp-serve-1",
+          usage: {
+            input: 120,
+            output: 12,
+            totalTokens: 132,
+            cacheRead: 0,
+            cacheWrite: 0,
+            reasoning: 0,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.004 },
+          },
+        },
+      }),
+    ].join("\n") + "\n",
+  );
+  return root;
+}
+
+/** Reads the served store without writing to it. */
+function storeRows<T>(home: string, query: string): T[] {
+  const db = new DatabaseSync(join(home, "nf.db"), { readOnly: true });
+  try {
+    return db.prepare(query).all() as T[];
+  } finally {
+    db.close();
+  }
+}
+
+/** The newest recorded pass, once the schedule has made one. */
+async function waitForSync(home: string, exclude?: string | null): Promise<string | null> {
+  const deadline = Date.now() + 25_000;
+  while (Date.now() < deadline) {
+    const rows = storeRows<{ last_run_at: string | null }>(
+      home,
+      "SELECT MAX(last_run_at) AS last_run_at FROM sync_state",
+    );
+    const run = rows[0]?.last_run_at ?? null;
+    if (run !== null && run !== exclude) return run;
+    await new Promise((resume) => setTimeout(resume, 250));
+  }
+  return null;
+}
 
 /** A UI task with an implementation attempt, the requested screenshots, and acceptance status. */
 function uiReview(

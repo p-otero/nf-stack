@@ -1,8 +1,8 @@
 import { useCallback, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 
-import { boardHref, readBoard } from "@/board-data";
-import type { BoardSession } from "@/board-data";
+import { boardHref, readBoard, refreshTelemetry } from "@/board-data";
+import type { BoardSession, SyncChannel } from "@/board-data";
 import { BoardError } from "@/components/nf/board-error";
 import { BoardLoading } from "@/components/nf/board-loading";
 import { BoardViews } from "@/components/nf/board-views";
@@ -19,6 +19,10 @@ function BoardPage({ session }: { session: BoardSession }) {
       session.kind === "live" ? { actions: session.actions, token: session.token } : undefined,
     [session],
   );
+  const sync = useMemo<SyncChannel | undefined>(
+    () => (session.kind === "live" ? { api: session.api, token: session.token } : undefined),
+    [session],
+  );
   const [project, setProject] = useState(session.kind === "live" ? session.project : null);
   const queryClient = useQueryClient();
   const { data, error, refetch } = useQuery({
@@ -32,6 +36,11 @@ function BoardPage({ session }: { session: BoardSession }) {
   const onDecided = useCallback(() => {
     void queryClient.invalidateQueries({ queryKey: ["board"] });
   }, [queryClient]);
+  const onRefreshTelemetry = useCallback(async () => {
+    if (sync === undefined) return;
+    await refreshTelemetry(sync);
+    await queryClient.invalidateQueries({ queryKey: ["board"] });
+  }, [sync, queryClient]);
   const review = useMemo<ReviewLive | undefined>(
     () => (channel === undefined ? undefined : { channel, onDecided }),
     [channel, onDecided],
@@ -55,6 +64,7 @@ function BoardPage({ session }: { session: BoardSession }) {
       live={live}
       api={api}
       review={review}
+      onRefreshTelemetry={live ? onRefreshTelemetry : undefined}
       onProjectChange={live ? changeProject : undefined}
     />
   );

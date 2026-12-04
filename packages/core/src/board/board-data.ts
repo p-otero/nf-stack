@@ -7,6 +7,8 @@ import { TaskStore } from "../persistence/task-store.persistence.ts";
 import { DEFAULT_PROJECT_CONFIG, loadProjectConfig } from "../system/project-config.ts";
 import type { ResolvedProjectConfig } from "../system/project-config.ts";
 import { telemetryView } from "../usage/telemetry.ts";
+import { syncView } from "../usage/sync-status.ts";
+import type { SyncReport } from "../usage/sync-status.ts";
 import { boardViews } from "./board-view.ts";
 import { boardStages } from "./code-location.ts";
 import type { GitProbe } from "./code-location.ts";
@@ -38,6 +40,8 @@ export interface BoardDataOptions {
   readonly readPullRequest?: PullRequestSource | undefined;
   /** Git answers per repository root, for a caller that polls. */
   readonly gitProbe?: ((root: string) => GitProbe | undefined) | undefined;
+  /** What a server's sync schedule last did; a snapshot has no schedule and passes none. */
+  readonly sync?: SyncReport | undefined;
 }
 
 const projectConfig = (options: BoardDataOptions) => (project: Project) =>
@@ -106,10 +110,12 @@ export const boardData = Effect.fn("Board.boardData")(function* (options: BoardD
     at: options.at,
     prices: options.prices,
   });
+  const sync = yield* syncView(options.sync ?? { running: false, error: null, skipped: null });
   const data: BoardPageData = {
     tasks: views.flat(),
     stages: stageUnion(configs),
     telemetry: { strategy, model, coordinator },
+    sync,
     project: selected?.prefix ?? null,
     projects: projects.map(projectChoice),
     generatedAt: options.at,

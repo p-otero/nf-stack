@@ -158,6 +158,19 @@ export const SyncResult = Schema.Struct({
 });
 export type SyncResult = typeof SyncResult.Type;
 
+/** The board's join of the stored sync state and the server's live schedule. */
+export const SyncView = Schema.Struct({
+  /** The end of the last pass that wrote `sync_state`, whatever its sources did; null before any. */
+  lastRunAt: NullableString,
+  /** A pass is running right now. */
+  running: Schema.Boolean,
+  /** The last pass failed, with the message the tab shows instead of failing silently. */
+  error: NullableString,
+  /** The last pass read no source and did nothing: a quiet state, not a failure. */
+  skipped: NullableString,
+});
+export type SyncView = typeof SyncView.Type;
+
 export const CostSummary = Schema.Struct({
   value: Schema.NullOr(Schema.Finite),
   quality: CostQuality,

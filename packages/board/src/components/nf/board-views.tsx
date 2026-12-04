@@ -26,6 +26,7 @@ function BoardViews({
   live,
   api,
   review,
+  onRefreshTelemetry,
   onProjectChange,
 }: {
   data: BoardData;
@@ -36,6 +37,8 @@ function BoardViews({
   api?: string | undefined;
   /** Where a live board records a review decision; a snapshot has none. */
   review?: ReviewLive | undefined;
+  /** Runs a telemetry sync through the server; a snapshot has none. */
+  onRefreshTelemetry?: (() => Promise<void>) | undefined;
   /** Only a live board switches projects: it refetches, while a snapshot holds one project. */
   onProjectChange?: ((project: string | null) => void) | undefined;
 }) {
@@ -88,7 +91,11 @@ function BoardViews({
           />
         </TabsPanel>
         <TabsPanel value="telemetry" className="pt-group">
-          <TelemetryTab telemetry={data.telemetry} />
+          <TelemetryTab
+            telemetry={data.telemetry}
+            sync={data.sync}
+            onRefresh={onRefreshTelemetry}
+          />
         </TabsPanel>
         {git === null ? null : (
           <TabsPanel value="git" className="pt-group">

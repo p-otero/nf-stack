@@ -1,6 +1,6 @@
 import { useState } from "react";
 
-import type { TelemetryView } from "@nf/contracts";
+import type { SyncView, TelemetryView } from "@nf/contracts";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { DataTable } from "@/components/ui/data-table";
@@ -28,6 +28,7 @@ import {
   rateText,
 } from "@/components/nf/telemetry-format";
 import { ShareBar } from "@/components/nf/share-bar";
+import { TelemetrySync } from "@/components/nf/telemetry-sync";
 
 /** The three groupings the page carries; NF computes each one, the page only switches. */
 type TelemetryViews = {
@@ -137,7 +138,17 @@ const COLUMNS: readonly DataTableColumn<Row>[] = [
   },
 ];
 
-function TelemetryTab({ telemetry }: { telemetry: TelemetryViews }) {
+function TelemetryTab({
+  telemetry,
+  sync,
+  onRefresh,
+}: {
+  telemetry: TelemetryViews;
+  /** When the telemetry last synced, and the server's current pass. */
+  sync: SyncView;
+  /** Runs a sync through the server; absent on a snapshot, which cannot sync. */
+  onRefresh?: (() => Promise<void>) | undefined;
+}) {
   const [groupBy, setGroupBy] = useState<TelemetryGrouping>("strategy");
   const [cacheBy, setCacheBy] = useState<TelemetryCacheGrouping>("contexts");
   const theme = useColorScheme();
@@ -146,20 +157,24 @@ function TelemetryTab({ telemetry }: { telemetry: TelemetryViews }) {
   const entity = groupBy === "coordinator" ? "coordinator" : groupBy;
   if (view.rows.length === 0) {
     return (
-      <Empty data-slot="nf-telemetry">
-        <EmptyHeader>
-          <EmptyTitle>No telemetry yet</EmptyTitle>
-          <EmptyDescription>
-            `nf sync` has not attributed usage to this project. The tasks and their attempts are
-            still in the Tasks view.
-          </EmptyDescription>
-        </EmptyHeader>
-      </Empty>
+      <div data-slot="nf-telemetry" className="flex flex-col gap-surface">
+        <TelemetrySync sync={sync} onRefresh={onRefresh} />
+        <Empty>
+          <EmptyHeader>
+            <EmptyTitle>No telemetry yet</EmptyTitle>
+            <EmptyDescription>
+              The sync has not attributed usage to this project. The tasks and their attempts are
+              still in the Tasks view.
+            </EmptyDescription>
+          </EmptyHeader>
+        </Empty>
+      </div>
     );
   }
 
   return (
     <div data-slot="nf-telemetry" className="flex flex-col gap-surface">
+      <TelemetrySync sync={sync} onRefresh={onRefresh} />
       <StatGroup>
         <Stat>
           <StatLabel>Tasks</StatLabel>

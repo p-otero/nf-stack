@@ -15,7 +15,7 @@ Sources compared: T3 Code (`AGENTS.md`, `docs/internals/effect-services.md`, `pa
 | `packages/core/src/attempts`                | Workflows over the store and a source: `attemptLiveness` (reconcile), `uiChangeOf` (the `ui.review` size) | T3 services/workflows                                                  |
 | `packages/core/src/persistence`             | The only SQL on the NF store: SQLite layer, migrations, `TaskStore`, import, usage writes/queries, subagent spawns, backup | Eskais persistence boundary (`*.persistence.ts`, raw SQL only there)        |
 | `packages/core/src/sources`                 | Read-only adapters for T3 `statev2.sqlite`, Pi JSONL, LiteLLM rates and the OpenRouter catalog, decoded with Schema | T3 "complexity at the adapter boundary"; Eskais "validate every boundary"   |
-| `packages/core/src/usage`                   | Sync and stats workflows over the store and sources                                                 | T3 services/workflows                                                        |
+| `packages/core/src/usage`                   | Sync and stats workflows over the store and sources, and the board server's sync schedule           | T3 services/workflows                                                        |
 | `packages/core/src/policy`                  | Policy file loading, catalog merge, propose/apply and resolve/status workflows                      | T3 services/workflows                                                        |
 | `packages/core/src/system`                  | Node seams: `NF_HOME`, git discovery, skills linking, board page assembly                           | —                                                                            |
 | `packages/core/src/git`                     | Read-only git views for `nf serve`: workspace repositories, branches, log, commits, compare, worktree, task branch | —                                                                            |
@@ -352,6 +352,23 @@ embeds in the page, the page's own Origin/Host, a JSON content type and a 16 KiB
 and records a `review_rejected` event; both belong to `user`. Refusals keep the gate's message and
 answer 409. The page posts with that token and refetches the board with TanStack Query, while a
 snapshot embeds the same `boardData` payload as `initialData` and never refetches.
+
+While it runs, `nf serve` keeps telemetry current instead of waiting for a hand-run `nf sync`:
+`usageSyncScheduler` (`packages/core/src/usage/sync-scheduler.ts`) runs the same `syncUsage` pass as
+`nf sync --source all` on the interval `$NF_HOME/config.yaml` sets (`sync.intervalMinutes`, ten
+minutes by default, `0` stops the timer) and again whenever the newest `attempts.ended_at` changes, which is how
+the server sees an attempt finish from another process. One `Ref` of the in-flight pass makes it
+single-flight: the interval, the finished-attempt watcher and the page's refresh all join the pass
+already running, so two syncs never overlap, and a machine with neither a T3 database nor a Pi
+sessions directory answers `skipped` with the reason rather than failing every tick. The pass is
+built with `cli.withStore`, so the scheduler itself needs no services; the price chain is the
+board's cached one, since a server refreshes usage, not the network catalog. `serve-sync.ts` adds
+`POST /api/sync` behind the same token and origin as a review decision: it waits for the pass and
+answers its result, `skipped` as a normal answer and a failure as 500 with the message.
+`readSyncState` (`persistence/usage.persistence.ts`) gives the board the last pass that wrote the
+store, which outlives a restart; the live half of `SyncView` (running, this pass's failure or skip)
+belongs to the process, is passed into `boardData` by the server and stays out of the ETag. The
+Telemetry tab shows the last sync in relative time, offers the refresh and shows a failure inline.
 
 `serve-git.ts` adds the read-only git API for the board's Git tab and task dialog, all `GET`:
 `/api/git/repos?project=`, `/api/git/worktrees`, `/api/git/branches`, `/api/git/log` (`branch`,
