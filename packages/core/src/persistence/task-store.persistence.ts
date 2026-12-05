@@ -37,12 +37,13 @@ import { reportStore } from "./reports.persistence.ts";
 import { taskStore } from "./tasks.persistence.ts";
 import { taskBriefStore } from "./task-brief.persistence.ts";
 import { taskTransitionStore } from "./task-transitions.persistence.ts";
+import type { TaskDecision } from "./task-transitions.persistence.ts";
 
 export type { StoreError } from "./store-rows.ts";
 export type { EventExtra, StoreContext } from "./store-rows.ts";
 export type { AddTaskInput, TaskPatch, TransitionOptions } from "./tasks.persistence.ts";
 export type { BriefEdit, BriefEditOptions } from "./task-brief.persistence.ts";
-export type { TaskTransitionStoreFamily } from "./task-transitions.persistence.ts";
+export type { TaskTransitionStoreFamily, TaskDecision } from "./task-transitions.persistence.ts";
 export type {
   AttemptPatch,
   FinishAttemptInput,
@@ -109,7 +110,7 @@ export class TaskStore extends Context.Service<
       ]
     >;
     readonly acceptTask: Op<
-      Task,
+      TaskDecision,
       [
         projectId: string,
         ref: string,
@@ -123,7 +124,7 @@ export class TaskStore extends Context.Service<
       ]
     >;
     readonly rejectReview: Op<
-      Task,
+      TaskDecision,
       [projectId: string, ref: string, comment: string, opts?: { actor?: ActorRole | undefined }]
     >;
     readonly intervene: Op<Task, [projectId: string, ref: string, note: string, actor?: ActorRole]>;
@@ -139,7 +140,11 @@ export class TaskStore extends Context.Service<
       ]
     >;
     readonly listEvents: Op<TaskEvent[], [projectId: string, ref: string]>;
-    readonly event: Op<void, [taskId: string, kind: string, actor: ActorRole, extra?: EventExtra]>;
+    /** Append one audit event; returns its `task_events` id. */
+    readonly event: Op<
+      string,
+      [taskId: string, kind: string, actor: ActorRole, extra?: EventExtra]
+    >;
     readonly getAttempt: Op<Attempt, [projectId: string, attemptKey: string]>;
     readonly listAttempts: Op<Attempt[], [projectId: string, taskRef: string]>;
     /** Every attempt that may still be running in the project, oldest first. */
@@ -175,6 +180,8 @@ export class TaskStore extends Context.Service<
       CoordinatorNotice,
       [projectId: string, ref: string, input: EnqueueNoticeInput]
     >;
+    /** The thread a decision's notice goes to, from the store; null when the project has none. */
+    readonly noticeRecipient: Op<string | null, [projectId: string, taskId: string]>;
     /** Take a pending or failed notice for sending; false when another sender has it. */
     readonly claimNotice: Op<boolean, [id: string]>;
     readonly markNoticeResult: Op<CoordinatorNotice, [id: string, result: NoticeResult]>;

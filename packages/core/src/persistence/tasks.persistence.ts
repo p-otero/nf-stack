@@ -160,8 +160,9 @@ export const taskStore = (ctx: StoreContext, projects: Pick<ProjectStore, "getPr
     actor: ActorRole,
     extra: EventExtra = {},
   ) {
+    const id = ulid();
     yield* sql`INSERT INTO task_events ${sql.insert({
-      id: ulid(),
+      id,
       machine_id: machine,
       task_id: taskId,
       attempt_id: extra.attemptId ?? null,
@@ -172,6 +173,7 @@ export const taskStore = (ctx: StoreContext, projects: Pick<ProjectStore, "getPr
       note: extra.note ?? null,
       created_at: yield* now,
     })}`;
+    return id;
   });
 
   const reaches = Effect.fnUntraced(function* (from: string, target: string) {

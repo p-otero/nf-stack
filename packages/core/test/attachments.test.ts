@@ -325,7 +325,9 @@ describe("accepting a ui task", () => {
       /--approved-by-user/,
     );
 
-    const done = await f.store.acceptTask(f.projectId, task.key, { approvedByUser: true });
+    const { task: done } = await f.store.acceptTask(f.projectId, task.key, {
+      approvedByUser: true,
+    });
     expect(done.status).toBe("done");
   });
 
@@ -335,7 +337,7 @@ describe("accepting a ui task", () => {
     await passAll(f, task.key);
     await f.store.setStatus(f.projectId, task.key, "working");
     await f.store.setStatus(f.projectId, task.key, "review");
-    expect((await f.store.acceptTask(f.projectId, task.key)).status).toBe("done");
+    expect((await f.store.acceptTask(f.projectId, task.key)).task.status).toBe("done");
   });
 
   test("no attempt at all says an attempt with evidence is missing", async () => {
@@ -365,7 +367,7 @@ describe("accepting a ui task", () => {
       ),
     ).toMatch(/a light screenshot on .*--theme light/);
     await attach(f, attempt.key, writeFile("light.png", PNG));
-    const done = await f.store.acceptTask(f.projectId, task.key, {
+    const { task: done } = await f.store.acceptTask(f.projectId, task.key, {
       approvedByUser: true,
       themes: ["light"],
     });

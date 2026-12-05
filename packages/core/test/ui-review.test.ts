@@ -341,7 +341,7 @@ describe("accepting a UI change", () => {
     expect(noEvidence).not.toContain("--approved-by-user");
 
     await attachScreenshots(f, attempt.key);
-    const done = await f.store.acceptTask(f.projectId, task.key, {
+    const { task: done } = await f.store.acceptTask(f.projectId, task.key, {
       themes: ["light", "dark"],
       uiChange: change,
     });
@@ -380,7 +380,7 @@ describe("accepting a UI change", () => {
       "--approved-by-user (UI change: large (new screen packages/board/src/components/confirm-dialog.tsx))",
     );
 
-    const done = await f.store.acceptTask(f.projectId, task.key, {
+    const { task: done } = await f.store.acceptTask(f.projectId, task.key, {
       themes: ["light", "dark"],
       approvedByUser: true,
       uiChange: await changeOf(f, [attempt], await review(f)),

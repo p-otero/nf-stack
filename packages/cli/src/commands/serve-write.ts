@@ -141,20 +141,22 @@ async function serveTaskAction(
                     review: config.uiReview,
                   })
                 : null;
-              return yield* store.acceptTask(task.project_id, task.key, {
+              return (yield* store.acceptTask(task.project_id, task.key, {
                 actor: ACTOR_ROLE.USER,
                 approvedByUser: true,
                 reason: comment,
                 themes: config.themes,
                 uiChange,
-              });
+              })).task;
             }),
           )
-        : await Effect.runPromise(
-            store.rejectReview(task.project_id, task.key, comment ?? "", {
-              actor: ACTOR_ROLE.USER,
-            }),
-          );
+        : (
+            await Effect.runPromise(
+              store.rejectReview(task.project_id, task.key, comment ?? "", {
+                actor: ACTOR_ROLE.USER,
+              }),
+            )
+          ).task;
     sendJson(res, 200, { key: decided.key, action, status: decided.status });
   } catch (error) {
     actionFailure(res, error);

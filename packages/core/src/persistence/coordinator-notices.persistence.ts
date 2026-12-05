@@ -2,7 +2,9 @@ import * as Effect from "effect/Effect";
 import { COORDINATOR_NOTICE_STATE, NOTICE_DELIVERIES, NOTICE_ERROR_KINDS } from "@nf/contracts";
 import type { CoordinatorNotice } from "@nf/contracts";
 import { ulid } from "../domain/ids.ts";
+import { textId } from "../domain/usage.ts";
 import { oneOf, optText, text } from "../domain/validate.ts";
+import { selectCoordinatorThreadsIn } from "./coordinators.persistence.ts";
 import {
   decodeCoordinatorNotice,
   decodeTaskEventTask,
@@ -43,6 +45,29 @@ export const coordinatorNoticeStore = (
       FROM coordinator_notices n JOIN tasks t ON t.id = n.task_id WHERE n.id = ${id}`);
     if (row === undefined) return yield* fail("not_found", `notice ${id} not found`);
     return decodeCoordinatorNotice(row);
+  });
+
+  /**
+   * The recipient of a decision's notice: the latest attempt's coordinator while the project still
+   * knows it, else the newest registered thread, else the legacy project column.
+   */
+  const noticeRecipient = Effect.fn("TaskStore.noticeRecipient")(function* (
+    projectId: string,
+    taskId: string,
+  ) {
+    const latest = yield* one(sql`SELECT coordinator_thread_id AS thread_id FROM attempts
+      WHERE task_id = ${taskId} ORDER BY seq DESC LIMIT 1`);
+    const attemptThread = latest === undefined ? null : textId(latest.thread_id);
+    if (attemptThread !== null) {
+      const threads = yield* selectCoordinatorThreadsIn(sql, projectId);
+      if (threads.includes(attemptThread)) return attemptThread;
+    }
+    const newest = yield* one(sql`SELECT thread_id FROM coordinator_threads
+      WHERE project_id = ${projectId} ORDER BY created_at DESC, thread_id DESC LIMIT 1`);
+    if (newest !== undefined) return textId(newest.thread_id);
+    const legacy = yield* one(sql`SELECT coordinator_thread_id AS thread_id FROM projects
+      WHERE id = ${projectId}`);
+    return legacy === undefined ? null : textId(legacy.thread_id);
   });
 
   const enqueueNotice = Effect.fn("TaskStore.enqueueNotice")(function* (
@@ -168,6 +193,7 @@ export const coordinatorNoticeStore = (
 
   return {
     enqueueNotice,
+    noticeRecipient,
     claimNotice,
     markNoticeResult,
     markNoticeExpired,

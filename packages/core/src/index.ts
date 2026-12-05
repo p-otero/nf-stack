@@ -5,6 +5,7 @@ export * from "./attempts/detach-artifact.ts";
 export * from "./attempts/ui-change.ts";
 export * from "./board/attachment-view.ts";
 export * from "./board/board-data.ts";
+export * from "./board/board-decision.ts";
 export * from "./board/board-view.ts";
 export * from "./board/code-location.ts";
 export * from "./board/location-cache.ts";

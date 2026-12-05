@@ -10,7 +10,7 @@ import {
   TASK_KIND,
   UI_CHANGE_SIZE,
 } from "@nf/contracts";
-import type { ActorRole, AttachmentTheme } from "@nf/contracts";
+import type { ActorRole, AttachmentTheme, Task } from "@nf/contracts";
 import { asksForPersonApproval } from "../domain/approval.ts";
 import { isClosedStatus, isLegalTransition, legalTargets } from "../domain/transitions.ts";
 import { UI_CHANGE_EVENT } from "../domain/ui-change.ts";
@@ -30,6 +30,12 @@ import {
 } from "./store-rows.ts";
 import type { TaskStoreFamily } from "./tasks.persistence.ts";
 import type { TransitionOptions } from "./tasks.persistence.ts";
+
+/** A decided task and the `task_events` row of the decision; the notice outbox keys on it. */
+export interface TaskDecision {
+  readonly task: Task;
+  readonly eventId: string;
+}
 
 export const taskTransitionStore = (
   ctx: StoreContext,
@@ -103,7 +109,7 @@ export const taskTransitionStore = (
     return yield* Effect.void;
   });
 
-  const setStatus = Effect.fn("TaskStore.setStatus")(function* (
+  const transition = Effect.fn("TaskStore.transition")(function* (
     projectId: string,
     ref: string,
     to: string,
@@ -182,7 +188,7 @@ export const taskTransitionStore = (
         note: opts.uiChange,
       });
     }
-    yield* event(
+    const eventId = yield* event(
       id,
       opts.kind ?? (reopen ? "reopen" : "status"),
       opts.actor ?? ACTOR_ROLE.COORDINATOR,
@@ -192,8 +198,18 @@ export const taskTransitionStore = (
         note: opts.reason ?? null,
       },
     );
-    return yield* getTask(projectId, ref);
+    return { task: yield* getTask(projectId, ref), eventId };
   }, sql.withTransaction);
+
+  const setStatus = Effect.fn("TaskStore.setStatus")(function* (
+    projectId: string,
+    ref: string,
+    to: string,
+    opts: TransitionOptions = {},
+  ) {
+    const { task } = yield* transition(projectId, ref, to, opts);
+    return task;
+  });
 
   const approveTask = Effect.fn("TaskStore.approveTask")(function* (
     projectId: string,
@@ -237,7 +253,7 @@ export const taskTransitionStore = (
         uiChange: uiChange?.text ?? null,
       });
     }
-    return yield* setStatus(projectId, ref, TASK_STATUS.DONE, {
+    return yield* transition(projectId, ref, TASK_STATUS.DONE, {
       reason: opts.reason ?? null,
       actor: opts.actor ?? ACTOR_ROLE.COORDINATOR,
       kind: "accept",
@@ -264,12 +280,12 @@ export const taskTransitionStore = (
     const at = yield* now;
     yield* sql`UPDATE tasks SET status = ${TASK_STATUS.WORKING}, decision_needed = ${note},
         updated_at = ${at} WHERE id = ${row.id}`;
-    yield* event(row.id, "review_rejected", opts.actor ?? ACTOR_ROLE.USER, {
+    const eventId = yield* event(row.id, "review_rejected", opts.actor ?? ACTOR_ROLE.USER, {
       from: row.status,
       to: TASK_STATUS.WORKING,
       note,
     });
-    return yield* getTask(projectId, ref);
+    return { task: yield* getTask(projectId, ref), eventId };
   }, sql.withTransaction);
 
   const intervene = Effect.fn("TaskStore.intervene")(function* (
