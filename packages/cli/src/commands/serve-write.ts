@@ -3,13 +3,31 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { ACTOR_ROLE, errorText, isNfError, loadProjectConfig, uiChangeOf } from "@nf/core";
+import type * as SqlClient from "effect/sql/SqlClient";
+import {
+  COORDINATOR_NOTICE_STATE,
+  CoordinatorNotifier,
+  TaskStore,
+  acceptTaskOnBoard,
+  drainCoordinatorNotices,
+  errorText,
+  isNfError,
+  loadProjectConfig,
+  notifierLayer,
+  rejectReviewOnBoard,
+  t3StatePath,
+  uiChangeOf,
+} from "@nf/core";
+import type { CoordinatorNotice, CoordinatorNoticeState, StoreError } from "@nf/core";
 import type { Cli } from "../context.ts";
 import { sendJson } from "./serve-http.ts";
 
 const TASK_ACTION_PATH = /^\/api\/tasks\/([A-Za-z0-9]+-[0-9]+)\/(accept|reject)$/;
+const NOTICE_RETRY_PATH = /^\/api\/tasks\/([A-Za-z0-9]+-[0-9]+)\/notices\/([A-Za-z0-9]+)\/retry$/;
 const TOKEN_HEADER = "x-nf-board-token";
 const MAX_ACTION_BODY_BYTES = 16 * 1024;
+/** The response waits this long for the first send; the sender keeps going after it. */
+const INLINE_SEND_MS = 5_000;
 /** The page and its API share one origin; both ways of naming this loopback host are it. */
 const OWN_HOSTS = ["localhost", "127.0.0.1"] as const;
 
@@ -27,6 +45,10 @@ interface WriteGuard {
 /** What a review action needs from the running server. */
 interface TaskActionContext {
   readonly cli: Cli["Service"];
+  /** One delivery attempt of a notice, with this server's store and t3 sender. */
+  readonly deliverNotice: (
+    notice: CoordinatorNotice,
+  ) => Effect.Effect<CoordinatorNotice | null, StoreError>;
 }
 
 /** A review action's body above the small limit the page can ever need. */
@@ -94,10 +116,48 @@ const actionFailure = (res: ServerResponse, error: unknown): void => {
   sendJson(res, status, { error: error.message });
 };
 
-/**
- * Accept or reject one review task from the page: the same acceptance gate as
- * `nf task accept --approved-by-user`, with its message returned verbatim when it refuses.
- */
+/** The notice as a response reports it; a send still in flight reads as `pending`. */
+interface NoticeState {
+  readonly state: CoordinatorNoticeState;
+  readonly reason?: string;
+}
+
+const NOT_NOTIFIED = new Set<CoordinatorNoticeState>([
+  COORDINATOR_NOTICE_STATE.FAILED,
+  COORDINATOR_NOTICE_STATE.NO_COORDINATOR,
+  COORDINATOR_NOTICE_STATE.EXPIRED,
+]);
+
+const noticeState = (notice: CoordinatorNotice): NoticeState => {
+  const state =
+    notice.state === COORDINATOR_NOTICE_STATE.SENDING
+      ? COORDINATOR_NOTICE_STATE.PENDING
+      : notice.state;
+  return notice.reason !== null && NOT_NOTIFIED.has(state)
+    ? { state, reason: notice.reason }
+    : { state };
+};
+
+/** The store's row after waiting `INLINE_SEND_MS` for the first try. */
+async function noticeAfterInlineSend(
+  context: TaskActionContext,
+  notice: CoordinatorNotice,
+): Promise<CoordinatorNotice> {
+  const store = await Effect.runPromise(context.cli.store);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<void>((resume) => {
+    timer = setTimeout(resume, INLINE_SEND_MS);
+  });
+  const attempt = Effect.runPromise(context.deliverNotice(notice)).then(
+    () => undefined,
+    () => undefined,
+  );
+  await Promise.race([attempt, deadline]);
+  clearTimeout(timer);
+  return (await Effect.runPromise(store.findNotice(notice.id))) ?? notice;
+}
+
+/** Accept or reject one review task on the board, then try once to wake its coordinator. */
 async function serveTaskAction(
   context: TaskActionContext,
   guard: WriteGuard,
@@ -128,40 +188,114 @@ async function serveTaskAction(
   const task = await Effect.runPromise(store.findTaskByKey(taskRef));
   if (task === null) return sendJson(res, 404, { error: `task '${taskRef}' is not recorded` });
   try {
-    const decided =
-      action === "accept"
-        ? await Effect.runPromise(
-            Effect.gen(function* () {
-              const project = yield* store.getProject(task.project_id);
-              const config = yield* loadProjectConfig(context.cli.home, project.prefix);
-              const uiChange = task.ui
-                ? yield* uiChangeOf({
-                    root: project.root_path,
-                    attempts: yield* store.listAttempts(task.project_id, task.key),
-                    review: config.uiReview,
-                  })
-                : null;
-              return (yield* store.acceptTask(task.project_id, task.key, {
-                actor: ACTOR_ROLE.USER,
-                approvedByUser: true,
-                reason: comment,
-                themes: config.themes,
-                uiChange,
-              })).task;
-            }),
-          )
-        : (
-            await Effect.runPromise(
-              store.rejectReview(task.project_id, task.key, comment ?? "", {
-                actor: ACTOR_ROLE.USER,
-              }),
-            )
-          ).task;
-    sendJson(res, 200, { key: decided.key, action, status: decided.status });
+    const decided = await Effect.runPromise(
+      context.cli.withStore(
+        Effect.gen(function* () {
+          if (action === "reject") {
+            return yield* rejectReviewOnBoard(task.project_id, task.key, comment ?? "");
+          }
+          const live = yield* TaskStore;
+          const project = yield* live.getProject(task.project_id);
+          const config = yield* loadProjectConfig(context.cli.home, project.prefix);
+          const uiChange = task.ui
+            ? yield* uiChangeOf({
+                root: project.root_path,
+                attempts: yield* live.listAttempts(task.project_id, task.key),
+                review: config.uiReview,
+              })
+            : null;
+          return yield* acceptTaskOnBoard(task.project_id, task.key, {
+            approvedByUser: true,
+            reason: comment,
+            themes: config.themes,
+            uiChange,
+          });
+        }),
+      ),
+    );
+    const notice = await noticeAfterInlineSend(context, decided.notice);
+    sendJson(res, 200, {
+      key: decided.task.key,
+      action,
+      status: decided.task.status,
+      notice: noticeState(notice),
+    });
   } catch (error) {
     actionFailure(res, error);
   }
 }
 
-export { TASK_ACTION_PATH, pageMayWrite, serveTaskAction, writeGuard };
-export type { TaskActionContext, WriteGuard };
+/** Send one notice again on the page's request, even one that had already expired. */
+async function serveNoticeRetry(
+  context: TaskActionContext,
+  guard: WriteGuard,
+  req: IncomingMessage,
+  res: ServerResponse,
+  taskRef: string,
+  noticeId: string,
+): Promise<void> {
+  if (!pageMayWrite(guard, req)) {
+    return sendJson(res, 403, { error: "notice retries come from this board's own page" });
+  }
+  if (!/^application\/json\s*(;|$)/i.test(req.headers["content-type"] ?? "")) {
+    return sendJson(res, 415, { error: "notice retries take an application/json body" });
+  }
+  const body = await readActionBody(req).catch((error: unknown) => {
+    if (error instanceof BodyTooLarge) return null;
+    throw error;
+  });
+  if (body === null) {
+    return sendJson(res, 413, { error: `the body is larger than ${MAX_ACTION_BODY_BYTES} bytes` });
+  }
+  const store = await Effect.runPromise(context.cli.store);
+  const notice = await Effect.runPromise(store.findNotice(noticeId));
+  if (notice === null) {
+    return sendJson(res, 404, { error: `notice '${noticeId}' is not recorded` });
+  }
+  if (notice.task_key !== taskRef) {
+    return sendJson(res, 404, {
+      error: `notice '${noticeId}' belongs to ${notice.task_key}, not ${taskRef}`,
+    });
+  }
+  try {
+    const requeued = await Effect.runPromise(store.requeueNotice(noticeId));
+    const sent = await noticeAfterInlineSend(context, requeued);
+    sendJson(res, 200, { key: notice.task_key, notice: noticeState(sent) });
+  } catch (error) {
+    actionFailure(res, error);
+  }
+}
+
+/** The t3 sender this server uses: one delivery attempt, and the drain its sync tick runs. */
+export const noticeDelivery = (cli: Cli["Service"]) => {
+  const withNotifier = <A, E>(
+    effect: Effect.Effect<A, E, CoordinatorNotifier | TaskStore | SqlClient.SqlClient>,
+  ) =>
+    cli.withStore(
+      // The notifier only exists inside the store scope the CLI opens.
+      // oxlint-disable-next-line effecttsgo/strict-effect-provide
+      effect.pipe(Effect.provide(notifierLayer({ env: cli.env, t3State: t3StatePath(cli.env) }))),
+    );
+  return {
+    deliverNotice: (
+      notice: CoordinatorNotice,
+    ): Effect.Effect<CoordinatorNotice | null, StoreError> =>
+      withNotifier(
+        Effect.gen(function* () {
+          const sender = yield* CoordinatorNotifier;
+          return yield* sender.deliver(notice);
+        }),
+      ),
+    drain: withNotifier(drainCoordinatorNotices()),
+  };
+};
+
+export {
+  NOTICE_RETRY_PATH,
+  TASK_ACTION_PATH,
+  pageMayWrite,
+  serveNoticeRetry,
+  serveTaskAction,
+  writeGuard,
+};
+export type { NoticeState, TaskActionContext, WriteGuard };

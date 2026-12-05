@@ -1,6 +1,12 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import * as Effect from "effect/Effect";
-import { ACTOR_ROLE, COORDINATOR_NOTICE_STATE, NfError, TaskStore } from "../src/index.ts";
+import {
+  ACTOR_ROLE,
+  COORDINATOR_NOTICE_STATE,
+  NOTICE_ERROR_KIND,
+  NfError,
+  TaskStore,
+} from "../src/index.ts";
 import type { CoordinatorNotice } from "../src/index.ts";
 import type { Fixture } from "./helpers.ts";
 import { addTask, cleanupAll, fixture, openStore, rejection } from "./helpers.ts";
@@ -307,5 +313,101 @@ describe("coordinator notices", () => {
       ),
     ).toEqual([{ n: 0 }]);
     expect(await f.store.listLatestNotices(f.projectId)).toHaveLength(1);
+  });
+
+  test("a notice is found by id, and an unknown id is null", async () => {
+    const f = await fixture();
+    const notice = await enqueue(f, await rejectedTask(f));
+
+    expect(await f.store.findNotice(notice.id)).toEqual(notice);
+    expect(await f.store.findNotice("no-such-notice")).toBeNull();
+  });
+
+  test("a failed or expired notice is requeued, a sent one is refused", async () => {
+    const f = await fixture();
+    const failed = await enqueue(f, await rejectedTask(f));
+    await f.store.claimNotice(failed.id);
+    await f.store.markNoticeResult(failed.id, {
+      outcome: "failed",
+      errorKind: NOTICE_ERROR_KIND.SERVER_NOT_RUNNING,
+      reason: "no server",
+    });
+
+    const requeued = await f.store.requeueNotice(failed.id);
+    expect(requeued).toMatchObject({
+      state: COORDINATOR_NOTICE_STATE.PENDING,
+      error_kind: null,
+      reason: null,
+      tries: 1,
+    });
+
+    const expired = await enqueue(f, await rejectedTask(f));
+    await f.store.markNoticeExpired(expired.id);
+    expect((await f.store.requeueNotice(expired.id)).state).toBe(COORDINATOR_NOTICE_STATE.PENDING);
+
+    const sent = await enqueue(f, await rejectedTask(f));
+    await f.store.claimNotice(sent.id);
+    await f.store.markNoticeResult(sent.id, {
+      outcome: "sent",
+      delivery: "started",
+      messageId: "message-1",
+      runId: null,
+    });
+    const refused = await rejection(f.store.requeueNotice(sent.id));
+    expect((refused as NfError).code).toBe("conflict");
+    expect(refused.message).toContain("only a failed or expired notice");
+  });
+
+  test("a stale sending row is reclaimed as an unreachable failure", async () => {
+    const f = await fixture();
+    const notice = await enqueue(f, await rejectedTask(f));
+    expect(await f.store.claimNotice(notice.id)).toBe(true);
+    const staleBefore = new Date(Date.now() - 60_000).toISOString();
+
+    expect(await f.store.reclaimStaleNotice(notice.id, staleBefore)).toBeNull();
+    await f.sql(
+      "UPDATE coordinator_notices SET updated_at = ? WHERE id = ?",
+      new Date(Date.now() - 5 * 60_000).toISOString(),
+      notice.id,
+    );
+    const reclaimed = await f.store.reclaimStaleNotice(notice.id, staleBefore);
+    expect(reclaimed).toMatchObject({
+      state: COORDINATOR_NOTICE_STATE.FAILED,
+      error_kind: NOTICE_ERROR_KIND.UNREACHABLE,
+      reason: "the sender stopped before recording a result",
+      tries: 0,
+    });
+    expect(await f.store.reclaimStaleNotice(notice.id, staleBefore)).toBeNull();
+    expect(await f.store.claimNotice(notice.id)).toBe(true);
+  });
+
+  test("the stale list holds only the sending rows past the boundary", async () => {
+    const f = await fixture();
+    const stale = await enqueue(f, await rejectedTask(f));
+    const held = await enqueue(f, await rejectedTask(f));
+    const pending = await enqueue(f, await rejectedTask(f));
+    await f.store.claimNotice(stale.id);
+    await f.store.claimNotice(held.id);
+    await f.sql(
+      "UPDATE coordinator_notices SET updated_at = ? WHERE id = ?",
+      new Date(Date.now() - 5 * 60_000).toISOString(),
+      stale.id,
+    );
+
+    const before = new Date(Date.now() - 60_000).toISOString();
+    expect((await f.store.listStaleNotices(before)).map((notice) => notice.id)).toEqual([stale.id]);
+    expect(pending.state).toBe(COORDINATOR_NOTICE_STATE.PENDING);
+  });
+
+  test("an expired sending row cannot be reclaimed or claimed", async () => {
+    const f = await fixture();
+    const notice = await enqueue(f, await rejectedTask(f));
+    expect(await f.store.claimNotice(notice.id)).toBe(true);
+
+    expect((await f.store.markNoticeExpired(notice.id)).state).toBe(
+      COORDINATOR_NOTICE_STATE.EXPIRED,
+    );
+    expect(await f.store.reclaimStaleNotice(notice.id, new Date().toISOString())).toBeNull();
+    expect(await f.store.claimNotice(notice.id)).toBe(false);
   });
 });

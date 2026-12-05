@@ -89,6 +89,62 @@ describe("telemetry sync schedule", () => {
     expect(await Effect.runPromise(scheduler.running)).toBe(false);
   });
 
+  test("the tick work runs with every scheduled pass, and once with the schedule off", async () => {
+    let ticks = 0;
+    let passes = 0;
+    const scheduler = await Effect.runPromise(
+      syncScheduler({
+        sync: Effect.sync(() => {
+          passes += 1;
+          return emptyResult;
+        }),
+        sourceAvailable: Effect.succeed(true),
+        intervalMs: 10,
+        tick: Effect.sync(() => {
+          ticks += 1;
+        }),
+      }),
+    );
+
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          yield* scheduler.start;
+          yield* Effect.sleep("60 millis");
+        }),
+      ),
+    );
+
+    expect(ticks).toBeGreaterThan(1);
+    expect(ticks).toBe(passes);
+
+    let offTicks = 0;
+    let offPasses = 0;
+    const off = await Effect.runPromise(
+      syncScheduler({
+        sync: Effect.sync(() => {
+          offPasses += 1;
+          return emptyResult;
+        }),
+        sourceAvailable: Effect.succeed(true),
+        intervalMs: null,
+        tick: Effect.sync(() => {
+          offTicks += 1;
+        }),
+      }),
+    );
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          yield* off.start;
+          yield* Effect.sleep("30 millis");
+        }),
+      ),
+    );
+    expect(offTicks).toBe(1);
+    expect(offPasses).toBe(0);
+  });
+
   test("the interval repeats and a slow pass holds off the next tick", async () => {
     let runs = 0;
     let active = 0;
