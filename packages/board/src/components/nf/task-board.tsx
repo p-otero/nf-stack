@@ -13,6 +13,7 @@ import { withAgentLogos } from "@/components/nf/agent-logos";
 import { ApproveCommand } from "@/components/nf/approve-command";
 import { boardStages } from "@/components/nf/board-stages";
 import { NfTaskDetailDialog } from "@/components/nf/task-detail-dialog";
+import { TaskNotice } from "@/components/nf/task-notice";
 import { useProviderAvatars } from "@/components/nf/provider-logo";
 import { ReviewActions, awaitsApproval, type ReviewLive } from "@/components/nf/review-actions";
 import { T3Logo } from "@/components/nf/t3-logo";
@@ -142,8 +143,18 @@ function TaskBoard({
   const [columns, setColumns] = useState<ColumnConfig[]>(BOARD_COLUMNS);
   const [openTaskId, setOpenTaskId] = useState<string | null>(null);
   const renderCardActions = useCallback(
-    (task: TaskView) =>
-      awaitsApproval(task) ? <ReviewActions taskId={task.id} live={review} /> : null,
+    (task: TaskView) => {
+      const approval = awaitsApproval(task);
+      if (!approval && task.notice === undefined) return null;
+      return (
+        <>
+          {approval ? <ReviewActions taskId={task.id} live={review} /> : null}
+          {task.notice === undefined ? null : (
+            <TaskNotice taskId={task.id} notice={task.notice} live={review} />
+          )}
+        </>
+      );
+    },
     [review],
   );
   const renderAttachments = useCallback(
@@ -195,6 +206,7 @@ function TaskBoard({
         renderThreadLink={renderThreadLink}
         onSelectTask={(id) => setOpenTaskId(id)}
         canSelect={(id) => tasks.some((task) => task.id === id)}
+        review={review}
         onClose={() => setOpenTaskId(null)}
       />
     </>

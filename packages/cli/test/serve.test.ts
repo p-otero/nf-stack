@@ -211,6 +211,12 @@ interface Payload {
     labels?: string[];
     acceptance?: { text: string; result: string; evidence?: string }[];
     attachments?: Attachment[];
+    notice?: {
+      id: string;
+      state: string;
+      delivery: string | null;
+      reason: string | null;
+    };
   }[];
   project: string | null;
   projects: { prefix: string; name: string }[];
@@ -1048,6 +1054,40 @@ describe("nf serve coordinator notices", () => {
     expect(repeated.status).toBe(409);
     expect(t3.calls()).toHaveLength(2);
     expect(noticeRows(home)).toHaveLength(2);
+  });
+
+  test("the board payload carries each task's latest notice, and the ETag follows it", async () => {
+    const home = tmp("nf-serve-home-");
+    const cwd = project(home, "notice-board", "NB", "A screen");
+    uiReview(home, cwd, "NB-001", { themes: ["light", "dark"], passing: true });
+    registered(home, cwd);
+    const t3 = fakeT3();
+    t3.configure({ stderr: "No running T3 Code server uses C:\\t3.", exitCode: 1 });
+    const served = await serve(home, ["--port", "0"], { NF_T3_CLI: t3.command });
+    const source = await pageSource(served.origin);
+
+    const before = await board(served.origin, "NB");
+    const etag = before.headers.get("etag") ?? "";
+    expect(((await before.json()) as Payload).tasks[0]?.notice).toBeUndefined();
+
+    const accepted = await post(
+      served.origin,
+      "/api/tasks/NB-001/accept",
+      writeHeaders(served.origin, source.token),
+      "{}",
+    );
+    expect(accepted.status).toBe(200);
+
+    const after = await board(served.origin, "NB");
+    expect(after.status).toBe(200);
+    expect(after.headers.get("etag")).not.toBe(etag);
+    const payload = (await after.json()) as Payload;
+    expect(payload.tasks[0]?.notice).toMatchObject({
+      id: noticeRows(home)[0]?.id,
+      state: "failed",
+      delivery: null,
+      reason: "No running T3 Code server uses C:\\t3.",
+    });
   });
 
   test("a missing t3 command fails the notice but not the decision", async () => {
