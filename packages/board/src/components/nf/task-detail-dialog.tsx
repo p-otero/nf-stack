@@ -9,6 +9,8 @@ import { TaskChangesSection } from "@/components/nf/task-changes-section";
 import { branchHistoryHref, projectOfTask } from "@/components/nf/task-git-data";
 import { TaskGitLine } from "@/components/nf/task-git-line";
 import { useBranchState, useChanges } from "@/components/nf/task-git-state";
+import { TaskNotice } from "@/components/nf/task-notice";
+import type { ReviewLive } from "@/components/nf/review-actions";
 import { TaskStatsStrip } from "@/components/nf/task-stats-strip";
 
 const HIDDEN_SECTIONS = ["status", "cost", "attemptsSummary", "acceptance"] as const;
@@ -16,6 +18,8 @@ const HIDDEN_SECTIONS = ["status", "cost", "attemptsSummary", "acceptance"] as c
 type NfTaskDetailDialogProps = Omit<TaskDetailDialogProps, "task" | "onClose" | "labels"> & {
   task: TaskView | undefined;
   live: boolean;
+  /** Where a live board sends a notice again; a snapshot has no channel and shows no button. */
+  review?: ReviewLive | undefined;
   onClose: () => void;
   labels?: AgentTaskBoardLabelsInput;
 };
@@ -24,7 +28,7 @@ const openHistory = (branch: TaskBranch) => {
   window.location.assign(branchHistoryHref(window.location.href, branch));
 };
 
-function NfTaskDetailDialog({ task, live, onClose, ...props }: NfTaskDetailDialogProps) {
+function NfTaskDetailDialog({ task, live, review, onClose, ...props }: NfTaskDetailDialogProps) {
   const [shown, setShown] = useState(task);
   if (task !== undefined && task !== shown) setShown(task);
   const current = task ?? shown;
@@ -47,8 +51,18 @@ function NfTaskDetailDialog({ task, live, onClose, ...props }: NfTaskDetailDialo
           <TaskGitLine state={state} changes={changes} onOpenHistory={openHistory} />
         </>
       )}
-      renderBeforeBody={() => (
-        <TaskChangesSection state={state} changes={changes} project={project} now={now} />
+      renderBeforeBody={(shownTask) => (
+        <>
+          {shownTask.notice === undefined ? null : (
+            <TaskNotice
+              taskId={shownTask.id}
+              notice={shownTask.notice}
+              live={review}
+              variant="line"
+            />
+          )}
+          <TaskChangesSection state={state} changes={changes} project={project} now={now} />
+        </>
       )}
     />
   );

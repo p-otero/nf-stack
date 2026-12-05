@@ -9,6 +9,10 @@ type Liveness = "running" | "idle" | "waiting_input" | "suspect_dead" | "finishe
 
 type ContextMode = "fresh" | "reuse" | "fork" | "compact"
 
+type NoticeState = "pending" | "sending" | "sent" | "failed" | "no_coordinator" | "expired"
+
+type NoticeDelivery = "started" | "queued"
+
 interface AgentRef {
   /** Provider id, such as "codex" or "claudeAgent". */
   provider: string
@@ -91,6 +95,16 @@ interface TaskLocation {
   href?: string
 }
 
+/** The notice a decided task's coordinator message left, in the order the board learns it. */
+interface TaskNotice {
+  id: string
+  state: NoticeState
+  /** How T3 took a sent message: a new turn, or the next turn of a busy thread. */
+  delivery: NoticeDelivery | null
+  /** The sender's one line for a notice that did not arrive; null while it may still. */
+  reason: string | null
+}
+
 interface TaskView {
   id: string
   title: string
@@ -117,6 +131,8 @@ interface TaskView {
   links?: TaskLink[]
   /** Screenshots and files; images open in a lightbox. */
   attachments?: Attachment[]
+  /** The delivery of the message that should wake the task's coordinator thread. */
+  notice?: TaskNotice
   location?: TaskLocation
   /** ISO 8601 UTC. */
   updatedAt: string
@@ -145,8 +161,11 @@ export type {
   AttemptView,
   ContextMode,
   Liveness,
+  NoticeDelivery,
+  NoticeState,
   TaskLink,
   TaskLocation,
+  TaskNotice,
   TaskStatus,
   TaskView,
   ThreadRef,

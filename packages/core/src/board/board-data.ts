@@ -11,6 +11,7 @@ import { syncView } from "../usage/sync-status.ts";
 import type { SyncReport } from "../usage/sync-status.ts";
 import { boardViews } from "./board-view.ts";
 import { boardStages } from "./code-location.ts";
+import { latestNoticeViews, withNotice } from "./notice-view.ts";
 import type { GitProbe } from "./code-location.ts";
 import type { PullRequestSource } from "./pull-request-source.ts";
 import type { BoardPageData, BoardProject } from "../system/board-page.ts";
@@ -92,6 +93,11 @@ export const boardData = Effect.fn("Board.boardData")(function* (options: BoardD
     { concurrency: PROJECT_CONCURRENCY },
   );
   const configs = yield* Effect.forEach(included, projectConfig(options));
+  const notices = yield* Effect.forEach(included, (project) => latestNoticeViews(project.id));
+  const tasks = views.flatMap((projectViews, index) => {
+    const latest = notices[index] ?? new Map();
+    return projectViews.map((view) => withNotice(view, latest.get(view.id)));
+  });
   const strategy = yield* telemetryView({
     projectId: options.projectId,
     groupBy: TELEMETRY_GROUP_BY.STRATEGY,
@@ -112,7 +118,7 @@ export const boardData = Effect.fn("Board.boardData")(function* (options: BoardD
   });
   const sync = yield* syncView(options.sync ?? { running: false, error: null, skipped: null });
   const data: BoardPageData = {
-    tasks: views.flat(),
+    tasks,
     stages: stageUnion(configs),
     telemetry: { strategy, model, coordinator },
     sync,

@@ -194,6 +194,27 @@ export const reviewTask = async (
   }
 };
 
+/** Asks the server to send one notice again, behind the same guard as a decision. */
+export const retryNotice = async (
+  channel: ReviewChannel,
+  taskId: string,
+  noticeId: string,
+): Promise<void> => {
+  const path = `${channel.actions}/${encodeURIComponent(taskId)}/notices/${encodeURIComponent(noticeId)}/retry`;
+  const response = await fetch(path, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-NF-Board-Token": channel.token,
+    },
+    body: "{}",
+  });
+  const body: unknown = await response.json().catch(() => null);
+  if (!response.ok) {
+    throw new Error(errorMessage(body) ?? `the notice retry answered ${response.status}`);
+  }
+};
+
 /** What `nf serve` gives the page to run a sync: its board API and this server's token. */
 export interface SyncChannel {
   readonly api: string;

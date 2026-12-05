@@ -2,6 +2,7 @@
  * knows nothing about SQLite, T3 or NF. */
 import * as Schema from "effect/Schema";
 import { AttemptStatus, CheckResult, ContextMode } from "./attempt.ts";
+import { CoordinatorNoticeState, NoticeDelivery } from "./notice.ts";
 import { AcceptanceResult, AnalysisMode, TaskStatus } from "./task.ts";
 
 export const QUALITY = {
@@ -183,6 +184,17 @@ export const TaskStage = Schema.Struct({
 });
 export type TaskStage = typeof TaskStage.Type;
 
+/** The task's latest coordinator notice: what became of the message that should wake its thread. */
+export const TaskNoticeView = Schema.Struct({
+  id: Schema.String,
+  state: CoordinatorNoticeState,
+  /** How T3 took a sent message: a new turn, or the next turn of a busy thread. */
+  delivery: Schema.NullOr(NoticeDelivery),
+  /** The sender's one line for a notice that did not arrive; null while it may still. */
+  reason: Schema.NullOr(Schema.String),
+});
+export type TaskNoticeView = typeof TaskNoticeView.Type;
+
 export const TaskView = Schema.Struct({
   id: Schema.String,
   title: Schema.String,
@@ -230,6 +242,8 @@ export const TaskView = Schema.Struct({
   attachments: Schema.optionalKey(Schema.Array(AttachmentView)),
   /** The task's pull requests, branches and commits, newest evidence first. */
   links: Schema.optionalKey(Schema.Array(TaskLink)),
+  /** The notice a decided task's coordinator message left; absent until a decision writes one. */
+  notice: Schema.optionalKey(TaskNoticeView),
   /** Absent when the task has no code yet. */
   location: Schema.optionalKey(TaskLocation),
   updatedAt: Schema.String,
