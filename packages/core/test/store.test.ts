@@ -181,7 +181,7 @@ describe("tasks", () => {
       /#2 fail/,
     );
     await f.store.checkItem(f.projectId, t.key, 2, "pass", "fixed");
-    const done = await f.store.acceptTask(f.projectId, t.key);
+    const { task: done } = await f.store.acceptTask(f.projectId, t.key);
     expect(done.status).toBe("done");
     expect(done.acceptance.map((a) => a.evidence)).toEqual(["e1", "fixed", null]);
     await rejects(() => f.store.checkItem(f.projectId, t.key, 1, "fail"), "illegal_transition");
@@ -204,7 +204,7 @@ describe("tasks", () => {
     await f.store.setStatus(f.projectId, t.key, "review");
     await rejects(() => f.store.acceptTask(f.projectId, t.key), "live_attempt", new RegExp(a.key));
     await f.store.finishAttempt(f.projectId, a.key, { status: "succeeded" });
-    expect((await f.store.acceptTask(f.projectId, t.key)).status).toBe("done");
+    expect((await f.store.acceptTask(f.projectId, t.key)).task.status).toBe("done");
 
     const u = await addTask(f);
     const b = await startImpl(f, u.key);
@@ -220,7 +220,7 @@ describe("tasks", () => {
     const a1 = await startImpl(f, t.key);
     await f.store.finishAttempt(f.projectId, a1.key, { status: "succeeded" });
     await passAll(f, t.key);
-    expect((await f.store.acceptTask(f.projectId, t.key)).accepted_first_pass).toBe(true);
+    expect((await f.store.acceptTask(f.projectId, t.key)).task.accepted_first_pass).toBe(true);
 
     // a repair attempt exists -> false
     const u = await addTask(f);
@@ -231,7 +231,7 @@ describe("tasks", () => {
     expect(b2.repair_of).toBe(b1.key);
     await f.store.finishAttempt(f.projectId, b2.key, { status: "succeeded" });
     await passAll(f, u.key);
-    expect((await f.store.acceptTask(f.projectId, u.key)).accepted_first_pass).toBe(false);
+    expect((await f.store.acceptTask(f.projectId, u.key)).task.accepted_first_pass).toBe(false);
 
     // first implementation attempt failed, a retry succeeded -> false
     const v = await addTask(f);
@@ -240,14 +240,14 @@ describe("tasks", () => {
     const c2 = await startImpl(f, v.key);
     await f.store.finishAttempt(f.projectId, c2.key, { status: "succeeded" });
     await passAll(f, v.key);
-    expect((await f.store.acceptTask(f.projectId, v.key)).accepted_first_pass).toBe(false);
+    expect((await f.store.acceptTask(f.projectId, v.key)).task.accepted_first_pass).toBe(false);
 
     // no implementation attempt at all -> not applicable
     const w = await addTask(f);
     await f.store.setStatus(f.projectId, w.key, "working");
     await f.store.setStatus(f.projectId, w.key, "review");
     await passAll(f, w.key);
-    expect((await f.store.acceptTask(f.projectId, w.key)).accepted_first_pass).toBeNull();
+    expect((await f.store.acceptTask(f.projectId, w.key)).task.accepted_first_pass).toBeNull();
   });
 
   test("interventions are counted and audited", async () => {
@@ -519,7 +519,7 @@ describe("attempts", () => {
       ["status", "working", "review", a.key],
     ]);
     await passAll(f, t.key);
-    expect((await f.store.acceptTask(f.projectId, t.key)).status).toBe("done");
+    expect((await f.store.acceptTask(f.projectId, t.key)).task.status).toBe("done");
   });
 
   test("a writing attempt on a review task moves it back to working, audited", async () => {

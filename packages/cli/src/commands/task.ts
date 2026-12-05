@@ -276,13 +276,13 @@ const transition = Effect.fn("cli.task.transition")(function* (
         yield* store.updateTask(project.id, key, { evidence: a.str("evidence") }, actor);
       return kind === "approve"
         ? yield* store.approveTask(project.id, key, { reason: a.str("reason"), actor })
-        : yield* store.acceptTask(project.id, key, {
+        : (yield* store.acceptTask(project.id, key, {
             reason: a.str("reason"),
             actor,
             approvedByUser: a.bool("approved-by-user"),
             ...(config === undefined ? {} : { themes: config.themes }),
             uiChange,
-          });
+          })).task;
     }),
   );
   yield* cli.emit(
@@ -302,7 +302,7 @@ const reject = Effect.fn("cli.task.reject")(function* (argv: string[]) {
   const rejected = yield* store.rejectReview(project.id, key, yield* a.need("comment"), {
     actor: yield* a.actor("user"),
   });
-  yield* cli.emit(rejected, () => taskLine(rejected));
+  yield* cli.emit(rejected.task, () => taskLine(rejected.task));
 });
 
 const intervene = Effect.fn("cli.task.intervene")(function* (argv: string[]) {

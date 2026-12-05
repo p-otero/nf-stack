@@ -129,7 +129,7 @@ async function accept(f: Fixture, key: string): Promise<Task> {
   await f.store.setStatus(f.projectId, key, "working");
   await f.store.setStatus(f.projectId, key, "review");
   await passAll(f, key);
-  return f.store.acceptTask(f.projectId, key);
+  return (await f.store.acceptTask(f.projectId, key)).task;
 }
 
 describe("attempt coordinator attribution", () => {

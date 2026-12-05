@@ -88,7 +88,9 @@ describe("design tasks", () => {
     await f.store.checkItem(f.projectId, task.key, 1, "pass", "mockup attached");
     await inReview(f, task.key);
 
-    const done = await f.store.acceptTask(f.projectId, task.key, { approvedByUser: true });
+    const { task: done } = await f.store.acceptTask(f.projectId, task.key, {
+      approvedByUser: true,
+    });
     expect(done.status).toBe("done");
     expect(done.acceptance.map((item) => item.result)).toEqual(["pass", "pass"]);
     expect(done.acceptance[1]?.evidence).toBe("approved by the user");
@@ -136,7 +138,7 @@ describe("design tasks", () => {
     expect(refused.code).toBe("acceptance_incomplete");
     expect(refused.message).toContain("#2 unverified");
     await f.store.checkItem(f.projectId, task.key, 2, "pass", "approved in the kickoff");
-    expect((await f.store.acceptTask(f.projectId, task.key)).status).toBe("done");
+    expect((await f.store.acceptTask(f.projectId, task.key)).task.status).toBe("done");
   });
 
   test("the board marks a design review as awaiting approval and labels it Design", async () => {
