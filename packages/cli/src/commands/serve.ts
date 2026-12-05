@@ -29,8 +29,15 @@ import { version } from "../version.ts";
 import { serveGit } from "./serve-git.ts";
 import { ifNoneMatch, json, notModified, send, sendJson } from "./serve-http.ts";
 import { SYNC_PATH, serveSync } from "./serve-sync.ts";
-import { TASK_ACTION_PATH, serveTaskAction, writeGuard } from "./serve-write.ts";
-import type { WriteGuard } from "./serve-write.ts";
+import {
+  NOTICE_RETRY_PATH,
+  TASK_ACTION_PATH,
+  noticeDelivery,
+  serveNoticeRetry,
+  serveTaskAction,
+  writeGuard,
+} from "./serve-write.ts";
+import type { TaskActionContext, WriteGuard } from "./serve-write.ts";
 
 const HOST = "127.0.0.1";
 export const DEFAULT_BOARD_PORT = 4646;
@@ -59,6 +66,8 @@ interface ServeContext {
   readonly prices: PriceFile;
   /** The telemetry sync behind the board: its schedule, the refresh route and the tab's progress. */
   readonly scheduler: SyncScheduler;
+  /** One send of a coordinator notice, through t3 on this machine. */
+  readonly deliverNotice: TaskActionContext["deliverNotice"];
 }
 
 interface Bound {
@@ -269,6 +278,18 @@ async function answer(
     }
     return serveTaskAction(context, guard, req, res, taskRef, action);
   }
+  const noticeRetry = NOTICE_RETRY_PATH.exec(url.pathname);
+  if (noticeRetry !== null) {
+    const taskRef = noticeRetry[1];
+    const noticeId = noticeRetry[2];
+    if (req.method !== "POST") {
+      return sendJson(res, 405, { error: "notice retries answer POST only" }, { Allow: "POST" });
+    }
+    if (taskRef === undefined || noticeId === undefined) {
+      return sendJson(res, 404, { error: `'${url.pathname}' is not an nf serve route` });
+    }
+    return serveNoticeRetry(context, guard, req, res, taskRef, noticeId);
+  }
   if (req.method !== "GET") {
     return sendJson(res, 405, { error: "nf serve answers GET only" }, { Allow: "GET" });
   }
@@ -344,14 +365,23 @@ export const serve = Effect.fn("cli.serve")(function* (argv: string[]) {
   });
   const prices = yield* loadBoardPrices(cli.home, cli.env);
   const machine = yield* loadMachineConfig(cli.home);
+  const notices = noticeDelivery(cli);
   const scheduler = yield* usageSyncScheduler({
     t3State: t3StatePath(cli.env),
     piSessions: cli.env["NF_PI_SESSIONS"] ?? join(homedir(), ".pi", "agent", "sessions"),
     prices,
     intervalMs: machine.syncIntervalMs,
+    tick: notices.drain,
     provideStore: cli.withStore,
   });
-  const context: ServeContext = { cli, page, locations: locationCache(), prices, scheduler };
+  const context: ServeContext = {
+    cli,
+    page,
+    locations: locationCache(),
+    prices,
+    scheduler,
+    deliverNotice: notices.deliverNotice,
+  };
   const guard = writeGuard(token, port);
   const server = createServer((req, res) => {
     void answer(context, guard, req, res)

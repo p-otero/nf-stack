@@ -17,6 +17,8 @@ import type { Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { fakeT3 } from "../../core/test/fake-t3.ts";
+import type { FakeT3 } from "../../core/test/fake-t3.ts";
 
 // `nf serve` runs the real nf under *node*, like the rest of the CLI tests.
 const NODE = process.env["NF_TEST_NODE"] ?? "node";
@@ -25,6 +27,8 @@ const FIXTURES = join(import.meta.dir, "..", "..", "core", "test", "fixtures");
 const ABSENT_T3 = join(FIXTURES, "statev2-absent.sqlite");
 // A serve that syncs reads the machine's sources: tests point both at invented ones.
 const ABSENT_PI = join(FIXTURES, "pi-sessions-absent");
+// No test in this file may run the machine's real t3; the notice tests point NF_T3_CLI at a fake.
+const MISSING_T3_CLI = join(FIXTURES, "absent-t3-command");
 
 setDefaultTimeout(120_000);
 
@@ -85,7 +89,13 @@ function nf(home: string, cwd: string, args: string[]): Run {
   const result = spawnSync(NODE, [BIN, ...args], {
     cwd,
     encoding: "utf8",
-    env: { ...process.env, NF_HOME: home, NF_T3_STATE: ABSENT_T3, NF_PI_SESSIONS: ABSENT_PI },
+    env: {
+      ...process.env,
+      NF_HOME: home,
+      NF_T3_STATE: ABSENT_T3,
+      NF_PI_SESSIONS: ABSENT_PI,
+      NF_T3_CLI: MISSING_T3_CLI,
+    },
   });
   return { code: result.status ?? -1, out: result.stdout, err: result.stderr };
 }
@@ -124,6 +134,7 @@ function startServe(home: string, args: string[], env: Record<string, string> = 
       NF_HOME: home,
       NF_T3_STATE: ABSENT_T3,
       NF_PI_SESSIONS: ABSENT_PI,
+      NF_T3_CLI: MISSING_T3_CLI,
       ...env,
     },
     stdio: ["ignore", "pipe", "pipe"],
@@ -509,7 +520,12 @@ describe("nf serve", () => {
       '{"comment":"Looks right"}',
     );
     expect(accepted.status).toBe(200);
-    expect(JSON.parse(accepted.body)).toEqual({ key: "AP-001", action: "accept", status: "done" });
+    expect(JSON.parse(accepted.body)).toEqual({
+      key: "AP-001",
+      action: "accept",
+      status: "done",
+      notice: { state: "no_coordinator" },
+    });
 
     const payload = await payloadOf(served.origin, "AP");
     expect(payload.tasks[0]?.status).toBe("done");
@@ -572,7 +588,12 @@ describe("nf serve", () => {
       '{"comment":"The flow is right"}',
     );
     expect(accepted.status).toBe(200);
-    expect(JSON.parse(accepted.body)).toEqual({ key: "DG-001", action: "accept", status: "done" });
+    expect(JSON.parse(accepted.body)).toEqual({
+      key: "DG-001",
+      action: "accept",
+      status: "done",
+      notice: { state: "no_coordinator" },
+    });
 
     const after = await payloadOf(served.origin, "DG");
     expect(after.tasks[0]?.status).toBe("done");
@@ -680,6 +701,7 @@ describe("nf serve", () => {
       key: "RJ-001",
       action: "reject",
       status: "working",
+      notice: { state: "no_coordinator" },
     });
 
     const payload = await payloadOf(served.origin, "RJ");
@@ -936,6 +958,241 @@ describe("nf serve telemetry sync", () => {
   }, 60_000);
 });
 
+const writeHeaders = (origin: string, token: string) => ({
+  "Content-Type": "application/json",
+  "X-NF-Board-Token": token,
+  Origin: origin,
+});
+
+describe("nf serve coordinator notices", () => {
+  const THREAD = "thread-meta";
+
+  function registered(home: string, cwd: string, thread = THREAD): void {
+    const result = nf(home, cwd, ["coordinator", "register", "--thread", thread]);
+    if (result.code !== 0) throw new Error(`nf coordinator register failed: ${result.err}`);
+  }
+
+  function sentConfig(): FakeT3 {
+    const t3 = fakeT3();
+    t3.configure({
+      json: {
+        threadId: THREAD,
+        messageId: "message-1",
+        runId: "run-1",
+        status: "running",
+        delivery: "started",
+      },
+    });
+    return t3;
+  }
+
+  test("notifies on an approve and a reject, once per decision", async () => {
+    const home = tmp("nf-serve-home-");
+    const cwd = project(home, "notify", "NT", "A screen");
+    uiReview(home, cwd, "NT-001", { themes: ["light", "dark"], passing: true });
+    expect(
+      nf(home, cwd, ["task", "add", "--title", "Second", "--goal", "g", "--acceptance", "a"]).code,
+    ).toBe(0);
+    uiReview(home, cwd, "NT-002", { themes: ["light", "dark"], passing: true });
+    registered(home, cwd);
+    const t3 = sentConfig();
+    const served = await serve(home, ["--port", "0"], { NF_T3_CLI: t3.command });
+    const source = await pageSource(served.origin);
+    const headers = writeHeaders(served.origin, source.token);
+
+    const accepted = await post(
+      served.origin,
+      "/api/tasks/NT-001/accept",
+      headers,
+      '{"comment":"Looks right"}',
+    );
+    expect(accepted.status).toBe(200);
+    expect(JSON.parse(accepted.body)).toEqual({
+      key: "NT-001",
+      action: "accept",
+      status: "done",
+      notice: { state: "sent" },
+    });
+
+    const rejected = await post(
+      served.origin,
+      "/api/tasks/NT-002/reject",
+      headers,
+      '{"comment":"The footer overlaps"}',
+    );
+    expect(rejected.status).toBe(200);
+    expect(JSON.parse(rejected.body)).toEqual({
+      key: "NT-002",
+      action: "reject",
+      status: "working",
+      notice: { state: "sent" },
+    });
+
+    expect(t3.calls()).toEqual([
+      {
+        argv: ["thread", "send", "--json", THREAD, "-"],
+        stdin: "NT-001 approved on the board: Looks right",
+      },
+      {
+        argv: ["thread", "send", "--json", THREAD, "-"],
+        stdin: "NT-002 rejected on the board: The footer overlaps",
+      },
+    ]);
+
+    const repeated = await post(
+      served.origin,
+      "/api/tasks/NT-001/accept",
+      headers,
+      '{"comment":"Looks right"}',
+    );
+    expect(repeated.status).toBe(409);
+    expect(t3.calls()).toHaveLength(2);
+    expect(noticeRows(home)).toHaveLength(2);
+  });
+
+  test("a missing t3 command fails the notice but not the decision", async () => {
+    const home = tmp("nf-serve-home-");
+    const cwd = project(home, "missing-t3", "MS", "A screen");
+    uiReview(home, cwd, "MS-001", { themes: ["light", "dark"], passing: true });
+    registered(home, cwd);
+    const absent = join(tmp("nf-absent-t3-"), "t3.cmd");
+    fakeT3();
+    const served = await serve(home, ["--port", "0"], { NF_T3_CLI: absent });
+    const source = await pageSource(served.origin);
+
+    const accepted = await post(
+      served.origin,
+      "/api/tasks/MS-001/accept",
+      writeHeaders(served.origin, source.token),
+      "{}",
+    );
+
+    expect(accepted.status).toBe(200);
+    expect(JSON.parse(accepted.body)).toEqual({
+      key: "MS-001",
+      action: "accept",
+      status: "done",
+      notice: { state: "failed", reason: expect.stringContaining("t3.cmd") },
+    });
+    expect(noticeRows(home)[0]).toMatchObject({
+      state: "failed",
+      error_kind: "t3_missing",
+      tries: 1,
+    });
+  });
+
+  test("retries a failed notice only from its own page", async () => {
+    const home = tmp("nf-serve-home-");
+    const cwd = project(home, "retry", "RY", "A screen");
+    uiReview(home, cwd, "RY-001", { themes: ["light", "dark"], passing: true });
+    registered(home, cwd);
+    const t3 = fakeT3();
+    t3.configure({ stderr: "No running T3 Code server uses C:\\t3.", exitCode: 1 });
+    const served = await serve(home, ["--port", "0"], { NF_T3_CLI: t3.command });
+    const source = await pageSource(served.origin);
+    const headers = writeHeaders(served.origin, source.token);
+
+    const accepted = await post(served.origin, "/api/tasks/RY-001/accept", headers, "{}");
+    expect(accepted.status).toBe(200);
+    expect(JSON.parse(accepted.body).notice).toEqual({
+      state: "failed",
+      reason: "No running T3 Code server uses C:\\t3.",
+    });
+    const notice = noticeRows(home)[0];
+    if (notice === undefined) throw new Error("the decision wrote no notice");
+    expect(notice.error_kind).toBe("server_not_running");
+    const path = `/api/tasks/RY-001/notices/${notice.id}/retry`;
+
+    const noToken = await post(
+      served.origin,
+      path,
+      { "Content-Type": "application/json", Origin: served.origin },
+      "",
+    );
+    expect(noToken.status).toBe(403);
+    const foreignOrigin = await post(
+      served.origin,
+      path,
+      {
+        "Content-Type": "application/json",
+        "X-NF-Board-Token": source.token,
+        Origin: "http://evil.example",
+      },
+      "",
+    );
+    expect(foreignOrigin.status).toBe(403);
+    expect(t3.calls()).toHaveLength(1);
+
+    t3.configure({
+      json: {
+        threadId: THREAD,
+        messageId: "message-2",
+        runId: "run-2",
+        status: "running",
+        delivery: "started",
+      },
+    });
+    const retried = await post(served.origin, path, headers, "");
+    expect(retried.status).toBe(200);
+    expect(JSON.parse(retried.body)).toEqual({ key: "RY-001", notice: { state: "sent" } });
+    expect(t3.calls()).toHaveLength(2);
+    expect(noticeRows(home)[0]).toMatchObject({ state: "sent", t3_message_id: "message-2" });
+
+    const again = await post(served.origin, path, headers, "");
+    expect(again.status).toBe(409);
+    expect(t3.calls()).toHaveLength(2);
+  });
+
+  test("a notice older than a day expires instead of being sent by the drain", async () => {
+    const home = tmp("nf-serve-home-");
+    const cwd = project(home, "expired", "EX", "A screen");
+    uiReview(home, cwd, "EX-001", { themes: ["light", "dark"], passing: true });
+    registered(home, cwd);
+    const t3 = fakeT3();
+    t3.configure({ stderr: "No running T3 Code server uses C:\\t3.", exitCode: 1 });
+    const first = await serve(home, ["--port", "0"], { NF_T3_CLI: t3.command });
+    const firstSource = await pageSource(first.origin);
+    const accepted = await post(
+      first.origin,
+      "/api/tasks/EX-001/accept",
+      writeHeaders(first.origin, firstSource.token),
+      "{}",
+    );
+    expect(accepted.status).toBe(200);
+    const notice = noticeRows(home)[0];
+    if (notice === undefined) throw new Error("the decision wrote no notice");
+    expect(notice.state).toBe("failed");
+    backdateNotice(home, notice.id, 25 * 60 * 60 * 1000);
+    first.child.kill();
+    await first.run();
+
+    t3.configure({
+      json: {
+        threadId: THREAD,
+        messageId: "message-3",
+        runId: "run-3",
+        status: "running",
+        delivery: "started",
+      },
+    });
+    const second = await serve(home, ["--port", "0"], { NF_T3_CLI: t3.command });
+    const expired = await waitForNoticeState(home, notice.id, "expired");
+    expect(expired).not.toBeNull();
+    expect(t3.calls()).toHaveLength(1);
+
+    const secondSource = await pageSource(second.origin);
+    const retried = await post(
+      second.origin,
+      `/api/tasks/EX-001/notices/${notice.id}/retry`,
+      writeHeaders(second.origin, secondSource.token),
+      "",
+    );
+    expect(retried.status).toBe(200);
+    expect(JSON.parse(retried.body)).toEqual({ key: "EX-001", notice: { state: "sent" } });
+    expect(t3.calls()).toHaveLength(2);
+  }, 90_000);
+});
+
 /** An invented Pi session: one assistant turn with a cost Pi reported itself. */
 function piSessions(dir: string): string {
   const root = join(dir, "sessions");
@@ -983,6 +1240,56 @@ function storeRows<T>(home: string, query: string): T[] {
   } finally {
     db.close();
   }
+}
+
+interface NoticeRow {
+  id: string;
+  task_key: string;
+  state: string;
+  error_kind: string | null;
+  reason: string | null;
+  tries: number;
+  t3_message_id: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+function noticeRows(home: string): NoticeRow[] {
+  return storeRows<NoticeRow>(
+    home,
+    `SELECT n.id, t.key AS task_key, n.state, n.error_kind, n.reason, n.tries,
+        n.t3_message_id, n.created_at, n.updated_at
+     FROM coordinator_notices n JOIN tasks t ON t.id = n.task_id
+     ORDER BY n.created_at, n.id`,
+  );
+}
+
+function backdateNotice(home: string, id: string, ageMs: number): void {
+  const at = new Date(Date.now() - ageMs).toISOString();
+  const db = new DatabaseSync(join(home, "nf.db"));
+  try {
+    db.prepare("UPDATE coordinator_notices SET created_at = ?, updated_at = ? WHERE id = ?").run(
+      at,
+      at,
+      id,
+    );
+  } finally {
+    db.close();
+  }
+}
+
+async function waitForNoticeState(
+  home: string,
+  id: string,
+  state: string,
+): Promise<NoticeRow | null> {
+  const deadline = Date.now() + 20_000;
+  while (Date.now() < deadline) {
+    const notice = noticeRows(home).find((row) => row.id === id);
+    if (notice?.state === state) return notice;
+    await new Promise((resume) => setTimeout(resume, 200));
+  }
+  return null;
 }
 
 /** The newest recorded pass, once the schedule has made one. */

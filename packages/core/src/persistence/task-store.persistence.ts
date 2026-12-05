@@ -186,10 +186,17 @@ export class TaskStore extends Context.Service<
     readonly claimNotice: Op<boolean, [id: string]>;
     readonly markNoticeResult: Op<CoordinatorNotice, [id: string, result: NoticeResult]>;
     readonly markNoticeExpired: Op<CoordinatorNotice, [id: string]>;
+    /** Put a failed or expired notice back in the queue for one person-requested send. */
+    readonly requeueNotice: Op<CoordinatorNotice, [id: string]>;
+    /** Reclaim a `sending` row no sender finished before `staleBefore`; null when none. */
+    readonly reclaimStaleNotice: Op<CoordinatorNotice | null, [id: string, staleBefore: string]>;
+    readonly findNotice: Op<CoordinatorNotice | null, [id: string]>;
     /** The newest notice of every task of the project. */
     readonly listLatestNotices: Op<CoordinatorNotice[], [projectId: string]>;
     /** Every pending or failed notice, oldest first; the drain applies the retry limits. */
     readonly listDrainableNotices: Op<CoordinatorNotice[], []>;
+    /** The rows left `sending` before `before`, oldest first. */
+    readonly listStaleNotices: Op<CoordinatorNotice[], [before: string]>;
     readonly summary: Op<StatusSummary, [projectId: string]>;
   }
 >()("nf/persistence/TaskStore") {}
