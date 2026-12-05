@@ -1,0 +1,179 @@
+import * as Effect from "effect/Effect";
+import { COORDINATOR_NOTICE_STATE, NOTICE_DELIVERIES, NOTICE_ERROR_KINDS } from "@nf/contracts";
+import type { CoordinatorNotice } from "@nf/contracts";
+import { ulid } from "../domain/ids.ts";
+import { oneOf, optText, text } from "../domain/validate.ts";
+import {
+  decodeCoordinatorNotice,
+  decodeTaskEventTask,
+  fail,
+  one,
+  type StoreContext,
+} from "./store-rows.ts";
+import type { TaskStoreFamily } from "./tasks.persistence.ts";
+
+export interface EnqueueNoticeInput {
+  /** The decision event the notice delivers; its `task_event_id` is unique. */
+  readonly taskEventId: string;
+  /** The recipient chosen from the store; null stores the notice as `no_coordinator`. */
+  readonly threadId?: string | null | undefined;
+  readonly text: string;
+}
+
+export type NoticeResult =
+  | {
+      readonly outcome: "sent";
+      readonly delivery: string;
+      readonly messageId: string;
+      readonly runId: string | null;
+    }
+  | { readonly outcome: "failed"; readonly errorKind: string; readonly reason: string | null };
+
+export const coordinatorNoticeStore = (
+  ctx: StoreContext,
+  tasks: Pick<TaskStoreFamily, "findTaskRow">,
+) => {
+  const { sql, now } = ctx;
+  const { findTaskRow } = tasks;
+
+  const loadNotice = Effect.fnUntraced(function* (id: string) {
+    const row = yield* one(sql`SELECT n.id, n.project_id, n.task_id, t.key AS task_key,
+        n.task_event_id, n.thread_id, n.text, n.state, n.error_kind, n.reason, n.delivery,
+        n.t3_message_id, n.t3_run_id, n.tries, n.created_at, n.updated_at
+      FROM coordinator_notices n JOIN tasks t ON t.id = n.task_id WHERE n.id = ${id}`);
+    if (row === undefined) return yield* fail("not_found", `notice ${id} not found`);
+    return decodeCoordinatorNotice(row);
+  });
+
+  const enqueueNotice = Effect.fn("TaskStore.enqueueNotice")(function* (
+    projectId: string,
+    ref: string,
+    input: EnqueueNoticeInput,
+  ) {
+    const task = yield* findTaskRow(projectId, ref);
+    const noticeText = yield* text("notice text", input.text);
+    const thread =
+      input.threadId === null || input.threadId === undefined
+        ? null
+        : yield* text("coordinator thread", input.threadId);
+    const event = yield* one(sql`SELECT task_id FROM task_events WHERE id = ${input.taskEventId}`);
+    if (event === undefined) {
+      return yield* fail("not_found", `task event ${input.taskEventId} not found`);
+    }
+    if (decodeTaskEventTask(event).task_id !== task.id) {
+      return yield* fail(
+        "invalid_value",
+        `task event ${input.taskEventId} belongs to another task`,
+      );
+    }
+    const existing = yield* one(
+      sql`SELECT id FROM coordinator_notices WHERE task_event_id = ${input.taskEventId}`,
+    );
+    if (existing !== undefined) {
+      return yield* fail("conflict", `${task.key}: the decision event already has a notice`);
+    }
+    const id = ulid();
+    const at = yield* now;
+    yield* sql`INSERT INTO coordinator_notices ${sql.insert({
+      id,
+      project_id: projectId,
+      task_id: task.id,
+      task_event_id: input.taskEventId,
+      thread_id: thread,
+      text: noticeText,
+      state:
+        thread === null
+          ? COORDINATOR_NOTICE_STATE.NO_COORDINATOR
+          : COORDINATOR_NOTICE_STATE.PENDING,
+      error_kind: null,
+      reason: null,
+      delivery: null,
+      t3_message_id: null,
+      t3_run_id: null,
+      tries: 0,
+      created_at: at,
+      updated_at: at,
+    })}`;
+    return yield* loadNotice(id);
+  }, sql.withTransaction);
+
+  /** Take one row for sending; false means another sender got it or it is no longer drainable. */
+  const claimNotice = Effect.fn("TaskStore.claimNotice")(function* (id: string) {
+    const at = yield* now;
+    const claimed = yield* sql`UPDATE coordinator_notices
+      SET state = ${COORDINATOR_NOTICE_STATE.SENDING}, updated_at = ${at}
+      WHERE id = ${id} AND state IN ('pending','failed')
+      RETURNING id`;
+    return claimed.length > 0;
+  });
+
+  const markNoticeResult = Effect.fn("TaskStore.markNoticeResult")(function* (
+    id: string,
+    result: NoticeResult,
+  ) {
+    const at = yield* now;
+    if (result.outcome === "sent") {
+      const delivery = yield* oneOf("notice delivery", result.delivery, NOTICE_DELIVERIES);
+      const messageId = yield* text("t3 message id", result.messageId);
+      yield* sql`UPDATE coordinator_notices SET state = ${COORDINATOR_NOTICE_STATE.SENT},
+          delivery = ${delivery}, t3_message_id = ${messageId},
+          t3_run_id = ${optText(result.runId)}, error_kind = NULL, reason = NULL,
+          tries = tries + 1, updated_at = ${at}
+        WHERE id = ${id}`;
+    } else {
+      const errorKind = yield* oneOf("notice error kind", result.errorKind, NOTICE_ERROR_KINDS);
+      yield* sql`UPDATE coordinator_notices SET state = ${COORDINATOR_NOTICE_STATE.FAILED},
+          error_kind = ${errorKind}, reason = ${optText(result.reason)},
+          delivery = NULL, t3_message_id = NULL, t3_run_id = NULL,
+          tries = tries + 1, updated_at = ${at}
+        WHERE id = ${id}`;
+    }
+    return yield* loadNotice(id);
+  });
+
+  const markNoticeExpired = Effect.fn("TaskStore.markNoticeExpired")(function* (id: string) {
+    const at = yield* now;
+    yield* sql`UPDATE coordinator_notices SET state = ${COORDINATOR_NOTICE_STATE.EXPIRED},
+        updated_at = ${at}
+      WHERE id = ${id} AND state IN ('pending','failed')`;
+    return yield* loadNotice(id);
+  });
+
+  /** The newest notice of every task of the project, ordered as the tasks are. */
+  const listLatestNotices = Effect.fn("TaskStore.listLatestNotices")(function* (projectId: string) {
+    const rows =
+      yield* sql`SELECT n.id, n.project_id, n.task_id, t.key AS task_key, n.task_event_id,
+          n.thread_id, n.text, n.state, n.error_kind, n.reason, n.delivery, n.t3_message_id,
+          n.t3_run_id, n.tries, n.created_at, n.updated_at
+        FROM (SELECT *, ROW_NUMBER() OVER (
+            PARTITION BY task_id ORDER BY created_at DESC, id DESC) AS notice_rank
+          FROM coordinator_notices WHERE project_id = ${projectId}) AS n
+        JOIN tasks t ON t.id = n.task_id
+        WHERE n.notice_rank = 1
+        ORDER BY t.seq`;
+    return rows.map((row): CoordinatorNotice => decodeCoordinatorNotice(row));
+  });
+
+  /** Every notice a sender may take, oldest first; the drain applies the retry limits. */
+  const listDrainableNotices = Effect.fn("TaskStore.listDrainableNotices")(function* () {
+    const rows =
+      yield* sql`SELECT n.id, n.project_id, n.task_id, t.key AS task_key, n.task_event_id,
+          n.thread_id, n.text, n.state, n.error_kind, n.reason, n.delivery, n.t3_message_id,
+          n.t3_run_id, n.tries, n.created_at, n.updated_at
+        FROM coordinator_notices n JOIN tasks t ON t.id = n.task_id
+        WHERE n.state IN ('pending','failed')
+        ORDER BY n.created_at, n.id`;
+    return rows.map((row): CoordinatorNotice => decodeCoordinatorNotice(row));
+  });
+
+  return {
+    enqueueNotice,
+    claimNotice,
+    markNoticeResult,
+    markNoticeExpired,
+    listLatestNotices,
+    listDrainableNotices,
+  };
+};
+
+export type CoordinatorNoticeStoreFamily = ReturnType<typeof coordinatorNoticeStore>;

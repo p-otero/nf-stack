@@ -9,6 +9,7 @@ import type {
   Attempt,
   AttemptAttachment,
   AttachmentTheme,
+  CoordinatorNotice,
   Project,
   Report,
   StatusSummary,
@@ -29,6 +30,8 @@ import type { EventExtra, StoreError } from "./store-rows.ts";
 import type { AddAttachmentInput } from "./attachments.persistence.ts";
 import { attachmentStore } from "./attachments.persistence.ts";
 import { attemptStore } from "./attempts.persistence.ts";
+import { coordinatorNoticeStore } from "./coordinator-notices.persistence.ts";
+import type { EnqueueNoticeInput, NoticeResult } from "./coordinator-notices.persistence.ts";
 import { projectStore } from "./projects.persistence.ts";
 import { reportStore } from "./reports.persistence.ts";
 import { taskStore } from "./tasks.persistence.ts";
@@ -46,6 +49,7 @@ export type {
   StartAttemptInput,
 } from "./attempts.persistence.ts";
 export type { AddAttachmentInput } from "./attachments.persistence.ts";
+export type { EnqueueNoticeInput, NoticeResult } from "./coordinator-notices.persistence.ts";
 export type { RegisterProjectInput } from "./projects.persistence.ts";
 
 type Op<A, Args extends readonly unknown[]> = (...args: Args) => Effect.Effect<A, StoreError>;
@@ -167,6 +171,18 @@ export class TaskStore extends Context.Service<
       [projectId: string, attemptKey: string, reference: string, actor?: ActorRole | undefined]
     >;
     readonly findAttachment: Op<AttemptAttachment | null, [id: string]>;
+    readonly enqueueNotice: Op<
+      CoordinatorNotice,
+      [projectId: string, ref: string, input: EnqueueNoticeInput]
+    >;
+    /** Take a pending or failed notice for sending; false when another sender has it. */
+    readonly claimNotice: Op<boolean, [id: string]>;
+    readonly markNoticeResult: Op<CoordinatorNotice, [id: string, result: NoticeResult]>;
+    readonly markNoticeExpired: Op<CoordinatorNotice, [id: string]>;
+    /** The newest notice of every task of the project. */
+    readonly listLatestNotices: Op<CoordinatorNotice[], [projectId: string]>;
+    /** Every pending or failed notice, oldest first; the drain applies the retry limits. */
+    readonly listDrainableNotices: Op<CoordinatorNotice[], []>;
     readonly summary: Op<StatusSummary, [projectId: string]>;
   }
 >()("nf/persistence/TaskStore") {}
@@ -185,6 +201,7 @@ const make = Effect.fn("TaskStore.make")(function* (options: { readonly machine:
   const attempts = attemptStore(ctx, tasks, projects);
   const reports = reportStore(ctx, attempts);
   const attachments = attachmentStore(ctx, attempts, tasks);
+  const notices = coordinatorNoticeStore(ctx, tasks);
   return TaskStore.of({
     machine: options.machine,
     transaction: sql.withTransaction,
@@ -195,6 +212,7 @@ const make = Effect.fn("TaskStore.make")(function* (options: { readonly machine:
     ...attempts,
     ...reports,
     ...attachments,
+    ...notices,
   });
 });
 
