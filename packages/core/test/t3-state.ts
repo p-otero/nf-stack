@@ -194,6 +194,37 @@ export function providerTurn(
   );
 }
 
+/** A user message T3 projected for a thread, as one it took from `t3_thread_send` would be. */
+export function userMessage(
+  db: DatabaseSync,
+  input: {
+    id: string;
+    thread: string;
+    run: string | null;
+    text: string;
+    createdAt: string;
+  },
+): void {
+  db.prepare(
+    `INSERT INTO orchestration_v2_projection_messages
+       (message_id, thread_id, run_id, role, created_at, updated_at, payload_json)
+     VALUES (?,?,?,'user',?,?,?)`,
+  ).run(
+    input.id,
+    input.thread,
+    input.run,
+    input.createdAt,
+    input.createdAt,
+    JSON.stringify({
+      id: input.id,
+      threadId: input.thread,
+      runId: input.run,
+      role: "user",
+      text: input.text,
+    }),
+  );
+}
+
 /** The user message T3 projected for a `t3_thread_send` carrying this client request id. */
 export function sentFollowUp(
   db: DatabaseSync,

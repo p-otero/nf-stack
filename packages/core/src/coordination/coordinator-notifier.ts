@@ -1,0 +1,287 @@
+import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
+import { COORDINATOR_NOTICE_STATE, NOTICE_DELIVERY, NOTICE_ERROR_KIND } from "@nf/contracts";
+import type { CoordinatorNotice, NoticeDelivery, NoticeErrorKind } from "@nf/contracts";
+import type { NoticeResult } from "../persistence/coordinator-notices.persistence.ts";
+import { selectCoordinatorThreadsIn } from "../persistence/coordinators.persistence.ts";
+import { TaskStore } from "../persistence/task-store.persistence.ts";
+import type { StoreError } from "../persistence/store-rows.ts";
+import { findLandedMessage } from "../sources/t3-messages.ts";
+
+const DEFAULT_TIMEOUT_MS = 15_000;
+/** T3 thread ids are its own opaque ids; anything else never reaches a command line. */
+const THREAD_ID = /^[A-Za-z0-9:_-]+$/;
+const MAX_STDOUT_BYTES = 64 * 1024;
+const MAX_STDERR_CHARS = 4096;
+
+const SendResult = Schema.Struct({
+  threadId: Schema.String,
+  messageId: Schema.String,
+  runId: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  delivery: Schema.optionalKey(Schema.String),
+});
+const decodeSendResult = Schema.decodeUnknownOption(Schema.fromJsonString(SendResult));
+
+/** The one stderr line a failure is reported with, and the kind that decides its retry. */
+const FAILURE_KINDS: readonly (readonly [RegExp, NoticeErrorKind])[] = [
+  [/no running t3 code server/i, NOTICE_ERROR_KIND.SERVER_NOT_RUNNING],
+  [/could not reach the t3 code server/i, NOTICE_ERROR_KIND.UNREACHABLE],
+  [/was not found/i, NOTICE_ERROR_KIND.THREAD_NOT_FOUND],
+];
+
+export interface CoordinatorNotifierOptions {
+  /** Where `$NF_T3_CLI` and `$T3CODE_CLI_PATH` are read; the process environment by default. */
+  readonly env?: Record<string, string | undefined> | undefined;
+  /** T3 Code's `statev2.sqlite`, read-only: where an uncertain send is confirmed. */
+  readonly t3State: string;
+  readonly timeoutMs?: number | undefined;
+  readonly platform?: NodeJS.Platform | undefined;
+}
+
+interface T3Launcher {
+  readonly path: string;
+  /** A Windows batch launcher runs only through `cmd.exe`. */
+  readonly batch: boolean;
+}
+
+interface Invocation {
+  readonly file: string;
+  readonly args: readonly string[];
+  readonly verbatim: boolean;
+}
+
+type SendOutcome =
+  | { readonly kind: "missing"; readonly path: string }
+  | {
+      readonly kind: "ran";
+      readonly exitCode: number | null;
+      readonly timedOut: boolean;
+      readonly stdout: string;
+      readonly stderr: string;
+    };
+
+const configuredCommand = (env: Record<string, string | undefined>): string | null => {
+  for (const name of ["NF_T3_CLI", "T3CODE_CLI_PATH"]) {
+    const value = env[name];
+    if (value !== undefined && value.length > 0) return value;
+  }
+  return null;
+};
+
+const launcherOf = (
+  env: Record<string, string | undefined>,
+  platform: NodeJS.Platform,
+): T3Launcher => {
+  const path =
+    configuredCommand(env) ?? join(homedir(), ".t3", "bin", platform === "win32" ? "t3.cmd" : "t3");
+  return { path, batch: platform === "win32" && /\.(cmd|bat)$/i.test(path) };
+};
+
+const invocationOf = (launcher: T3Launcher, argv: readonly string[]): Invocation => {
+  if (!launcher.batch) return { file: launcher.path, args: argv, verbatim: false };
+  return {
+    file: process.env["ComSpec"] ?? "cmd.exe",
+    args: ["/d", "/s", "/c", `""${launcher.path}" ${argv.join(" ")}"`],
+    verbatim: true,
+  };
+};
+
+const firstLine = (value: string): string => value.trim().split("\n")[0]?.trim() ?? "";
+
+function deliveryOf(value: string | undefined): NoticeDelivery {
+  return value === NOTICE_DELIVERY.QUEUED ? NOTICE_DELIVERY.QUEUED : NOTICE_DELIVERY.STARTED;
+}
+
+function resultOf(outcome: SendOutcome, timeoutMs: number): NoticeResult {
+  if (outcome.kind === "missing") {
+    return {
+      outcome: "failed",
+      errorKind: NOTICE_ERROR_KIND.T3_MISSING,
+      reason: `${outcome.path} was not found`,
+    };
+  }
+  if (outcome.timedOut) {
+    return {
+      outcome: "failed",
+      errorKind: NOTICE_ERROR_KIND.UNREACHABLE,
+      reason: `t3 did not answer within ${timeoutMs} ms`,
+    };
+  }
+  const decoded = decodeSendResult(outcome.stdout.trim());
+  if (outcome.exitCode === 0) {
+    return Option.isNone(decoded)
+      ? {
+          outcome: "failed",
+          errorKind: NOTICE_ERROR_KIND.REJECTED,
+          reason: firstLine(outcome.stdout) || "t3 printed no JSON result",
+        }
+      : {
+          outcome: "sent",
+          delivery: deliveryOf(decoded.value.delivery),
+          messageId: decoded.value.messageId,
+          runId: decoded.value.runId ?? null,
+        };
+  }
+  const detail = firstLine(outcome.stderr);
+  return {
+    outcome: "failed",
+    errorKind:
+      FAILURE_KINDS.find(([pattern]) => pattern.test(outcome.stderr))?.[1] ??
+      NOTICE_ERROR_KIND.REJECTED,
+    reason: detail.length > 0 ? detail : `t3 exited with ${outcome.exitCode ?? "no status"}`,
+  };
+}
+
+const runT3 = (
+  invocation: Invocation,
+  text: string,
+  timeoutMs: number,
+): Effect.Effect<SendOutcome> =>
+  Effect.callback<SendOutcome>((resume) => {
+    const child = spawn(invocation.file, [...invocation.args], {
+      stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true,
+      windowsVerbatimArguments: invocation.verbatim,
+    });
+    const stdout: Buffer[] = [];
+    let stdoutBytes = 0;
+    let stderr = "";
+    let timedOut = false;
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const settle = (outcome: SendOutcome) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resume(Effect.succeed(outcome));
+    };
+    timer = setTimeout(() => {
+      timedOut = true;
+      child.kill();
+    }, timeoutMs);
+    child.stdin.on("error", () => {});
+    child.stdin.end(text, "utf8");
+    child.stdout.on("data", (chunk: Buffer) => {
+      if (stdoutBytes >= MAX_STDOUT_BYTES) return;
+      stdout.push(chunk);
+      stdoutBytes += chunk.byteLength;
+    });
+    child.stderr.on("data", (chunk: Buffer) => {
+      if (stderr.length < MAX_STDERR_CHARS) stderr += chunk.toString("utf8");
+    });
+    child.on("error", () => settle({ kind: "missing", path: invocation.file }));
+    child.on("close", (code) =>
+      settle({
+        kind: "ran",
+        exitCode: code,
+        timedOut,
+        stdout: Buffer.concat(stdout).toString("utf8"),
+        stderr,
+      }),
+    );
+    return Effect.sync(() => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      child.kill();
+    });
+  });
+
+/** One `t3 thread send --json <thread> -`, with the notice's text on stdin. */
+const send = (
+  launcher: T3Launcher,
+  argv: readonly string[],
+  text: string,
+  timeoutMs: number,
+): Effect.Effect<SendOutcome> =>
+  existsSync(launcher.path)
+    ? runT3(invocationOf(launcher, argv), text, timeoutMs)
+    : Effect.succeed({ kind: "missing", path: launcher.path });
+
+/** Sends the notices of board decisions into T3 Code through its own command line. */
+export class CoordinatorNotifier extends Context.Service<
+  CoordinatorNotifier,
+  {
+    /**
+     * Confirm an earlier uncertain try did not land, claim `notice`, send it with `t3`, and
+     * record the outcome. Null means another sender holds the row.
+     */
+    readonly deliver: (
+      notice: CoordinatorNotice,
+    ) => Effect.Effect<CoordinatorNotice | null, StoreError>;
+  }
+>()("nf/coordination/CoordinatorNotifier") {}
+
+const make = Effect.fn("CoordinatorNotifier.make")(function* (options: CoordinatorNotifierOptions) {
+  const store = yield* TaskStore;
+  const sql = yield* SqlClient.SqlClient;
+  const env = options.env ?? process.env;
+  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const platform = options.platform ?? process.platform;
+
+  /**
+   * A try of kind `unreachable`, or one that left the row `sending`, may have reached T3 before
+   * it broke off, so the message it left behind decides before another send. `t3_missing` and
+   * `server_not_running` never reached the server and skip the check.
+   */
+  const landed = Effect.fnUntraced(function* (notice: CoordinatorNotice) {
+    const uncertain =
+      notice.state === COORDINATOR_NOTICE_STATE.SENDING ||
+      (notice.state === COORDINATOR_NOTICE_STATE.FAILED &&
+        notice.error_kind === NOTICE_ERROR_KIND.UNREACHABLE);
+    if (!uncertain || notice.thread_id === null) return null;
+    const query = { threadId: notice.thread_id, text: notice.text, since: notice.created_at };
+    return yield* findLandedMessage(options.t3State, query).pipe(
+      Effect.catchTags({ NfError: () => Effect.succeed(null) }),
+    );
+  });
+
+  /** The notice's recipient, only while it is still a registered coordinator thread. */
+  const recipientOf = Effect.fnUntraced(function* (notice: CoordinatorNotice) {
+    const thread = notice.thread_id;
+    if (thread === null || !THREAD_ID.test(thread)) return null;
+    const threads = yield* selectCoordinatorThreadsIn(sql, notice.project_id);
+    return threads.includes(thread) ? thread : null;
+  });
+
+  const deliver = Effect.fn("CoordinatorNotifier.deliver")(function* (notice: CoordinatorNotice) {
+    const found = yield* landed(notice);
+    if (found !== null) {
+      return yield* store.markNoticeResult(notice.id, {
+        outcome: "sent",
+        delivery: NOTICE_DELIVERY.STARTED,
+        messageId: found.message_id,
+        runId: found.run_id,
+      });
+    }
+    if (!(yield* store.claimNotice(notice.id))) return null;
+    const thread = yield* recipientOf(notice);
+    if (thread === null) {
+      return yield* store.markNoticeResult(notice.id, {
+        outcome: "failed",
+        errorKind: NOTICE_ERROR_KIND.THREAD_NOT_FOUND,
+        reason: `'${notice.thread_id ?? ""}' is not a coordinator thread of the project`,
+      });
+    }
+    const outcome = yield* send(
+      launcherOf(env, platform),
+      ["thread", "send", "--json", thread, "-"],
+      notice.text,
+      timeoutMs,
+    );
+    return yield* store.markNoticeResult(notice.id, resultOf(outcome, timeoutMs));
+  });
+
+  return CoordinatorNotifier.of({ deliver });
+});
+
+export const notifierLayer = (options: CoordinatorNotifierOptions) =>
+  Layer.effect(CoordinatorNotifier, make(options));
