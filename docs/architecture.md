@@ -99,7 +99,7 @@ favour of NF's own and the stage filter's last toggle is `NO_STAGE` with `labels
 `$NF_HOME/nf.db` is the only database NF writes; `$NF_HOME/machine-id` names the machine. Its
 `PRAGMA user_version` is the schema version: `persistence/migration-sql.ts` holds one SQL text per
 version and `persistence/migrations.ts` applies them (see [Change policy](#change-policy)).
-**v11 is the stable baseline** reviewed here. Row counts are from a copy of a real store (three
+**v12 is the stable baseline** reviewed here. Row counts are from a copy of a real store (three
 projects, 31,550 usage events, taken 2026-11-17); they show what the store holds, not a limit.
 
 Portability rules for the planned Postgres layer: TEXT ULIDs, ISO-8601 UTC timestamps, JSON as TEXT,
@@ -128,6 +128,7 @@ SQLite-only function in a query. Anything that breaks one of them is a finding b
 | `subagent_spawns` | 145 | A child thread a T3 thread spawned, from the sync | `subagent.persistence.ts` (`persistSpawns`, `reattributeSpawns`) | `id`, `source_key` (unique), `parent_t3_thread_id`, `parent_run_id`, `child_t3_thread_id`, `provider`, `model`, `kind` (`app_owned`/`native`), `started_at`, `ended_at`, `attempt_id`, `created_at` |
 | `attempt_attachments` | 131 | Recorded screenshots, recordings and files of an attempt | `attachments.persistence.ts` (`addAttachment`, `removeAttachments`) | `id`, `machine_id`, `attempt_id`, `kind` (`screenshot`/`recording`/`file`), `theme` (`light`/`dark`), `name`, `path`, `bytes`, `sha256`, `created_at` |
 | `coordinator_threads` | 0 | Extra coordinator threads of a project (v9) | `coordinators.persistence.ts` (`registerCoordinatorThread`, which also re-derives the project's attempts without a coordinator) | `project_id`, `thread_id` (PK with project), `created_at` |
+| `coordinator_notices` | 0 | The outbox of a board decision: the message for one decision event and what became of its delivery (v12) | `coordinator-notices.persistence.ts` (`enqueueNotice`, `claimNotice`, `markNoticeResult`, `markNoticeExpired`) | `id`, `project_id`, `task_id`, `task_event_id` (unique), `thread_id`, `text`, `state` (6 values), `error_kind` (5 values), `reason`, `delivery` (`started`/`queued`), `t3_message_id`, `t3_run_id`, `tries`, `created_at`, `updated_at` |
 
 A writing attempt (`implementation`, `integration`) steps its task along the contract: `startAttempt`
 moves it `todo` or `review` → `working` and a `succeeded` attempt moves it `working` → `review`, each
@@ -173,6 +174,9 @@ in `persistence/**` on the reference store.
 | `subagent_spawns_attempt` | `subagent_spawns (attempt_id)` | spawn groups and per-attempt counts |
 | `attempt_attachments_attempt` | `attempt_attachments (attempt_id, id)` | attachments of an attempt |
 | `sqlite_autoindex_coordinator_threads_1` | `coordinator_threads (project_id, thread_id)` | the project's threads |
+| `sqlite_autoindex_coordinator_notices_1`, `_2` | `coordinator_notices (id)`, `(task_event_id)` UNIQUE | identity; one notice per decision event |
+| `coordinator_notices_project` | `coordinator_notices (project_id, task_id, id)` | `listLatestNotices`: the newest notice of every task of a project |
+| `coordinator_notices_state` | `coordinator_notices (state, created_at)` | `listDrainableNotices`: the pending and failed notices in age order |
 
 v10 dropped `usage_events_ts`, `task_deps_reverse`, `coordinator_threads_thread` and
 `subagent_spawns_child`: no statement constrained those leading columns, and every read that could
@@ -228,7 +232,7 @@ stats plan only.
 
 ### Change policy
 
-The v11 schema is frozen. A change is a **new** migration appended to `MIGRATIONS`; an applied
+The v12 schema is frozen. A change is a **new** migration appended to `MIGRATIONS`; an applied
 migration is never edited, and no command alters the store outside `migrations.ts`.
 
 - **Additive, the default**: a table, a nullable column or one with a constant default, an index, a
@@ -278,7 +282,8 @@ migration is never edited, and no command alters the store outside `migrations.t
   at or before the attempt's start, else the first turn recorded after it, because usage lands when
   a turn completes and a dispatched attempt starts before its coordinator's turn is written), and v10
   drops the four indexes no query reads, and v11 adds the task `kind` (a constant default, so every
-  existing task stays `implementation`). `persistence/migration-sql.ts` holds the versioned SQL and
+  existing task stays `implementation`), and v12 adds `coordinator_notices`, the outbox of a board
+  decision. `persistence/migration-sql.ts` holds the versioned SQL and
   `persistence/migrations.ts` the runner; [Schema](#schema) reviews the result. Migrations run with
   foreign key enforcement off and a `foreign_key_check` before commit, because SQLite cannot drop
   and recreate a referenced table inside an enforcing transaction. Effect's `Migrator` is not used:

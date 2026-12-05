@@ -390,6 +390,32 @@ ALTER TABLE tasks ADD COLUMN kind TEXT NOT NULL DEFAULT 'implementation'
   CHECK (kind IN ('implementation','design'));
 `;
 
+/**
+ * v12 is the outbox behind a board decision: one notice per decision event, delivered to the
+ * project's coordinator thread, so a committed decision survives an unreachable T3.
+ */
+const V12 = `
+CREATE TABLE coordinator_notices (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects (id),
+  task_id TEXT NOT NULL REFERENCES tasks (id),
+  task_event_id TEXT NOT NULL UNIQUE REFERENCES task_events (id),
+  thread_id TEXT,
+  text TEXT NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('pending','sending','sent','failed','no_coordinator','expired')),
+  error_kind TEXT CHECK (error_kind IS NULL OR error_kind IN ('t3_missing','server_not_running','unreachable','thread_not_found','rejected')),
+  reason TEXT,
+  delivery TEXT CHECK (delivery IS NULL OR delivery IN ('started','queued')),
+  t3_message_id TEXT,
+  t3_run_id TEXT,
+  tries INTEGER NOT NULL DEFAULT 0 CHECK (tries >= 0),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX coordinator_notices_project ON coordinator_notices (project_id, task_id, id);
+CREATE INDEX coordinator_notices_state ON coordinator_notices (state, created_at);
+`;
+
 /** Index i holds the migration that brings user_version from i to i + 1. */
-export const MIGRATIONS: readonly string[] = [V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11];
+export const MIGRATIONS: readonly string[] = [V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12];
 export const LATEST_VERSION = MIGRATIONS.length;

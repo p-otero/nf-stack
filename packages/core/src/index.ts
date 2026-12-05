@@ -31,6 +31,7 @@ export * from "./git/git-history.ts";
 export * from "./git/git-workspace.ts";
 export * from "./persistence/backup.persistence.ts";
 export * from "./persistence/attachments.persistence.ts";
+export * from "./persistence/coordinator-notices.persistence.ts";
 export * from "./persistence/coordinators.persistence.ts";
 export * from "./persistence/import.persistence.ts";
 export * from "./persistence/migrations.ts";

@@ -13,6 +13,7 @@ import {
   AttachmentTheme,
   CheckResult,
   ContextMode,
+  CoordinatorNotice,
   Mechanism,
   NfError,
   ReportKind,
@@ -171,6 +172,11 @@ const EventRow = Schema.Struct({
   created_at: Schema.String,
 });
 export const decodeEvent = Schema.decodeUnknownSync(EventRow);
+
+const TaskEventTaskRow = Schema.Struct({ task_id: Schema.String });
+export const decodeTaskEventTask = Schema.decodeUnknownSync(TaskEventTaskRow);
+
+export const decodeCoordinatorNotice = Schema.decodeUnknownSync(CoordinatorNotice);
 
 const ReportRow = Schema.Struct({
   id: Schema.String,
