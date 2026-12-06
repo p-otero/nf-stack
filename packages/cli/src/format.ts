@@ -424,15 +424,16 @@ export function linkResultText(result: LinkResult): string {
   return `${result.action.padEnd(12)} ${result.target}${detail}`;
 }
 
-/** One `nf review decide` line, with the notes it touched underneath. */
+/** One `nf review decide` line, with the range, collisions and note paths it found underneath. */
 export function reviewDecisionText(key: string, decision: ReviewDecision): string {
-  const verdict = decision.review ? "review" : "skip";
-  const notes =
-    decision.touched_note_paths.length === 0
-      ? []
-      : [`note paths: ${decision.touched_note_paths.join(", ")}`];
-  return [
-    `${key}  ${verdict}  ${decision.rule}  ${decision.diff_lines} diff lines  ${decision.reason}`,
-    ...notes,
-  ].join("\n");
+  const base = decision.base ?? null;
+  const head = decision.head ?? null;
+  const line = `${key}  ${decision.review ? "review" : "skip"}  ${decision.rule}  ${decision.diff_lines} diff lines  ${decision.reason}`;
+  const out = [line];
+  if (base !== null && head !== null) out.push(`base ${base} head ${head}`);
+  for (const item of decision.module_collisions ?? [])
+    out.push(`module collision ${item.module}: ${item.paths.join(", ")}`);
+  if (decision.touched_note_paths.length > 0)
+    out.push(`note paths: ${decision.touched_note_paths.join(", ")}`);
+  return out.join("\n");
 }

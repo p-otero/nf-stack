@@ -1,6 +1,13 @@
 import { createHash } from "node:crypto";
-import { REVIEW_GATE_DEFAULT, REVIEW_RULE } from "@nf/contracts";
-import type { AcceptanceItem, ReviewGate, ReviewRule, Strategy, TaskKind } from "@nf/contracts";
+import { LOCKFILE_CHANGED, REVIEW_GATE_DEFAULT, REVIEW_RULE } from "@nf/contracts";
+import type {
+  AcceptanceItem,
+  ModuleCollision,
+  ReviewGate,
+  ReviewRule,
+  Strategy,
+  TaskKind,
+} from "@nf/contracts";
 import { listPaths, matchesPathGlobs } from "./path-globs.ts";
 
 /** The `task_events` kind that records each `nf review decide` outcome. */
@@ -23,6 +30,9 @@ export const BUILD_OUTPUT_DIRECTORIES: readonly string[] = [
   "coverage",
 ];
 
+/** Extensions a bare specifier resolves through, so two files with one name shadow each other. */
+export const MODULE_EXTENSIONS: readonly string[] = [".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"];
+
 export interface ReviewGateFacts {
   readonly key: string;
   readonly kind: TaskKind;
@@ -30,6 +40,10 @@ export interface ReviewGateFacts {
   readonly acceptance: readonly AcceptanceItem[];
   /** Every path the diff changed, including the ones diff counts leave out. */
   readonly changed_paths: readonly string[];
+  /** The changed paths the diff itself created; changing an existing file leaves it out. */
+  readonly created_paths: readonly string[];
+  /** Module specifiers a changed file shares with another file at head. */
+  readonly module_collisions: readonly ModuleCollision[];
   readonly diff_lines: number;
 }
 
@@ -49,6 +63,28 @@ export function isBuildOutputPath(path: string): boolean {
   return path
     .split("/")
     .some((segment) => BUILD_OUTPUT_DIRECTORIES.includes(segment.toLowerCase()));
+}
+
+/** The module specifier `path` answers: its path without the extension and a trailing `/index`. */
+export const moduleOf = (path: string): string | null => {
+  const dot = path.lastIndexOf(".");
+  if (dot === -1 || !MODULE_EXTENSIONS.includes(path.slice(dot).toLowerCase())) return null;
+  const named = path.slice(0, dot);
+  return named.endsWith("/index") ? named.slice(0, -"/index".length) : named;
+};
+
+/** Module specifiers two or more of `headPaths` share, sorted by specifier. */
+export function moduleCollisions(headPaths: readonly string[]): ModuleCollision[] {
+  const byModule = new Map<string, string[]>();
+  for (const path of headPaths) {
+    const module = moduleOf(path);
+    if (module === null) continue;
+    byModule.set(module, [...(byModule.get(module) ?? []), path]);
+  }
+  return [...byModule.entries()]
+    .filter(([, paths]) => paths.length > 1)
+    .map(([module, paths]) => ({ module, paths: paths.toSorted() }))
+    .toSorted((a, b) => a.module.localeCompare(b.module));
 }
 
 /** An acceptance item is verified by command only when its evidence is one, prefixed `cmd:`. */
@@ -127,15 +163,31 @@ function alwaysVerdict(gate: ReviewGate, facts: ReviewGateFacts): ReviewVerdict 
       reason: `changed path ${listPaths(protectedPaths)}`,
     };
   }
-  if (always.lockfile_changed === true) {
-    const lockfiles = facts.changed_paths.filter(isLockfilePath);
+  if (
+    always.lockfile_changed === LOCKFILE_CHANGED.EXISTING ||
+    always.lockfile_changed === LOCKFILE_CHANGED.CREATED_TOO
+  ) {
+    const created = new Set(facts.created_paths);
+    const lockfiles = facts.changed_paths.filter(
+      (path) =>
+        isLockfilePath(path) &&
+        (always.lockfile_changed === LOCKFILE_CHANGED.CREATED_TOO || !created.has(path)),
+    );
     if (lockfiles.length > 0) {
+      const how = lockfiles.every((path) => created.has(path)) ? "created" : "changed";
       return {
         review: true,
         rule: REVIEW_RULE.ALWAYS_LOCKFILE_CHANGED,
-        reason: `lockfile changed ${listPaths(lockfiles)}`,
+        reason: `lockfile ${how} ${listPaths(lockfiles)}`,
       };
     }
+  }
+  if (always.module_collision === true && facts.module_collisions.length > 0) {
+    return {
+      review: true,
+      rule: REVIEW_RULE.ALWAYS_MODULE_COLLISION,
+      reason: `module collision ${listPaths(facts.module_collisions.map((item) => item.module))}`,
+    };
   }
   if (always.diff_lines_over !== undefined && facts.diff_lines > always.diff_lines_over) {
     return {

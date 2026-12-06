@@ -7,6 +7,7 @@ import {
   gateSampleBucket,
   isBuildOutputPath,
   isLockfilePath,
+  moduleCollisions,
   parsePolicy,
   touchedNotePaths,
   verifiedByCommand,
@@ -37,6 +38,8 @@ const facts = (over: Partial<ReviewGateFacts> = {}): ReviewGateFacts => ({
   strategy: "direct",
   acceptance: [],
   changed_paths: [],
+  created_paths: [],
+  module_collisions: [],
   diff_lines: 0,
   ...over,
 });
@@ -104,6 +107,54 @@ describe("review gate rules", () => {
     expect(
       evaluateReviewGate(unverified, facts({ acceptance: [acceptance("cmd: bun test")] })).rule,
     ).toBe(REVIEW_RULE.DEFAULT);
+  });
+
+  test("a lockfile the change creates only fires when created_too asks for it", () => {
+    const existing = gate({ always_when: { lockfile_changed: true } });
+    expect(
+      evaluateReviewGate(
+        existing,
+        facts({ changed_paths: ["bun.lock"], created_paths: ["bun.lock"] }),
+      ),
+    ).toEqual({ review: false, rule: REVIEW_RULE.DEFAULT, reason: "default never" });
+
+    const both = gate({ always_when: { lockfile_changed: "created_too" } });
+    expect(
+      evaluateReviewGate(both, facts({ changed_paths: ["bun.lock"], created_paths: ["bun.lock"] })),
+    ).toEqual({
+      review: true,
+      rule: REVIEW_RULE.ALWAYS_LOCKFILE_CHANGED,
+      reason: "lockfile created bun.lock",
+    });
+    expect(
+      evaluateReviewGate(
+        both,
+        facts({ changed_paths: ["bun.lock"], created_paths: [], diff_lines: 2 }),
+      ),
+    ).toEqual({
+      review: true,
+      rule: REVIEW_RULE.ALWAYS_LOCKFILE_CHANGED,
+      reason: "lockfile changed bun.lock",
+    });
+    expect(evaluateReviewGate(both, facts({ changed_paths: ["src/app.ts"] })).rule).toBe(
+      REVIEW_RULE.DEFAULT,
+    );
+  });
+
+  test("module_collision forces a review only when the gate asks for it", () => {
+    const collisions = moduleCollisions(["src/members.ts", "src/members.tsx"]);
+    const forcing = gate({ always_when: { module_collision: true } });
+    expect(evaluateReviewGate(forcing, facts({ module_collisions: collisions }))).toEqual({
+      review: true,
+      rule: REVIEW_RULE.ALWAYS_MODULE_COLLISION,
+      reason: "module collision src/members",
+    });
+    expect(evaluateReviewGate(forcing, facts({ changed_paths: ["src/members.tsx"] })).rule).toBe(
+      REVIEW_RULE.DEFAULT,
+    );
+    expect(evaluateReviewGate(gate({}), facts({ module_collisions: collisions })).review).toBe(
+      false,
+    );
   });
 
   test("always_when is applied before never_when and default", () => {
@@ -182,6 +233,23 @@ describe("review gate rules", () => {
       rule: REVIEW_RULE.DEFAULT,
       reason: "default always",
     });
+  });
+});
+
+describe("module collisions", () => {
+  test("files that answer one specifier collide, with index variants", () => {
+    expect(moduleCollisions(["src/members.tsx", "src/members.ts"])).toEqual([
+      { module: "src/members", paths: ["src/members.ts", "src/members.tsx"] },
+    ]);
+    expect(moduleCollisions(["src/foo/index.ts", "src/helper.js", "src/foo.ts"])).toEqual([
+      { module: "src/foo", paths: ["src/foo.ts", "src/foo/index.ts"] },
+    ]);
+  });
+
+  test("one file per specifier, declarations and other extensions never collide", () => {
+    expect(moduleCollisions(["src/app.ts", "src/app.css", "src/other.tsx"])).toEqual([]);
+    expect(moduleCollisions(["src/foo.d.ts", "src/foo.ts"])).toEqual([]);
+    expect(moduleCollisions(["src/foo/index.ts", "src/bar/index.ts"])).toEqual([]);
   });
 });
 
@@ -305,5 +373,28 @@ review_gate:
       ),
     );
     expect(badStrategy.message).toContain("review_gate.always_when.strategy");
+  });
+
+  test("parses lockfile_changed created_too and module_collision", async () => {
+    const policy = await Effect.runPromise(
+      parsePolicy(
+        `${POLICY}review_gate: { always_when: { lockfile_changed: created_too, module_collision: true } }\n`,
+        "policy.yaml",
+      ),
+    );
+    expect(policy.review_gate?.always_when).toEqual({
+      lockfile_changed: "created_too",
+      module_collision: true,
+    });
+
+    const badMode = await rejection(
+      Effect.runPromise(
+        parsePolicy(
+          `${POLICY}review_gate: { always_when: { lockfile_changed: sometimes } }\n`,
+          "policy.yaml",
+        ),
+      ),
+    );
+    expect(badMode.message).toContain("review_gate.always_when.lockfile_changed");
   });
 });
