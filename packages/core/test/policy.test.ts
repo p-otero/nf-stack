@@ -129,6 +129,7 @@ function block(
         attempt: null,
         reset_at: resetAt,
         ends_at: resetAt,
+        probe_after: new Date(at.getTime() + 45 * 60_000).toISOString(),
         evidence: "usage limit",
         blocked_at: at.toISOString(),
       },
@@ -415,6 +416,17 @@ describe("resolve", () => {
     expect(result.eligible?.model).toBe("opencode-go/deepseek-v4.1-flash");
   });
 
+  test("a quota block reports its probe due once the window opened", async () => {
+    const { f } = await checked("local", LOCAL);
+    await block(f, "pi", "opencode-go/deepseek-v4.1-flash", "2999-01-01T00:00:00Z");
+    const early = await resolve(f, "bounded");
+    expect(early.verdicts.map((v) => v.probe_due)).toEqual(early.verdicts.map(() => false));
+    const window = await resolve(f, "bounded", {
+      now: new Date(AT.getTime() + 45 * 60_000),
+    });
+    expect(window.verdicts[0]?.probe_due).toBe(true);
+  });
+
   test("a block without reset stays until it is removed", async () => {
     const { f } = await checked("local", LOCAL);
     await block(f, "pi", "opencode-go/deepseek-v4.1-flash", null);
@@ -560,7 +572,7 @@ describe("migration v3", () => {
       expect((await opened.sql("PRAGMA user_version"))[0]).toEqual({
         user_version: LATEST_VERSION,
       });
-      expect(LATEST_VERSION).toBe(13);
+      expect(LATEST_VERSION).toBe(14);
       const tables = (
         await opened.sql<{ name: string }>(
           "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name",
@@ -568,6 +580,7 @@ describe("migration v3", () => {
       ).map((r) => r.name);
       expect(tables).toContain("catalog_snapshots");
       expect(tables).toContain("route_blocks");
+      expect(tables).toContain("route_probes");
       const project = await opened.store.resolveProject("demo");
       expect((await opened.store.listTasks({ projectId: project.id })).length).toBe(5);
 
@@ -592,6 +605,7 @@ describe("migration v3", () => {
             attempt: null,
             reset_at: null,
             ends_at: null,
+            probe_after: null,
             evidence: null,
             blocked_at: checkedAt,
           },

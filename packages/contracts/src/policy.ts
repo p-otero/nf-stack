@@ -39,6 +39,8 @@ export const PolicyRecovery = Schema.Struct({
   reasoning_escalations: Schema.Int,
   /** How long a quota failure with no readable reset blocks its route. */
   quota_block_minutes: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
+  /** How long a quota block waits before NF may probe it for an early recovery. */
+  quota_probe_minutes: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
 });
 export type PolicyRecovery = typeof PolicyRecovery.Type;
 
@@ -259,7 +261,28 @@ export const RouteBlock = Schema.Struct({
   reset_at: Schema.NullOr(Schema.String),
   /** When the block stops applying: the provider reset, or the unblock time. */
   ends_at: Schema.NullOr(Schema.String),
+  /** When a quota block's next probe opens; a block with another reason has none. */
+  probe_after: Schema.NullOr(Schema.String),
   evidence: Schema.NullOr(Schema.String),
   blocked_at: Schema.String,
 });
 export type RouteBlock = typeof RouteBlock.Type;
+
+/** What a probe of a blocked route found out. */
+export const ROUTE_PROBE_RESULT = {
+  OK: "ok",
+  FAIL: "fail",
+} as const;
+export type RouteProbeResult = (typeof ROUTE_PROBE_RESULT)[keyof typeof ROUTE_PROBE_RESULT];
+export const ROUTE_PROBE_RESULTS: readonly RouteProbeResult[] = Object.values(ROUTE_PROBE_RESULT);
+export const RouteProbeResult = Schema.Literals(Object.values(ROUTE_PROBE_RESULT));
+
+/** One probe of a blocked route; it is a route event, never an attempt. */
+export const RouteProbe = Schema.Struct({
+  provider_instance_id: Schema.String,
+  model: Schema.String,
+  result: RouteProbeResult,
+  note: Schema.NullOr(Schema.String),
+  probed_at: Schema.String,
+});
+export type RouteProbe = typeof RouteProbe.Type;

@@ -7,7 +7,7 @@ import type {
   PolicyCandidate,
   RouteBlock,
 } from "@nf/contracts";
-import { ROUTE_BLOCK_SOURCE, routeKey } from "@nf/contracts";
+import { ROUTE_BLOCK_REASON, ROUTE_BLOCK_SOURCE, routeKey } from "@nf/contracts";
 
 /** A cached catalog older than this is stale: `nf policy status` exits 3 and the skills re-check. */
 export const STALE_AFTER_MS = 24 * 60 * 60 * 1000;
@@ -184,11 +184,20 @@ export interface CandidateContext {
   priceReason?: (candidate: PolicyCandidate) => string | null;
 }
 
+/** Whether a quota block's next probe window has opened; another reason is never probed. */
+export function probeDue(block: RouteBlock, nowMs: number): boolean {
+  if (block.reason !== ROUTE_BLOCK_REASON.QUOTA || block.probe_after === null) return false;
+  const at = Date.parse(block.probe_after);
+  return Number.isFinite(at) && nowMs >= at;
+}
+
 export interface CandidateVerdict {
   candidate: PolicyCandidate;
   eligible: boolean;
   /** Why the candidate is not eligible; null when it is. */
   reason: string | null;
+  /** Whether the refusal is a quota block whose probe window is open. */
+  probe_due: boolean;
 }
 
 function optionReason(
@@ -209,31 +218,52 @@ export function candidateReason(
   candidate: PolicyCandidate,
   context: CandidateContext,
 ): string | null {
+  return refusal(candidate, context).reason;
+}
+
+function refusal(
+  candidate: PolicyCandidate,
+  context: CandidateContext,
+): { reason: string | null; probe_due: boolean } {
   const key = routeKey(candidate.provider, candidate.model);
-  if (context.disabled.has(key)) return "disabled in policy";
-  if (context.excluded.has(key)) return "excluded by --exclude";
+  if (context.disabled.has(key)) return { reason: "disabled in policy", probe_due: false };
+  if (context.excluded.has(key)) return { reason: "excluded by --exclude", probe_due: false };
   const block = activeBlock(context.blocks, candidate.provider, candidate.model, context.nowMs);
   if (block)
-    return block.ends_at === null
-      ? `route blocked (${block.reason}, no reset)`
-      : `route blocked (${block.reason}, until ${block.ends_at})`;
+    return {
+      reason:
+        block.ends_at === null
+          ? `route blocked (${block.reason}, no reset)`
+          : `route blocked (${block.reason}, until ${block.ends_at})`,
+      probe_due: probeDue(block, context.nowMs),
+    };
   const provider = findProvider(context.catalog, candidate.provider);
-  if (!provider) return `provider '${candidate.provider}' not in ${context.environmentId} catalog`;
+  if (!provider)
+    return {
+      reason: `provider '${candidate.provider}' not in ${context.environmentId} catalog`,
+      probe_due: false,
+    };
   if (provider.disabled)
-    return `provider '${candidate.provider}' disabled in ${context.environmentId} catalog`;
+    return {
+      reason: `provider '${candidate.provider}' disabled in ${context.environmentId} catalog`,
+      probe_due: false,
+    };
   if (!provider.can_run_child_task)
-    return `provider '${candidate.provider}' cannot run child tasks`;
+    return {
+      reason: `provider '${candidate.provider}' cannot run child tasks`,
+      probe_due: false,
+    };
   const model = findModel(provider, candidate.model);
-  if (!model) return `model not in ${context.environmentId} catalog`;
+  if (!model) return { reason: `model not in ${context.environmentId} catalog`, probe_due: false };
   for (const [id, value] of Object.entries(candidate.options ?? {})) {
     const reason = optionReason(model, "option", id, value);
-    if (reason) return reason;
+    if (reason) return { reason, probe_due: false };
   }
   for (const [id, value] of Object.entries(candidate.max_options ?? {})) {
     const reason = optionReason(model, "max_options", id, value);
-    if (reason) return reason;
+    if (reason) return { reason, probe_due: false };
   }
-  return context.priceReason?.(candidate) ?? null;
+  return { reason: context.priceReason?.(candidate) ?? null, probe_due: false };
 }
 
 /** Evaluate a profile in order, stopping at the first eligible candidate. */
@@ -244,8 +274,8 @@ export function resolveProfile(
 ): { eligible: PolicyCandidate | null; verdicts: CandidateVerdict[] } {
   const verdicts: CandidateVerdict[] = [];
   for (const candidate of candidates) {
-    const reason = candidateReason(candidate, context);
-    verdicts.push({ candidate, eligible: reason === null, reason });
+    const { reason, probe_due } = refusal(candidate, context);
+    verdicts.push({ candidate, eligible: reason === null, reason, probe_due });
     if (reason === null) return { eligible: candidate, verdicts };
   }
   return { eligible: null, verdicts };
