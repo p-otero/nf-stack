@@ -1215,6 +1215,27 @@ describe("parent tasks and the review gate", () => {
     STEP_TIMEOUT_MS,
   );
 
+  test(
+    "parent edges are reported and only parent children gate closing",
+    async () => {
+      const app = (await addTask("Container", "--json")).json();
+      const firstChild = (await addTask("Parent child", "--parent", app.key, "--json")).json();
+      expect(firstChild.dependencies).toEqual([{ key: app.key, kind: "parent" }]);
+      const secondChild = (await addTask("Via depend parent", "--json")).json();
+      await nf(["task", "depend", secondChild.key, "--on", app.key, "--parent"]);
+      await addTask("Needs dependent", "--depends-on", app.key);
+      for (const child of [firstChild, secondChild]) {
+        await nf(["task", "check", child.key, "--item", "1", "--result", "pass"]);
+        await nf(["task", "set", child.key, "--status", "working"]);
+        await nf(["task", "set", child.key, "--status", "review"]);
+        await nf(["task", "accept", child.key]);
+      }
+      await nf(["task", "check", app.key, "--item", "1", "--result", "pass"]);
+      expect((await nf(["task", "accept", app.key])).code).toBe(0);
+    },
+    STEP_TIMEOUT_MS,
+  );
+
   test("help documents the parent close, the review gate and the override", async () => {
     const help = await nf(["help"]);
     expect(help.out).toContain("closes from todo or");

@@ -62,6 +62,7 @@ const add = Effect.fn("cli.task.add")(function* (argv: string[]) {
       goal: { type: "string" },
       acceptance: { type: "string", multiple: true },
       "depends-on": { type: "string", multiple: true },
+      parent: { type: "string" },
       status: { type: "string" },
       ...FIELD_FLAGS,
       "decision-needed": { type: "string" },
@@ -74,7 +75,8 @@ const add = Effect.fn("cli.task.add")(function* (argv: string[]) {
     title: yield* a.need("title"),
     goal: yield* a.need("goal"),
     acceptance,
-    dependsOn: a.strs("depends-on"),
+    dependsOn: [...a.strs("depends-on"), ...(a.str("parent") ? [a.str("parent")!] : [])],
+    parent: a.str("parent") !== undefined,
     status: a.str("status"),
     profile: a.str("profile"),
     analysisMode: a.str("analysis-mode"),
@@ -345,13 +347,14 @@ const check = Effect.fn("cli.task.check")(function* (argv: string[]) {
 
 const depend = Effect.fn("cli.task.depend")(function* (argv: string[]) {
   const cli = yield* Cli;
-  const a = yield* parse(argv, { on: { type: "string" } });
+  const a = yield* parse(argv, { on: { type: "string" }, parent: { type: "boolean" } });
   const project = yield* cli.project;
   const t = yield* (yield* cli.store).addDependency(
     project.id,
     yield* a.pos(0, "task"),
     yield* a.need("on"),
     yield* a.actor("coordinator"),
+    a.bool("parent") ? "parent" : "needs",
   );
   yield* cli.emit(t, () => taskLine(t));
 });

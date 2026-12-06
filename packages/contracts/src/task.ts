@@ -81,6 +81,12 @@ export const AcceptanceItem = Schema.Struct({
 });
 export type AcceptanceItem = typeof AcceptanceItem.Type;
 
+export const DependencyKind = Schema.Literals(["parent", "needs"]);
+export type DependencyKind = typeof DependencyKind.Type;
+
+export const TaskDependency = Schema.Struct({ key: Schema.String, kind: DependencyKind });
+export type TaskDependency = typeof TaskDependency.Type;
+
 export const Task = Schema.Struct({
   id: Schema.String,
   project_id: Schema.String,
@@ -111,6 +117,7 @@ export const Task = Schema.Struct({
   updated_at: Schema.String,
   acceptance: Schema.Array(AcceptanceItem),
   depends_on: Schema.Array(Schema.String),
+  dependencies: Schema.Array(TaskDependency),
 });
 export type Task = typeof Task.Type;
 

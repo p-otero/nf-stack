@@ -85,11 +85,23 @@ export class TaskStore extends Context.Service<
     readonly readyTasks: Op<Task[], [projectId: string]>;
     readonly addDependency: Op<
       Task,
-      [projectId: string, ref: string, dependsOnRef: string, actor?: ActorRole]
+      [
+        projectId: string,
+        ref: string,
+        dependsOnRef: string,
+        actor?: ActorRole,
+        kind?: "parent" | "needs",
+      ]
     >;
     readonly insertDependency: Op<
       void,
-      [taskId: string, dependsOnId: string, taskKey?: string, depKey?: string]
+      [
+        taskId: string,
+        dependsOnId: string,
+        taskKey?: string,
+        depKey?: string,
+        kind?: "parent" | "needs",
+      ]
     >;
     readonly updateTask: Op<
       Task,

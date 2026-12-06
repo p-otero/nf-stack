@@ -282,9 +282,10 @@ export const taskTransitionStore = (
     }
     const children = (yield* sql`SELECT t.key, t.status FROM task_deps d
         JOIN tasks t ON t.id = d.task_id
-        WHERE d.depends_on_task_id = ${row.id} ORDER BY t.seq`).map((child) =>
-      decodeChildTask(child),
-    );
+        WHERE d.depends_on_task_id = ${row.id}
+          AND (d.kind = 'parent' OR NOT EXISTS (
+            SELECT 1 FROM task_deps p WHERE p.depends_on_task_id = ${row.id} AND p.kind = 'parent'
+          )) ORDER BY t.seq`).map((child) => decodeChildTask(child));
     const childrenDone = unfinishedChildren(children);
     const closeFromParent = children.length > 0 && PARENT_ACCEPT_FROM.includes(row.status);
     if (closeFromParent && childrenDone.length > 0) {

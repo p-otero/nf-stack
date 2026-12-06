@@ -62,6 +62,7 @@ describe("contracts", () => {
       updated_at: "2026-01-01T00:00:00.000Z",
       acceptance: [{ position: 1, text: "a", result: "unverified", evidence: null }],
       depends_on: [],
+      dependencies: [],
     };
     expect(Exit.isSuccess(decode(Task, task))).toBe(true);
     expect(Exit.isFailure(decode(Task, { ...task, status: "ready" }))).toBe(true);

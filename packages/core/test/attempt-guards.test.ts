@@ -98,6 +98,45 @@ describe("integration requires review", () => {
 });
 
 describe("explicit dependencies must be done", () => {
+  test("parent edges never block an attempt", async () => {
+    const f = await fixture();
+    const parent = await addTask(f);
+    const child = await addTask(f, { title: "Child", dependsOn: [parent.key], parent: true });
+    expect((await f.store.getTask(f.projectId, child.key)).dependencies).toEqual([
+      { key: parent.key, kind: "parent" },
+    ]);
+    await startImpl(f, child.key);
+  });
+
+  test("succeeded integration satisfies a needs edge only for the target branch", async () => {
+    const f = await fixture();
+    const dependency = await addTask(f);
+    const dependent = await addTask(f, { title: "Dependent", dependsOn: [dependency.key] });
+    await reviewed(f, dependency.key);
+    const integrated = await startImpl(f, dependency.key, {
+      kind: "integration",
+      branch: "release",
+    });
+    await f.store.finishAttempt(f.projectId, integrated.key, { status: "succeeded" });
+    await rejects(
+      () => startImpl(f, dependent.key, { kind: "implementation", branch: "main" }),
+      "dependency_not_done",
+    );
+    await startImpl(f, dependent.key, { kind: "implementation", branch: "release" });
+  });
+
+  test("without a target branch, a succeeded integration on any branch satisfies needs", async () => {
+    const f = await fixture();
+    const dependency = await addTask(f);
+    const dependent = await addTask(f, { title: "Dependent", dependsOn: [dependency.key] });
+    await reviewed(f, dependency.key);
+    const integrated = await startImpl(f, dependency.key, {
+      kind: "integration",
+      branch: "release",
+    });
+    await f.store.finishAttempt(f.projectId, integrated.key, { status: "succeeded" });
+    await startImpl(f, dependent.key);
+  });
   test("an attempt is refused while a depends_on task is not done and names it", async () => {
     const f = await fixture();
     const base = await addTask(f);
