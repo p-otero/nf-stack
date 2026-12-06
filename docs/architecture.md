@@ -125,7 +125,8 @@ SQLite-only function in a query. Anything that breaks one of them is a finding b
 | `usage_events` | 31,550 | One synced Pi/T3 usage measurement, its price and its attribution | `usage.persistence.ts` (sync: `persistEvents`, `reattributeEvents`) | `id`, `source` (`t3`/`pi`), `source_key` (unique), `machine_id`, `t3_thread_id`, `native_session_id`, `run_id`, `turn_id`, `provider`, `model`, `ts`, `input_tokens`, `output_tokens`, `cache_read_tokens`, `cache_write_tokens`, `reasoning_tokens`, `usage_status` (`complete`/`partial`/`unavailable`), `is_subagent` (0/1), `cost_usd`, `cost_quality` (`reported`/`estimated`/`unknown`), `price_source`, `price_date`, `attempt_id`, `parent_attempt_id` (v5), `bucket` (`attempt`/`coordination`/`unattributed`), `created_at` |
 | `sync_state` | 2 | Last result and cursor per source | `usage.persistence.ts` (`writeSyncState`) | `source` (PK, `t3`/`pi`), `cursor`, `last_run_at`, `last_status` (`ok`/`partial`/`failed`), `last_error`, `inserted`, `updated`, `skipped` |
 | `catalog_snapshots` | 1 | Last catalog a route policy was proposed from | `policy.persistence.ts` (`saveCatalog`) | `environment_id` (PK), `machine_id`, `checked_at`, `providers` (JSON), `created_at`, `updated_at` |
-| `route_blocks` | 1 | One blocking period of a provider route (history) | `policy.persistence.ts` (`blockRoute`, `removeRouteBlock` ends the open periods), `policy/route-block.ts` (`autoBlockQuotaRoute`) | `id`, `machine_id`, `provider_instance_id`, `model`, `reason` (`quota`/`auth`/`availability`/`other`), `source` (v13, `manual`/`auto`), `attempt_id` (v13, the attempt an automatic block came from), `reset_at`, `ends_at` (v13, the provider reset or unblock time), `evidence`, `blocked_at`, `updated_at` |
+| `route_blocks` | 1 | One blocking period of a provider route (history) | `policy.persistence.ts` (`blockRoute`, `removeRouteBlock` ends the open periods, `setRouteBlockProbeAfter` moves the probe window), `policy/route-block.ts` (`autoBlockQuotaRoute`) | `id`, `machine_id`, `provider_instance_id`, `model`, `reason` (`quota`/`auth`/`availability`/`other`), `source` (v13, `manual`/`auto`), `attempt_id` (v13, the attempt an automatic block came from), `reset_at`, `ends_at` (v13, the provider reset or unblock time), `probe_after` (v14, when a quota block may be probed), `evidence`, `blocked_at`, `updated_at` |
+| `route_probes` | 0 | One probe of a quota-blocked route (v14); a probe is a route event, never an attempt | `policy.persistence.ts` (`insertRouteProbe`), `policy/route-block.ts` (`probeRoute`) | `id`, `machine_id`, `provider_instance_id`, `model`, `result` (`ok`/`fail`), `note`, `probed_at`, `updated_at` |
 | `subagent_spawns` | 145 | A child thread a T3 thread spawned, from the sync | `subagent.persistence.ts` (`persistSpawns`, `reattributeSpawns`) | `id`, `source_key` (unique), `parent_t3_thread_id`, `parent_run_id`, `child_t3_thread_id`, `provider`, `model`, `kind` (`app_owned`/`native`), `started_at`, `ended_at`, `attempt_id`, `created_at` |
 | `attempt_attachments` | 131 | Recorded screenshots, recordings and files of an attempt | `attachments.persistence.ts` (`addAttachment`, `removeAttachments`) | `id`, `machine_id`, `attempt_id`, `kind` (`screenshot`/`recording`/`file`), `theme` (`light`/`dark`), `name`, `path`, `bytes`, `sha256`, `created_at` |
 | `coordinator_threads` | 0 | Extra coordinator threads of a project (v9) | `coordinators.persistence.ts` (`registerCoordinatorThread`, which also re-derives the project's attempts without a coordinator) | `project_id`, `thread_id` (PK with project), `created_at` |
@@ -171,6 +172,7 @@ in `persistence/**` on the reference store.
 | `sqlite_autoindex_catalog_snapshots_1` | `catalog_snapshots (environment_id)` | one snapshot per environment |
 | `sqlite_autoindex_route_blocks_1` | `route_blocks (id)` | identity |
 | `route_blocks_route` | `route_blocks (provider_instance_id, model, blocked_at)` | open and historical periods of a route |
+| `route_probes_route` | `route_probes (provider_instance_id, model, probed_at)` | probes of a route, oldest first |
 | `sqlite_autoindex_subagent_spawns_1`, `_2` | `subagent_spawns (id)`, `(source_key)` UNIQUE | identity; sync idempotency |
 | `subagent_spawns_parent` | `subagent_spawns (parent_t3_thread_id, started_at)` | coordinator spawn counts |
 | `subagent_spawns_attempt` | `subagent_spawns (attempt_id)` | spawn groups and per-attempt counts |
@@ -285,8 +287,11 @@ migration is never edited, and no command alters the store outside `migrations.t
   a turn completes and a dispatched attempt starts before its coordinator's turn is written), and v10
   drops the four indexes no query reads, and v11 adds the task `kind` (a constant default, so every
   existing task stays `implementation`), v12 adds `coordinator_notices`, the outbox of a board
-  decision, and v13 rebuilds `route_blocks` as a history ledger with `source`, `attempt_id` and
-  `ends_at`. `persistence/migration-sql.ts` holds the versioned SQL and
+  decision, v13 rebuilds `route_blocks` as a history ledger with `source`, `attempt_id` and
+  `ends_at`, and v14 adds `route_blocks.probe_after` (windows already in the ledger get the
+  default 45 minutes) and the `route_probes` events. `persistence/migration-sql.ts` holds the
+  versioned SQL (v1 and v2, kept exactly as the previous implementation wrote them, in
+  `persistence/migration-sql-legacy.ts`) and
   `persistence/migrations.ts` the runner; [Schema](#schema) reviews the result. Migrations run with
   foreign key enforcement off and a `foreign_key_check` before commit, because SQLite cannot drop
   and recreate a referenced table inside an enforcing transaction. Effect's `Migrator` is not used:

@@ -118,9 +118,13 @@ usage: nf <command> [options]      add --json for machine output
                                touched_note_paths} and record a review_decision task event
   route block --provider --model --reason quota|auth|availability|other [--reset-at ISO]
               [--evidence text]    stop routing to a route until reset (or until unblocked);
-                               a manual block wins over an automatic one
-  route unblock --provider --model | --all      route list shows each block's source and, for an
-                               automatic block, the attempt that caused it
+                               a manual block wins over an automatic one, and a quota block
+                               becomes probeable after recovery.quota_probe_minutes (default 45)
+  route probe-result --provider --model ok|fail [--note text]
+                               record a probe of a quota-blocked route without starting an
+                               attempt: ok unblocks it, fail opens the next window
+  route unblock --provider --model | --all      route list shows each block's source, whether
+                               its probe is due and the attempt of an automatic one
   board [--out path] [--json-only]
                                write a self-contained HTML snapshot of this project's tasks
                                (default $NF_HOME/boards/<project>-<UTC timestamp>.html)
@@ -180,6 +184,7 @@ export const HELP_COMMANDS: readonly string[] = [
   "policy resolve",
   "review decide",
   "route block",
+  "route probe-result",
   "route unblock",
   "route list",
   "board",

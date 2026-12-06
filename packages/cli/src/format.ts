@@ -20,6 +20,7 @@ import type {
   Report,
   ReviewDecision,
   RouteBlock,
+  RouteProbeReport,
   StatusSummary,
   Task,
   TaskEvent,
@@ -361,19 +362,28 @@ export function policyApplyText(result: ApplyResult): string {
 }
 
 export function policyResolveText(result: PolicyResolution): string {
+  const dueRoutes = result.verdicts
+    .filter((v) => v.probe_due)
+    .map((v) => routeKey(v.candidate.provider, v.candidate.model));
+  const due = dueRoutes.length === 0 ? [] : [`probe due: ${dueRoutes.join(", ")}`];
   if (result.eligible && result.target) {
     const options = JSON.stringify(
       Object.fromEntries(result.target.options.map((o) => [o.id, o.value])),
     );
     const price = result.price === null ? "" : ` · ${result.price}`;
-    return `${result.profile} · ${result.eligible.provider} ${result.eligible.model} · options ${options}${price}`;
+    return [
+      `${result.profile} · ${result.eligible.provider} ${result.eligible.model} · options ${options}${price}`,
+      ...due,
+    ].join("\n");
   }
   const reasons = result.verdicts.map(
-    (v) => `  ${routeKey(v.candidate.provider, v.candidate.model)}  ${v.reason ?? "eligible"}`,
+    (v) =>
+      `  ${routeKey(v.candidate.provider, v.candidate.model)}  ${v.reason ?? "eligible"}${v.probe_due ? "  probe due" : ""}`,
   );
   return [
     `no eligible candidate for profile '${result.profile}' in ${result.environment}`,
     ...reasons,
+    ...due,
   ].join("\n");
 }
 
@@ -388,7 +398,7 @@ export function routeBlockText(block: RouteBlock): string {
   return `blocked ${routeKey(block.provider_instance_id, block.model)} · ${block.reason} · ${until}${evidence}`;
 }
 
-export function routeBlockLine(block: RouteBlock, nowMs: number): string {
+export function routeBlockLine(block: RouteBlock & { probe_due: boolean }, nowMs: number): string {
   const until = block.ends_at === null ? "until unblocked" : `until ${block.ends_at}`;
   const age = relativeAge(Math.max(0, nowMs - Date.parse(block.blocked_at)));
   const origin =
@@ -396,7 +406,16 @@ export function routeBlockLine(block: RouteBlock, nowMs: number): string {
       ? `auto ${block.attempt}`
       : block.source;
   const expired = block.ends_at !== null && Date.parse(block.ends_at) <= nowMs ? "  (expired)" : "";
-  return `${routeKey(block.provider_instance_id, block.model)}  ${block.reason}  ${origin}  blocked ${age}  ${until}${expired}`;
+  const probe = block.probe_due ? "  probe due" : "";
+  return `${routeKey(block.provider_instance_id, block.model)}  ${block.reason}  ${origin}  blocked ${age}  ${until}${expired}${probe}`;
+}
+
+/** One `nf route probe-result` line: what the probe found and where the block stands. */
+export function routeProbeText(probe: RouteProbeReport): string {
+  const route = routeKey(probe.provider_instance_id, probe.model);
+  const next = probe.probe_after === null ? "unblocked" : `next probe after ${probe.probe_after}`;
+  const note = probe.note === null ? "" : ` · ${probe.note}`;
+  return `probe ${probe.result} ${route} · ${next}${note}`;
 }
 
 /** One `nf skills link` or `nf setup` row: the action, its target and where that points. */
