@@ -73,6 +73,10 @@ export interface TransitionOptions {
   personApproved?: boolean | undefined;
   /** A `ui` change verdict to record beside the transition, e.g. `small (42 lines, 2 files)`. */
   uiChange?: string | undefined;
+  /** Statuses the caller already validated for this target, beyond the task contract's table. */
+  allowedFrom?: readonly TaskStatus[] | undefined;
+  /** Move to review anyway; the unverified items and `reason` are audited as an override. */
+  override?: boolean | undefined;
 }
 
 export const taskStore = (ctx: StoreContext, projects: Pick<ProjectStore, "getProject">) => {

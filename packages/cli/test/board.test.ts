@@ -229,7 +229,17 @@ describe("nf board", () => {
       environment_id: string | null;
     };
     expect(shown.environment_id).toBe("env");
-    nf(home, cwd, ["attempt", "finish", "T-001-A1", "--status", "succeeded", "--json"]);
+    nf(home, cwd, [
+      "attempt",
+      "finish",
+      "T-001-A1",
+      "--status",
+      "succeeded",
+      "--override",
+      "--reason",
+      "the snapshot shows the review before its checks",
+      "--json",
+    ]);
 
     const out = join(tmp("nf-board-out-"), "snapshot.html");
     const printed = JSON.parse(nf(home, cwd, ["board", "--out", out, "--json"])) as {
@@ -578,9 +588,16 @@ describe("nf board", () => {
       "--mechanism",
       "direct",
     ]);
-    nf(home, cwd, ["attempt", "finish", "T-001-A1", "--status", "succeeded"]);
-    nf(home, cwd, ["task", "set", "T-001", "--status", "working"]);
-    nf(home, cwd, ["task", "set", "T-001", "--status", "review"]);
+    nf(home, cwd, [
+      "attempt",
+      "finish",
+      "T-001-A1",
+      "--status",
+      "succeeded",
+      "--override",
+      "--reason",
+      "the board shows the review before its checks",
+    ]);
 
     const viewsPath = nf(home, cwd, ["board", "--json-only"]);
     const views = JSON.parse(readFileSync(viewsPath, "utf8")) as Data["tasks"];
@@ -615,7 +632,16 @@ describe("nf board", () => {
       "design",
     ]);
     nf(home, cwd, ["task", "set", "T-001", "--status", "working"]);
-    nf(home, cwd, ["task", "set", "T-001", "--status", "review"]);
+    nf(home, cwd, [
+      "task",
+      "set",
+      "T-001",
+      "--status",
+      "review",
+      "--override",
+      "--reason",
+      "the board shows the design review before its checks",
+    ]);
 
     const viewsPath = nf(home, cwd, ["board", "--json-only"]);
     const views = JSON.parse(readFileSync(viewsPath, "utf8")) as Data["tasks"];
@@ -657,7 +683,16 @@ describe("nf board", () => {
       "--mechanism",
       "direct",
     ]);
-    nf(home, cwd, ["attempt", "finish", "T-001-A1", "--status", "succeeded"]);
+    nf(home, cwd, [
+      "attempt",
+      "finish",
+      "T-001-A1",
+      "--status",
+      "succeeded",
+      "--override",
+      "--reason",
+      "the board shows the review before its checks",
+    ]);
 
     const reviewed = JSON.parse(
       readFileSync(nf(home, cwd, ["board", "--json-only"]), "utf8"),

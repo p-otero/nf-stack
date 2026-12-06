@@ -36,8 +36,8 @@ async function reviewedTask(f: Fixture, coordinatorThread: string | null = null)
       attempt.id,
     );
   }
-  await f.store.finishAttempt(f.projectId, attempt.key, { status: "succeeded" });
   await passAll(f, task.key);
+  await f.store.finishAttempt(f.projectId, attempt.key, { status: "succeeded" });
   return task;
 }
 

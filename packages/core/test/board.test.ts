@@ -101,13 +101,13 @@ describe("board views", () => {
       addCommits: ["abc1234"],
       addChecks: [{ command: "bun test", result: "pass", detail: "12 tests" }],
     });
+    await passAll(f, first.key);
     await f.store.finishAttempt(f.projectId, attempt.key, { status: "succeeded" });
     const repair = await startImpl(f, first.key, { repairOf: attempt.key });
     const review = await startImpl(f, first.key, { kind: "review" });
     for (const key of [repair.key, review.key]) {
       await f.store.finishAttempt(f.projectId, key, { status: "succeeded" });
     }
-    await passAll(f, first.key);
     await f.store.setStatus(f.projectId, first.key, "working");
     await f.store.setStatus(f.projectId, first.key, "review");
     await f.store.acceptTask(f.projectId, first.key);
@@ -257,8 +257,8 @@ describe("board views", () => {
     const f = await fixture();
     const task = await addTask(f);
     const attempt = await startImpl(f, task.key);
-    await f.store.finishAttempt(f.projectId, attempt.key, { status: "succeeded" });
     await passAll(f, task.key);
+    await f.store.finishAttempt(f.projectId, attempt.key, { status: "succeeded" });
     await f.store.setStatus(f.projectId, task.key, "working");
     await f.store.setStatus(f.projectId, task.key, "review");
     await f.store.acceptTask(f.projectId, task.key);
@@ -272,6 +272,7 @@ describe("board views", () => {
     const f = await fixture();
     const task = await addTask(f, { title: "A screen", ui: true });
     const delivered = await startImpl(f, task.key);
+    await passAll(f, task.key);
     await f.store.finishAttempt(f.projectId, delivered.key, { status: "succeeded" });
     const [review] = await views(f);
     expect(review).toMatchObject({ status: "review", awaitingApproval: true });

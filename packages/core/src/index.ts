@@ -13,6 +13,7 @@ export * from "./board/location-cache.ts";
 export * from "./board/pull-request-source.ts";
 export * from "./coordination/coordinator-notifier.ts";
 export * from "./coordination/notice-drain.ts";
+export * from "./domain/acceptance.ts";
 export * from "./domain/approval.ts";
 export * from "./domain/attachment.ts";
 export * from "./domain/attribution.ts";

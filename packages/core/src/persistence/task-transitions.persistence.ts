@@ -11,8 +11,15 @@ import {
   UI_CHANGE_SIZE,
 } from "@nf/contracts";
 import type { ActorRole, AttachmentTheme, Task } from "@nf/contracts";
+import { acceptanceRefs } from "../domain/acceptance.ts";
 import { asksForPersonApproval } from "../domain/approval.ts";
-import { isClosedStatus, isLegalTransition, legalTargets } from "../domain/transitions.ts";
+import {
+  PARENT_ACCEPT_FROM,
+  isClosedStatus,
+  isLegalTransition,
+  legalTargets,
+  unfinishedChildren,
+} from "../domain/transitions.ts";
 import { UI_CHANGE_EVENT } from "../domain/ui-change.ts";
 import type { UiChange } from "../domain/ui-change.ts";
 import { oneOf, optText, text } from "../domain/validate.ts";
@@ -23,6 +30,7 @@ import {
   decodeAttemptIdentity,
   decodeAttemptRef,
   decodeAttemptStatus,
+  decodeChildTask,
   fail,
   one,
   type StoreContext,
@@ -121,7 +129,8 @@ export const taskTransitionStore = (
     const from = row.status;
     const target = yield* oneOf("status", to, TASK_STATUSES);
     const reopen = opts.reopen === true;
-    if (!isLegalTransition(from, target, reopen)) {
+    const allowedFrom = opts.allowedFrom ?? [];
+    if (!isLegalTransition(from, target, reopen) && !allowedFrom.includes(from)) {
       const hint = isClosedStatus(from)
         ? "; reopen only on explicit request (--reopen, to todo)"
         : `; allowed: ${legalTargets(from).join(", ") || "none"}`;
@@ -129,6 +138,26 @@ export const taskTransitionStore = (
         "illegal_transition",
         `${key}: ${from} -> ${target} is not allowed${hint}`,
       );
+    }
+    let overrideNote: string | null = null;
+    if (target === TASK_STATUS.REVIEW) {
+      const unchecked = (yield* sql`SELECT position, text, result FROM task_acceptance
+          WHERE task_id = ${id} AND result = 'unverified' ORDER BY position`).map((item) =>
+        decodeAcceptanceGate(item),
+      );
+      if (unchecked.length > 0) {
+        const reason = optText(opts.reason);
+        if (opts.override !== true) {
+          return yield* fail(
+            "acceptance_unverified",
+            `${key}: cannot move to review; acceptance unverified: ${acceptanceRefs(unchecked)}`,
+          );
+        }
+        if (reason === null) {
+          return yield* fail("invalid_value", `${key}: --override needs a reason`);
+        }
+        overrideNote = reason;
+      }
     }
     if (isClosedStatus(target)) {
       const live = yield* one(sql`SELECT key, status FROM attempts
@@ -188,6 +217,13 @@ export const taskTransitionStore = (
         note: opts.uiChange,
       });
     }
+    if (overrideNote !== null) {
+      yield* event(id, "override", opts.actor ?? ACTOR_ROLE.COORDINATOR, {
+        from,
+        to: target,
+        note: overrideNote,
+      });
+    }
     const eventId = yield* event(
       id,
       opts.kind ?? (reopen ? "reopen" : "status"),
@@ -244,6 +280,21 @@ export const taskTransitionStore = (
         `${row.key} is a design task; a person accepts it: use Approve on the board or 'nf task accept ${row.key} --approved-by-user'`,
       );
     }
+    const children = (yield* sql`SELECT t.key, t.status FROM task_deps d
+        JOIN tasks t ON t.id = d.task_id
+        WHERE d.depends_on_task_id = ${row.id} ORDER BY t.seq`).map((child) =>
+      decodeChildTask(child),
+    );
+    const childrenDone = unfinishedChildren(children);
+    const closeFromParent = children.length > 0 && PARENT_ACCEPT_FROM.includes(row.status);
+    if (closeFromParent && childrenDone.length > 0) {
+      return yield* fail(
+        "children_incomplete",
+        `${row.key}: cannot be accepted from ${row.status}; children not done: ${childrenDone
+          .map((child) => `${child.key} (${child.status})`)
+          .join(", ")}`,
+      );
+    }
     const uiChange = opts.uiChange ?? null;
     if (row.ui === 1) {
       yield* requireUiEvidence(row, {
@@ -258,6 +309,7 @@ export const taskTransitionStore = (
       actor: opts.actor ?? ACTOR_ROLE.COORDINATOR,
       kind: "accept",
       personApproved: design,
+      ...(closeFromParent ? { allowedFrom: [row.status] } : {}),
       ...(row.ui === 1 && uiChange !== null ? { uiChange: uiChange.text } : {}),
     });
   });

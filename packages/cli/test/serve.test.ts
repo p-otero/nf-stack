@@ -570,7 +570,18 @@ describe("nf serve", () => {
       ]).code,
     ).toBe(0);
     expect(nf(home, cwd, ["task", "set", "DG-001", "--status", "working"]).code).toBe(0);
-    expect(nf(home, cwd, ["task", "set", "DG-001", "--status", "review"]).code).toBe(0);
+    expect(
+      nf(home, cwd, [
+        "task",
+        "set",
+        "DG-001",
+        "--status",
+        "review",
+        "--override",
+        "--reason",
+        "a design review carries unchecked items to the person",
+      ]).code,
+    ).toBe(0);
     expect(nf(home, cwd, ["task", "check", "DG-001", "--item", "1", "--result", "pass"]).code).toBe(
       0,
     );
@@ -624,7 +635,18 @@ describe("nf serve", () => {
     const cwd = project(home, "design gate", "DN", "Design the empty state");
     expect(nf(home, cwd, ["task", "set", "DN-001", "--kind", "design"]).code).toBe(0);
     expect(nf(home, cwd, ["task", "set", "DN-001", "--status", "working"]).code).toBe(0);
-    expect(nf(home, cwd, ["task", "set", "DN-001", "--status", "review"]).code).toBe(0);
+    expect(
+      nf(home, cwd, [
+        "task",
+        "set",
+        "DN-001",
+        "--status",
+        "review",
+        "--override",
+        "--reason",
+        "a design review carries unchecked items to the person",
+      ]).code,
+    ).toBe(0);
     const served = await serve(home);
     const source = await pageSource(served.origin);
 
@@ -1383,11 +1405,25 @@ function uiReview(
     ]);
     expect(attached.code).toBe(0);
   }
-  expect(nf(home, cwd, ["attempt", "finish", attempt, "--status", "succeeded"]).code).toBe(0);
-  expect(nf(home, cwd, ["task", "set", key, "--status", "working"]).code).toBe(0);
-  expect(nf(home, cwd, ["task", "set", key, "--status", "review"]).code).toBe(0);
   if (options.passing) {
     expect(nf(home, cwd, ["task", "check", key, "--item", "1", "--result", "pass"]).code).toBe(0);
+    expect(nf(home, cwd, ["attempt", "finish", attempt, "--status", "succeeded"]).code).toBe(0);
+    expect(nf(home, cwd, ["task", "set", key, "--status", "working"]).code).toBe(0);
+    expect(nf(home, cwd, ["task", "set", key, "--status", "review"]).code).toBe(0);
+  } else {
+    expect(nf(home, cwd, ["attempt", "finish", attempt, "--status", "succeeded"]).code).toBe(0);
+    expect(
+      nf(home, cwd, [
+        "task",
+        "set",
+        key,
+        "--status",
+        "review",
+        "--override",
+        "--reason",
+        "the board shows the review before its checks",
+      ]).code,
+    ).toBe(0);
   }
 }
 

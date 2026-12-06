@@ -165,6 +165,7 @@ const set = Effect.fn("cli.task.set")(function* (argv: string[]) {
   const a = yield* parse(argv, {
     status: { type: "string" },
     reason: { type: "string" },
+    override: { type: "boolean" },
     reopen: { type: "boolean" },
     blocker: { type: "string" },
     "decision-needed": { type: "string" },
@@ -217,6 +218,7 @@ const set = Effect.fn("cli.task.set")(function* (argv: string[]) {
   }
   const actor = yield* a.actor("coordinator");
   const reopen = a.bool("reopen");
+  const override = yield* a.overrideReason();
   const updated = yield* store.transaction(
     Effect.gen(function* () {
       const before = yield* store.getTask(project.id, key);
@@ -227,6 +229,7 @@ const set = Effect.fn("cli.task.set")(function* (argv: string[]) {
           reason: a.str("reason"),
           actor,
           reopen,
+          ...(override === undefined ? {} : { override: true }),
         });
       }
       if (reopen && isClosedStatus(before.status)) {

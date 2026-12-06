@@ -16,17 +16,20 @@ import {
 } from "@nf/contracts";
 import type {
   ActorRole,
+  Attempt,
   AttemptStatus,
   FinalAttemptStatus,
   LiveAttemptStatus,
   PolicyLimits,
   TaskStatus,
 } from "@nf/contracts";
+import { acceptanceRefs } from "../domain/acceptance.ts";
 import { formatAttemptKey, splitAttemptKey } from "../domain/keys.ts";
 import { parseThreadLink } from "../domain/thread-link.ts";
 import { isLiveAttemptStatus } from "../domain/transitions.ts";
 import { fromJson, oneOf, optText, text } from "../domain/validate.ts";
 import {
+  decodeAcceptanceGate,
   decodeAttempt,
   decodeAttemptTaskKey,
   decodeMax,
@@ -98,6 +101,15 @@ export interface FinishAttemptInput {
   last_verified?: string | null | undefined;
   remaining?: string | null | undefined;
   actor?: ActorRole | undefined;
+  /** Move the task to review anyway; the unverified items and `reason` are audited as an override. */
+  override?: boolean | undefined;
+  reason?: string | null | undefined;
+}
+
+/** A finished attempt and why its task stayed in working instead of moving to review. */
+export interface FinishedAttempt {
+  readonly attempt: Attempt;
+  readonly reviewBlock: string | null;
 }
 
 export const attemptStore = (
@@ -352,15 +364,36 @@ export const attemptStore = (
       to: status,
       note: key,
     });
+    let reviewBlock: string | null = null;
     if (status === ATTEMPT_STATUS.SUCCEEDED && WRITING_KINDS.includes(row.kind)) {
       const other = yield* one(sql`SELECT 1 AS ok FROM attempts
         WHERE task_id = ${row.task_id} AND id <> ${id}
           AND status IN ${sql.in(LIVE_ATTEMPT_STATUSES)}
           AND kind IN ${sql.in(WRITING_KINDS)} LIMIT 1`);
-      if (other === undefined)
-        yield* stepTaskStatus(task, TASK_STATUS.WORKING, TASK_STATUS.REVIEW, row, actor);
+      if (other === undefined && task.status === TASK_STATUS.WORKING) {
+        const unchecked = (yield* sql`SELECT position, text, result FROM task_acceptance
+            WHERE task_id = ${task.id} AND result = 'unverified' ORDER BY position`).map((item) =>
+          decodeAcceptanceGate(item),
+        );
+        const reason = optText(input.reason);
+        if (unchecked.length === 0) {
+          yield* stepTaskStatus(task, TASK_STATUS.WORKING, TASK_STATUS.REVIEW, row, actor);
+        } else if (input.override === true && reason !== null) {
+          yield* stepTaskStatus(task, TASK_STATUS.WORKING, TASK_STATUS.REVIEW, row, actor);
+          yield* event(task.id, "override", actor, {
+            attemptId: id,
+            from: TASK_STATUS.WORKING,
+            to: TASK_STATUS.REVIEW,
+            note: reason,
+          });
+        } else if (input.override === true) {
+          return yield* fail("invalid_value", `${key}: --override needs a reason`);
+        } else {
+          reviewBlock = `${task.key}: stays in working; acceptance unverified: ${acceptanceRefs(unchecked)}`;
+        }
+      }
     }
-    return yield* getAttempt(projectId, key);
+    return { attempt: yield* getAttempt(projectId, key), reviewBlock };
   }, sql.withTransaction);
 
   return {

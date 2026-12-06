@@ -173,9 +173,12 @@ const finish = Effect.fn("cli.attempt.finish")(function* (argv: string[]) {
     "retry-at": { type: "string" },
     "last-verified": { type: "string" },
     remaining: { type: "string" },
+    override: { type: "boolean" },
+    reason: { type: "string" },
   });
   const store = yield* cli.store;
   const project = yield* cli.project;
+  const override = yield* a.overrideReason();
   const done = yield* store.finishAttempt(project.id, yield* a.pos(0, "attempt"), {
     status: yield* a.need("status"),
     outcome: a.str("outcome"),
@@ -185,8 +188,10 @@ const finish = Effect.fn("cli.attempt.finish")(function* (argv: string[]) {
     last_verified: a.str("last-verified"),
     remaining: a.str("remaining"),
     actor: yield* a.actor("coordinator"),
+    ...(override === undefined ? {} : { override: true, reason: override }),
   });
-  yield* cli.emit(done, () => `${done.key}  ${done.status}`);
+  if (done.reviewBlock !== null) cli.io.err(`note: ${done.reviewBlock}\n`);
+  yield* cli.emit(done.attempt, () => `${done.attempt.key}  ${done.attempt.status}`);
 });
 
 /** Worker-facing: append-only evidence for exactly one attempt; never changes task or attempt state. */

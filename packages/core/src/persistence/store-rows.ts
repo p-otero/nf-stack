@@ -228,6 +228,9 @@ export const decodeKey = Schema.decodeUnknownSync(KeyRow);
 const TaskRefRow = Schema.Struct({ key: Schema.String, title: Schema.String });
 export const decodeTaskRef = Schema.decodeUnknownSync(TaskRefRow);
 
+const ChildTaskRow = Schema.Struct({ key: Schema.String, status: TaskStatus });
+export const decodeChildTask = Schema.decodeUnknownSync(ChildTaskRow);
+
 const MaxRow = Schema.Struct({ m: Flag });
 export const decodeMax = Schema.decodeUnknownSync(MaxRow);
 
