@@ -1,6 +1,7 @@
-import { extname, matchesGlob } from "node:path";
+import { extname } from "node:path";
 import { UI_CHANGE_SIZE, UI_REVIEW_DECISION } from "@nf/contracts";
 import type { UiChangeSize, UiReviewDecision } from "@nf/contracts";
+import { listPaths, matchesPathGlobs } from "./path-globs.ts";
 
 /** The `task_events` kind that records what an acceptance decided about a `ui` task's change. */
 export const UI_CHANGE_EVENT = "ui_change";
@@ -63,16 +64,7 @@ export interface UiChange {
 }
 
 /** The globs apply in order, so a `!` glob removes what an earlier one included. */
-export function isUiPath(path: string, patterns: readonly string[]): boolean {
-  let included = false;
-  for (const pattern of patterns) {
-    const negated = pattern.startsWith("!");
-    const glob = negated ? pattern.slice(1) : pattern;
-    if (glob.length === 0) continue;
-    if (matchesGlob(path, glob)) included = !negated;
-  }
-  return included;
-}
+export const isUiPath = matchesPathGlobs;
 
 const pathWords = (path: string): string[] =>
   path
@@ -87,15 +79,13 @@ const isNewScreen = (file: ChangedFile): boolean =>
   pathWords(file.path).some((word) => SCREEN_WORDS.has(word));
 
 const isThemeOrTokens = (file: ChangedFile): boolean =>
-  THEME_PATTERNS.some((pattern) => matchesGlob(file.path.toLowerCase(), pattern));
+  THEME_PATTERNS.some((pattern) => matchesPathGlobs(file.path.toLowerCase(), [pattern]));
 
 const plural = (count: number, word: string): string =>
   `${String(count)} ${word}${count === 1 ? "" : "s"}`;
 
-const pathsReason = (label: string, paths: readonly string[]): string => {
-  const listed = paths.slice(0, 2).join(", ");
-  return `${label} ${listed}${paths.length > 2 ? ` and ${String(paths.length - 2)} more` : ""}`;
-};
+const pathsReason = (label: string, paths: readonly string[]): string =>
+  `${label} ${listPaths(paths, 2)}`;
 
 /**
  * Small or large over the project's UI paths: a new screen or a theme/token style needs a person,

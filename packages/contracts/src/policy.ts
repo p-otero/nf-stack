@@ -1,7 +1,7 @@
 import * as Schema from "effect/Schema";
 import { ContextMode } from "./attempt.ts";
 import { PolicyPrices } from "./prices.ts";
-import { AnalysisMode } from "./task.ts";
+import { AnalysisMode, Strategy, TaskKind } from "./task.ts";
 
 /** The only policy file layout nf understands; a different version is a validation error. */
 export const POLICY_VERSION = 1;
@@ -40,6 +40,77 @@ export const PolicyRecovery = Schema.Struct({
 });
 export type PolicyRecovery = typeof PolicyRecovery.Type;
 
+/** What `review_gate` does when no `always_when` or `never_when` rule matches. */
+export const REVIEW_GATE_DEFAULT = {
+  ALWAYS: "always",
+  NEVER: "never",
+  SAMPLE: "sample",
+} as const;
+export type ReviewGateDefault = (typeof REVIEW_GATE_DEFAULT)[keyof typeof REVIEW_GATE_DEFAULT];
+export const REVIEW_GATE_DEFAULTS: readonly ReviewGateDefault[] =
+  Object.values(REVIEW_GATE_DEFAULT);
+export const ReviewGateDefault = Schema.Literals(Object.values(REVIEW_GATE_DEFAULT));
+
+/** The rule a review decision names, in the order `nf review decide` applies them. */
+export const REVIEW_RULE = {
+  ALWAYS_KINDS: "always_when.kinds",
+  ALWAYS_STRATEGY: "always_when.strategy",
+  ALWAYS_PATHS: "always_when.paths",
+  ALWAYS_LOCKFILE_CHANGED: "always_when.lockfile_changed",
+  ALWAYS_DIFF_LINES_OVER: "always_when.diff_lines_over",
+  ALWAYS_UNVERIFIED_ACCEPTANCE: "always_when.unverified_acceptance",
+  NEVER_DIFF_LINES_UNDER: "never_when.diff_lines_under",
+  NEVER_ALL_ACCEPTANCE_BY_COMMAND: "never_when.all_acceptance_by_command",
+  DEFAULT: "default",
+} as const;
+export type ReviewRule = (typeof REVIEW_RULE)[keyof typeof REVIEW_RULE];
+
+/** Conditions that always need an independent review before integration. */
+export const ReviewGateAlwaysWhen = Schema.Struct({
+  kinds: Schema.optional(Schema.Array(TaskKind)),
+  strategy: Schema.optional(Schema.Array(Strategy)),
+  /** Globs matched against every changed path. */
+  paths: Schema.optional(Schema.Array(Schema.String)),
+  lockfile_changed: Schema.optional(Schema.Boolean),
+  diff_lines_over: Schema.optional(Schema.Int),
+  unverified_acceptance: Schema.optional(Schema.Boolean),
+});
+export type ReviewGateAlwaysWhen = typeof ReviewGateAlwaysWhen.Type;
+
+/** Conditions that let a change skip review on their own. */
+export const ReviewGateNeverWhen = Schema.Struct({
+  diff_lines_under: Schema.optional(Schema.Int),
+  all_acceptance_by_command: Schema.optional(Schema.Boolean),
+});
+export type ReviewGateNeverWhen = typeof ReviewGateNeverWhen.Type;
+
+/**
+ * The machine policy's review gate: which changes always get a review, which may skip one, and
+ * the diff paths and line counts those rules see.
+ */
+export const ReviewGate = Schema.Struct({
+  default: Schema.optional(ReviewGateDefault),
+  /** `sample` reviews a task when the stable hash of its key is below this rate. */
+  sample_rate: Schema.optional(Schema.Finite),
+  /** Extra paths left out of diff counts; lockfiles, build output and generated files always are. */
+  ignore_paths: Schema.optional(Schema.Array(Schema.String)),
+  always_when: Schema.optional(ReviewGateAlwaysWhen),
+  never_when: Schema.optional(ReviewGateNeverWhen),
+  /** Paths reported on the decision when touched; they never force a review. */
+  note_paths: Schema.optional(Schema.Array(Schema.String)),
+});
+export type ReviewGate = typeof ReviewGate.Type;
+
+/** What `nf review decide` prints and records as a `review_decision` task event. */
+export const ReviewDecision = Schema.Struct({
+  review: Schema.Boolean,
+  rule: Schema.String,
+  reason: Schema.String,
+  diff_lines: Schema.Int,
+  touched_note_paths: Schema.Array(Schema.String),
+});
+export type ReviewDecision = typeof ReviewDecision.Type;
+
 /**
  * Rules a profile adds to its candidates: USD per million token caps, the models it may hold
  * even without a price, and whether dispatching to it needs the user's approval.
@@ -68,6 +139,8 @@ export const Policy = Schema.Struct({
   prices: Schema.optional(PolicyPrices),
   context_transfer: PolicyContextTransfer,
   recovery: PolicyRecovery,
+  /** Absent: every decision is a review, as before the gate existed. */
+  review_gate: Schema.optional(ReviewGate),
 });
 export type Policy = typeof Policy.Type;
 
@@ -81,6 +154,8 @@ export const PolicyFile = Schema.Struct({
   prices: Schema.optional(PolicyPrices),
   context_transfer: PolicyContextTransfer,
   recovery: PolicyRecovery,
+  /** Absent: every decision is a review, as before the gate existed. */
+  review_gate: Schema.optional(ReviewGate),
 });
 export type PolicyFile = typeof PolicyFile.Type;
 

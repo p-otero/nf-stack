@@ -33,7 +33,10 @@ const SECTIONS = [
   "disabled",
   "context_transfer",
   "recovery",
+  "review_gate",
 ] as const;
+
+const OPTIONAL_SECTIONS: ReadonlySet<string> = new Set(["review_gate"]);
 
 const decodePolicy = Schema.decodeUnknownResult(PolicyFile);
 const DECODE_SECTION: Record<
@@ -46,6 +49,7 @@ const DECODE_SECTION: Record<
   disabled: Schema.decodeUnknownResult(PolicyFile.fields.disabled),
   context_transfer: Schema.decodeUnknownResult(PolicyFile.fields.context_transfer),
   recovery: Schema.decodeUnknownResult(PolicyFile.fields.recovery),
+  review_gate: Schema.decodeUnknownResult(PolicyFile.fields.review_gate),
 };
 
 /** Decode each top-level section on its own: the parser stops at the first problem per section. */
@@ -55,7 +59,7 @@ function sectionIssues(document: unknown): string[] {
   const issues: string[] = [];
   for (const key of SECTIONS) {
     if (!(key in record)) {
-      issues.push(`${key}: Missing key`);
+      if (!OPTIONAL_SECTIONS.has(key)) issues.push(`${key}: Missing key`);
       continue;
     }
     const decoded = DECODE_SECTION[key](record[key]);
@@ -73,6 +77,38 @@ const entryCandidates = (entry: ProfileEntry): readonly PolicyCandidate[] =>
 /** Path prefix of a profile's candidate list, matching how the file wrote the profile. */
 const entryPath = (name: string, entry: ProfileEntry): string =>
   isCandidateList(entry) ? `profiles.${name}` : `profiles.${name}.candidates`;
+
+function reviewGateIssues(gate: PolicyFileType["review_gate"]): string[] {
+  if (gate === undefined) return [];
+  const issues: string[] = [];
+  const rate = gate.sample_rate;
+  if (rate !== undefined && !(Number.isFinite(rate) && rate >= 0 && rate <= 1)) {
+    issues.push(`review_gate.sample_rate: must be between 0 and 1, got ${String(rate)}`);
+  }
+  if ((gate.default ?? "always") === "sample" && rate === undefined) {
+    issues.push("review_gate.sample_rate: required when review_gate.default is sample");
+  }
+  const thresholds = [
+    ["review_gate.always_when.diff_lines_over", gate.always_when?.diff_lines_over],
+    ["review_gate.never_when.diff_lines_under", gate.never_when?.diff_lines_under],
+  ] as const;
+  for (const [path, value] of thresholds) {
+    if (value !== undefined && value < 0) {
+      issues.push(`${path}: must be 0 or more, got ${String(value)}`);
+    }
+  }
+  const globLists = [
+    ["review_gate.ignore_paths", gate.ignore_paths],
+    ["review_gate.note_paths", gate.note_paths],
+    ["review_gate.always_when.paths", gate.always_when?.paths],
+  ] as const;
+  for (const [path, globs] of globLists) {
+    for (const [index, glob] of (globs ?? []).entries()) {
+      if (glob.trim().length === 0) issues.push(`${path}[${index}]: must not be empty`);
+    }
+  }
+  return issues;
+}
 
 /** Extra rules the Schema cannot express, reported with the same `path: message` shape. */
 function policyIssues(policy: PolicyFileType): string[] {
@@ -104,6 +140,7 @@ function policyIssues(policy: PolicyFileType): string[] {
     if (!parseRouteRef(entry))
       issues.push(`disabled[${index}]: expected provider:model, got '${entry}'`);
   }
+  issues.push(...reviewGateIssues(policy.review_gate));
   return issues;
 }
 

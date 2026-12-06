@@ -14,6 +14,7 @@ import { backup, importCmd, skills } from "./commands/ops.ts";
 import { policy } from "./commands/policy.ts";
 import { init, projectCommand, status } from "./commands/project.ts";
 import { route } from "./commands/route.ts";
+import { review } from "./commands/review.ts";
 import { serve } from "./commands/serve.ts";
 import { setup } from "./commands/setup.ts";
 import { stats } from "./commands/stats.ts";
@@ -72,6 +73,8 @@ const dispatch = (
       return t3(rest);
     case "policy":
       return policy(rest);
+    case "review":
+      return review(rest);
     case "route":
       return route(rest);
     case "backup":

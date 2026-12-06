@@ -88,6 +88,11 @@ usage: nf <command> [options]      add --json for machine output
   policy resolve <profile> [--env id] [--exclude provider:model] [--approved] [--json]
                                first eligible candidate plus its delegate_task target (--approved
                                is required for a profile that needs the user's approval)
+  review decide NF-001 [--base <sha>] [--head <sha>]
+                               apply the policy's review_gate to the task, its acceptance
+                               evidence and its diff (base: the newest attempt's base commit,
+                               head: HEAD), print {review, rule, reason, diff_lines,
+                               touched_note_paths} and record a review_decision task event
   route block --provider --model --reason quota|auth|availability|other [--reset-at ISO]
               [--evidence text]    stop routing to a route until reset (or until unblocked)
   route unblock --provider --model | --all      route list
@@ -147,6 +152,7 @@ export const HELP_COMMANDS: readonly string[] = [
   "policy propose",
   "policy apply",
   "policy resolve",
+  "review decide",
   "route block",
   "route unblock",
   "route list",
