@@ -139,13 +139,15 @@ export const PolicyLimits = Schema.Struct({
 });
 export type PolicyLimits = typeof PolicyLimits.Type;
 
-/** The limits an attempt start may bypass with `--override`; the override event names one. */
+/** The refusals an attempt start may bypass with `--override`; the override event names one. */
 export const ATTEMPT_LIMIT = {
   WRITERS: "max_writers",
   REVIEWS: "max_reviews",
   ROUTE: "per_route",
   BRANCH: "branch",
   INTEGRATION: "integration",
+  REVIEW: "review_required",
+  DEPENDENCIES: "dependency_not_done",
 } as const;
 export type AttemptLimit = (typeof ATTEMPT_LIMIT)[keyof typeof ATTEMPT_LIMIT];
 

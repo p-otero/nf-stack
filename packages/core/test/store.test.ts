@@ -9,6 +9,7 @@ import {
   openStore,
   passAll,
   rejection,
+  reviewed,
   startImpl,
   tempDir,
 } from "./helpers.ts";
@@ -384,13 +385,14 @@ describe("attempts", () => {
     await rejects(() => startImpl(f, t.key), "live_writer", /T-001-A1/);
     await rejects(() => startImpl(f, t.key, { kind: "integration" }), "live_writer");
     await startImpl(f, t.key, { kind: "research" });
-    await startImpl(f, t.key, { kind: "review" });
+    const review = await startImpl(f, t.key, { kind: "review" });
     // a failed dispatch does not free the slot until it is finished; 'unknown' still owns it
     await f.store.updateAttempt(f.projectId, a1.key, { status: "unknown" });
     await rejects(() => startImpl(f, t.key), "live_writer");
     await f.store.updateAttempt(f.projectId, a1.key, { status: "active" });
     await rejects(() => startImpl(f, t.key), "live_writer");
     await f.store.finishAttempt(f.projectId, a1.key, { status: "superseded" });
+    await f.store.finishAttempt(f.projectId, review.key, { status: "succeeded" });
     const a4 = await startImpl(f, t.key, { kind: "integration", branch: "main" });
     expect(a4.key).toBe("T-001-A4");
     // the database also refuses a second live writer behind the store's back
@@ -583,6 +585,7 @@ describe("attempts", () => {
   test("an integration attempt moves the task too", async () => {
     const f = await fixture();
     const t = await addTask(f);
+    await reviewed(f, t.key);
     const a = await startImpl(f, t.key, { kind: "integration", branch: "main" });
     expect((await f.store.getTask(f.projectId, t.key)).status).toBe("working");
     await passAll(f, t.key);
@@ -605,13 +608,13 @@ describe("attempts", () => {
     const statusEvents = async (key: string) =>
       (await f.store.listEvents(f.projectId, key)).filter((e) => e.kind === "status");
 
-    const reviewed = await addTask(f);
-    const a = await startImpl(f, reviewed.key);
-    await passAll(f, reviewed.key);
-    await f.store.setStatus(f.projectId, reviewed.key, "review");
+    const moved = await addTask(f);
+    const a = await startImpl(f, moved.key);
+    await passAll(f, moved.key);
+    await f.store.setStatus(f.projectId, moved.key, "review");
     await f.store.finishAttempt(f.projectId, a.key, { status: "succeeded" });
-    expect((await f.store.getTask(f.projectId, reviewed.key)).status).toBe("review");
-    expect(await statusEvents(reviewed.key)).toHaveLength(2);
+    expect((await f.store.getTask(f.projectId, moved.key)).status).toBe("review");
+    expect(await statusEvents(moved.key)).toHaveLength(2);
 
     const blocked = await addTask(f);
     const b = await startImpl(f, blocked.key);

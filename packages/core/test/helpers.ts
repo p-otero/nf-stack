@@ -245,6 +245,12 @@ export function startImpl(f: Fixture, taskKey: string, over: Partial<StartAttemp
   });
 }
 
+/** Finish one succeeded review attempt, which lets a later integration start. */
+export async function reviewed(f: Fixture, taskKey: string): Promise<void> {
+  const attempt = await startImpl(f, taskKey, { kind: "review" });
+  await f.store.finishAttempt(f.projectId, attempt.key, { status: "succeeded" });
+}
+
 /** Mark every acceptance item of a task as passing. */
 export async function passAll(f: Fixture, taskKey: string): Promise<void> {
   const t = await f.store.getTask(f.projectId, taskKey);

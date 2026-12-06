@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import type { PolicyLimits } from "@nf/contracts";
 import { NfError } from "../src/index.ts";
-import { addTask, cleanupAll, fixture, startImpl, tempDir } from "./helpers.ts";
+import { addTask, cleanupAll, fixture, reviewed, startImpl, tempDir } from "./helpers.ts";
 
 afterEach(cleanupAll);
 
@@ -98,6 +98,7 @@ describe("policy limits at attempt start", () => {
   test("an integration needs a branch and holds that branch alone", async () => {
     const f = await fixture();
     const [a, b, c, d] = [await addTask(f), await addTask(f), await addTask(f), await addTask(f)];
+    await reviewed(f, a.key);
     await rejects(
       () => startImpl(f, a.key, { kind: "integration" }),
       "branch_required",
@@ -105,11 +106,13 @@ describe("policy limits at attempt start", () => {
     );
     const main = await startImpl(f, a.key, { kind: "integration", branch: "main" });
     expect(main.branch).toBe("main");
+    expect(main.key).toBe("T-001-A2");
     await rejects(
       () => startImpl(f, b.key, { kind: "integration", branch: "main" }),
       "integration_locked",
-      /main already has a live integration \(T-001-A1\)/,
+      /main already has a live integration \(T-001-A2\)/,
     );
+    await reviewed(f, b.key);
     await startImpl(f, b.key, { kind: "integration", branch: "release/x" });
     await rejects(
       () => startImpl(f, c.key, { kind: "integration", branch: "main" }),
