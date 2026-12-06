@@ -426,8 +426,10 @@ nf policy resolve bounded                   # first eligible candidate + delegat
                                             # --env e, --exclude provider:model (repeatable),
                                             # --approved for a profile that needs the user's yes
 nf route block --provider pi --model zai/glm-5.3 --reason quota --reset-at ISO --evidence "..."
+nf route probe-result --provider pi --model zai/glm-5.3 ok|fail --note "..."
 nf route unblock --provider pi --model zai/glm-5.3     # or --all
-nf route list                               # source manual|auto, and the attempt of an auto one
+nf route list                               # source manual|auto, the attempt of an auto one,
+                                            # and whether a quota probe is due
 ```
 
 A failed attempt on quota blocks its route by itself: `nf attempt finish --status failed
@@ -437,6 +439,14 @@ normalises it to UTC (zai's code 1308 states UTC+8; OpenAI and Codex give an ISO
 "try again in …"), and falls back to `recovery.quota_block_minutes` (default 60) when the message
 has no readable reset. A manual block or `nf route unblock` wins over an automatic one, and every
 blocking period keeps its start and end in the store so stats can measure blocked time.
+
+A quota block, manual or automatic, also records when it may be probed: `blocked_at` +
+`recovery.quota_probe_minutes` (default 45). Once that passes, `nf route list` and
+`nf policy resolve` report the route as `probe_due` — once per window, since every probe result
+opens a new one. `nf route probe-result --provider p --model m ok|fail [--note text]` records the
+check as a route probe event, never an attempt: `ok` ends the block, so resolution and delegation
+can use the route again, and `fail` moves the window one interval forward. A block with another
+reason never becomes probe due, and a probe needs an active quota block.
 
 `nf policy check` caches the catalog per environment (migration v3 adds `catalog_snapshots` and
 `route_blocks`) so the coordinator refreshes it only when `nf policy status` says it is stale.

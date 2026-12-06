@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 
 // Route blocking runs through the real `nf` under node against a temporary NF_HOME.
 setDefaultTimeout(60_000);
@@ -81,6 +82,17 @@ function start(run: (args: string[]) => Run, task: string, model: string): void 
   expect(started.code).toBe(0);
 }
 
+function counts(home: string): { attempts: number; probes: number } {
+  const db = new DatabaseSync(join(home, "nf.db"), { readOnly: true });
+  try {
+    const attempts = db.prepare("SELECT COUNT(*) AS n FROM attempts").get() as { n: number };
+    const probes = db.prepare("SELECT COUNT(*) AS n FROM route_probes").get() as { n: number };
+    return { attempts: attempts.n, probes: probes.n };
+  } finally {
+    db.close();
+  }
+}
+
 describe("nf route blocks from quota failures", () => {
   test("a quota failure blocks the route automatically and resolve skips it", () => {
     const { run } = setup();
@@ -111,6 +123,8 @@ describe("nf route blocks from quota failures", () => {
         attempt: "T-001-A1",
         reset_at: "2999-01-01T19:04:05.000Z",
         ends_at: "2999-01-01T19:04:05.000Z",
+        probe_after: expect.any(String),
+        probe_due: false,
         evidence: detail,
         blocked_at: expect.any(String),
       },
@@ -178,6 +192,128 @@ describe("nf route blocks from quota failures", () => {
       "unblocked pi:zai/glm-5.3\n",
     );
     expect(run(["route", "list"]).out).toBe("no route blocks\n");
+  });
+});
+
+describe("nf route probes", () => {
+  const RESET_DETAIL =
+    '{"error":{"code":"1308","message":"Your limit will reset at 2999-01-02 03:04:05"}}';
+
+  function quotaBlock(run: (args: string[]) => Run): void {
+    start(run, "T-001", "zai/glm-5.3");
+    expect(
+      run([
+        "attempt",
+        "finish",
+        "T-001-A1",
+        "--status",
+        "failed",
+        "--failure-class",
+        "quota",
+        "--failure-detail",
+        RESET_DETAIL,
+      ]).code,
+    ).toBe(0);
+  }
+
+  test("a probe is due once per window: fail moves it and ok unblocks", () => {
+    const { home, run } = setup();
+    quotaBlock(run);
+
+    const [blocked] = run(["route", "list", "--json"]).json();
+    expect(Date.parse(blocked.probe_after) - Date.parse(blocked.blocked_at)).toBe(45 * 60_000);
+    expect(blocked.probe_due).toBe(false);
+    expect(run(["route", "list"]).out).not.toContain("probe due");
+
+    const db = new DatabaseSync(join(home, "nf.db"));
+    try {
+      db.exec("UPDATE route_blocks SET probe_after = '2020-01-01T00:00:00.000Z'");
+    } finally {
+      db.close();
+    }
+
+    const [due] = run(["route", "list", "--json"]).json();
+    expect(due).toMatchObject({ probe_due: true, probe_after: "2020-01-01T00:00:00.000Z" });
+    expect(run(["route", "list"]).out).toMatch(/probe due\n$/);
+    const resolved = run(["policy", "resolve", "review", "--json"]).json();
+    expect(resolved.verdicts).toContainEqual(
+      expect.objectContaining({
+        candidate: expect.objectContaining({ provider: "pi", model: "zai/glm-5.3" }),
+        eligible: false,
+        probe_due: true,
+      }),
+    );
+    expect(run(["policy", "resolve", "review"]).out).toContain("probe due: pi:zai/glm-5.3");
+
+    const failed = run([
+      "route",
+      "probe-result",
+      "--provider",
+      "pi",
+      "--model",
+      "zai/glm-5.3",
+      "fail",
+      "--note",
+      "still 429",
+    ]);
+    expect(failed.code).toBe(0);
+    expect(failed.out).toMatch(
+      /^probe fail pi:zai\/glm-5\.3 · next probe after .+Z · still 429\n$/,
+    );
+    const [moved] = run(["route", "list", "--json"]).json();
+    expect(moved.probe_due).toBe(false);
+    expect(Date.parse(moved.probe_after)).toBeGreaterThan(Date.now());
+    expect(counts(home)).toEqual({ attempts: 1, probes: 1 });
+
+    const ok = run(["route", "probe-result", "--provider", "pi", "--model", "zai/glm-5.3", "ok"]);
+    expect(ok.code).toBe(0);
+    expect(ok.out).toBe("probe ok pi:zai/glm-5.3 · unblocked\n");
+    expect(run(["route", "list"]).out).toBe("no route blocks\n");
+    expect(run(["policy", "resolve", "review"]).out).toBe(
+      'review · pi zai/glm-5.3 · options {"thinking":"high"}\n',
+    );
+    expect(counts(home)).toEqual({ attempts: 1, probes: 2 });
+  });
+
+  test("a manual block without a quota reason never becomes probe due", () => {
+    const { run } = setup();
+    expect(
+      run(["route", "block", "--provider", "pi", "--model", "zai/glm-5.3", "--reason", "auth"])
+        .code,
+    ).toBe(0);
+    const [auth] = run(["route", "list", "--json"]).json();
+    expect(auth).toMatchObject({ reason: "auth", probe_after: null, probe_due: false });
+    expect(run(["route", "list"]).out).not.toContain("probe due");
+
+    const probe = run([
+      "route",
+      "probe-result",
+      "--provider",
+      "pi",
+      "--model",
+      "zai/glm-5.3",
+      "ok",
+    ]);
+    expect(probe.code).toBe(1);
+    expect(probe.err).toContain("not quota");
+  });
+
+  test("a manual quota block uses recovery.quota_probe_minutes", () => {
+    const { home, run } = setup();
+    const file = join(home, "policy.yaml");
+    writeFileSync(
+      file,
+      readFileSync(file, "utf8").replace(
+        "reasoning_escalations: 1",
+        "reasoning_escalations: 1\n  quota_probe_minutes: 5",
+      ),
+    );
+    expect(
+      run(["route", "block", "--provider", "pi", "--model", "zai/glm-5.3", "--reason", "quota"])
+        .code,
+    ).toBe(0);
+    const [block] = run(["route", "list", "--json"]).json();
+    expect(Date.parse(block.probe_after) - Date.parse(block.blocked_at)).toBe(5 * 60_000);
   });
 });
 

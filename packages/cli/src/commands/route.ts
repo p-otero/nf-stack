@@ -2,9 +2,13 @@ import * as Effect from "effect/Effect";
 import {
   ROUTE_BLOCK_REASONS,
   ROUTE_BLOCK_SOURCE,
+  ROUTE_PROBE_RESULTS,
   blockRoute,
   listActiveRouteBlocks,
   oneOf,
+  probeDue,
+  probeRoute,
+  quotaProbeAfter,
   removeRouteBlock,
   routeKey,
   ulid,
@@ -12,7 +16,7 @@ import {
 import type { RouteBlock } from "@nf/core";
 import { UsageError, parse } from "../args.ts";
 import { Cli } from "../context.ts";
-import { routeBlockLine, routeBlockText } from "../format.ts";
+import { routeBlockLine, routeBlockText, routeProbeText } from "../format.ts";
 
 const block = Effect.fn("cli.route.block")(function* (argv: string[]) {
   const cli = yield* Cli;
@@ -45,6 +49,7 @@ const block = Effect.fn("cli.route.block")(function* (argv: string[]) {
     attempt: null,
     reset_at: resetAt,
     ends_at: resetAt,
+    probe_after: yield* quotaProbeAfter({ home: cli.home, reason, blockedAt: now }),
     evidence: a.str("evidence") ?? null,
     blocked_at: now,
   };
@@ -85,11 +90,36 @@ const list = Effect.fn("cli.route.list")(function* (argv: string[]) {
   const now = new Date().toISOString();
   const blocks = yield* cli.withStore(listActiveRouteBlocks(now));
   const nowMs = Date.parse(now);
-  yield* cli.emit(blocks, () =>
-    blocks.length === 0
-      ? "no route blocks"
-      : blocks.map((b) => routeBlockLine(b, nowMs)).join("\n"),
+  const rows = blocks.map((row) => Object.assign(row, { probe_due: probeDue(row, nowMs) }));
+  yield* cli.emit(rows, () =>
+    rows.length === 0 ? "no route blocks" : rows.map((b) => routeBlockLine(b, nowMs)).join("\n"),
   );
+});
+
+const probeResult = Effect.fn("cli.route.probeResult")(function* (argv: string[]) {
+  const cli = yield* Cli;
+  const a = yield* parse(
+    argv,
+    { provider: { type: "string" }, model: { type: "string" }, note: { type: "string" } },
+    1,
+  );
+  const provider = yield* a.need("provider");
+  const model = yield* a.need("model");
+  const answer = yield* a.pos(0, "ok|fail");
+  const result = yield* oneOf("probe result", answer, ROUTE_PROBE_RESULTS);
+  const store = yield* cli.store;
+  const report = yield* cli.withStore(
+    probeRoute({
+      home: cli.home,
+      machine: store.machine,
+      provider,
+      model,
+      result,
+      note: a.str("note") ?? null,
+      now: new Date(),
+    }),
+  );
+  return yield* cli.emit(report, () => routeProbeText(report));
 });
 
 export const route = Effect.fn("cli.route")(function* (argv: string[]) {
@@ -101,9 +131,11 @@ export const route = Effect.fn("cli.route")(function* (argv: string[]) {
       return yield* unblock(rest);
     case "list":
       return yield* list(rest);
+    case "probe-result":
+      return yield* probeResult(rest);
     default:
       return yield* new UsageError({
-        message: `unknown route command '${sub ?? ""}' (block|unblock|list)`,
+        message: `unknown route command '${sub ?? ""}' (block|unblock|list|probe-result)`,
       });
   }
 });

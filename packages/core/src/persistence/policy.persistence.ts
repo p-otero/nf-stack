@@ -2,8 +2,18 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
-import { CatalogProvider, NfError, ROUTE_BLOCK_SOURCE, RouteBlock } from "@nf/contracts";
-import type { Catalog as CatalogType, RouteBlock as RouteBlockType } from "@nf/contracts";
+import {
+  CatalogProvider,
+  NfError,
+  ROUTE_BLOCK_SOURCE,
+  RouteBlock,
+  RouteProbe,
+} from "@nf/contracts";
+import type {
+  Catalog as CatalogType,
+  RouteBlock as RouteBlockType,
+  RouteProbe as RouteProbeType,
+} from "@nf/contracts";
 import { fromJson, toJson } from "../domain/validate.ts";
 
 const decodeProviders = Schema.decodeUnknownOption(Schema.Array(CatalogProvider));
@@ -112,6 +122,7 @@ export const blockRoute = Effect.fn("PolicyStore.blockRoute")(function* (input: 
     attempt_id: input.attemptId,
     reset_at: block.reset_at,
     ends_at: block.ends_at,
+    probe_after: block.probe_after,
     evidence: block.evidence,
     blocked_at: block.blocked_at,
     updated_at: at,
@@ -123,7 +134,7 @@ export const blockRoute = Effect.fn("PolicyStore.blockRoute")(function* (input: 
 export const listRouteBlocks = Effect.fn("PolicyStore.listRouteBlocks")(function* () {
   const sql = yield* SqlClient.SqlClient;
   const rows = yield* sql<RouteBlockType>`SELECT b.provider_instance_id, b.model, b.reason,
-      b.source, a.key AS attempt, b.reset_at, b.ends_at, b.evidence, b.blocked_at
+      b.source, a.key AS attempt, b.reset_at, b.ends_at, b.probe_after, b.evidence, b.blocked_at
     FROM route_blocks b LEFT JOIN attempts a ON a.id = b.attempt_id
     ORDER BY b.blocked_at, b.provider_instance_id, b.model`;
   return rows.map((row) => RouteBlock.make(row));
@@ -135,7 +146,7 @@ export const listActiveRouteBlocks = Effect.fn("PolicyStore.listActiveRouteBlock
 ) {
   const sql = yield* SqlClient.SqlClient;
   const rows = yield* sql<RouteBlockType>`SELECT b.provider_instance_id, b.model, b.reason,
-      b.source, a.key AS attempt, b.reset_at, b.ends_at, b.evidence, b.blocked_at
+      b.source, a.key AS attempt, b.reset_at, b.ends_at, b.probe_after, b.evidence, b.blocked_at
     FROM route_blocks b LEFT JOIN attempts a ON a.id = b.attempt_id
     WHERE b.ends_at IS NULL OR b.ends_at > ${at}
     ORDER BY b.provider_instance_id, b.model, b.blocked_at`;
@@ -170,4 +181,46 @@ export const removeRouteBlock = Effect.fn("PolicyStore.removeRouteBlock")(functi
     yield* sql`UPDATE route_blocks SET ends_at = ${at}, updated_at = ${at} WHERE ${open}`;
   }
   return removed;
+});
+
+/** Record one probe of a route; the probe ledger is separate from the attempts. */
+export const insertRouteProbe = Effect.fn("PolicyStore.insertRouteProbe")(function* (input: {
+  id: string;
+  machine: string;
+  probe: RouteProbeType;
+}) {
+  const sql = yield* SqlClient.SqlClient;
+  const { probe } = input;
+  yield* sql`INSERT INTO route_probes ${sql.insert({
+    id: input.id,
+    machine_id: input.machine,
+    provider_instance_id: probe.provider_instance_id,
+    model: probe.model,
+    result: probe.result,
+    note: probe.note,
+    probed_at: probe.probed_at,
+    updated_at: probe.probed_at,
+  })}`;
+  return probe;
+});
+
+/** Every probe NF recorded, oldest first; a probe never creates an attempt. */
+export const listRouteProbes = Effect.fn("PolicyStore.listRouteProbes")(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const rows = yield* sql<RouteProbeType>`SELECT provider_instance_id, model, result, note,
+      probed_at FROM route_probes ORDER BY probed_at, provider_instance_id, model`;
+  return rows.map((row) => RouteProbe.make(row));
+});
+
+/** Move the probe window of the route's open periods; null closes it. */
+export const setRouteBlockProbeAfter = Effect.fn("PolicyStore.setRouteBlockProbeAfter")(function* (
+  provider: string,
+  model: string,
+  probeAfter: string | null,
+  at: string,
+) {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql`UPDATE route_blocks SET probe_after = ${probeAfter}, updated_at = ${at}
+      WHERE provider_instance_id = ${provider} AND model = ${model}
+        AND (ends_at IS NULL OR ends_at > ${at})`;
 });
