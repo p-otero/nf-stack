@@ -321,8 +321,17 @@ nf attempt update NF-020-A1 --pr 12          # or a full pull request URL; --pr 
 ```
 
 `--pr` takes a pull request URL, or a number together with a GitHub origin remote. `nf attempt
-show` prints it as `pr:`. The derivation reads the project's checkout with `git` (does the branch
-or tag that defines a stage contain the attempt's commits?) and, when `gh` is installed, the pull
+show` prints it as `pr:`.
+
+A finished attempt keeps its bookkeeping editable: `--thread-id`, `--thread-link`,
+`--t3-task-id`, `--executed-model`, `--worktree`, `--branch` and `--add-*` are accepted after
+`succeeded`, `failed`, `cancelled` or `superseded`, while `--status` is refused with
+`illegal_transition`, so a thread learned after the finish is recorded with the bookkeeping flags
+alone. Such an update never moves the task nor blocks a route, and the next `nf sync` attributes
+that thread's usage to the attempt.
+
+The derivation reads the project's checkout with `git` (does the branch or tag that defines a
+stage contain the attempt's commits?) and, when `gh` is installed, the pull
 request state: the PR recorded on the attempt, else the most recent PR whose head is the branch.
 `gh` runs as the origin's owner account when that account is signed in (`gh auth token --user
 <owner>`, passed as `GH_TOKEN` for that call only), otherwise as the active one, so an unrelated

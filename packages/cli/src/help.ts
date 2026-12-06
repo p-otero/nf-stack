@@ -52,7 +52,15 @@ usage: nf <command> [options]      add --json for machine output
                                while an explicit dependency is not done; --override --reason
                                bypasses a refusal and records an override event
   attempt update NF-001-A1 [--status --thread-id --thread-link --t3-task-id --executed-model
-           --worktree --branch --add-fallback JSON --add-commit sha --add-check JSON]
+           --worktree --branch --pr --diff-location --add-fallback JSON --add-commit sha
+           --add-check JSON]
+                               a finished attempt (succeeded, failed, cancelled, superseded)
+                               keeps its bookkeeping editable: every field above is accepted
+                               after the finish, --status moves only a live attempt and is
+                               refused with illegal_transition once it finished; an update
+                               never moves the task, blocks a route or touches acceptance,
+                               and a thread id recorded after the finish attributes that
+                               thread's usage on the next nf sync
   attempt finish NF-001-A1 --status succeeded|failed|cancelled|superseded [--outcome
            --failure-class --failure-detail --retry-at --last-verified --remaining]
                                 a succeeded writing attempt moves the task to review unless
