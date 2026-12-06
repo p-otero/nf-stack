@@ -40,6 +40,8 @@ interface EventOptions {
   run?: string;
   /** The layer that priced the turn; absent means a charge Pi reported itself. */
   source?: string;
+  /** How the turn is stored: a synced supervisor may still be unattributed. */
+  bucket?: "coordination" | "unattributed";
 }
 
 /** A stored coordination turn, `nf sync` would have written it. */
@@ -74,7 +76,7 @@ async function coordination(f: Fixture, options: EventOptions): Promise<void> {
     options.source ?? "pi",
     null,
     null,
-    "coordination",
+    options.bucket ?? "coordination",
     options.ts,
   );
 }
@@ -690,6 +692,34 @@ describe("coordinator stats", () => {
       cost_per_accepted_task: null,
     });
     expect(stats.rows[0]?.coordination_cost.value).toBeCloseTo(0.5, 12);
+  });
+
+  test("a launcher id that is no T3 thread registers and moves its stored turns to coordination", async () => {
+    const f = await fixture();
+    await coordination(f, {
+      key: "launcher",
+      thread: "mcp:launch:abc",
+      model: "model-opus",
+      ts: "2020-01-01T00:00:00.000Z",
+      cost: 0.2,
+      bucket: "unattributed",
+    });
+    const before = await f.sql<{ bucket: string }>(
+      "SELECT bucket FROM usage_events WHERE source_key = 't3:turn:launcher'",
+    );
+    expect(before[0]?.bucket).toBe("unattributed");
+
+    const registered = await f.run(registerCoordinatorThread(f.projectId, "mcp:launch:abc"));
+    expect(registered).toMatchObject({ thread: "mcp:launch:abc", created: true });
+    expect(registered.threads).toContain("mcp:launch:abc");
+
+    const after = await f.sql<{ bucket: string; attempt_id: string | null }>(
+      "SELECT bucket, attempt_id FROM usage_events WHERE source_key = 't3:turn:launcher'",
+    );
+    expect(after[0]).toMatchObject({ bucket: "coordination", attempt_id: null });
+    const stats = await f.run(usageStats({ by: "task", projectId: f.projectId }));
+    expect(stats.rows.map((row) => row.key)).toEqual(["coordination"]);
+    expect(stats.rows[0]?.cost.value).toBeCloseTo(0.2, 12);
   });
 
   test("names the price layer behind its costs, like every other stats view", async () => {

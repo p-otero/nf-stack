@@ -87,3 +87,24 @@ export function emptyTokens(): TokenFields {
     reasoning_tokens: null,
   };
 }
+
+/**
+ * The model id of a route or usage row without the provider prefixes T3 adds to some of them:
+ * `pi/opencode-go/deepseek-v4.1-flash` and `opencode-go/deepseek-v4.1-flash` both resolve to
+ * `deepseek-v4.1-flash` when that id appears on its own in `known`. A prefix whose suffix is no
+ * model id on its own stays: `combo/eskais-worker` keeps its label.
+ */
+export function canonicalModelId(id: string, known: ReadonlySet<string>): string {
+  const parts = id.split("/");
+  for (let from = parts.length - 1; from > 0; from--) {
+    const suffix = parts.slice(from).join("/");
+    if (known.has(suffix)) return suffix;
+  }
+  return id;
+}
+
+/** Every raw model id of a view mapped to the one id its rows group under. */
+export function modelAliases(ids: Iterable<string>): Map<string, string> {
+  const known = new Set(ids);
+  return new Map([...known].map((id) => [id, canonicalModelId(id, known)]));
+}

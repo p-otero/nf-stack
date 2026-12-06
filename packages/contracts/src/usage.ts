@@ -225,6 +225,10 @@ export const UsageRow = Schema.Struct({
   key: Schema.String,
   /** Subagent spawns behind this row's attempts. */
   spawns: Schema.Finite,
+  /** `by: task` rows of one task only: its attempts' wall time and the part spent on a blocked route. */
+  wall_ms: Schema.optionalKey(Schema.NullOr(Schema.Finite)),
+  blocked_on_route_ms: Schema.optionalKey(Schema.NullOr(Schema.Finite)),
+  wall_ms_excluding_blocks: Schema.optionalKey(Schema.NullOr(Schema.Finite)),
   ...UsageTotals.fields,
 });
 export type UsageRow = typeof UsageRow.Type;
@@ -376,6 +380,11 @@ export type AttemptUsage = typeof AttemptUsage.Type;
 export const TaskUsage = Schema.Struct({
   task: Schema.Struct({ key: Schema.String, title: Schema.String, status: TaskStatus }),
   done: Schema.Boolean,
+  /** First attempt start to acceptance or the last end; NULL without a usable attempt window. */
+  wall_ms: Schema.NullOr(Schema.Finite),
+  /** Part of that window inside a block period of a route one of its attempts used. */
+  blocked_on_route_ms: Schema.NullOr(Schema.Finite),
+  wall_ms_excluding_blocks: Schema.NullOr(Schema.Finite),
   attempts: Schema.Array(AttemptUsage),
   totals: UsageTotals,
   cost_to_acceptance: CostSummary,

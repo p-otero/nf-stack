@@ -19,6 +19,8 @@ export interface StatsEventRow {
   attempt_id: string | null;
   parent_attempt_id: string | null;
   t3_thread_id: string | null;
+  /** The task of the event's attempt (or of the attempt that spawned it). */
+  task_id: string | null;
   /** The coordinator model of the event's attempt (or of the attempt that spawned it). */
   attempt_coordinator_model: string | null;
   attempt_key: string | null;
@@ -274,6 +276,42 @@ export const selectTaskRepairs = Effect.fn("UsageStore.selectTaskRepairs")(funct
   ];
 });
 
+export interface TaskAttemptWindowRow {
+  task_id: string;
+  started_at: string;
+  ended_at: string | null;
+  provider_instance_id: string | null;
+  model: string | null;
+  executed_model: string | null;
+  /** Stored JSON of the routes the attempt fell back to; decoded by the caller. */
+  fallbacks: string | null;
+}
+
+/** The attempts of these tasks, as wall time needs them: their spans and routes. */
+export const selectTaskAttemptWindows = Effect.fn("UsageStore.selectTaskAttemptWindows")(function* (
+  taskIds: readonly string[],
+) {
+  const sql = yield* SqlClient.SqlClient;
+  if (taskIds.length === 0) return [];
+  return [
+    ...(yield* sql<TaskAttemptWindowRow>`SELECT task_id, started_at, ended_at,
+          provider_instance_id, model, executed_model, fallbacks FROM attempts
+        WHERE task_id IN ${sql.in(taskIds)} ORDER BY task_id, started_at, id`),
+  ];
+});
+
+/** When each of these tasks last reached done; a task never accepted has no row. */
+export const selectTaskAcceptances = Effect.fn("UsageStore.selectTaskAcceptances")(function* (
+  taskIds: readonly string[],
+) {
+  const sql = yield* SqlClient.SqlClient;
+  if (taskIds.length === 0) return new Map<string, string>();
+  const rows = yield* sql<{ task_id: string; at: string }>`SELECT task_id, MAX(created_at) AS at
+    FROM task_events WHERE to_status = 'done' AND task_id IN ${sql.in(taskIds)}
+    GROUP BY task_id`;
+  return new Map(rows.map((row) => [row.task_id, row.at]));
+});
+
 export const selectStatsEvents = Effect.fn("UsageStore.selectStatsEvents")(function* (
   scope: StatsScope,
 ) {
@@ -281,6 +319,7 @@ export const selectStatsEvents = Effect.fn("UsageStore.selectStatsEvents")(funct
   const select = sql`SELECT e.source_key, e.ts, e.model, e.bucket, e.is_subagent, e.cost_usd, e.cost_quality,
     e.price_source, e.input_tokens, e.output_tokens, e.cache_read_tokens, e.cache_write_tokens,
     e.reasoning_tokens, e.attempt_id, e.parent_attempt_id, e.t3_thread_id,
+    COALESCE(t.id, pt.id) AS task_id,
     COALESCE(a.coordinator_model, pa.coordinator_model) AS attempt_coordinator_model,
     COALESCE(a.key, pa.key) AS attempt_key, COALESCE(t.key, pt.key) AS task_key,
     COALESCE(t.profile, pt.profile) AS profile, COALESCE(a.repair_of, pa.repair_of) AS attempt_repair_of,

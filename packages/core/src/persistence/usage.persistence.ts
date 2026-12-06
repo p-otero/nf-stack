@@ -208,6 +208,18 @@ export const persistEvents = Effect.fn("UsageStore.persistEvents")(function* (op
   return { inserted, updated, skipped, results };
 });
 
+/**
+ * A thread just registered as coordinator: every turn already stored on it is coordination from
+ * now on, whatever it was attributed to before.
+ */
+export const markThreadCoordination = Effect.fn("UsageStore.markThreadCoordination")(function* (
+  thread: string,
+) {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql`UPDATE usage_events SET attempt_id = NULL, parent_attempt_id = NULL,
+      bucket = 'coordination' WHERE t3_thread_id = ${thread}`;
+});
+
 /** Re-apply attribution to every stored event (attempt windows, coordinators and spawns may have changed). */
 export const reattributeEvents = Effect.fn("UsageStore.reattributeEvents")(function* (
   index: AttributionIndex,
