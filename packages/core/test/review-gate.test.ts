@@ -1,0 +1,309 @@
+import { describe, expect, test } from "bun:test";
+import * as Effect from "effect/Effect";
+import {
+  REVIEW_RULE,
+  countsTowardDiff,
+  evaluateReviewGate,
+  gateSampleBucket,
+  isBuildOutputPath,
+  isLockfilePath,
+  parsePolicy,
+  touchedNotePaths,
+  verifiedByCommand,
+} from "../src/index.ts";
+import type { AcceptanceItem, ReviewGate, ReviewGateFacts } from "../src/index.ts";
+import { rejection } from "./helpers.ts";
+
+const POLICY = `version: 1
+analysis_mode: review
+profiles:
+  bounded:
+    - { provider: pi, model: some/model }
+disabled: []
+context_transfer: { default: fresh, never_reuse_for: [ review ] }
+recovery: { pi_usage_limit_with_reset: schedule_task, max_repair_cycles: 2, reasoning_escalations: 1 }
+`;
+
+const acceptance = (evidence: string | null, position = 1): AcceptanceItem => ({
+  position,
+  text: `item ${String(position)}`,
+  result: evidence === null ? "unverified" : "pass",
+  evidence,
+});
+
+const facts = (over: Partial<ReviewGateFacts> = {}): ReviewGateFacts => ({
+  key: "NF-001",
+  kind: "implementation",
+  strategy: "direct",
+  acceptance: [],
+  changed_paths: [],
+  diff_lines: 0,
+  ...over,
+});
+
+const gate = (over: Partial<ReviewGate> = {}): ReviewGate => ({
+  default: "never",
+  ...over,
+});
+
+describe("review gate rules", () => {
+  test("no review_gate reviews every task with rule default", () => {
+    expect(evaluateReviewGate(null, facts())).toEqual({
+      review: true,
+      rule: "default",
+      reason: "no review_gate in the policy",
+    });
+  });
+
+  test("always_when matches kinds, then strategy, paths, lockfiles, size and acceptance", () => {
+    const kinds = gate({ default: "never", always_when: { kinds: ["design"] } });
+    expect(evaluateReviewGate(kinds, facts({ kind: "design" })).rule).toBe(
+      REVIEW_RULE.ALWAYS_KINDS,
+    );
+    expect(evaluateReviewGate(kinds, facts({ kind: "implementation" })).rule).toBe(
+      REVIEW_RULE.DEFAULT,
+    );
+
+    const strategy = gate({ always_when: { strategy: ["review"] } });
+    expect(evaluateReviewGate(strategy, facts({ strategy: "review" })).rule).toBe(
+      REVIEW_RULE.ALWAYS_STRATEGY,
+    );
+    expect(evaluateReviewGate(strategy, facts({ strategy: null })).rule).toBe(REVIEW_RULE.DEFAULT);
+
+    const paths = gate({
+      always_when: { paths: ["**/migrations/**", "**/auth/**", "**/package.json"] },
+    });
+    const protectedFacts = facts({ changed_paths: ["src/index.ts", "apps/web/package.json"] });
+    const pathVerdict = evaluateReviewGate(paths, protectedFacts);
+    expect(pathVerdict.rule).toBe(REVIEW_RULE.ALWAYS_PATHS);
+    expect(pathVerdict.review).toBe(true);
+    expect(pathVerdict.reason).toContain("apps/web/package.json");
+    expect(evaluateReviewGate(paths, facts({ changed_paths: ["src/index.ts"] })).rule).toBe(
+      REVIEW_RULE.DEFAULT,
+    );
+
+    const lockfiles = gate({ always_when: { lockfile_changed: true } });
+    expect(
+      evaluateReviewGate(lockfiles, facts({ changed_paths: ["bun.lock"], diff_lines: 0 })),
+    ).toEqual({
+      review: true,
+      rule: REVIEW_RULE.ALWAYS_LOCKFILE_CHANGED,
+      reason: "lockfile changed bun.lock",
+    });
+
+    const size = gate({ always_when: { diff_lines_over: 400 } });
+    expect(evaluateReviewGate(size, facts({ diff_lines: 401 })).rule).toBe(
+      REVIEW_RULE.ALWAYS_DIFF_LINES_OVER,
+    );
+    expect(evaluateReviewGate(size, facts({ diff_lines: 400 })).rule).toBe(REVIEW_RULE.DEFAULT);
+
+    const unverified = gate({ always_when: { unverified_acceptance: true } });
+    expect(
+      evaluateReviewGate(unverified, facts({ acceptance: [acceptance("ran the suite")] })).rule,
+    ).toBe(REVIEW_RULE.ALWAYS_UNVERIFIED_ACCEPTANCE);
+    expect(
+      evaluateReviewGate(unverified, facts({ acceptance: [acceptance("cmd: bun test")] })).rule,
+    ).toBe(REVIEW_RULE.DEFAULT);
+  });
+
+  test("always_when is applied before never_when and default", () => {
+    const both = gate({
+      default: "never",
+      always_when: { kinds: ["design"], diff_lines_over: 400 },
+      never_when: { diff_lines_under: 40 },
+    });
+    expect(evaluateReviewGate(both, facts({ kind: "design", diff_lines: 1 }))).toEqual({
+      review: true,
+      rule: REVIEW_RULE.ALWAYS_KINDS,
+      reason: "kind design",
+    });
+    expect(evaluateReviewGate(both, facts({ diff_lines: 39 }))).toEqual({
+      review: false,
+      rule: REVIEW_RULE.NEVER_DIFF_LINES_UNDER,
+      reason: "39 diff lines under 40",
+    });
+  });
+
+  test("never_when skips small or fully command-verified changes", () => {
+    const size = gate({ default: "always", never_when: { diff_lines_under: 40 } });
+    expect(evaluateReviewGate(size, facts({ diff_lines: 39 }))).toEqual({
+      review: false,
+      rule: REVIEW_RULE.NEVER_DIFF_LINES_UNDER,
+      reason: "39 diff lines under 40",
+    });
+    expect(evaluateReviewGate(size, facts({ diff_lines: 40 }))).toEqual({
+      review: true,
+      rule: REVIEW_RULE.DEFAULT,
+      reason: "default always",
+    });
+
+    const byCommand = gate({ default: "always", never_when: { all_acceptance_by_command: true } });
+    expect(
+      evaluateReviewGate(
+        byCommand,
+        facts({ acceptance: [acceptance("cmd: bun test", 1), acceptance("cmd: bun run lint", 2)] }),
+      ),
+    ).toEqual({
+      review: false,
+      rule: REVIEW_RULE.NEVER_ALL_ACCEPTANCE_BY_COMMAND,
+      reason: "2 acceptance items verified by command",
+    });
+    expect(
+      evaluateReviewGate(
+        byCommand,
+        facts({ acceptance: [acceptance("cmd: bun test"), acceptance("checked it by hand", 2)] }),
+      ).rule,
+    ).toBe(REVIEW_RULE.DEFAULT);
+    expect(evaluateReviewGate(byCommand, facts({ acceptance: [] })).rule).toBe(REVIEW_RULE.DEFAULT);
+  });
+
+  test("the default samples deterministically per task key", () => {
+    const sample = gate({ default: "sample", sample_rate: 0.25 });
+    expect(gateSampleBucket("NF-001")).toBeCloseTo(0.0647, 4);
+    expect(gateSampleBucket(" NF-001 ")).toBe(gateSampleBucket("nf-001"));
+    expect(evaluateReviewGate(sample, facts({ key: "NF-001" }))).toEqual({
+      review: true,
+      rule: REVIEW_RULE.DEFAULT,
+      reason: "sampled in (0.0647 < 0.25)",
+    });
+    expect(evaluateReviewGate(sample, facts({ key: "NF-002" }))).toEqual({
+      review: false,
+      rule: REVIEW_RULE.DEFAULT,
+      reason: "sampled out (0.9730 >= 0.25)",
+    });
+    expect(evaluateReviewGate(gate({ default: "sample", sample_rate: 1 }), facts()).review).toBe(
+      true,
+    );
+    expect(evaluateReviewGate(gate({ default: "sample", sample_rate: 0 }), facts()).review).toBe(
+      false,
+    );
+    expect(evaluateReviewGate(gate({ default: "always" }), facts())).toEqual({
+      review: true,
+      rule: REVIEW_RULE.DEFAULT,
+      reason: "default always",
+    });
+  });
+});
+
+describe("review gate diff paths", () => {
+  const reviewGate = gate({
+    ignore_paths: ["**/*.md", "vendor/**"],
+    note_paths: ["components/ui/**"],
+  });
+  const generated = new Set(["src/schema.gen.ts"]);
+
+  test("lockfiles, build output, generated paths and ignores leave the diff count", () => {
+    for (const path of [
+      "package-lock.json",
+      "bun.lock",
+      "app/pnpm-lock.yaml",
+      "yarn.lock",
+      "packages/app/dist/bundle.js",
+      "build/out.js",
+      "out/index.js",
+      ".next/server/page.js",
+      "coverage/lcov.info",
+      "src/schema.gen.ts",
+      "docs/guide.md",
+      "vendor/lib.ts",
+    ]) {
+      expect({ path, counted: countsTowardDiff(path, reviewGate, generated) }).toEqual({
+        path,
+        counted: false,
+      });
+    }
+    expect(countsTowardDiff("src/index.ts", reviewGate, generated)).toBe(true);
+    expect(isLockfilePath("packages/app/yarn.lock")).toBe(true);
+    expect(isLockfilePath("src/lock.ts")).toBe(false);
+    expect(isBuildOutputPath("packages/app/dist/bundle.js")).toBe(true);
+    expect(isBuildOutputPath("distribution/index.js")).toBe(false);
+  });
+
+  test("note paths are reported and never force a review", () => {
+    const touched = touchedNotePaths(
+      ["components/ui/button.tsx", "src/index.ts", "components/ui/card.tsx"],
+      reviewGate,
+    );
+    expect(touched).toEqual(["components/ui/button.tsx", "components/ui/card.tsx"]);
+    expect(
+      evaluateReviewGate(reviewGate, facts({ changed_paths: touched, diff_lines: 3 })),
+    ).toEqual({ review: false, rule: REVIEW_RULE.DEFAULT, reason: "default never" });
+  });
+
+  test("an acceptance item is verified by command only through cmd: evidence", () => {
+    expect(verifiedByCommand(acceptance("cmd: bun test"))).toBe(true);
+    expect(verifiedByCommand(acceptance("  cmd: bun test"))).toBe(true);
+    expect(verifiedByCommand(acceptance("ran cmd: bun test"))).toBe(false);
+    expect(verifiedByCommand(acceptance(null))).toBe(false);
+  });
+});
+
+describe("review_gate in the policy file", () => {
+  const GATE_POLICY = `${POLICY}
+review_gate:
+  default: sample
+  sample_rate: 0.25
+  ignore_paths: []
+  always_when:
+    kinds: [design]
+    strategy: [review]
+    paths: ["**/migrations/**", "**/auth/**", "**/security/**", "**/package.json"]
+    lockfile_changed: true
+    diff_lines_over: 400
+    unverified_acceptance: true
+  never_when:
+    diff_lines_under: 40
+    all_acceptance_by_command: true
+  note_paths: ["components/ui/**"]
+`;
+
+  test("a policy without review_gate still validates", async () => {
+    const policy = await Effect.runPromise(parsePolicy(POLICY, "policy.yaml"));
+    expect(policy.review_gate).toBeUndefined();
+  });
+
+  test("parses review_gate as the issue writes it", async () => {
+    const policy = await Effect.runPromise(parsePolicy(GATE_POLICY, "policy.yaml"));
+    expect(policy.review_gate).toEqual({
+      default: "sample",
+      sample_rate: 0.25,
+      ignore_paths: [],
+      always_when: {
+        kinds: ["design"],
+        strategy: ["review"],
+        paths: ["**/migrations/**", "**/auth/**", "**/security/**", "**/package.json"],
+        lockfile_changed: true,
+        diff_lines_over: 400,
+        unverified_acceptance: true,
+      },
+      never_when: { diff_lines_under: 40, all_acceptance_by_command: true },
+      note_paths: ["components/ui/**"],
+    });
+  });
+
+  test("rejects a sample rate outside 0..1 and a sample default without a rate", async () => {
+    const outOfRange = await rejection(
+      Effect.runPromise(
+        parsePolicy(`${POLICY}review_gate: { default: sample, sample_rate: 2 }\n`, "policy.yaml"),
+      ),
+    );
+    expect(outOfRange.message).toContain("review_gate.sample_rate: must be between 0 and 1, got 2");
+
+    const missingRate = await rejection(
+      Effect.runPromise(parsePolicy(`${POLICY}review_gate: { default: sample }\n`, "policy.yaml")),
+    );
+    expect(missingRate.message).toContain(
+      "review_gate.sample_rate: required when review_gate.default is sample",
+    );
+
+    const badStrategy = await rejection(
+      Effect.runPromise(
+        parsePolicy(
+          `${POLICY}review_gate: { always_when: { strategy: [fastest] } }\n`,
+          "policy.yaml",
+        ),
+      ),
+    );
+    expect(badStrategy.message).toContain("review_gate.always_when.strategy");
+  });
+});

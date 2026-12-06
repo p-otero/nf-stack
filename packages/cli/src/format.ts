@@ -16,6 +16,7 @@ import type {
   ProposalOverCap,
   ProposeResult,
   Report,
+  ReviewDecision,
   RouteBlock,
   StatusSummary,
   Task,
@@ -350,4 +351,17 @@ export function routeBlockLine(block: RouteBlock, nowMs: number): string {
 export function linkResultText(result: LinkResult): string {
   const detail = result.note === undefined ? ` -> ${result.source}` : `  (${result.note})`;
   return `${result.action.padEnd(12)} ${result.target}${detail}`;
+}
+
+/** One `nf review decide` line, with the notes it touched underneath. */
+export function reviewDecisionText(key: string, decision: ReviewDecision): string {
+  const verdict = decision.review ? "review" : "skip";
+  const notes =
+    decision.touched_note_paths.length === 0
+      ? []
+      : [`note paths: ${decision.touched_note_paths.join(", ")}`];
+  return [
+    `${key}  ${verdict}  ${decision.rule}  ${decision.diff_lines} diff lines  ${decision.reason}`,
+    ...notes,
+  ].join("\n");
 }
