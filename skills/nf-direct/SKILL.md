@@ -26,7 +26,7 @@ attributes it to this attempt, so counts and usage stay measurable.
 ## Finish
 
 1. Verify every acceptance item against observable evidence.
-2. `nf task check <task> --item N --result pass|fail --evidence "..."`
+2. `nf task check <task> --item N --result pass|fail --evidence "..."` (`cmd: <command>` first when a command verifies it)
 3. `nf attempt finish <attempt> --status succeeded|failed --outcome "..."`
 4. `nf task accept <task>` only when every item passes. A `ui` task needs one screenshot per
    project theme of every changed screen and state (`nf attempt attach`); `large` also needs

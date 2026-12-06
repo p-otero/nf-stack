@@ -16,11 +16,11 @@ Implement only the assigned brief. Host and project instructions take precedence
 
 ## Implement and verify
 
-1. Make the smallest coherent change: reproduce where practical, add behavioral tests, implement and run focused project checks. For a `ui` task, attach one screenshot per project theme of every changed screen and state (`nf attempt attach`; a flow recording when interactive), then leave it in review for the coordinator.
-2. Keep changes within the brief. Do not modify the coordinator's task registry, design documents or unrelated tasks unless explicitly assigned. Report discovered dependencies and design contradictions instead of silently expanding scope.
+1. Make the smallest coherent change: reproduce where practical, add behavioral tests, implement and run focused project checks. For a `ui` task, attach one screenshot per project theme of every changed screen and state (`nf attempt attach`; a flow recording when interactive; `nf attempt detach` removes a wrong one). A `design` task delivers the artifact; only a person approves it.
+2. Keep changes within the brief. Do not modify the coordinator's task registry, design documents or unrelated tasks unless explicitly assigned. Report discovered dependencies and design contradictions instead of silently expanding scope. Name every change to shared config (ports, env, scripts) in the result.
 3. Verify observable acceptance at the relevant boundary, not just lint/build. Obey host browser/tool rules; request required authorization or report missing UI evidence rather than using prohibited automation.
 4. Keep changes in the assigned workspace. Commit only owned changes when authorized; otherwise provide a recoverable diff reference. Do not push, open/merge PRs, deploy, change production data or trackers, or spawn agents without explicit authorization.
-5. If `nf` is on PATH and the brief names an attempt, persist a checkpoint after each verified milestone and the final result: `nf attempt report <ATTEMPT> --kind checkpoint|result` with the body on stdin, in addition to the final message. It is append-only and the only `nf` command you run; never edit the task store or `.nf/tasks.json`. Without `nf`, report in the final message only.
+5. If `nf` is on PATH and the brief names an attempt, persist a checkpoint after each verified milestone and the final result: `nf attempt report <ATTEMPT> --kind checkpoint|result` with the body on stdin, in addition to the final message. Besides `attach`/`detach`, it is the only `nf` command you run; never edit the task store or `.nf/tasks.json`. Without `nf`, report in the final message only.
 6. On a blocker, preserve commits and dirty work with an exact recovery location, last verified result and remaining work. Do not delete the worktree, reset changes, retry an exhausted provider or start another writer to hide failure. Never imply a checkpoint was saved if the process dies first.
 
 ## Stop when progress stalls
@@ -52,6 +52,8 @@ CHECKS: <exact command -> PASS | FAIL | NOT RUN + reason>
 REMAINING: <unfinished work and recovery checkpoint, or none>
 RISKS: <residual risks or needed decision, or none>
 ```
+
+Give acceptance evidence per item; evidence a command verifies starts with `cmd: <exact command>`.
 
 For a blocker, append:
 

@@ -15,6 +15,8 @@ Escalate bounded or lookup work to reasoning only after a concrete uncertainty o
 
 Run `nf policy resolve <profile>` (`--env` for a linked environment, `--exclude provider:model`). It returns the first eligible candidate — cached catalog, not `disabled`, not blocked, within the profile's price caps, options valid — and its `delegate_task` target. Use only catalog-listed options; raise effort only for a concrete reasoning difficulty, never past `max_options`. Report a requested but unavailable target; never substitute. Record `profile`, the candidate and a one-line `reason`; a non-zero exit is the answer, so report its per-candidate reasons, including an over-cap price.
 
+If `nf attempt start` refuses the route on a `per_route` limit, resolve again with `--exclude` for it rather than overriding.
+
 `frontier` is never chosen automatically: it needs the user's explicit request, and `nf policy resolve frontier` refuses until the user approves that dispatch with `--approved`.
 
 A route is the exact provider instance + model ID. Different prefixes are different routes even when names match; never assume two routes share a quota or account without evidence.
@@ -26,9 +28,9 @@ T3 restarts runs, resumes native sessions (Pi included), keeps queued messages a
 1. **Classify** from the host error: quota/usage limit, throttling (429), auth/permission, environment, code/verification failure, context exhaustion, crash, cancellation.
 2. **Reconcile** before acting: is the run still active, waiting on a question, or recoverable natively? Never start a second writer for the same task; `task_cancel` the old delegate before replacing it.
 3. **Act by class:**
-   - **Quota with a reported reset on Pi** (T3 does not auto-resume Pi yet): `nf route block --provider <p> --model <m> --reason quota --reset-at <ISO> --evidence "<error>"`, then `schedule_task` the resume at that reset (standing authorization in `policy.yaml`). Other routes may continue.
-   - **Quota without reset, or the user wants it done now:** block the route (`--reason quota`), dispatch the next candidate from `nf policy resolve <profile> --exclude <provider:model>` and record it with `nf attempt update <ATTEMPT> --add-fallback '{"route":"provider:model","failure":"quota"}'`. Never repeat a blocked route in the same period. If none is left, ask for a named alternative or a wait, with a recommendation.
-   - **Auth/permission:** block the route (`--reason auth`, no reset) and ask the user. Never widen permissions.
+   - **Quota:** `nf attempt finish <ATTEMPT> --status failed --failure-class quota --failure-detail "<provider error>"` blocks the route automatically until the provider's reset, read in its own timezone (zai: UTC+8), or `recovery.quota_block_minutes`. Do not block it by hand. Dispatch the next candidate from `nf policy resolve <profile>` and record it with `nf attempt update <ATTEMPT> --add-fallback '{"route":"provider:model","failure":"quota"}'`; never wait on a blocked route while another is eligible. If none is left, `schedule_task` the resume at the reset (standing authorization in `policy.yaml`) or ask for a named alternative.
+   - **Probe due:** when `nf policy resolve` or `nf route list` shows `probe due`, send one cheap request on that route (a one-line `delegate_task`, no attempt) and record `nf route probe-result --provider <p> --model <m> ok|fail --note "<evidence>"`: `ok` unblocks, `fail` waits another `recovery.quota_probe_minutes`.
+   - **Auth/permission:** `nf route block --provider <p> --model <m> --reason auth` and ask the user. Never widen permissions.
    - **Code or verification failure:** delegate one focused repair (`repair_of` = failed attempt). After `max_repair_cycles` consecutive cycles without verified progress, the worker returns `BLOCKED`. A `reasoning_stalled` blocker allows `reasoning_escalations` diagnostic escalation to the reasoning profile, then one implementation of its solution. If the same acceptance still fails, stop and ask the user.
    - **Environment/dependency:** delegate an authorized prerequisite fix or report the blocker; do not switch models.
    - **Context exhaustion:** continue with a fresh attempt carrying a compact brief of decisions, evidence and remaining work.
