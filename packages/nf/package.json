@@ -1,6 +1,6 @@
 {
   "name": "@p.otero/nf-stack",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Task and attempt state for NF-Stack: the nf CLI, its prebuilt board and its skills.",
   "license": "MIT",
   "type": "module",
