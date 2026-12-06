@@ -222,7 +222,7 @@ describe("telemetry sync schedule", () => {
     const finished = await f.store.finishAttempt(f.projectId, `${task.key}-A1`, {
       status: "succeeded",
     });
-    expect(await f.run(latestAttemptEnd())).toBe(finished.ended_at as string);
+    expect(await f.run(latestAttemptEnd())).toBe(finished.attempt.ended_at as string);
   });
 
   test("a machine with no source skips quietly and syncs once one is there", async () => {

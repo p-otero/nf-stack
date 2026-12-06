@@ -105,6 +105,13 @@ export class Args {
     return v === undefined ? usage(`missing <${label}>`) : Effect.succeed(v);
   }
 
+  /** `--override` is audited, so it requires the `--reason` recorded with it. */
+  overrideReason(): Effect.Effect<string | undefined, UsageError> {
+    if (!this.bool("override")) return Effect.undefined;
+    const reason = this.str("reason")?.trim() ?? "";
+    return reason.length > 0 ? Effect.succeed(reason) : usage("--override needs --reason");
+  }
+
   actor(fallback: ActorRole): Effect.Effect<ActorRole, UsageError> {
     const v = this.str("actor");
     if (v === undefined) return Effect.succeed(fallback);

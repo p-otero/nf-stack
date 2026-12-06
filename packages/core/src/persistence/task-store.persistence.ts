@@ -22,6 +22,7 @@ import type { BriefEdit, BriefEditOptions } from "./task-brief.persistence.ts";
 import type { UiChange } from "../domain/ui-change.ts";
 import type {
   AttemptPatch,
+  FinishedAttempt,
   FinishAttemptInput,
   StartAttemptInput,
 } from "./attempts.persistence.ts";
@@ -46,6 +47,7 @@ export type { BriefEdit, BriefEditOptions } from "./task-brief.persistence.ts";
 export type { TaskTransitionStoreFamily, TaskDecision } from "./task-transitions.persistence.ts";
 export type {
   AttemptPatch,
+  FinishedAttempt,
   FinishAttemptInput,
   StartAttemptInput,
 } from "./attempts.persistence.ts";
@@ -158,7 +160,7 @@ export class TaskStore extends Context.Service<
       [projectId: string, attemptKey: string, patch: AttemptPatch]
     >;
     readonly finishAttempt: Op<
-      Attempt,
+      FinishedAttempt,
       [projectId: string, attemptKey: string, input: FinishAttemptInput]
     >;
     readonly addReport: Op<

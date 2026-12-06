@@ -15,7 +15,10 @@ const rejectionError = async (promise: Promise<unknown>): Promise<NfError> => {
 
 async function inReview(f: Fixture, key: string): Promise<void> {
   await f.store.setStatus(f.projectId, key, "working");
-  await f.store.setStatus(f.projectId, key, "review");
+  await f.store.setStatus(f.projectId, key, "review", {
+    override: true,
+    reason: "a design review carries unchecked items to the person",
+  });
 }
 
 describe("criteria that ask a person to approve", () => {

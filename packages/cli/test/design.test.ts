@@ -64,7 +64,16 @@ function addDesign(home: string, cwd: string, acceptance: string[] = ["A mockup"
 
 function inReview(home: string, cwd: string): void {
   nf(home, cwd, ["task", "set", "T-001", "--status", "working"]);
-  nf(home, cwd, ["task", "set", "T-001", "--status", "review"]);
+  nf(home, cwd, [
+    "task",
+    "set",
+    "T-001",
+    "--status",
+    "review",
+    "--override",
+    "--reason",
+    "a design review carries unchecked items to the person",
+  ]);
 }
 
 describe("design task kind", () => {

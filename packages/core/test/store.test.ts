@@ -166,7 +166,10 @@ describe("tasks", () => {
     const f = await fixture();
     const t = await addTask(f, { acceptance: ["a", "b", "c"] });
     await f.store.setStatus(f.projectId, t.key, "working");
-    await f.store.setStatus(f.projectId, t.key, "review");
+    await f.store.setStatus(f.projectId, t.key, "review", {
+      override: true,
+      reason: "review the checks before they pass",
+    });
     await rejects(
       () => f.store.acceptTask(f.projectId, t.key),
       "acceptance_incomplete",
@@ -218,13 +221,14 @@ describe("tasks", () => {
     const f = await fixture();
     const t = await addTask(f);
     const a1 = await startImpl(f, t.key);
-    await f.store.finishAttempt(f.projectId, a1.key, { status: "succeeded" });
     await passAll(f, t.key);
+    await f.store.finishAttempt(f.projectId, a1.key, { status: "succeeded" });
     expect((await f.store.acceptTask(f.projectId, t.key)).task.accepted_first_pass).toBe(true);
 
     // a repair attempt exists -> false
     const u = await addTask(f);
     const b1 = await startImpl(f, u.key);
+    await passAll(f, u.key);
     await f.store.finishAttempt(f.projectId, b1.key, { status: "succeeded" });
     await f.store.setStatus(f.projectId, u.key, "working");
     const b2 = await startImpl(f, u.key, { repairOf: b1.key });
@@ -238,15 +242,15 @@ describe("tasks", () => {
     const c1 = await startImpl(f, v.key);
     await f.store.finishAttempt(f.projectId, c1.key, { status: "failed", failure_class: "quota" });
     const c2 = await startImpl(f, v.key);
-    await f.store.finishAttempt(f.projectId, c2.key, { status: "succeeded" });
     await passAll(f, v.key);
+    await f.store.finishAttempt(f.projectId, c2.key, { status: "succeeded" });
     expect((await f.store.acceptTask(f.projectId, v.key)).task.accepted_first_pass).toBe(false);
 
     // no implementation attempt at all -> not applicable
     const w = await addTask(f);
     await f.store.setStatus(f.projectId, w.key, "working");
-    await f.store.setStatus(f.projectId, w.key, "review");
     await passAll(f, w.key);
+    await f.store.setStatus(f.projectId, w.key, "review");
     expect((await f.store.acceptTask(f.projectId, w.key)).task.accepted_first_pass).toBeNull();
   });
 
@@ -294,9 +298,9 @@ describe("dependencies and readiness", () => {
     expect(await ready()).toEqual(["T-001"]); // B waits on A, C is only proposed
     const att = await startImpl(f, a.key);
     expect(await ready()).toEqual([]); // A now works on it with a live attempt
+    await passAll(f, a.key);
     await f.store.finishAttempt(f.projectId, att.key, { status: "succeeded" });
     expect(await ready()).toEqual([]);
-    await passAll(f, a.key);
     await f.store.acceptTask(f.projectId, a.key);
     expect(await ready()).toEqual([b.key]);
     await f.store.updateTask(f.projectId, b.key, { decision_needed: "unresolved" });
@@ -477,12 +481,12 @@ describe("attempts", () => {
       last_verified: "tests 3/4",
       remaining: "fix parser",
     });
-    expect(fin).toMatchObject({
+    expect(fin.attempt).toMatchObject({
       status: "failed",
       failure_class: "reasoning_stalled",
       remaining: "fix parser",
     });
-    expect(fin.ended_at).not.toBeNull();
+    expect(fin.attempt.ended_at).not.toBeNull();
     // final is final, but bookkeeping (extra commits) is still allowed
     await rejects(
       () => f.store.finishAttempt(f.projectId, a.key, { status: "succeeded" }),
@@ -502,6 +506,7 @@ describe("attempts", () => {
     const t = await addTask(f);
     const a = await startImpl(f, t.key);
     expect((await f.store.getTask(f.projectId, t.key)).status).toBe("working");
+    await passAll(f, t.key);
     await f.store.finishAttempt(f.projectId, a.key, { status: "succeeded" });
     expect((await f.store.getTask(f.projectId, t.key)).status).toBe("review");
     expect(
@@ -515,10 +520,10 @@ describe("attempts", () => {
       ["created", null, "todo", null],
       ["attempt_started", null, null, a.key],
       ["status", "todo", "working", a.key],
+      ["check", null, null, "#1 pass: ok"],
       ["attempt_finished", "dispatching", "succeeded", a.key],
       ["status", "working", "review", a.key],
     ]);
-    await passAll(f, t.key);
     expect((await f.store.acceptTask(f.projectId, t.key)).task.status).toBe("done");
   });
 
@@ -526,6 +531,7 @@ describe("attempts", () => {
     const f = await fixture();
     const t = await addTask(f);
     const first = await startImpl(f, t.key);
+    await passAll(f, t.key);
     await f.store.finishAttempt(f.projectId, first.key, { status: "succeeded" });
     expect((await f.store.getTask(f.projectId, t.key)).status).toBe("review");
 
@@ -543,6 +549,7 @@ describe("attempts", () => {
       ["created", null, "todo", null],
       ["attempt_started", null, null, first.key],
       ["status", "todo", "working", first.key],
+      ["check", null, null, "#1 pass: ok"],
       ["attempt_finished", "dispatching", "succeeded", first.key],
       ["status", "working", "review", first.key],
       ["attempt_started", null, null, note],
@@ -566,6 +573,7 @@ describe("attempts", () => {
       t.id,
     );
 
+    await passAll(f, t.key);
     await f.store.finishAttempt(f.projectId, first.key, { status: "succeeded" });
     expect((await f.store.getTask(f.projectId, t.key)).status).toBe("working");
     await f.store.finishAttempt(f.projectId, "T-001-A2", { status: "succeeded" });
@@ -577,6 +585,7 @@ describe("attempts", () => {
     const t = await addTask(f);
     const a = await startImpl(f, t.key, { kind: "integration", branch: "main" });
     expect((await f.store.getTask(f.projectId, t.key)).status).toBe("working");
+    await passAll(f, t.key);
     await f.store.finishAttempt(f.projectId, a.key, { status: "succeeded" });
     expect((await f.store.getTask(f.projectId, t.key)).status).toBe("review");
   });
@@ -598,6 +607,7 @@ describe("attempts", () => {
 
     const reviewed = await addTask(f);
     const a = await startImpl(f, reviewed.key);
+    await passAll(f, reviewed.key);
     await f.store.setStatus(f.projectId, reviewed.key, "review");
     await f.store.finishAttempt(f.projectId, a.key, { status: "succeeded" });
     expect((await f.store.getTask(f.projectId, reviewed.key)).status).toBe("review");

@@ -815,14 +815,13 @@ describe("task and attempt lifecycle", () => {
         "bun test",
       ]);
       expect(finished.out.trim()).toBe(`${key}  succeeded`);
+      expect(finished.err).toContain(
+        "stays in working; acceptance unverified: #1 (a one), #2 (a two)",
+      );
       expect((await nf(["attempt", "finish", key, "--status", "failed"])).code).toBe(1);
 
-      // done needs review, passing acceptance; the succeeded attempt already moved it there
-      expect((await nf(["task", "accept", "T-001"])).code).toBe(1);
-      expect((await nf(["task", "show", "T-001", "--json"])).json().status).toBe("review");
-      const early = await nf(["task", "accept", "T-001"]);
-      expect(early.code).toBe(1);
-      expect(early.err).toMatch(/acceptance not passing/);
+      // unverified acceptance keeps the succeeded attempt's task in working
+      expect((await nf(["task", "show", "T-001", "--json"])).json().status).toBe("working");
       const checked = await nf([
         "task",
         "check",
@@ -835,6 +834,13 @@ describe("task and attempt lifecycle", () => {
         "bun test -> PASS",
       ]);
       expect(checked.code).toBe(0);
+      expect((await nf(["task", "check", "T-001", "--item", "2", "--result", "fail"])).code).toBe(
+        0,
+      );
+      expect((await nf(["task", "set", "T-001", "--status", "review"])).code).toBe(0);
+      const early = await nf(["task", "accept", "T-001"]);
+      expect(early.code).toBe(1);
+      expect(early.err).toMatch(/acceptance not passing: #2 fail/);
       expect((await nf(["task", "check", "T-001", "--item", "2", "--result", "pass"])).code).toBe(
         0,
       );
@@ -935,6 +941,7 @@ describe("repairing a delivered task", () => {
       expect((await nf(["init", "--json", "--prefix", "T"])).code).toBe(0);
       await addTask("Delivered");
       const delivered = (await start("T-001")).json();
+      await nf(["task", "check", "T-001", "--item", "1", "--result", "pass"]);
       await nf(["attempt", "finish", delivered.key, "--status", "succeeded"]);
       expect((await nf(["task", "show", "T-001", "--json"])).json().status).toBe("review");
 
@@ -960,6 +967,7 @@ describe("repairing a delivered task", () => {
     async () => {
       await addTask("Two writers");
       const first = (await start("T-002")).json();
+      await nf(["task", "check", "T-002", "--item", "1", "--result", "pass"]);
       const task = (await nf(["task", "show", "T-002", "--json"])).json();
       // The SQLite store allows one live writer per task; a store without that partial index can
       // hold two, and only the last finish may move the task to review.
@@ -989,4 +997,164 @@ describe("repairing a delivered task", () => {
     },
     STEP_TIMEOUT_MS,
   );
+});
+
+describe("parent tasks and the review gate", () => {
+  const shared: string[] = [];
+  const home = tmp("nf-home-", shared);
+  const cwd = repo(shared);
+  const nf = inProcess(home, cwd);
+
+  afterAll(() => cleanup(shared));
+
+  const addTask = (title: string, ...flags: string[]) =>
+    nf(["task", "add", "--title", title, "--goal", "g", "--acceptance", "it works", ...flags]);
+
+  test(
+    "a parent closes from todo once its children are done; an unfinished child refuses it",
+    async () => {
+      expect((await nf(["init", "--json", "--prefix", "T"])).code).toBe(0);
+      await addTask("App");
+      await addTask("Child", "--depends-on", "T-001");
+      await nf(["task", "check", "T-002", "--item", "1", "--result", "pass"]);
+      await nf(["task", "set", "T-002", "--status", "working"]);
+      await nf(["task", "set", "T-002", "--status", "review"]);
+      await nf(["task", "accept", "T-002"]);
+
+      await nf(["task", "check", "T-001", "--item", "1", "--result", "pass"]);
+      const accepted = await nf(["task", "accept", "T-001", "--json"]);
+      expect(accepted.code).toBe(0);
+      expect(accepted.json().status).toBe("done");
+      const acceptedEvent = (await nf(["task", "show", "T-001", "--events", "--json"]))
+        .json()
+        .events.at(-1);
+      expect(acceptedEvent).toMatchObject({
+        kind: "accept",
+        from_status: "todo",
+        to_status: "done",
+      });
+
+      await addTask("Blocked app");
+      await addTask("Open child", "--depends-on", "T-003");
+      await nf(["task", "check", "T-003", "--item", "1", "--result", "pass"]);
+      const refused = await nf(["task", "accept", "T-003"]);
+      expect(refused.code).toBe(1);
+      expect(refused.err).toContain("children not done: T-004 (todo)");
+      expect((await nf(["task", "show", "T-003", "--json"])).json().status).toBe("todo");
+    },
+    STEP_TIMEOUT_MS,
+  );
+
+  test(
+    "review is refused while an item is unverified, and --override --reason bypasses it",
+    async () => {
+      await nf([
+        "task",
+        "add",
+        "--title",
+        "Review gate",
+        "--goal",
+        "g",
+        "--acceptance",
+        "it builds",
+        "--acceptance",
+        "it ships",
+      ]);
+      await nf(["task", "set", "T-005", "--status", "working"]);
+      const refused = await nf(["task", "set", "T-005", "--status", "review"]);
+      expect(refused.code).toBe(1);
+      expect(refused.err).toContain("acceptance unverified: #1 (it builds), #2 (it ships)");
+
+      const noReason = await nf(["task", "set", "T-005", "--status", "review", "--override"]);
+      expect(noReason.code).toBe(2);
+      expect(noReason.err).toContain("--override needs --reason");
+
+      const reviewed = await nf([
+        "task",
+        "set",
+        "T-005",
+        "--status",
+        "review",
+        "--override",
+        "--reason",
+        "the report carries the evidence",
+        "--json",
+      ]);
+      expect(reviewed.code).toBe(0);
+      expect(reviewed.json().status).toBe("review");
+      const overrideEvent = (await nf(["task", "show", "T-005", "--events", "--json"]))
+        .json()
+        .events.at(-2);
+      expect(overrideEvent).toMatchObject({
+        kind: "override",
+        note: "the report carries the evidence",
+      });
+    },
+    STEP_TIMEOUT_MS,
+  );
+
+  test(
+    "a succeeded attempt stays in working and prints why; --override moves it to review",
+    async () => {
+      await addTask("Worker");
+      const started = await nf([
+        "attempt",
+        "start",
+        "T-006",
+        "--kind",
+        "implementation",
+        "--mechanism",
+        "direct",
+      ]);
+      expect(started.code).toBe(0);
+      const finished = await nf(["attempt", "finish", "T-006-A1", "--status", "succeeded"]);
+      expect(finished.code).toBe(0);
+      expect(finished.err).toContain(
+        "T-006: stays in working; acceptance unverified: #1 (it works)",
+      );
+      expect((await nf(["task", "show", "T-006", "--json"])).json().status).toBe("working");
+
+      await addTask("Reviewed");
+      const startedAgain = await nf([
+        "attempt",
+        "start",
+        "T-007",
+        "--kind",
+        "implementation",
+        "--mechanism",
+        "direct",
+      ]);
+      expect(startedAgain.code).toBe(0);
+      const overridden = await nf([
+        "attempt",
+        "finish",
+        "T-007-A1",
+        "--status",
+        "succeeded",
+        "--override",
+        "--reason",
+        "the reviewer has the evidence",
+      ]);
+      expect(overridden.code).toBe(0);
+      expect(overridden.err).toBe("");
+      expect((await nf(["task", "show", "T-007", "--json"])).json().status).toBe("review");
+      const overrideEvent = (await nf(["task", "show", "T-007", "--events", "--json"]))
+        .json()
+        .events.at(-1);
+      expect(overrideEvent).toMatchObject({
+        kind: "override",
+        from_status: "working",
+        to_status: "review",
+        note: "the reviewer has the evidence",
+      });
+    },
+    STEP_TIMEOUT_MS,
+  );
+
+  test("help documents the parent close, the review gate and the override", async () => {
+    const help = await nf(["help"]);
+    expect(help.out).toContain("closes from todo or");
+    expect(help.out).toContain("review needs every acceptance");
+    expect(help.out).toContain("--override --reason");
+  });
 });

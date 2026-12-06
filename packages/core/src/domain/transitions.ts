@@ -17,6 +17,22 @@ const NEXT: Record<TaskStatus, readonly TaskStatus[]> = {
 /** `done` and `cancelled` reopen to `todo` only on explicit request. */
 const REOPEN_TARGET: TaskStatus = S.TODO;
 
+/**
+ * A task is a parent of every task that lists it in `depends_on`. An accepted parent may close
+ * straight from these statuses, without the manual working and review steps, once its children
+ * are done.
+ */
+export const PARENT_ACCEPT_FROM: readonly TaskStatus[] = [S.TODO, S.WORKING];
+
+export interface ChildTaskRef {
+  readonly key: string;
+  readonly status: TaskStatus;
+}
+
+export function unfinishedChildren(children: readonly ChildTaskRef[]): ChildTaskRef[] {
+  return children.filter((child) => child.status !== S.DONE);
+}
+
 export function isClosedStatus(s: TaskStatus): boolean {
   return s === S.DONE || s === S.CANCELLED;
 }

@@ -14,19 +14,23 @@ usage: nf <command> [options]      add --json for machine output
            [--analysis-mode review|autonomous] [--strategy direct|plan|cheap|review|auto]
            [--status proposed|todo] [--ui|--no-ui] [--kind implementation|design]
   task list [--status s] [--all-projects]      task show NF-001 [--events]      task next
-  task set NF-001 [--status s] [--reason] [--reopen] [--blocker JSON] [--evidence]
+  task set NF-001 [--status s] [--reason] [--override] [--reopen] [--blocker JSON] [--evidence]
                 [--strategy direct|plan|cheap|review|auto] [--ui|--no-ui]
                 [--kind implementation|design] ...
                 [--title] [--goal] [--acceptance (repeatable, replaces)]
                 [--add-acceptance (repeatable)] [--remove-acceptance N]
                                 a new or rewritten acceptance item returns to unverified;
                                 an unchanged one keeps its result; a done or cancelled task
-                                needs --reopen in the same call
+                                needs --reopen in the same call; review needs every acceptance
+                                item checked (pass or fail), else it names the unverified ones
+                                and --override --reason records the bypass
   task approve NF-001           task accept NF-001 [--approved-by-user]
-                                (a UI task needs one screenshot per project theme on its
-                                accepted attempt; a large UI change also needs the user's
-                                approval, a small one does not — see ui.review; a design task
-                                is accepted only with a person's approval)
+                                (a task with dependents — a parent — closes from todo or
+                                working once all of them are done; a UI task needs one
+                                screenshot per project theme on its accepted attempt; a large
+                                UI change also needs the user's approval, a small one does
+                                not — see ui.review; a design task is accepted only with a
+                                person's approval)
   task reject NF-001 --comment  send a review back to working with the comment as its repair note
   task intervene NF-001 --note
   task check NF-001 --item N --result pass|fail|unverified [--evidence]
@@ -47,6 +51,9 @@ usage: nf <command> [options]      add --json for machine output
            --worktree --branch --add-fallback JSON --add-commit sha --add-check JSON]
   attempt finish NF-001-A1 --status succeeded|failed|cancelled|superseded [--outcome
            --failure-class --failure-detail --retry-at --last-verified --remaining]
+                                a succeeded writing attempt moves the task to review unless
+                                acceptance items are unverified: it then stays in working and
+                                the note names them; --override --reason moves it anyway
   attempt report NF-001-A1 --kind checkpoint|result [--file f]   (body on stdin; workers use this)
   attempt reconcile [--apply] [--stall-minutes N]
                                judge every live attempt from T3's state: running, stalled,

@@ -59,11 +59,12 @@ async function event(
   );
 }
 
-/** todo -> working -> review -> done with every acceptance item passing. */
+/** Every acceptance item passes, then the task reaches review and is accepted. */
 async function accept(f: Fixture, key: string): Promise<Task> {
-  await f.store.setStatus(f.projectId, key, "working");
-  await f.store.setStatus(f.projectId, key, "review");
   await passAll(f, key);
+  const { status } = await f.store.getTask(f.projectId, key);
+  if (status === "todo") await f.store.setStatus(f.projectId, key, "working");
+  if (status !== "review") await f.store.setStatus(f.projectId, key, "review");
   return (await f.store.acceptTask(f.projectId, key)).task;
 }
 

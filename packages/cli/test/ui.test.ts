@@ -318,9 +318,18 @@ describe("nf ui tasks", () => {
       "--ui",
     ]);
     startUi(home, cwd);
-    nf(home, cwd, ["attempt", "finish", "T-001-A1", "--status", "succeeded"]);
-    nf(home, cwd, ["task", "set", "T-001", "--status", "working"]);
-    nf(home, cwd, ["task", "set", "T-001", "--status", "review"]);
+    const unfinished = run(home, cwd, ["attempt", "finish", "T-001-A1", "--status", "succeeded"]);
+    expect(unfinished.code).toBe(0);
+    nf(home, cwd, [
+      "task",
+      "set",
+      "T-001",
+      "--status",
+      "review",
+      "--override",
+      "--reason",
+      "review the screenshot evidence",
+    ]);
     nf(home, cwd, [
       "task",
       "check",
@@ -382,10 +391,10 @@ describe("nf ui tasks", () => {
     const hint = startUi(home, cwd);
     expect(hint).toContain("once per project theme (light)");
     expect(hint).not.toContain("--theme dark");
+    nf(home, cwd, ["task", "check", "T-001", "--item", "1", "--result", "pass"]);
     nf(home, cwd, ["attempt", "finish", "T-001-A1", "--status", "succeeded"]);
     nf(home, cwd, ["task", "set", "T-001", "--status", "working"]);
     nf(home, cwd, ["task", "set", "T-001", "--status", "review"]);
-    nf(home, cwd, ["task", "check", "T-001", "--item", "1", "--result", "pass"]);
 
     writeFileSync(join(cwd, "light.png"), PNG);
     nf(home, cwd, [
@@ -437,9 +446,18 @@ describe("nf ui tasks", () => {
       "--ui",
     ]);
     startUi(home, cwd);
-    nf(home, cwd, ["attempt", "finish", "T-001-A1", "--status", "succeeded"]);
-    nf(home, cwd, ["task", "set", "T-001", "--status", "working"]);
-    nf(home, cwd, ["task", "set", "T-001", "--status", "review"]);
+    const unfinished = run(home, cwd, ["attempt", "finish", "T-001-A1", "--status", "succeeded"]);
+    expect(unfinished.code).toBe(0);
+    nf(home, cwd, [
+      "task",
+      "set",
+      "T-001",
+      "--status",
+      "review",
+      "--override",
+      "--reason",
+      "review before the item is checked",
+    ]);
 
     const missing = run(home, cwd, ["task", "reject", "T-001"]);
     expect(missing.code).toBe(2);
@@ -506,10 +524,10 @@ describe("nf ui tasks", () => {
     git(cwd, ["checkout", "-q", "-b", "feature/ui"]);
     const head = commit(cwd, "packages/board/src/App.tsx", numbered(30));
     nf(home, cwd, ["attempt", "update", "T-001-A1", "--add-commit", head]);
+    nf(home, cwd, ["task", "check", "T-001", "--item", "1", "--result", "pass"]);
     nf(home, cwd, ["attempt", "finish", "T-001-A1", "--status", "succeeded"]);
     nf(home, cwd, ["task", "set", "T-001", "--status", "working"]);
     nf(home, cwd, ["task", "set", "T-001", "--status", "review"]);
-    nf(home, cwd, ["task", "check", "T-001", "--item", "1", "--result", "pass"]);
     attachThemes(home, cwd);
 
     expect(nf(home, cwd, ["task", "show", "T-001"])).toContain(
@@ -556,10 +574,10 @@ describe("nf ui tasks", () => {
     commit(cwd, "packages/board/src/App.tsx", numbered(12));
     const head = commit(cwd, "packages/board/src/components/confirm-dialog.tsx", numbered(20));
     nf(home, cwd, ["attempt", "update", "T-001-A1", "--add-commit", head]);
+    nf(home, cwd, ["task", "check", "T-001", "--item", "1", "--result", "pass"]);
     nf(home, cwd, ["attempt", "finish", "T-001-A1", "--status", "succeeded"]);
     nf(home, cwd, ["task", "set", "T-001", "--status", "working"]);
     nf(home, cwd, ["task", "set", "T-001", "--status", "review"]);
-    nf(home, cwd, ["task", "check", "T-001", "--item", "1", "--result", "pass"]);
     attachThemes(home, cwd);
 
     const denied = run(home, cwd, ["task", "accept", "T-001"]);

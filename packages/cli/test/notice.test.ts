@@ -87,6 +87,7 @@ describe("nf task accept and reject send no coordinator notice", () => {
       "delegate_task",
       "--json",
     ]);
+    expect((await nf(["task", "check", key, "--item", "1", "--result", "pass"])).code).toBe(0);
     const finished = await nf(["attempt", "finish", attempt.json().key, "--status", "succeeded"]);
     expect(finished.code).toBe(0);
     expect((await nf(["task", "show", key, "--json"])).json().status).toBe("review");
