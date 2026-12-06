@@ -9,6 +9,7 @@ import type { SqlError } from "effect/sql/SqlError";
 import { ExitStatus, UsageError } from "./args.ts";
 import { attempt } from "./commands/attempt.ts";
 import { board } from "./commands/board.ts";
+import { brief } from "./commands/brief.ts";
 import { coordinator } from "./commands/coordinator.ts";
 import { backup, importCmd, skills } from "./commands/ops.ts";
 import { policy } from "./commands/policy.ts";
@@ -58,6 +59,8 @@ const dispatch = (
       return task(rest);
     case "attempt":
       return attempt(rest);
+    case "brief":
+      return brief(rest);
     case "import":
       return importCmd(rest);
     case "sync":

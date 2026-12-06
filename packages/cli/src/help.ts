@@ -60,6 +60,11 @@ usage: nf <command> [options]      add --json for machine output
                                remove an attachment from the attempt and the board; a name
                                removes every theme of that screen; the file stays in
                                $NF_HOME/artifacts unless --delete-file is passed
+  brief lint --source <definer brief file> <worker brief file> [--attempt NF-001-A1]
+                               list the prohibition lines (never, do not, must not, forbidden...)
+                               the worker brief added and the definer's brief does not quote;
+                               exits 4 when it finds any, and --attempt records a brief_lint
+                               event on that attempt's task
   import [path]                import .nf/tasks.json (schema v1 or v2), idempotent
   sync [--source t3|pi|all] [--dry-run] [--coordinator-thread id]
                                ingest per-turn token usage from T3 Code and Pi (read-only)
@@ -137,6 +142,7 @@ export const HELP_COMMANDS: readonly string[] = [
   "attempt show",
   "attempt attach",
   "attempt detach",
+  "brief lint",
   "import",
   "sync",
   "stats",
