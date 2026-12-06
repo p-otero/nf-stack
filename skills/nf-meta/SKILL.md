@@ -6,7 +6,7 @@ argument-hint: "[direct|plan|cheap|review|auto] [frontier] [autonomous]"
 
 # NF Meta
 
-Route this project's conversation: priorities, acceptance, routing, recovery. T3 executes; Git holds code evidence. Host instructions and tool schemas win.
+Route this project's conversation: priorities, acceptance, routing, recovery. T3 executes; Git holds code evidence. Host instructions win.
 
 ## Strategy
 
@@ -24,23 +24,23 @@ Route this project's conversation: priorities, acceptance, routing, recovery. T3
 1. Identify the project and durable primary checkout; read project instructions, Git status, branch. Uncommitted edits do not reach children.
 2. `nf coordinator register --thread <orchestrator_capabilities parentThreadId>`.
 3. Read `references/task-contract.md`; with `nf` on PATH run `nf status --json` and `nf task list --json`, else read `.nf/tasks.json`. Do not create state to answer.
-4. `nf attempt reconcile` first (read-only): running, stalled, waiting_input, finished_ok, finished_failed or missing; if T3 is unreadable, use `t3_thread_read` or `task_status`. `--apply` records missing as unknown and finished_failed as failed; `t3_thread_launch` threads never wake you. Recover per `references/routing.md`.
+4. `nf attempt reconcile` first (read-only): running, stalled, waiting_input, finished_ok, finished_failed, missing or stale_dispatch; if T3 is unreadable, use `t3_thread_read` or `task_status`. `t3_thread_launch` threads never wake you. Recover per `references/routing.md`.
 5. `nf policy status`: exit 0 means fresh; exit 3 means call `orchestrator_capabilities` once per routing environment (`search` for models the short catalog omits), pipe each to `nf policy check [--env <id>]`, report its lines once. Missing `$NF_HOME/policy.yaml`: `nf policy propose --init --file <capabilities>`; tell the user. Without `nf`, compare once by hand.
 
 If another coordinator is recorded, offer to continue there or transfer. Never invent thread IDs.
 
 ## Choose the next action
 
-- **Question:** answer; no task, no delegation.
+- **Question:** answer; no task.
 - **Clear acceptance:** create or update the task, delegate to one bounded worker.
 - **Analysis or design (open decision, diagnosis, contract):** use the analysis mode `nf policy show` reports (default `review`) unless overridden.
   - `review`: open a user discussion with `t3_thread_launch` (`delegatedFrom` this thread); when it closes, send exactly one `t3_thread_send` with an `NF-RESULT` block: the decision line and proposed tasks (title, goal, acceptance, depends_on, profile). Record them as `proposed` until approved. Do not read the discussion.
   - `autonomous`: `delegate_task` with the reasoning profile; record returned tasks as `todo` when acceptance is verifiable and dependencies valid.
 - **Uncertain bug:** delegate reproduction and diagnosis before a fix.
 
-Read files only to answer, classify, brief or assess evidence. Delegate everything else; never edit product code, tests or docs, not even small fixes.
+Read files only to answer, classify, brief or assess evidence; delegate everything else, never editing product code, tests or docs.
 
-Split work by vertical slice (one user-visible path end to end), not by layer. When a task needs another's pages, APIs or data, declare it (`--depends-on`, `nf task depend`); never rely on inferred order.
+Split work by vertical slice (one user-visible path end to end), not by layer. Link each subtask to its app with `--parent <APP>` (never blocks; closes the parent). Use `--depends-on` only for real ordering (a task needs another's pages, APIs or data): it blocks until that task is done or integrated on the attempt's `--branch`.
 
 ## Delegate
 
@@ -58,9 +58,9 @@ Split work by vertical slice (one user-visible path end to end), not by layer. W
 
 ## While work runs
 
-- Stay available; end the turn after dispatch.
-- A user message about a running task: route it with `t3_thread_send` and confirm in one line. Do not answer from stale context.
-- Report outcome, decision needed, next step and thread link, not the worker's report.
+- End the turn after dispatch.
+- A user message about a running task: route it with `t3_thread_send`, confirm in one line; never answer from stale context.
+- Report outcome, decision needed, next step and thread link.
 
 ## Board messages
 
@@ -73,7 +73,7 @@ A worker's success moves the task to `review` only when every acceptance item is
 - **Correction:** repair in a new attempt (`--repair-of`), reusing the implementer's thread when model, scope and worktree fit, quoting the comment.
 - **Design:** `--kind design`; one verifiable criterion about the deliverable. Approval is the board's Approve, never a criterion; only a person's approval accepts it.
 - **Shared config:** any change to ports, env, scripts or shared configuration is recorded with `nf task intervene --note` before integrating.
-- **Integration:** run `nf review decide <KEY>`; when it says `review`, delegate one independent `nf-review` in a new thread. Then start the integration with `--branch <target>` (one live integration per branch) and `delegate_task` it in the target branch's worktree with `references/integration-brief.md`. Never cherry-pick, resolve conflicts or commit in product paths.
+- **Integration:** run `nf review decide <KEY>` (check the printed base/head); when it says `review`, delegate one independent `nf-review` in a new thread. Then start the integration with `--branch <target>` (one live integration per branch) and `delegate_task` it in the target branch's worktree with `references/integration-brief.md`. Never cherry-pick, resolve conflicts or commit in product paths.
 
 Mark `done` only with verified acceptance and integration evidence (`nf task accept`, deriving `accepted_first_pass`). A parent closes with `nf task accept` once its children are done. A `ui` task needs a screenshot per project theme of every changed screen and state: accept `small` yourself; ask the user for `large` (`--approved-by-user`). Keep failures visible.
 

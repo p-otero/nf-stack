@@ -5,7 +5,7 @@ description: Implement the current task in this T3 thread while NF records the t
 
 # NF Direct
 
-NF records task and attempt usage, delegation and acceptance.
+NF records usage, delegation and acceptance.
 
 ## Start
 
@@ -14,8 +14,8 @@ NF records task and attempt usage, delegation and acceptance.
 2. Read this thread's T3 id from `orchestrator_capabilities` (`parentThreadId`).
 3. Record the attempt with the current provider and model:
    `nf attempt start <task> --kind implementation --mechanism direct --strategy direct --provider <provider> --model <model>`
-4. Attach the thread and mark it live:
-   `nf attempt update <attempt> --status active --thread-id <parentThreadId>`
+4. Attach the thread: `nf attempt update <attempt> --thread-id <parentThreadId>`, adding
+   `--status active` only while the attempt is live (a finished one refuses `--status`).
 
 ## While working
 
