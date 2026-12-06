@@ -16,6 +16,7 @@ export * from "./coordination/notice-drain.ts";
 export * from "./domain/approval.ts";
 export * from "./domain/attachment.ts";
 export * from "./domain/attribution.ts";
+export * from "./domain/brief-lint.ts";
 export * from "./domain/errors.ts";
 export * from "./domain/ids.ts";
 export * from "./domain/keys.ts";
