@@ -55,12 +55,24 @@ export const REVIEW_GATE_DEFAULTS: readonly ReviewGateDefault[] =
   Object.values(REVIEW_GATE_DEFAULT);
 export const ReviewGateDefault = Schema.Literals(Object.values(REVIEW_GATE_DEFAULT));
 
+/** `always_when.lockfile_changed`: an existing lockfile changed, or its creation counts too. */
+export const LOCKFILE_CHANGED = {
+  EXISTING: true,
+  CREATED_TOO: "created_too",
+} as const;
+export type LockfileChanged = (typeof LOCKFILE_CHANGED)[keyof typeof LOCKFILE_CHANGED];
+export const LockfileChanged = Schema.Union([
+  Schema.Boolean,
+  Schema.Literal(LOCKFILE_CHANGED.CREATED_TOO),
+]);
+
 /** The rule a review decision names, in the order `nf review decide` applies them. */
 export const REVIEW_RULE = {
   ALWAYS_KINDS: "always_when.kinds",
   ALWAYS_STRATEGY: "always_when.strategy",
   ALWAYS_PATHS: "always_when.paths",
   ALWAYS_LOCKFILE_CHANGED: "always_when.lockfile_changed",
+  ALWAYS_MODULE_COLLISION: "always_when.module_collision",
   ALWAYS_DIFF_LINES_OVER: "always_when.diff_lines_over",
   ALWAYS_UNVERIFIED_ACCEPTANCE: "always_when.unverified_acceptance",
   NEVER_DIFF_LINES_UNDER: "never_when.diff_lines_under",
@@ -75,7 +87,10 @@ export const ReviewGateAlwaysWhen = Schema.Struct({
   strategy: Schema.optional(Schema.Array(Strategy)),
   /** Globs matched against every changed path. */
   paths: Schema.optional(Schema.Array(Schema.String)),
-  lockfile_changed: Schema.optional(Schema.Boolean),
+  /** `true`: a lockfile that existed at the base changed; `created_too`: its creation counts too. */
+  lockfile_changed: Schema.optional(LockfileChanged),
+  /** One module specifier resolving to more than one file at head. */
+  module_collision: Schema.optional(Schema.Boolean),
   diff_lines_over: Schema.optional(Schema.Int),
   unverified_acceptance: Schema.optional(Schema.Boolean),
 });
@@ -105,6 +120,14 @@ export const ReviewGate = Schema.Struct({
 });
 export type ReviewGate = typeof ReviewGate.Type;
 
+/** Files at head one module specifier resolves to; a bundler and a type check may pick differently. */
+export const ModuleCollision = Schema.Struct({
+  /** The specifier without its extension, repo-relative, e.g. `src/members` or `src/foo`. */
+  module: Schema.String,
+  paths: Schema.Array(Schema.String),
+});
+export type ModuleCollision = typeof ModuleCollision.Type;
+
 /** What `nf review decide` prints and records as a `review_decision` task event. */
 export const ReviewDecision = Schema.Struct({
   review: Schema.Boolean,
@@ -112,6 +135,10 @@ export const ReviewDecision = Schema.Struct({
   reason: Schema.String,
   diff_lines: Schema.Int,
   touched_note_paths: Schema.Array(Schema.String),
+  /** The diff range the gate counted; absent in decisions recorded before it was reported. */
+  base: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  head: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  module_collisions: Schema.optionalKey(Schema.Array(ModuleCollision)),
 });
 export type ReviewDecision = typeof ReviewDecision.Type;
 

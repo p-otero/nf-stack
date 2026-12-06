@@ -85,7 +85,7 @@ const GATE: ReviewGate = {
 describe("nf review decide", () => {
   test("counts no lockfiles, build output, generated paths or ignored paths", async () => {
     const f = await fixture();
-    const { taskKey } = await gatedTask(f);
+    const { taskKey, base, head } = await gatedTask(f);
     const task = await f.store.getTask(f.projectId, taskKey);
     const attempts = await f.store.listAttempts(f.projectId, taskKey);
 
@@ -96,6 +96,9 @@ describe("nf review decide", () => {
       reason: "default never",
       diff_lines: 10,
       touched_note_paths: ["packages/ui/button.tsx"],
+      base,
+      head,
+      module_collisions: [],
     });
 
     const events = await f.store.listEvents(f.projectId, taskKey);
@@ -107,7 +110,7 @@ describe("nf review decide", () => {
 
   test("lockfile_changed still sees a lockfile the counts leave out", async () => {
     const f = await fixture();
-    const { taskKey } = await gatedTask(f);
+    const { taskKey, base, head } = await gatedTask(f);
     const task = await f.store.getTask(f.projectId, taskKey);
     const attempts = await f.store.listAttempts(f.projectId, taskKey);
 
@@ -125,6 +128,99 @@ describe("nf review decide", () => {
       reason: "lockfile changed bun.lock",
       diff_lines: 10,
       touched_note_paths: ["packages/ui/button.tsx"],
+      base,
+      head,
+      module_collisions: [],
+    });
+  });
+
+  test("a lockfile the change creates only forces a review with created_too", async () => {
+    const f = await fixture();
+    git(f.root, ["init", "-q", "-b", "main"]);
+    const base = commit(f.root, { "src/app.ts": "base\n" }, "base");
+    const task = await addTask(f, { title: "Scaffolded app" });
+    await startImpl(f, task.key, { baseCommit: base });
+    git(f.root, ["checkout", "-q", "-b", "feature/scaffold"]);
+    commit(f.root, { "src/app.ts": numbered(3), "bun.lock": "lock-v1\n" }, "scaffold");
+    const attempts = await f.store.listAttempts(f.projectId, task.key);
+
+    const existing = await f.run(
+      decideReview({
+        task,
+        attempts,
+        root: f.root,
+        gate: { ...GATE, always_when: { lockfile_changed: true } },
+      }),
+    );
+    expect(existing.review).toBe(false);
+    expect(existing.rule).toBe("default");
+
+    const createdToo = await f.run(
+      decideReview({
+        task,
+        attempts,
+        root: f.root,
+        gate: { ...GATE, always_when: { lockfile_changed: "created_too" } },
+      }),
+    );
+    expect(createdToo).toMatchObject({
+      review: true,
+      rule: "always_when.lockfile_changed",
+      reason: "lockfile created bun.lock",
+    });
+  });
+
+  test("reports module collisions at head and forces a review when configured", async () => {
+    const f = await fixture();
+    git(f.root, ["init", "-q", "-b", "main"]);
+    const base = commit(
+      f.root,
+      {
+        "src/app.ts": "base\n",
+        "src/helper.ts": "helper\n",
+        "src/deep/a.ts": "deep\n",
+        "src/deep/a.tsx": "deep tsx\n",
+      },
+      "base",
+    );
+    const task = await addTask(f, { title: "Side by side files" });
+    await startImpl(f, task.key, { baseCommit: base });
+    git(f.root, ["checkout", "-q", "-b", "feature/collide"]);
+    commit(
+      f.root,
+      {
+        "src/app.ts": numbered(3),
+        "src/members.ts": "members\n",
+        "src/members.tsx": "members tsx\n",
+        "src/helper/index.ts": "helper index\n",
+      },
+      "collide",
+    );
+    const attempts = await f.store.listAttempts(f.projectId, task.key);
+    const collisions = [
+      { module: "src/helper", paths: ["src/helper.ts", "src/helper/index.ts"] },
+      { module: "src/members", paths: ["src/members.ts", "src/members.tsx"] },
+    ];
+
+    const reported = await f.run(decideReview({ task, attempts, root: f.root, gate: GATE }));
+    expect(reported.review).toBe(false);
+    expect(reported.module_collisions).toEqual(collisions);
+    const events = await f.store.listEvents(f.projectId, task.key);
+    const recorded = events.find((event) => event.kind === REVIEW_DECISION_EVENT);
+    expect(JSON.parse(recorded?.note ?? "")).toMatchObject({ module_collisions: collisions });
+
+    const forced = await f.run(
+      decideReview({
+        task,
+        attempts,
+        root: f.root,
+        gate: { ...GATE, always_when: { module_collision: true } },
+      }),
+    );
+    expect(forced).toMatchObject({
+      review: true,
+      rule: "always_when.module_collision",
+      reason: "module collision src/helper, src/members",
     });
   });
 
@@ -151,7 +247,86 @@ describe("nf review decide", () => {
       reason: "default never",
       diff_lines: 0,
       touched_note_paths: [],
+      base: head,
+      head,
+      module_collisions: [],
     });
+  });
+
+  test("the default range ignores later review and integration attempts", async () => {
+    const f = await fixture();
+    git(f.root, ["init", "-q", "-b", "main"]);
+    const projectBase = commit(f.root, BASE_FILES, "base");
+    const task = await addTask(f, { title: "Gated change" });
+    const impl = await startImpl(f, task.key, { baseCommit: projectBase });
+    await f.store.finishAttempt(f.projectId, impl.key, { status: "succeeded", outcome: "ok" });
+    git(f.root, ["checkout", "-q", "-b", "feature/gated"]);
+    const implHead = commit(f.root, HEAD_FILES, "gated change");
+    await f.store.updateAttempt(f.projectId, impl.key, {
+      branch: "feature/gated",
+      addCommits: [implHead],
+    });
+    const review = await startImpl(f, task.key, { kind: "review", baseCommit: implHead });
+    await f.store.finishAttempt(f.projectId, review.key, { status: "succeeded" });
+    await startImpl(f, task.key, {
+      kind: "integration",
+      baseCommit: implHead,
+      branch: "main",
+    });
+    const attempts = await f.store.listAttempts(f.projectId, task.key);
+
+    const decision = await f.run(
+      decideReview({
+        task,
+        attempts,
+        root: f.root,
+        gate: { ...GATE, always_when: { diff_lines_over: 5 } },
+      }),
+    );
+    expect(decision.base).toBe(projectBase);
+    expect(decision.head).toBe(implHead);
+    expect(decision.diff_lines).toBe(10);
+  });
+
+  test("a failed later attempt leaves the default base on the newest succeeded one", async () => {
+    const f = await fixture();
+    git(f.root, ["init", "-q", "-b", "main"]);
+    const base = commit(f.root, BASE_FILES, "base");
+    const task = await addTask(f, { title: "Gated change" });
+    const first = await startImpl(f, task.key, { baseCommit: base });
+    await f.store.finishAttempt(f.projectId, first.key, { status: "succeeded", outcome: "ok" });
+    const firstHead = commit(f.root, HEAD_FILES, "gated change");
+    await f.store.updateAttempt(f.projectId, first.key, { addCommits: [firstHead] });
+    const later = commit(f.root, { "docs/later.md": "later\n" }, "later");
+    const failed = await startImpl(f, task.key, { baseCommit: later });
+    await f.store.finishAttempt(f.projectId, failed.key, { status: "failed", outcome: "no" });
+    const attempts = await f.store.listAttempts(f.projectId, task.key);
+
+    const decision = await f.run(decideReview({ task, attempts, root: f.root, gate: GATE }));
+    expect(decision.base).toBe(base);
+    expect(decision.head).toBe(firstHead);
+  });
+
+  test("a succeeded repair sets the default base and head", async () => {
+    const f = await fixture();
+    git(f.root, ["init", "-q", "-b", "main"]);
+    const base = commit(f.root, BASE_FILES, "base");
+    const task = await addTask(f, { title: "Repaired change" });
+    const failed = await startImpl(f, task.key, { baseCommit: base });
+    await f.store.finishAttempt(f.projectId, failed.key, { status: "failed", outcome: "no" });
+    const repairBase = commit(f.root, { "docs/start.md": "start\n" }, "repair start");
+    const repair = await startImpl(f, task.key, { baseCommit: repairBase, repairOf: failed.key });
+    await f.store.finishAttempt(f.projectId, repair.key, {
+      status: "succeeded",
+      outcome: "ok",
+    });
+    const repairHead = commit(f.root, { "src/app.ts": numbered(4) }, "repair");
+    await f.store.updateAttempt(f.projectId, repair.key, { addCommits: [repairHead] });
+    const attempts = await f.store.listAttempts(f.projectId, task.key);
+
+    const decision = await f.run(decideReview({ task, attempts, root: f.root, gate: GATE }));
+    expect(decision.base).toBe(repairBase);
+    expect(decision.head).toBe(repairHead);
   });
 
   test("a task without a recorded base commit needs --base", async () => {
@@ -176,6 +351,9 @@ describe("nf review decide", () => {
       reason: "no review_gate in the policy",
       diff_lines: 0,
       touched_note_paths: [],
+      base: null,
+      head: null,
+      module_collisions: [],
     });
   });
 });

@@ -92,12 +92,17 @@ const HEAD_FILES = {
 
 interface Project {
   nf: ReturnType<typeof runner>;
+  home: string;
   base: string;
   head: string;
 }
 
 /** A project with task T-001, one attempt at `base`, and a feature commit that is HEAD. */
-function project(gate: string): Project {
+function project(
+  gate: string,
+  baseFiles: Readonly<Record<string, string>> = BASE_FILES,
+  headFiles: Readonly<Record<string, string>> = HEAD_FILES,
+): Project {
   const home = tmp("nf-review-home-");
   const root = tmp("nf-review-repo-");
   git(root, ["init", "-q", "-b", "main"]);
@@ -105,7 +110,7 @@ function project(gate: string): Project {
   git(root, ["config", "user.email", "test@example.test"]);
   git(root, ["config", "core.autocrlf", "false"]);
   git(root, ["remote", "add", "origin", "https://example.test/demo.git"]);
-  const base = commit(root, BASE_FILES, "base");
+  const base = commit(root, baseFiles, "base");
   const nf = runner(home, root);
   expect(nf(["init", "--name", "demo", "--prefix", "T", "--json"]).code).toBe(0);
   expect(
@@ -138,11 +143,20 @@ function project(gate: string): Project {
   ).toBe(0);
   writeFileSync(join(home, "policy.yaml"), POLICY(gate), "utf8");
   git(root, ["checkout", "-q", "-b", "feature/gated"]);
-  const head = commit(root, HEAD_FILES, "gated change");
-  return { nf, base, head };
+  const head = commit(root, headFiles, "gated change");
+  return { nf, home, base, head };
 }
 
-const DECISION_KEYS = ["review", "rule", "reason", "diff_lines", "touched_note_paths"];
+const DECISION_KEYS = [
+  "review",
+  "rule",
+  "reason",
+  "diff_lines",
+  "touched_note_paths",
+  "base",
+  "head",
+  "module_collisions",
+];
 
 function recordedDecision(nf: ReturnType<typeof runner>): unknown {
   const shown = nf(["task", "show", "T-001", "--events", "--json"]).json();
@@ -167,6 +181,9 @@ describe("nf review decide", () => {
       reason: "no review_gate in the policy",
       diff_lines: 0,
       touched_note_paths: [],
+      base: null,
+      head: null,
+      module_collisions: [],
     });
     expect(recordedDecision(nf)).toEqual(decision);
     expect(nf(["review", "decide", "T-001"]).out).toBe(
@@ -195,11 +212,15 @@ describe("nf review decide", () => {
       reason: "changed path packages/app/package.json",
       diff_lines: 8,
       touched_note_paths: ["packages/ui/button.tsx"],
+      base: expect.any(String),
+      head: expect.any(String),
+      module_collisions: [],
     });
     expect(recordedDecision(nf)).toEqual(decision);
     expect(nf(["review", "decide", "T-001"]).out).toBe(
       [
         "T-001  review  always_when.paths  8 diff lines  changed path packages/app/package.json",
+        `base ${decision.base} head ${decision.head}`,
         "note paths: packages/ui/button.tsx",
         "",
       ].join("\n"),
@@ -221,6 +242,9 @@ describe("nf review decide", () => {
       reason: "default always",
       diff_lines: 0,
       touched_note_paths: [],
+      base: head,
+      head,
+      module_collisions: [],
     });
 
     const fromBase = nf(["review", "decide", "T-001", "--base", base, "--head", head, "--json"]);
@@ -230,6 +254,9 @@ describe("nf review decide", () => {
       reason: "10 diff lines over 3",
       diff_lines: 10,
       touched_note_paths: [],
+      base,
+      head,
+      module_collisions: [],
     });
 
     const unknown = nf(["review", "decide", "T-001", "--base", "nope"]);
@@ -252,7 +279,83 @@ describe("nf review decide", () => {
       reason: "sampled out (0.6610 >= 0.25)",
       diff_lines: 10,
       touched_note_paths: [],
+      base: expect.any(String),
+      head: expect.any(String),
+      module_collisions: [],
     });
+  });
+
+  test("a lockfile the change creates only forces a review with created_too", () => {
+    const existingGate = `review_gate:
+  default: never
+  always_when:
+    lockfile_changed: true
+`;
+    const { nf, home } = project(
+      existingGate,
+      { "src/app.ts": "base\n" },
+      { "src/app.ts": "base changed\n", "bun.lock": "lock-v1\n" },
+    );
+    const existing = nf(["review", "decide", "T-001", "--json"]).json();
+    expect(existing).toMatchObject({ review: false, rule: "default", diff_lines: 2 });
+
+    writeFileSync(
+      join(home, "policy.yaml"),
+      POLICY(`review_gate:\n  default: never\n  always_when:\n    lockfile_changed: created_too\n`),
+      "utf8",
+    );
+    const created = nf(["review", "decide", "T-001", "--json"]).json();
+    expect(created).toMatchObject({
+      review: true,
+      rule: "always_when.lockfile_changed",
+      reason: "lockfile created bun.lock",
+    });
+  });
+
+  test("reports module collisions at head and shows them in the text", () => {
+    const gate = `review_gate:
+  default: never
+  always_when:
+    lockfile_changed: true
+    module_collision: true
+`;
+    const { nf, base, head } = project(
+      gate,
+      { "src/app.ts": "base\n", "src/helper.ts": "helper\n" },
+      {
+        "src/app.ts": "base changed\n",
+        "bun.lock": "lock-v1\n",
+        "src/members.ts": "members\n",
+        "src/members.tsx": "members tsx\n",
+        "src/helper/index.ts": "helper index\n",
+      },
+    );
+    const decided = nf(["review", "decide", "T-001", "--json"]);
+    expect(decided.code).toBe(0);
+    expect(decided.err).toBe("");
+    const decision = decided.json();
+    expect(decision).toEqual({
+      review: true,
+      rule: "always_when.module_collision",
+      reason: "module collision src/helper, src/members",
+      diff_lines: 5,
+      touched_note_paths: [],
+      base,
+      head,
+      module_collisions: [
+        { module: "src/helper", paths: ["src/helper.ts", "src/helper/index.ts"] },
+        { module: "src/members", paths: ["src/members.ts", "src/members.tsx"] },
+      ],
+    });
+    expect(nf(["review", "decide", "T-001"]).out).toBe(
+      [
+        "T-001  review  always_when.module_collision  5 diff lines  module collision src/helper, src/members",
+        `base ${base} head ${head}`,
+        "module collision src/helper: src/helper.ts, src/helper/index.ts",
+        "module collision src/members: src/members.ts, src/members.tsx",
+        "",
+      ].join("\n"),
+    );
   });
 
   test("stats --by review groups the decisions it recorded", () => {

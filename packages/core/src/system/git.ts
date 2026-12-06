@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { resolve } from "node:path";
 import * as Effect from "effect/Effect";
-import { gitTextOrNull } from "../git/git-read.ts";
+import { gitTextOrNull, nulFields } from "../git/git-read.ts";
 
 export interface GitInfo {
   /** Durable primary checkout (never a linked worktree). */
@@ -97,4 +97,23 @@ export const changedFiles = Effect.fn("Git.changedFiles")(function* (
     });
   }
   return files;
+});
+
+/** Every path of `ref`'s tree a pathspec names; null when git cannot list them. */
+export const treePaths = Effect.fn("Git.treePaths")(function* (
+  root: string,
+  ref: string,
+  pathspecs: readonly string[],
+) {
+  if (pathspecs.length === 0) return [];
+  const listed = yield* gitTextOrNull(root, [
+    "ls-tree",
+    "-r",
+    "-z",
+    "--name-only",
+    ref,
+    "--",
+    ...pathspecs,
+  ]);
+  return listed === null ? null : nulFields(listed);
 });

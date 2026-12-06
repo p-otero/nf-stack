@@ -117,9 +117,14 @@ usage: nf <command> [options]      add --json for machine output
                                is required for a profile that needs the user's approval)
   review decide NF-001 [--base <sha>] [--head <sha>]
                                apply the policy's review_gate to the task, its acceptance
-                               evidence and its diff (base: the newest attempt's base commit,
-                               head: HEAD), print {review, rule, reason, diff_lines,
-                               touched_note_paths} and record a review_decision task event
+                               evidence and its diff (base: the base commit of the latest
+                               succeeded implementation or repair attempt; head: that attempt's
+                               recorded commit or branch, else HEAD), print {review, rule,
+                               reason, diff_lines, base, head, module_collisions,
+                               touched_note_paths} and record a review_decision task event;
+                               always_when.lockfile_changed fires for a lockfile that existed
+                               at the base, created_too for one the change creates, and
+                               always_when.module_collision for a specifier two files answer
   route block --provider --model --reason quota|auth|availability|other [--reset-at ISO]
               [--evidence text]    stop routing to a route until reset (or until unblocked);
                                a manual block wins over an automatic one, and a quota block
