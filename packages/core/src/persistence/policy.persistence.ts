@@ -2,7 +2,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
-import { CatalogProvider, NfError, RouteBlock } from "@nf/contracts";
+import { CatalogProvider, NfError, ROUTE_BLOCK_SOURCE, RouteBlock } from "@nf/contracts";
 import type { Catalog as CatalogType, RouteBlock as RouteBlockType } from "@nf/contracts";
 import { fromJson, toJson } from "../domain/validate.ts";
 
@@ -76,55 +76,98 @@ export const saveCatalog = Effect.fn("PolicyStore.saveCatalog")(function* (input
     updated_at = excluded.updated_at`;
 });
 
-/** Block a route, replacing the block of an earlier blocking period for the same route. */
-export const upsertRouteBlock = Effect.fn("PolicyStore.upsertRouteBlock")(function* (input: {
+/**
+ * Record a blocking period. A manual block ends every open period of the route and inserts its own;
+ * an automatic block never replaces a manual one and replaces the open automatic period, so the
+ * ledger has one open row per route and the periods before it keep their end.
+ */
+export const blockRoute = Effect.fn("PolicyStore.blockRoute")(function* (input: {
   id: string;
   machine: string;
   block: RouteBlockType;
+  attemptId: string | null;
   at: string;
 }) {
   const sql = yield* SqlClient.SqlClient;
-  const { id, machine, block, at } = input;
+  const { block, at } = input;
+  const open = yield* sql<{ id: string; source: "manual" | "auto" }>`SELECT id, source
+    FROM route_blocks
+    WHERE provider_instance_id = ${block.provider_instance_id} AND model = ${block.model}
+      AND (ends_at IS NULL OR ends_at > ${at})
+    ORDER BY blocked_at`;
+  if (
+    block.source === ROUTE_BLOCK_SOURCE.AUTO &&
+    open.some((row) => row.source === ROUTE_BLOCK_SOURCE.MANUAL)
+  )
+    return null;
+  for (const row of open)
+    yield* sql`UPDATE route_blocks SET ends_at = ${at}, updated_at = ${at} WHERE id = ${row.id}`;
   yield* sql`INSERT INTO route_blocks ${sql.insert({
-    id,
-    machine_id: machine,
+    id: input.id,
+    machine_id: input.machine,
     provider_instance_id: block.provider_instance_id,
     model: block.model,
     reason: block.reason,
+    source: block.source,
+    attempt_id: input.attemptId,
     reset_at: block.reset_at,
+    ends_at: block.ends_at,
     evidence: block.evidence,
     blocked_at: block.blocked_at,
     updated_at: at,
-  })} ON CONFLICT (provider_instance_id, model) DO UPDATE SET
-    reason = excluded.reason,
-    reset_at = excluded.reset_at,
-    evidence = excluded.evidence,
-    blocked_at = excluded.blocked_at,
-    updated_at = excluded.updated_at`;
+  })}`;
+  return block;
 });
 
+/** Every blocking period NF recorded, oldest first, with the attempt that caused it. */
 export const listRouteBlocks = Effect.fn("PolicyStore.listRouteBlocks")(function* () {
   const sql = yield* SqlClient.SqlClient;
-  const rows = yield* sql<RouteBlockType>`SELECT provider_instance_id, model, reason, reset_at,
-      evidence, blocked_at FROM route_blocks ORDER BY provider_instance_id, model`;
+  const rows = yield* sql<RouteBlockType>`SELECT b.provider_instance_id, b.model, b.reason,
+      b.source, a.key AS attempt, b.reset_at, b.ends_at, b.evidence, b.blocked_at
+    FROM route_blocks b LEFT JOIN attempts a ON a.id = b.attempt_id
+    ORDER BY b.blocked_at, b.provider_instance_id, b.model`;
   return rows.map((row) => RouteBlock.make(row));
 });
 
+/** The periods that still apply at `at`, for `nf route list`. */
+export const listActiveRouteBlocks = Effect.fn("PolicyStore.listActiveRouteBlocks")(function* (
+  at: string,
+) {
+  const sql = yield* SqlClient.SqlClient;
+  const rows = yield* sql<RouteBlockType>`SELECT b.provider_instance_id, b.model, b.reason,
+      b.source, a.key AS attempt, b.reset_at, b.ends_at, b.evidence, b.blocked_at
+    FROM route_blocks b LEFT JOIN attempts a ON a.id = b.attempt_id
+    WHERE b.ends_at IS NULL OR b.ends_at > ${at}
+    ORDER BY b.provider_instance_id, b.model, b.blocked_at`;
+  return rows.map((row) => RouteBlock.make(row));
+});
+
+/** End the open periods of matching routes at `at`; the ledger keeps them. */
 export const removeRouteBlock = Effect.fn("PolicyStore.removeRouteBlock")(function* (
   provider: string | null,
   model: string | null,
+  at: string,
 ) {
   const sql = yield* SqlClient.SqlClient;
-  const removed = (yield* listRouteBlocks()).filter(
+  const active = yield* listActiveRouteBlocks(at);
+  const removed = active.filter(
     (b) =>
       (provider === null || b.provider_instance_id === provider) &&
       (model === null || b.model === model),
   );
+  if (removed.length === 0) return removed;
+  const open = sql`(ends_at IS NULL OR ends_at > ${at})`;
   if (provider !== null && model !== null) {
-    yield* sql`DELETE FROM route_blocks
-      WHERE provider_instance_id = ${provider} AND model = ${model}`;
+    yield* sql`UPDATE route_blocks SET ends_at = ${at}, updated_at = ${at}
+      WHERE ${open} AND provider_instance_id = ${provider} AND model = ${model}`;
+  } else if (provider !== null) {
+    yield* sql`UPDATE route_blocks SET ends_at = ${at}, updated_at = ${at}
+      WHERE ${open} AND provider_instance_id = ${provider}`;
+  } else if (model !== null) {
+    yield* sql`UPDATE route_blocks SET ends_at = ${at}, updated_at = ${at}
+      WHERE ${open} AND model = ${model}`;
   } else {
-    yield* sql`DELETE FROM route_blocks`;
+    yield* sql`UPDATE route_blocks SET ends_at = ${at}, updated_at = ${at} WHERE ${open}`;
   }
   return removed;
 });

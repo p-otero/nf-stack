@@ -6,11 +6,15 @@ import { addTask, cleanupAll, fixture, passAll, startImpl, tempDir } from "./hel
 
 afterEach(cleanupAll);
 
-/** todo -> working -> review -> done with every acceptance item passing. */
+/**
+ * todo -> working -> review -> done, verifying acceptance before review as the transition requires.
+ * A succeeded attempt has already left the task in working while acceptance is unverified.
+ */
 async function accept(f: Fixture, key: string): Promise<Task> {
-  await f.store.setStatus(f.projectId, key, "working");
-  await f.store.setStatus(f.projectId, key, "review");
+  if ((await f.store.getTask(f.projectId, key)).status !== "working")
+    await f.store.setStatus(f.projectId, key, "working");
   await passAll(f, key);
+  await f.store.setStatus(f.projectId, key, "review");
   return (await f.store.acceptTask(f.projectId, key)).task;
 }
 

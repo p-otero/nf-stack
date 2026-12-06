@@ -37,6 +37,8 @@ export const PolicyRecovery = Schema.Struct({
   pi_usage_limit_with_reset: Schema.String,
   max_repair_cycles: Schema.Int,
   reasoning_escalations: Schema.Int,
+  /** How long a quota failure with no readable reset blocks its route. */
+  quota_block_minutes: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
 });
 export type PolicyRecovery = typeof PolicyRecovery.Type;
 
@@ -238,12 +240,25 @@ export type RouteBlockReason = (typeof ROUTE_BLOCK_REASON)[keyof typeof ROUTE_BL
 export const ROUTE_BLOCK_REASONS: readonly RouteBlockReason[] = Object.values(ROUTE_BLOCK_REASON);
 export const RouteBlockReason = Schema.Literals(Object.values(ROUTE_BLOCK_REASON));
 
-/** A blocked route; `reset_at` absent means it stays blocked until `nf route unblock`. */
+export const ROUTE_BLOCK_SOURCE = {
+  MANUAL: "manual",
+  AUTO: "auto",
+} as const;
+export type RouteBlockSource = (typeof ROUTE_BLOCK_SOURCE)[keyof typeof ROUTE_BLOCK_SOURCE];
+export const ROUTE_BLOCK_SOURCES: readonly RouteBlockSource[] = Object.values(ROUTE_BLOCK_SOURCE);
+export const RouteBlockSource = Schema.Literals(Object.values(ROUTE_BLOCK_SOURCE));
+
+/** One blocking period; `ends_at` absent means it stays blocked until `nf route unblock`. */
 export const RouteBlock = Schema.Struct({
   provider_instance_id: Schema.String,
   model: Schema.String,
   reason: RouteBlockReason,
+  source: RouteBlockSource,
+  /** The attempt that caused an automatic block; null for a manual one. */
+  attempt: Schema.NullOr(Schema.String),
   reset_at: Schema.NullOr(Schema.String),
+  /** When the block stops applying: the provider reset, or the unblock time. */
+  ends_at: Schema.NullOr(Schema.String),
   evidence: Schema.NullOr(Schema.String),
   blocked_at: Schema.String,
 });

@@ -1,0 +1,102 @@
+import { describe, expect, test } from "bun:test";
+import { isQuotaFailure, parseQuotaReset, routeVendor } from "../src/index.ts";
+
+const NOW = new Date("2026-12-06T10:00:00.000Z");
+
+describe("quota failure detection", () => {
+  test("the quota failure class always counts", () => {
+    expect(isQuotaFailure("quota", null)).toBe(true);
+    expect(isQuotaFailure("throttled", "429 Too Many Requests")).toBe(false);
+  });
+
+  test("known provider 429 bodies count without the failure class", () => {
+    expect(
+      isQuotaFailure(
+        null,
+        '{"error":{"code":"1308","message":"Your limit will reset at 2026-12-07 06:54:00"}}',
+      ),
+    ).toBe(true);
+    expect(isQuotaFailure(null, "429: Usage limit reached for 5 hour")).toBe(true);
+    expect(
+      isQuotaFailure(null, '{"error":{"type":"insufficient_quota","message":"quota exceeded"}}'),
+    ).toBe(true);
+    expect(isQuotaFailure(null, "You have hit your ChatGPT usage limit (plus plan).")).toBe(true);
+  });
+
+  test("a plain rate limit is throttling, not quota", () => {
+    expect(isQuotaFailure(null, "429 Too Many Requests. Please slow down.")).toBe(false);
+    expect(isQuotaFailure(null, "Rate limit reached for requests")).toBe(false);
+  });
+});
+
+describe("provider reset parsing", () => {
+  test("zai says UTC+8 and NF normalises it to UTC", () => {
+    const detail =
+      '{"error":{"code":"1308","message":"Your limit will reset at 2026-12-07 06:54:00"}}';
+    expect(
+      parseQuotaReset({ providerInstanceId: "pi", model: "zai/glm-5.3", detail, now: NOW }),
+    ).toEqual({ reset_at: "2026-12-06T22:54:00.000Z", provider: "zai" });
+  });
+
+  test("the observed zai 429 text without seconds parses too", () => {
+    const detail =
+      "429: Usage limit reached for 5 hour, your limit will reset at 2026-12-07 06:54.";
+    expect(
+      parseQuotaReset({ providerInstanceId: "pi", model: "zai/glm-5.3", detail, now: NOW }),
+    ).toEqual({ reset_at: "2026-12-06T22:54:00.000Z", provider: "zai" });
+  });
+
+  test("OpenAI and Codex absolute resets parse as written", () => {
+    expect(
+      parseQuotaReset({
+        providerInstanceId: "pi",
+        model: "openai-codex/gpt-6-luna",
+        detail: "You have hit your usage limit. Resets at 2026-12-06T12:30:00Z.",
+        now: NOW,
+      }),
+    ).toEqual({ reset_at: "2026-12-06T12:30:00.000Z", provider: "openai" });
+  });
+
+  test("OpenAI and Codex relative resets add to the failure time", () => {
+    expect(
+      parseQuotaReset({
+        providerInstanceId: "pi",
+        model: "openai-codex/gpt-6-luna",
+        detail: "Usage limit reached. Please try again in 1 hour 23 minutes.",
+        now: NOW,
+      }),
+    ).toEqual({ reset_at: "2026-12-06T11:23:00.000Z", provider: "openai" });
+    expect(
+      parseQuotaReset({
+        providerInstanceId: "pi",
+        model: "openai/gpt-6.1-sol",
+        detail: "Rate limit reached for requests. Please try again in 1.5s.",
+        now: NOW,
+      }),
+    ).toEqual({ reset_at: "2026-12-06T10:00:01.500Z", provider: "openai" });
+  });
+
+  test("a bare clock time or an unknown provider stays unparseable", () => {
+    expect(
+      parseQuotaReset({
+        providerInstanceId: "pi",
+        model: "openai-codex/gpt-6-luna",
+        detail: "You have hit your usage limit. Try again at 10:48 PM.",
+        now: NOW,
+      }),
+    ).toBeNull();
+    expect(
+      parseQuotaReset({
+        providerInstanceId: "claudeAgent",
+        model: "claude-sonnet-5-5",
+        detail: "Usage limit reached. Try again in 1 hour.",
+        now: NOW,
+      }),
+    ).toBeNull();
+  });
+
+  test("the route vendor is the model prefix, or the provider of a bare model id", () => {
+    expect(routeVendor("pi", "zai/glm-5.3")).toBe("zai");
+    expect(routeVendor("openai", "gpt-6-luna")).toBe("openai");
+  });
+});

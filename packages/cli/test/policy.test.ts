@@ -100,8 +100,9 @@ describe("nf policy under node", () => {
     expect(second.code).toBe(0);
     expect(second.out).not.toContain("created ");
     const profile = nf(["policy", "show", "--profile", "lookup"]);
-    expect(profile.out.trim()).toBe(
-      "lookup: pi openai-codex/gpt-6-luna (thinking=medium) → pi opencode-go/deepseek-v4.1-flash (thinking=max) · max output $15/M",
+    expect(profile.out).toBe(
+      `home  ${home}  policy ${join(home, "policy.yaml")}\n` +
+        "lookup: pi openai-codex/gpt-6-luna (thinking=medium) → pi opencode-go/deepseek-v4.1-flash (thinking=max) · max output $15/M\n",
     );
     const json = nf(["policy", "show", "--json"]).json();
     expect(json.created).toBe(false);
@@ -284,7 +285,7 @@ describe("nf policy under node", () => {
 
     const list = nf(["route", "list"]);
     expect(list.out).toMatch(
-      /^pi:opencode-go\/deepseek-v4\.1-flash  quota  blocked just now  until 2999-01-01T00:00:00Z\n$/,
+      /^pi:opencode-go\/deepseek-v4\.1-flash  quota  manual  blocked just now  until 2999-01-01T00:00:00Z\n$/,
     );
     const listJson = nf(["route", "list", "--json"]).json();
     expect(listJson[0]).toMatchObject({ reason: "quota", reset_at: "2999-01-01T00:00:00Z" });

@@ -1,5 +1,5 @@
 import * as Effect from "effect/Effect";
-import { NfError, attemptLiveness, gitInfo, t3StatePath } from "@nf/core";
+import { NfError, attemptLiveness, gitInfo, policyFile, t3StatePath } from "@nf/core";
 import type { AttemptLivenessView, StatusSummary } from "@nf/core";
 import { parse, UsageError } from "../args.ts";
 import { Cli } from "../context.ts";
@@ -85,5 +85,8 @@ export const status = Effect.fn("cli.status")(function* (argv: string[]) {
       withVerdict(attempt, verdicts.get(attempt.key)),
     ),
   };
-  yield* cli.emit({ project, ...merged }, () => statusText(project, merged));
+  const policy = policyFile(cli.home);
+  yield* cli.emit({ project, home: cli.home, policy_file: policy, ...merged }, () =>
+    statusText(project, merged, cli.home, policy),
+  );
 });

@@ -306,9 +306,9 @@ nf attempt reconcile --apply             # record: missing -> unknown, finished_
 detail from T3), and records a delegated attempt's binding as its `thread_id`, moving a
 `dispatching` attempt whose thread is still running to `active`; it never marks a success and
 never changes a task's status, and each change is an event on the task. `nf status` shows each
-live attempt's liveness, and `nf board` puts it on the task cards: a stalled or missing thread
-reads `Possibly stuck`, a question `Waiting for input`, and the reason behind either verdict sits
-in a tooltip; every other state is only a dot.
+live attempt's liveness and the resolved NF_HOME and policy file, and `nf board` puts it on the
+task cards: a stalled or missing thread reads `Possibly stuck`, a question `Waiting for input`,
+and the reason behind either verdict sits in a tooltip; every other state is only a dot.
 
 ## Location and links
 
@@ -427,12 +427,20 @@ nf policy resolve bounded                   # first eligible candidate + delegat
                                             # --approved for a profile that needs the user's yes
 nf route block --provider pi --model zai/glm-5.3 --reason quota --reset-at ISO --evidence "..."
 nf route unblock --provider pi --model zai/glm-5.3     # or --all
-nf route list
+nf route list                               # source manual|auto, and the attempt of an auto one
 ```
+
+A failed attempt on quota blocks its route by itself: `nf attempt finish --status failed
+--failure-class quota`, or a failure detail carrying the provider's 429 body, records a block with
+`source: auto` linked to that attempt. NF reads the reset from the provider's message and
+normalises it to UTC (zai's code 1308 states UTC+8; OpenAI and Codex give an ISO instant or a
+"try again in …"), and falls back to `recovery.quota_block_minutes` (default 60) when the message
+has no readable reset. A manual block or `nf route unblock` wins over an automatic one, and every
+blocking period keeps its start and end in the store so stats can measure blocked time.
 
 `nf policy check` caches the catalog per environment (migration v3 adds `catalog_snapshots` and
 `route_blocks`) so the coordinator refreshes it only when `nf policy status` says it is stale.
-Resolution needs a cached local catalog, skips a route blocked until its `reset_at` (or until
+Resolution needs a cached local catalog, skips a route blocked until its `ends_at` (or until
 unblocked), validates every policy option against the catalog values, and prints the
 `{providerInstanceId, model, options}` object `delegate_task` takes. YAML is read with `yaml`
 2.9.1, pinned in `@nf/core`: it has no transitive dependencies, ships ESM types, and covers the

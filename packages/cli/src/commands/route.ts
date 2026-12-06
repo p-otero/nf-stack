@@ -1,12 +1,13 @@
 import * as Effect from "effect/Effect";
 import {
   ROUTE_BLOCK_REASONS,
-  listRouteBlocks,
+  ROUTE_BLOCK_SOURCE,
+  blockRoute,
+  listActiveRouteBlocks,
   oneOf,
   removeRouteBlock,
   routeKey,
   ulid,
-  upsertRouteBlock,
 } from "@nf/core";
 import type { RouteBlock } from "@nf/core";
 import { UsageError, parse } from "../args.ts";
@@ -40,12 +41,15 @@ const block = Effect.fn("cli.route.block")(function* (argv: string[]) {
     provider_instance_id: provider,
     model,
     reason,
+    source: ROUTE_BLOCK_SOURCE.MANUAL,
+    attempt: null,
     reset_at: resetAt,
+    ends_at: resetAt,
     evidence: a.str("evidence") ?? null,
     blocked_at: now,
   };
   yield* cli.withStore(
-    upsertRouteBlock({ id: ulid(), machine: store.machine, block: route, at: now }),
+    blockRoute({ id: ulid(), machine: store.machine, block: route, attemptId: null, at: now }),
   );
   return yield* cli.emit(route, () => routeBlockText(route));
 });
@@ -66,7 +70,7 @@ const unblock = Effect.fn("cli.route.unblock")(function* (argv: string[]) {
   if (!all && target === null)
     return yield* new UsageError({ message: "missing --provider/--model, or --all" });
   const removed = yield* cli.withStore(
-    removeRouteBlock(target?.provider ?? null, target?.model ?? null),
+    removeRouteBlock(target?.provider ?? null, target?.model ?? null, new Date().toISOString()),
   );
   return yield* cli.emit(removed, () =>
     removed.length === 0
@@ -78,10 +82,13 @@ const unblock = Effect.fn("cli.route.unblock")(function* (argv: string[]) {
 const list = Effect.fn("cli.route.list")(function* (argv: string[]) {
   const cli = yield* Cli;
   yield* parse(argv, {}, 0);
-  const blocks = yield* cli.withStore(listRouteBlocks());
-  const now = Date.now();
+  const now = new Date().toISOString();
+  const blocks = yield* cli.withStore(listActiveRouteBlocks(now));
+  const nowMs = Date.parse(now);
   yield* cli.emit(blocks, () =>
-    blocks.length === 0 ? "no route blocks" : blocks.map((b) => routeBlockLine(b, now)).join("\n"),
+    blocks.length === 0
+      ? "no route blocks"
+      : blocks.map((b) => routeBlockLine(b, nowMs)).join("\n"),
   );
 });
 

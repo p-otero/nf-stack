@@ -7,6 +7,7 @@ import {
   CONTEXT_MODE,
   attachArtifact,
   attemptLiveness,
+  autoBlockQuotaRoute,
   detachArtifact,
   loadPolicy,
   loadProjectConfig,
@@ -191,6 +192,16 @@ const finish = Effect.fn("cli.attempt.finish")(function* (argv: string[]) {
     ...(override === undefined ? {} : { override: true, reason: override }),
   });
   if (done.reviewBlock !== null) cli.io.err(`note: ${done.reviewBlock}\n`);
+  yield* cli.withStore(
+    autoBlockQuotaRoute({
+      home: cli.home,
+      machine: store.machine,
+      attempt: done.attempt,
+      failureClass: done.attempt.failure_class,
+      failureDetail: done.attempt.failure_detail,
+      now: new Date(),
+    }),
+  );
   yield* cli.emit(done.attempt, () => `${done.attempt.key}  ${done.attempt.status}`);
 });
 

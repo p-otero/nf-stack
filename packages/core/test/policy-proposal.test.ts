@@ -11,7 +11,7 @@ import {
   proposePolicy,
   proposalFile,
   ulid,
-  upsertRouteBlock,
+  blockRoute,
 } from "../src/index.ts";
 import type { PolicyProposal, PriceFile, ProposalProfile } from "../src/index.ts";
 import { cleanupAll, fixture, pricesOf, rejection } from "./helpers.ts";
@@ -352,32 +352,40 @@ describe("policy propose", () => {
   test("a blocked route is reported in place but neither proposed nor disabled", async () => {
     const f = await fixture();
     await f.run(
-      upsertRouteBlock({
+      blockRoute({
         id: ulid(),
         machine: f.store.machine,
         block: {
           provider_instance_id: "pi",
           model: "openai/gpt-6.1-sol",
           reason: "quota",
+          source: "manual",
+          attempt: null,
           reset_at: "2999-01-01T00:00:00Z",
+          ends_at: "2999-01-01T00:00:00Z",
           evidence: "usage limit",
           blocked_at: AT.toISOString(),
         },
+        attemptId: null,
         at: AT.toISOString(),
       }),
     );
     await f.run(
-      upsertRouteBlock({
+      blockRoute({
         id: ulid(),
         machine: f.store.machine,
         block: {
           provider_instance_id: "pi",
           model: "zai/glm-5.3",
           reason: "quota",
+          source: "manual",
+          attempt: null,
           reset_at: null,
+          ends_at: null,
           evidence: null,
           blocked_at: AT.toISOString(),
         },
+        attemptId: null,
         at: AT.toISOString(),
       }),
     );
@@ -385,7 +393,7 @@ describe("policy propose", () => {
 
     const sol = candidateOf(profileOf(proposal, "review"), "openai/gpt-6.1-sol");
     expect(sol?.action).toBe("keep");
-    expect(sol?.reason).toContain("route blocked (quota, reset at 2999-01-01T00:00:00Z)");
+    expect(sol?.reason).toContain("route blocked (quota, until 2999-01-01T00:00:00Z)");
     expect(proposal.disabled_add).not.toContain("pi:openai/gpt-6.1-sol");
     const models = proposal.profiles.flatMap((profile) =>
       profile.candidates.map((candidate) => candidate.model),
