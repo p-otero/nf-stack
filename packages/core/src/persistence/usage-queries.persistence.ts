@@ -228,6 +228,52 @@ export interface ContextCostRow {
   price_source: string | null;
 }
 
+export interface LatestReviewDecisionRow {
+  task_id: string;
+  /** The decision JSON; NULL for a task without a `review_decision` event. */
+  note: string | null;
+  accepted_first_pass: number | null;
+}
+
+/** Every task of the scope with its latest `review_decision` event, if it has one: IDs are
+ * monotonic ULIDs, so the highest one is the newest decision. */
+export const selectReviewDecisions = Effect.fn("UsageStore.selectReviewDecisions")(function* (
+  scope: StrategyScope,
+) {
+  const sql = yield* SqlClient.SqlClient;
+  const where =
+    scope.kind === "project" ? sql`WHERE t.project_id = ${scope.projectId}` : sql.literal("");
+  return [
+    ...(yield* sql<LatestReviewDecisionRow>`SELECT t.id AS task_id,
+        t.accepted_first_pass AS accepted_first_pass, e.note AS note
+      FROM tasks t
+      LEFT JOIN task_events e ON e.id = (
+        SELECT MAX(r.id) FROM task_events r
+        WHERE r.task_id = t.id AND r.kind = 'review_decision'
+      ) ${where}`),
+  ];
+});
+
+export interface TaskRepairRow {
+  task_id: string;
+  repairs: number;
+}
+
+/** Repair attempts per task of the scope. */
+export const selectTaskRepairs = Effect.fn("UsageStore.selectTaskRepairs")(function* (
+  scope: StrategyScope,
+) {
+  const sql = yield* SqlClient.SqlClient;
+  const where =
+    scope.kind === "project" ? sql`AND t.project_id = ${scope.projectId}` : sql.literal("");
+  return [
+    ...(yield* sql<TaskRepairRow>`SELECT a.task_id AS task_id, COUNT(*) AS repairs
+      FROM attempts a JOIN tasks t ON t.id = a.task_id
+      WHERE a.repair_of IS NOT NULL ${where}
+      GROUP BY a.task_id`),
+  ];
+});
+
 export const selectStatsEvents = Effect.fn("UsageStore.selectStatsEvents")(function* (
   scope: StatsScope,
 ) {

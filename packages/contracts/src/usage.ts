@@ -58,11 +58,19 @@ export const CONTEXT_GROUP = "context" as const;
 
 /** Task-level grouping by the model that coordinated the attempts dispatching the work. */
 export const COORDINATOR_GROUP = "coordinator" as const;
+
+/** Task-level grouping by the rule its latest `review_decision` event named. */
+export const REVIEW_GROUP = "review" as const;
+
+/** The review stats row of the tasks whose latest review decision is missing. */
+export const NO_REVIEW_DECISION = "no_decision" as const;
+
 export const STATS_GROUPS: readonly string[] = [
   ...USAGE_GROUPS,
   STRATEGY_GROUP,
   CONTEXT_GROUP,
   COORDINATOR_GROUP,
+  REVIEW_GROUP,
 ];
 
 export const SYNC_STATUS = { OK: "ok", PARTIAL: "partial", FAILED: "failed" } as const;
@@ -322,6 +330,37 @@ export const CoordinatorStats = Schema.Struct({
   price_sources: Schema.Array(Schema.String),
 });
 export type CoordinatorStats = typeof CoordinatorStats.Type;
+
+/** What one review branch led to: repair attempts and first-pass rate of its tasks. */
+export const ReviewBranchOutcome = Schema.Struct({
+  repairs: Schema.Finite,
+  /** Accepted tasks with a first-pass verdict: the rate's sample size. */
+  n: Schema.Finite,
+  first_pass: Schema.Finite,
+  first_pass_rate: Schema.NullOr(Schema.Finite),
+});
+export type ReviewBranchOutcome = typeof ReviewBranchOutcome.Type;
+
+/** One `review_gate` rule, or the tasks the gate never decided, with its decision counts. */
+export const ReviewStatsRow = Schema.Struct({
+  /** The latest decision's rule; `no_decision` for a task without a review_decision event. */
+  rule: Schema.String,
+  /** Tasks whose latest decision names the rule, or that have none for `no_decision`. */
+  decisions: Schema.Finite,
+  reviewed: Schema.Finite,
+  skipped: Schema.Finite,
+  reviewed_outcome: ReviewBranchOutcome,
+  skipped_outcome: ReviewBranchOutcome,
+});
+export type ReviewStatsRow = typeof ReviewStatsRow.Type;
+
+export const ReviewStats = Schema.Struct({
+  by: Schema.Literal(REVIEW_GROUP),
+  all_projects: Schema.Boolean,
+  project: Schema.NullOr(Schema.Struct({ id: Schema.String, name: Schema.String })),
+  rows: Schema.Array(ReviewStatsRow),
+});
+export type ReviewStats = typeof ReviewStats.Type;
 
 export const AttemptUsage = Schema.Struct({
   key: Schema.String,

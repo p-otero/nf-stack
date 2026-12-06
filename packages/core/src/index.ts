@@ -79,6 +79,7 @@ export * from "./system/setup.ts";
 export * from "./system/skills.ts";
 export * from "./system/t3-project-file.ts";
 export * from "./usage/telemetry.ts";
+export * from "./usage/review-stats.ts";
 export * from "./usage/sync-scheduler.ts";
 export * from "./usage/sync-status.ts";
 export * from "./usage/usage-comparisons.ts";

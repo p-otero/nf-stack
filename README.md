@@ -116,7 +116,7 @@ that launched it:
 ```sh
 nf sync                       # both sources; --source t3|pi, --dry-run, --json
 nf stats                      # per task, with tokens and API-equivalent cost
-nf stats --by attempt|model|profile|month|strategy|context|coordinator
+nf stats --by attempt|model|profile|month|strategy|context|coordinator|review
 nf stats --by coordinator --profile-breakdown  # sub-rows per task profile
 nf stats --all-projects       # include coordination and unattributed usage
 nf stats task NF-001          # per-attempt breakdown, subagents and cost to acceptance
@@ -135,6 +135,9 @@ model` adds spawns per model. `nf stats --by coordinator` compares coordinating 
 accepted tasks, first-pass rate, repairs, human interventions, each model's own turns priced per
 turn (a thread that switched models counts for each), the workers' cost to acceptance and the
 total cost per accepted task, with `--profile-breakdown` adding a sub-row per task profile.
+`nf stats --by review` takes each task's latest `review_decision` event and groups the tasks by
+its rule, with the decisions that ran a review or skipped one, the repair attempts behind each
+branch and its accepted first-pass rate; tasks the gate never decided form a `no_decision` row.
 `nf coordinator register --thread <id>` adds a coordinator thread beyond the project's recorded
 one and, like `nf sync` once the coordinator's turns are ingested, re-derives the attempts it left
 without a coordinator. `nf attempt start` records the coordinator thread plus the model of its

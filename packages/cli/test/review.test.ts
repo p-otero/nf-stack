@@ -255,10 +255,34 @@ describe("nf review decide", () => {
     });
   });
 
+  test("stats --by review groups the decisions it recorded", () => {
+    const { nf } = project(`review_gate:\n  default: never\n`);
+    expect(nf(["review", "decide", "T-001", "--json"]).json().review).toBe(false);
+
+    const stats = nf(["stats", "--by", "review", "--json"]).json();
+    expect(stats.by).toBe("review");
+    expect(stats.rows).toEqual([
+      {
+        rule: "default",
+        decisions: 1,
+        reviewed: 0,
+        skipped: 1,
+        reviewed_outcome: { repairs: 0, n: 0, first_pass: 0, first_pass_rate: null },
+        skipped_outcome: { repairs: 0, n: 0, first_pass: 0, first_pass_rate: null },
+      },
+    ]);
+    const text = nf(["stats", "--by", "review"]).out;
+    expect(text).toContain("RULE");
+    expect(text).toContain("SKIP-FIRST-PASS");
+    expect(text).toContain("default");
+    expect(text).toContain("one decision per task");
+  });
+
   test("help documents the command", () => {
     const nf = runner(tmp("nf-review-home-"), tmp("nf-review-cwd-"));
     const help = nf(["help"]);
     expect(help.code).toBe(0);
     expect(help.out).toContain("review decide NF-001 [--base <sha>] [--head <sha>]");
+    expect(help.out).toContain("--by review");
   });
 });

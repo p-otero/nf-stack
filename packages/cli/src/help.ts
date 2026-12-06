@@ -71,13 +71,15 @@ usage: nf <command> [options]      add --json for machine output
   import [path]                import .nf/tasks.json (schema v1 or v2), idempotent
   sync [--source t3|pi|all] [--dry-run] [--coordinator-thread id]
                                ingest per-turn token usage from T3 Code and Pi (read-only)
-  stats [--by task|attempt|model|profile|month|strategy|context|coordinator]
+  stats [--by task|attempt|model|profile|month|strategy|context|coordinator|review]
         [--profile-breakdown] [--all-projects]
         stats task NF-001       token usage, API-equivalent cost and per-attempt cost to acceptance
                                (--by strategy: tasks, cost to acceptance and first-pass rate;
                                 --by context: the same per context transfer;
                                 --by coordinator: the same per coordinating model, with its own
-                                turns and --profile-breakdown sub-rows)
+                                turns and --profile-breakdown sub-rows;
+                                --by review: one row per review_gate rule with its decisions,
+                                reviews, skips, repairs and first-pass rate)
   policy show [--profile p] [--json]
                                validate the machine policy $NF_HOME/policy.yaml (copy the template
                                there when missing) and print its profiles; limits
