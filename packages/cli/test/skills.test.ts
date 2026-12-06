@@ -13,12 +13,12 @@ const DOCUMENTED_FLAGS = new Set(
 const WORD_BUDGETS: Record<string, number> = {
   "nf-autoconfigure/SKILL.md": 230,
   "nf-direct/SKILL.md": 260,
-  "nf-meta/SKILL.md": 1160,
+  "nf-meta/SKILL.md": 1220,
   "nf-meta/references/integration-brief.md": 370,
-  "nf-meta/references/routing.md": 650,
-  "nf-meta/references/task-contract.md": 950,
-  "nf-review/SKILL.md": 280,
-  "nf-worker/SKILL.md": 950,
+  "nf-meta/references/routing.md": 690,
+  "nf-meta/references/task-contract.md": 1020,
+  "nf-review/SKILL.md": 300,
+  "nf-worker/SKILL.md": 970,
 };
 
 function markdownFiles(directory: string): string[] {

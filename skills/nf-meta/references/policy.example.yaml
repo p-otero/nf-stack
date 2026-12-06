@@ -55,6 +55,31 @@ disabled: []                   # models to skip without deleting them, e.g. [ "p
 # Keys are `<provider>/<model>` or the model id alone, e.g. "opencode-go/glm-5.3-flash".
 prices: {}
 
+# Caps on live attempts per project, checked by `nf attempt start`; unset means no cap.
+# `--override --reason` bypasses a refusal and records why.
+# limits:
+#   max_writers: 2
+#   max_reviews: 1
+#   per_route: { "pi:zai/glm-5.3": 1 }
+
+# Whether `nf review decide` asks for an independent review before integration. Rules apply in
+# order: always_when, then never_when, then default. Absent: every task is reviewed.
+# review_gate:
+#   default: sample            # always | never | sample
+#   sample_rate: 0.25          # deterministic: hash(task key) < rate
+#   ignore_paths: []           # lockfiles, build output and linguist-generated files are always left out
+#   always_when:
+#     kinds: [ design ]
+#     strategy: [ review ]
+#     paths: [ "**/migrations/**", "**/auth/**", "**/security/**", "**/package.json" ]
+#     lockfile_changed: true
+#     diff_lines_over: 400
+#     unverified_acceptance: true
+#   never_when:
+#     diff_lines_under: 40
+#     all_acceptance_by_command: true   # every item's evidence starts with `cmd:`
+#   note_paths: [ "components/ui/**" ]  # recorded on the decision when touched, never forces review
+
 context_transfer:
   default: fresh               # fresh | fork | reuse
   never_reuse_for: [ review ]
@@ -63,3 +88,5 @@ recovery:
   pi_usage_limit_with_reset: schedule_task   # standing authorization: schedule a resume of the same thread at the reported reset
   max_repair_cycles: 2                       # consecutive cycles without verified progress before a blocker
   reasoning_escalations: 1                   # automatic diagnostic escalations per blocker
+  # quota_block_minutes: 60                   # automatic quota block when the provider gives no reset
+  # quota_probe_minutes: 45                   # a quota block becomes probe due after this long
