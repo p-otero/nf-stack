@@ -233,6 +233,7 @@ export const attemptStartStore = (
     yield* assertGuards(
       {
         projectId,
+        taskId,
         projectName: project.name,
         taskKey,
         kind,

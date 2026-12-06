@@ -1,18 +1,24 @@
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import type { SqlError } from "effect/sql/SqlError";
 import {
   ATTEMPT_KIND,
   ATTEMPT_LIMIT,
+  ATTEMPT_STATUS,
   LIVE_ATTEMPT_STATUSES,
+  TASK_STATUS,
   WRITING_KINDS,
   routeKey,
 } from "@nf/contracts";
 import type { AttemptKind, AttemptLimit, PolicyLimits } from "@nf/contracts";
+import { REVIEW_DECISION_EVENT } from "../domain/review-gate.ts";
 import type { StoreContext } from "./store-rows.ts";
 
 /** What one guard sees of the start it may refuse; project-wide counts are the policy's scope. */
 export interface AttemptGuardRequest {
   readonly projectId: string;
+  readonly taskId: string;
   readonly projectName: string;
   readonly taskKey: string;
   readonly kind: AttemptKind;
@@ -38,9 +44,24 @@ interface LiveKey {
   key: string;
 }
 
+interface NoteRow {
+  note: string | null;
+}
+
+interface DependencyRow {
+  key: string;
+  status: string;
+}
+
+const ReviewGateNote = Schema.Struct({ review: Schema.Boolean });
+const decodeReviewGateNote = Schema.decodeUnknownOption(Schema.fromJsonString(ReviewGateNote));
+
 const OVERRIDE_HINT = "use --override --reason <text> to bypass";
 
 const listed = (rows: readonly LiveKey[]) => rows.map((row) => row.key).join(", ");
+
+const listedDependencies = (rows: readonly DependencyRow[]) =>
+  rows.map((row) => `${row.key} (${row.status})`).join(", ");
 
 const counted = (rows: readonly LiveKey[], noun: string) =>
   `${rows.length} live ${noun}${rows.length === 1 ? "" : "s"}`;
@@ -134,6 +155,55 @@ const integrationLock: AttemptGuard = (sql, request) => {
   );
 };
 
+const reviewSkipped = (
+  sql: StoreContext["sql"],
+  taskId: string,
+): Effect.Effect<boolean, SqlError> =>
+  Effect.map(
+    sql<NoteRow>`SELECT note FROM task_events
+      WHERE task_id = ${taskId} AND kind = ${REVIEW_DECISION_EVENT}
+      ORDER BY id DESC LIMIT 1`,
+    (rows) => {
+      const note = rows[0]?.note ?? null;
+      if (note === null) return false;
+      const decision = decodeReviewGateNote(note);
+      return Option.isSome(decision) && !decision.value.review;
+    },
+  );
+
+const reviewRequired: AttemptGuard = (sql, request) => {
+  if (request.kind !== ATTEMPT_KIND.INTEGRATION) return Effect.succeed(null);
+  const succeeded = sql<LiveKey>`SELECT a.key FROM attempts a
+    WHERE a.task_id = ${request.taskId} AND a.kind = ${ATTEMPT_KIND.REVIEW}
+      AND a.status = ${ATTEMPT_STATUS.SUCCEEDED}
+    LIMIT 1`;
+  return Effect.flatMap(succeeded, (rows): Effect.Effect<AttemptRefusal | null, SqlError> => {
+    if (rows.length > 0) return Effect.succeed(null);
+    const refusal: AttemptRefusal = {
+      limit: ATTEMPT_LIMIT.REVIEW,
+      code: "review_required",
+      message: `${request.taskKey} has no succeeded review attempt and no review_decision that skips one; review it first, or ${OVERRIDE_HINT}`,
+    };
+    return Effect.map(reviewSkipped(sql, request.taskId), (skipped) => (skipped ? null : refusal));
+  });
+};
+
+const dependencyNotDone: AttemptGuard = (sql, request) => {
+  const pending = sql<DependencyRow>`SELECT t.key, t.status FROM task_deps d
+    JOIN tasks t ON t.id = d.depends_on_task_id
+    WHERE d.task_id = ${request.taskId} AND t.status <> ${TASK_STATUS.DONE}
+    ORDER BY t.seq`;
+  return Effect.map(pending, (rows): AttemptRefusal | null =>
+    rows.length === 0
+      ? null
+      : {
+          limit: ATTEMPT_LIMIT.DEPENDENCIES,
+          code: "dependency_not_done",
+          message: `${request.taskKey} waits on ${listedDependencies(rows)}; every explicit dependency must be done, or ${OVERRIDE_HINT}`,
+        },
+  );
+};
+
 /** Every guard an attempt start runs, in order; a new guard is one more entry here. */
 export const ATTEMPT_GUARDS: readonly AttemptGuard[] = [
   writerLimit,
@@ -141,4 +211,6 @@ export const ATTEMPT_GUARDS: readonly AttemptGuard[] = [
   routeLimit,
   integrationBranch,
   integrationLock,
+  reviewRequired,
+  dependencyNotDone,
 ];

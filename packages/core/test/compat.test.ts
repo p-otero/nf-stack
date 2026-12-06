@@ -352,20 +352,20 @@ describe("v2 store compatibility", () => {
     const writer = await openStore(home);
     try {
       const project = await writer.store.resolveProject("demo");
-      const direct = await writer.store.startAttempt(project.id, "T-003", {
+      const direct = await writer.store.startAttempt(project.id, "T-004", {
         kind: "implementation",
         mechanism: "direct",
         strategy: "direct",
       });
       expect(direct).toMatchObject({
-        key: "DE-003-A1",
-        task_key: "DE-003",
+        key: "DE-004-A2",
+        task_key: "DE-004",
         mechanism: "direct",
         strategy: "direct",
         status: "dispatching",
       });
       const bad = await writer.store
-        .startAttempt(project.id, "T-003", { kind: "research", mechanism: "teleport" })
+        .startAttempt(project.id, "T-004", { kind: "research", mechanism: "teleport" })
         .catch((error: unknown) => error);
       expect((bad as Error).message).toMatch(/invalid mechanism 'teleport'/);
     } finally {

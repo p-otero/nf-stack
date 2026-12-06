@@ -185,20 +185,28 @@ describe("attempt start under policy limits", () => {
 
   test("an integration needs --branch and holds that branch alone", async () => {
     const { run } = await project(template());
+    expect((await run(start("T-001", "review", "--provider", "pi", "--model", "gpt-x"))).code).toBe(
+      0,
+    );
+    expect((await run(["attempt", "finish", "T-001-A1", "--status", "succeeded"])).code).toBe(0);
     const unbranched = await run(start("T-001", "integration"));
     expect(unbranched.code).toBe(1);
     expect(unbranched.err).toContain("needs --branch");
 
     const branched = await run(start("T-001", "integration", "--branch", "main"));
     expect(branched.code).toBe(0);
-    const shown = await run(["attempt", "show", "T-001-A1"]);
+    const shown = await run(["attempt", "show", "T-001-A2"]);
     expect(shown.out).toContain("branch: main");
 
     const locked = await run(start("T-002", "integration", "--branch", "main"));
     expect(locked.code).toBe(1);
     expect(locked.err).toContain("main already has a live integration");
-    expect(locked.err).toContain("T-001-A1");
+    expect(locked.err).toContain("T-001-A2");
 
+    expect((await run(start("T-002", "review", "--provider", "pi", "--model", "gpt-x"))).code).toBe(
+      0,
+    );
+    expect((await run(["attempt", "finish", "T-002-A1", "--status", "succeeded"])).code).toBe(0);
     expect((await run(start("T-002", "integration", "--branch", "release/2"))).code).toBe(0);
   });
 
@@ -226,5 +234,85 @@ describe("attempt start under policy limits", () => {
     const text = await run(["policy", "show"]);
     expect(text.code).toBe(1);
     expect(text.err).toContain("limits.max_reviews");
+  });
+});
+
+describe("attempt start guards beyond policy limits", () => {
+  test("an integration waits for a succeeded review attempt", async () => {
+    const { run } = await project(template());
+    const refused = await run(start("T-001", "integration", "--branch", "main"));
+    expect(refused.code).toBe(1);
+    expect(refused.err).toContain("no succeeded review attempt");
+    expect(refused.err).toContain("--override --reason");
+
+    const review = await run(start("T-001", "review", "--provider", "pi", "--model", "gpt-x"));
+    expect(review.code).toBe(0);
+    expect((await run(["attempt", "finish", "T-001-A1", "--status", "succeeded"])).code).toBe(0);
+    expect((await run(start("T-001", "integration", "--branch", "main"))).code).toBe(0);
+  });
+
+  test("an attempt waits on an explicit dependency and names it", async () => {
+    const { run } = await project(template(), 1);
+    const added = await run([
+      "task",
+      "add",
+      "--title",
+      "Dependent",
+      "--goal",
+      "ship",
+      "--acceptance",
+      "it works",
+      "--depends-on",
+      "T-001",
+    ]);
+    expect(added.code).toBe(0);
+    const refused = await run(start("T-002", "implementation"));
+    expect(refused.code).toBe(1);
+    expect(refused.err).toContain("T-002 waits on T-001 (todo)");
+
+    expect(
+      (await run(["task", "check", "T-001", "--item", "1", "--result", "pass", "--evidence", "ok"]))
+        .code,
+    ).toBe(0);
+    for (const status of ["working", "review", "done"]) {
+      expect((await run(["task", "set", "T-001", "--status", status])).code).toBe(0);
+    }
+    expect((await run(start("T-002", "implementation"))).code).toBe(0);
+  });
+
+  test("--override --reason bypasses both guards and records each bypass", async () => {
+    const { run } = await project(template(), 1);
+    expect(
+      (
+        await run([
+          "task",
+          "add",
+          "--title",
+          "Dependent",
+          "--goal",
+          "ship",
+          "--acceptance",
+          "it works",
+          "--depends-on",
+          "T-001",
+        ])
+      ).code,
+    ).toBe(0);
+    const bypassed = await run(
+      start(
+        "T-002",
+        "integration",
+        "--branch",
+        "main",
+        "--override",
+        "--reason",
+        "the review reports in after the split",
+      ),
+    );
+    expect(bypassed.code).toBe(0);
+
+    const shown = await run(["task", "show", "T-002", "--events"]);
+    expect(shown.out).toContain("review_required: the review reports in after the split");
+    expect(shown.out).toContain("dependency_not_done: the review reports in after the split");
   });
 });
