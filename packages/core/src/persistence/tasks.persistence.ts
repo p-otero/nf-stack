@@ -30,12 +30,14 @@ import {
   type TaskRow,
 } from "./store-rows.ts";
 import type { ProjectStore } from "./projects.persistence.ts";
+import { loadTaskDependencies } from "./task-dependencies.persistence.ts";
 
 export interface AddTaskInput {
   title: string;
   goal: string;
   acceptance: readonly string[];
   dependsOn?: readonly string[] | undefined;
+  parent?: boolean | undefined;
   status?: string | undefined;
   profile?: string | null | undefined;
   analysisMode?: string | null | undefined;
@@ -97,9 +99,7 @@ export const taskStore = (ctx: StoreContext, projects: Pick<ProjectStore, "getPr
     const acceptanceRows = yield* sql`SELECT position, text, result, evidence FROM task_acceptance
         WHERE task_id = ${row.id} ORDER BY position`;
     const acceptance: AcceptanceItem[] = acceptanceRows.map((item) => decodeAcceptance(item));
-    const deps =
-      (yield* sql`SELECT t.key FROM task_deps d JOIN tasks t ON t.id = d.depends_on_task_id
-        WHERE d.task_id = ${row.id} ORDER BY t.seq`).map((r) => decodeKey(r).key);
+    const deps = yield* loadTaskDependencies(sql, row.id);
     const supersededRow =
       row.superseded_by === null
         ? undefined
@@ -128,7 +128,8 @@ export const taskStore = (ctx: StoreContext, projects: Pick<ProjectStore, "getPr
       created_at: row.created_at,
       updated_at: row.updated_at,
       acceptance,
-      depends_on: deps,
+      depends_on: deps.map((dep) => dep.key),
+      dependencies: deps,
     };
     return task;
   });
@@ -200,6 +201,7 @@ export const taskStore = (ctx: StoreContext, projects: Pick<ProjectStore, "getPr
     dependsOnId: string,
     taskKey: string = taskId,
     depKey: string = dependsOnId,
+    kind: "parent" | "needs" = "needs",
   ) {
     if (taskId === dependsOnId) return yield* fail("cycle", `${taskKey} cannot depend on itself`);
     const exists = yield* one(sql`SELECT 1 AS ok FROM task_deps
@@ -208,7 +210,7 @@ export const taskStore = (ctx: StoreContext, projects: Pick<ProjectStore, "getPr
     if (yield* reaches(dependsOnId, taskId)) {
       return yield* fail("cycle", `dependency ${taskKey} -> ${depKey} would create a cycle`);
     }
-    yield* sql`INSERT INTO task_deps ${sql.insert({ task_id: taskId, depends_on_task_id: dependsOnId })}`;
+    yield* sql`INSERT INTO task_deps ${sql.insert({ task_id: taskId, depends_on_task_id: dependsOnId, kind })}`;
     return yield* Effect.void;
   });
 
@@ -273,7 +275,7 @@ export const taskStore = (ctx: StoreContext, projects: Pick<ProjectStore, "getPr
       yield* sql`INSERT INTO task_acceptance ${sql.insert({ task_id: id, position: i + 1, text: a })}`;
     }
     for (const dep of depRows) {
-      yield* sql`INSERT INTO task_deps ${sql.insert({ task_id: id, depends_on_task_id: dep.id })}`;
+      yield* insertDependency(id, dep.id, key, dep.key, input.parent === true ? "parent" : "needs");
     }
     yield* event(id, "created", input.actor ?? ACTOR_ROLE.COORDINATOR, { to: status });
     return yield* getTask(projectId, key);
@@ -285,7 +287,7 @@ export const taskStore = (ctx: StoreContext, projects: Pick<ProjectStore, "getPr
         AND (t.decision_needed IS NULL OR t.decision_needed = '')
         AND NOT EXISTS (
           SELECT 1 FROM task_deps d JOIN tasks dt ON dt.id = d.depends_on_task_id
-          WHERE d.task_id = t.id AND dt.status <> 'done')
+          WHERE d.task_id = t.id AND d.kind = 'needs' AND dt.status <> 'done')
         AND NOT EXISTS (
           SELECT 1 FROM attempts a
           WHERE a.task_id = t.id AND a.status IN ('dispatching','active','unknown'))
@@ -298,10 +300,11 @@ export const taskStore = (ctx: StoreContext, projects: Pick<ProjectStore, "getPr
     ref: string,
     dependsOnRef: string,
     actor: ActorRole = ACTOR_ROLE.COORDINATOR,
+    kind: "parent" | "needs" = "needs",
   ) {
     const task = yield* findTaskRow(projectId, ref);
     const dep = yield* findTaskRow(projectId, dependsOnRef);
-    yield* insertDependency(task.id, dep.id, task.key, dep.key);
+    yield* insertDependency(task.id, dep.id, task.key, dep.key, kind);
     yield* touch(task.id);
     yield* event(task.id, "dependency", actor, {
       note: `depends on ${dep.key}`,
@@ -394,14 +397,13 @@ export const taskStore = (ctx: StoreContext, projects: Pick<ProjectStore, "getPr
       WHERE project_id = ${projectId} AND status = 'proposed' ORDER BY seq`;
     const proposals = proposalRows.map((row) => decodeTaskRef(row));
     const ready = (yield* readyTasks(projectId)).map((t) => ({ key: t.key, title: t.title }));
-    const result: StatusSummary = {
+    return {
       counts,
       total: Object.values(counts).reduce((a, b) => a + b, 0),
       live_attempts: live,
       ready,
       proposals,
-    };
-    return result;
+    } satisfies StatusSummary;
   });
 
   return {

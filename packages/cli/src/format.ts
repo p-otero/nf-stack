@@ -111,7 +111,7 @@ export function taskDetail(
     `goal: ${t.goal}`,
     meta.length > 0 ? meta.join("  ") : null,
     kv("ui change", uiChange),
-    kv("depends on", t.depends_on.join(", ")),
+    kv("depends on", t.dependencies.map((dep) => `${dep.key} (${dep.kind})`).join(", ")),
     kv("superseded by", t.superseded_by),
     kv("authorization", t.authorization),
     kv("decision needed", t.decision_needed),

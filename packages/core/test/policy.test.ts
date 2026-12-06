@@ -572,7 +572,7 @@ describe("migration v3", () => {
       expect((await opened.sql("PRAGMA user_version"))[0]).toEqual({
         user_version: LATEST_VERSION,
       });
-      expect(LATEST_VERSION).toBe(14);
+      expect(LATEST_VERSION).toBe(15);
       const tables = (
         await opened.sql<{ name: string }>(
           "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name",

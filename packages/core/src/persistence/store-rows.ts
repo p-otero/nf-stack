@@ -14,6 +14,7 @@ import {
   CheckResult,
   ContextMode,
   CoordinatorNotice,
+  DependencyKind,
   Mechanism,
   NfError,
   ReportKind,
@@ -148,6 +149,7 @@ const AcceptanceRow = Schema.Struct({
   evidence: NullableString,
 });
 export const decodeAcceptance = Schema.decodeUnknownSync(AcceptanceRow);
+export const decodeDependencyKind = Schema.decodeUnknownSync(DependencyKind);
 
 const CheckRow = Schema.Struct({
   position: Schema.Finite,

@@ -12,7 +12,7 @@ usage: nf <command> [options]      add --json for machine output
                                changes never need a registered coordinator
   status                       counts, live attempts, ready tasks, proposals, and the NF_HOME
                                and policy file this nf reads
-  task add --title --goal --acceptance (repeatable) [--depends-on NF-001] [--profile]
+  task add --title --goal --acceptance (repeatable) [--depends-on NF-001] [--parent NF-001] [--profile]
            [--analysis-mode review|autonomous] [--strategy direct|plan|cheap|review|auto]
            [--status proposed|todo] [--ui|--no-ui] [--kind implementation|design]
   task list [--status s] [--all-projects]      task show NF-001 [--events]      task next
@@ -36,7 +36,7 @@ usage: nf <command> [options]      add --json for machine output
   task reject NF-001 --comment  send a review back to working with the comment as its repair note
   task intervene NF-001 --note
   task check NF-001 --item N --result pass|fail|unverified [--evidence]
-  task depend NF-001 --on NF-002
+  task depend NF-001 --on NF-002 [--parent]
   attempt start NF-001 --kind --mechanism [--provider --model --options JSON --profile
            --strategy direct|plan|cheap|review|auto (default: the task's)
            --coordinator-model (default: the model of the coordinator's closest turn)
@@ -49,7 +49,7 @@ usage: nf <command> [options]      add --json for machine output
                                writers, reviews and routes per project; an integration needs
                                --branch, holds it alone and waits for a succeeded review
                                attempt or a review_decision that skips one; any attempt waits
-                               while an explicit dependency is not done; --override --reason
+                               while a blocking dependency is neither done nor integrated on its target branch; parent edges never block; --override --reason
                                bypasses a refusal and records an override event
   attempt update NF-001-A1 [--status --thread-id --thread-link --t3-task-id --executed-model
            --worktree --branch --add-fallback JSON --add-commit sha --add-check JSON]

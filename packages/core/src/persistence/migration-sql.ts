@@ -274,6 +274,11 @@ CREATE TABLE route_probes (
 CREATE INDEX route_probes_route ON route_probes (provider_instance_id, model, probed_at);
 `;
 
+const V15 = `
+ALTER TABLE task_deps ADD COLUMN kind TEXT NOT NULL DEFAULT 'needs'
+  CHECK (kind IN ('parent','needs'));
+`;
+
 /** Index i holds the migration that brings user_version from i to i + 1. */
 export const MIGRATIONS: readonly string[] = [
   V1,
@@ -290,5 +295,6 @@ export const MIGRATIONS: readonly string[] = [
   V12,
   V13,
   V14,
+  V15,
 ];
 export const LATEST_VERSION = MIGRATIONS.length;

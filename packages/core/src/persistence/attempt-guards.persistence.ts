@@ -191,7 +191,13 @@ const reviewRequired: AttemptGuard = (sql, request) => {
 const dependencyNotDone: AttemptGuard = (sql, request) => {
   const pending = sql<DependencyRow>`SELECT t.key, t.status FROM task_deps d
     JOIN tasks t ON t.id = d.depends_on_task_id
-    WHERE d.task_id = ${request.taskId} AND t.status <> ${TASK_STATUS.DONE}
+    WHERE d.task_id = ${request.taskId} AND d.kind = 'needs'
+      AND t.status <> ${TASK_STATUS.DONE}
+      AND NOT EXISTS (
+        SELECT 1 FROM attempts a WHERE a.task_id = t.id
+          AND a.kind = ${ATTEMPT_KIND.INTEGRATION} AND a.status = ${ATTEMPT_STATUS.SUCCEEDED}
+          AND (${request.branch ?? null} IS NULL OR a.branch = ${request.branch ?? null})
+      )
     ORDER BY t.seq`;
   return Effect.map(pending, (rows): AttemptRefusal | null =>
     rows.length === 0
