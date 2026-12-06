@@ -1,7 +1,15 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { LATEST_VERSION, NfError, TASK_STATUSES, isUlid, machineId, ulid } from "../src/index.ts";
+import {
+  LATEST_VERSION,
+  NfError,
+  TASK_STATUSES,
+  isUlid,
+  listActiveRouteBlocks,
+  machineId,
+  ulid,
+} from "../src/index.ts";
 import {
   addTask,
   cleanupAll,
@@ -501,6 +509,57 @@ describe("attempts", () => {
     expect(
       (await f.store.updateAttempt(f.projectId, a.key, { addCommits: ["zzz"] })).commits,
     ).toEqual(["abc", "def", "zzz"]);
+  });
+
+  test("a finished attempt keeps its bookkeeping editable without moving the task", async () => {
+    const f = await fixture();
+    for (const [index, status] of (
+      ["succeeded", "failed", "cancelled", "superseded"] as const
+    ).entries()) {
+      const t = await addTask(f, { title: `final ${status}` });
+      await passAll(f, t.key);
+      const a = await startImpl(f, t.key);
+      await f.store.finishAttempt(f.projectId, a.key, { status });
+      const before = await f.store.getTask(f.projectId, t.key);
+      const late = await f.store.updateAttempt(f.projectId, a.key, {
+        thread_id: `thread-${index}`,
+        thread_link: `t3-thread://v2/env/thread-${index}`,
+        t3_task_id: `task-${index}`,
+        executed_model: "gpt-x-mini",
+        worktree: `/w/${index}`,
+        branch: `feat/${index}`,
+        addFallback: [{ route: "claude/sonnet", failure: "quota" }],
+        addCommits: [`sha-${index}`],
+        addChecks: [{ command: "bun run verify", result: "pass" }],
+      });
+      expect(late).toMatchObject({
+        status,
+        thread_id: `thread-${index}`,
+        thread_link: `t3-thread://v2/env/thread-${index}`,
+        t3_task_id: `task-${index}`,
+        executed_model: "gpt-x-mini",
+        worktree: `/w/${index}`,
+        branch: `feat/${index}`,
+        commits: [`sha-${index}`],
+        fallbacks: [{ route: "claude/sonnet", failure: "quota" }],
+      });
+      expect(late.checks.map((check) => check.command)).toEqual(["bun run verify"]);
+      expect(await f.store.getTask(f.projectId, t.key)).toMatchObject({
+        status: before.status,
+        updated_at: before.updated_at,
+      });
+      await rejects(
+        () => f.store.updateAttempt(f.projectId, a.key, { status: "active" }),
+        "illegal_transition",
+        /final/,
+      );
+      await rejects(
+        () => f.store.updateAttempt(f.projectId, a.key, { status }),
+        "illegal_transition",
+        /final/,
+      );
+    }
+    expect(await f.run(listActiveRouteBlocks(new Date().toISOString()))).toEqual([]);
   });
 
   test("a writing attempt moves the task todo -> working -> review, audited", async () => {

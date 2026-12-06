@@ -859,6 +859,70 @@ describe("task and attempt lifecycle", () => {
   );
 
   test(
+    "keeps the finished attempt's bookkeeping editable",
+    async () => {
+      const updated = await nf([
+        "attempt",
+        "update",
+        key,
+        "--thread-id",
+        "thread-2",
+        "--thread-link",
+        "t3-thread://v2/env-2/thread-2",
+        "--t3-task-id",
+        "task-2",
+        "--executed-model",
+        "gpt-x-mini",
+        "--worktree",
+        "/w/2",
+        "--branch",
+        "feat/y",
+        "--add-commit",
+        "def",
+        "--add-check",
+        '{"command":"bun run verify","result":"pass"}',
+        "--add-fallback",
+        '{"route":"claude","failure":"quota"}',
+      ]);
+      expect(updated.code).toBe(0);
+      expect(updated.out.trim()).toBe(`${key}  succeeded`);
+
+      const shown = (await nf(["attempt", "show", key, "--json"])).json();
+      expect(shown).toMatchObject({
+        status: "succeeded",
+        thread_id: "thread-2",
+        thread_link: "t3-thread://v2/env-2/thread-2",
+        t3_task_id: "task-2",
+        executed_model: "gpt-x-mini",
+        worktree: "/w/2",
+        branch: "feat/y",
+        commits: ["abc", "def"],
+        fallbacks: [
+          { route: "claude", failure: "quota" },
+          { route: "claude", failure: "quota" },
+        ],
+      });
+      expect(shown.checks.map((check: { command: string }) => check.command)).toEqual([
+        "bun test",
+        "bun run verify",
+      ]);
+      expect((await nf(["attempt", "show", key])).out).toContain(
+        "thread link: t3-thread://v2/env-2/thread-2",
+      );
+
+      const refused = await nf(["attempt", "update", key, "--status", "active"]);
+      expect(refused.code).toBe(1);
+      expect(refused.err).toMatch(/\(final\); its status cannot change/);
+      const sameStatus = await nf(["attempt", "update", key, "--status", "succeeded"]);
+      expect(sameStatus.code).toBe(1);
+      expect(sameStatus.err).toMatch(/\(final\); its status cannot change/);
+      expect((await nf(["task", "show", "T-001", "--json"])).json().status).toBe("done");
+      expect((await nf(["route", "list", "--json"])).json()).toEqual([]);
+    },
+    STEP_TIMEOUT_MS,
+  );
+
+  test(
     "reports readiness, strategy stats, status and a backup",
     async () => {
       // the dependent task is ready now; cycles are rejected

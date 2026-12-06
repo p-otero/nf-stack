@@ -582,6 +582,39 @@ describe("usage sync", () => {
     });
   });
 
+  test("a thread id recorded after the attempt finished attributes its usage on the next sync", async () => {
+    const f = await fixture();
+    await importPlan(f, [
+      {
+        id: "T-001-A4",
+        kind: "research",
+        status: "succeeded",
+        mechanism: "fork",
+        started_at: "2026-01-01T10:40:00Z",
+        ended_at: "2026-01-01T10:50:00Z",
+      },
+    ]);
+    const s = sources();
+    await sync(f, s);
+    const a1 = (await f.store.getAttempt(f.projectId, "T-001-A1")).id;
+    expect(await byKey(f, "t3:turn:turn-child")).toMatchObject({
+      bucket: "unattributed",
+      attempt_id: null,
+      parent_attempt_id: a1,
+    });
+
+    const a4 = await f.store.getAttempt(f.projectId, "T-001-A4");
+    expect(a4.ended_at).not.toBeNull();
+    await f.store.updateAttempt(f.projectId, a4.key, { thread_id: "thread-child" });
+    await sync(f, s);
+
+    expect(await byKey(f, "t3:turn:turn-child")).toMatchObject({
+      bucket: "attempt",
+      attempt_id: a4.id,
+      parent_attempt_id: null,
+    });
+  });
+
   test("price lookup lowercases, drops a bracket suffix and prefers the prefix-free id", () => {
     expect(priceKeys("Provider/Claude-Test[1m]")).toEqual(["claude-test", "provider/claude-test"]);
     expect(priceKeys("claude-test")).toEqual(["claude-test"]);

@@ -245,13 +245,13 @@ export const attemptStore = (
     const sets: Record<string, string | null> = {};
     const changed: string[] = [];
     if (patch.status !== undefined) {
-      const next: LiveAttemptStatus = yield* oneOf("status", patch.status, LIVE_ATTEMPT_STATUSES);
       if (!isLiveAttemptStatus(cur)) {
         return yield* fail(
           "illegal_transition",
-          `${key} is ${cur} (final); its status cannot change`,
+          `${key} is ${cur} (final); its status cannot change, the bookkeeping fields stay editable`,
         );
       }
+      const next: LiveAttemptStatus = yield* oneOf("status", patch.status, LIVE_ATTEMPT_STATUSES);
       if (next !== cur) {
         sets["status"] = next;
         changed.push(`status ${cur}->${next}`);
