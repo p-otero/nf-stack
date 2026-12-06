@@ -60,6 +60,8 @@ export const ATTEMPT_LIVENESS = {
   FINISHED_OK: "finished_ok",
   FINISHED_FAILED: "finished_failed",
   MISSING: "missing",
+  /** Live and still without a T3 thread past the dispatch timeout: its dispatch never landed. */
+  STALE_DISPATCH: "stale_dispatch",
 } as const;
 export type AttemptLiveness = (typeof ATTEMPT_LIVENESS)[keyof typeof ATTEMPT_LIVENESS];
 export const AttemptLiveness = Schema.Literals(Object.values(ATTEMPT_LIVENESS));
@@ -67,7 +69,13 @@ export const AttemptLiveness = Schema.Literals(Object.values(ATTEMPT_LIVENESS));
 /** Minutes without turn-item, provider-turn or message activity before a running run is stalled. */
 export const DEFAULT_STALL_MINUTES = 20;
 
-/** Failure classes `nf attempt reconcile --apply` records for a run T3 already finished. */
+/** Minutes a live attempt may wait for its T3 thread before its dispatch counts as lost. */
+export const DEFAULT_DISPATCH_TIMEOUT_MINUTES = 15;
+
+/**
+ * Failure classes `nf attempt reconcile --apply` records: a run T3 already finished, or an attempt
+ * whose dispatch never got a thread.
+ */
 export const ATTEMPT_FAILURE = {
   QUOTA: "quota",
   THROTTLED: "throttled",
@@ -78,6 +86,8 @@ export const ATTEMPT_FAILURE = {
   INTERRUPTED: "interrupted",
   ROLLED_BACK: "rolled_back",
   FAILED: "failed",
+  /** A live attempt that never got a T3 thread within the policy's dispatch timeout. */
+  DISPATCH_LOST: "dispatch_lost",
 } as const;
 export type AttemptFailure = (typeof ATTEMPT_FAILURE)[keyof typeof ATTEMPT_FAILURE];
 
@@ -261,6 +271,7 @@ export const AttemptLivenessReport = Schema.Struct({
   project: Schema.Struct({ id: Schema.String, name: Schema.String }),
   applied: Schema.Boolean,
   stall_minutes: Schema.Finite,
+  dispatch_timeout_minutes: Schema.Finite,
   attempts: Schema.Array(AttemptLivenessView),
   /** What `--apply` changed; when read-only, what it would change. */
   changes: Schema.Array(AttemptLivenessChange),

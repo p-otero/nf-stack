@@ -89,6 +89,14 @@ function withPolicy(home: string, text = POLICY): void {
   writeFileSync(join(home, "policy.yaml"), text);
 }
 
+/** The test policy with `recovery.dispatch_timeout_minutes` set to `value`. */
+function withDispatchTimeout(value: string): string {
+  return POLICY.replace(
+    "reasoning_escalations: 1",
+    `reasoning_escalations: 1, dispatch_timeout_minutes: ${value}`,
+  );
+}
+
 /** The rejection of an Effect, for the policy validation cases. */
 function failure<A, E extends { message: string }>(effect: Effect.Effect<A, E>): Promise<E> {
   return Effect.runPromise(Effect.flip(effect));
@@ -221,6 +229,15 @@ describe("policy validation", () => {
     expect((await failure(parsePolicy("version: 1\n\tprofiles: x\n", "p"))).message).toContain(
       "yaml:",
     );
+  });
+
+  test("recovery.dispatch_timeout_minutes is a whole number of at least 1", async () => {
+    const zero = await failure(parsePolicy(withDispatchTimeout("0"), "p"));
+    expect(zero.message).toContain("recovery.dispatch_timeout_minutes");
+    const fraction = await failure(parsePolicy(withDispatchTimeout("7.5"), "p"));
+    expect(fraction.message).toContain("recovery.dispatch_timeout_minutes");
+    const parsed = await Effect.runPromise(parsePolicy(withDispatchTimeout("25"), "p"));
+    expect(parsed.recovery.dispatch_timeout_minutes).toBe(25);
   });
 
   test("a missing policy file names the command that creates it", async () => {

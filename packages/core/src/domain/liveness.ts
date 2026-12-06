@@ -169,17 +169,15 @@ function runningVerdict(
 
 /**
  * A delegated attempt T3 has not created a thread for. T3 makes the thread when it commands the
- * dispatch, so right after `attempt start` its absence is not evidence that the worker is gone; past
- * `stallMinutes` from that start it is: the thread never existed.
+ * dispatch, so right after `attempt start` its absence is not evidence that the worker is gone; the
+ * dispatch timeout decides when it is.
  */
 export function pendingThreadVerdict(
   clientRequestId: string,
   startedAt: string,
   nowMs: number,
-  stallMinutes: number,
 ): LivenessVerdict {
   const waitingMs = nowMs - Date.parse(startedAt);
-  const stalled = Number.isFinite(waitingMs) && waitingMs > stallMinutes * 60_000;
   const sentAgo = Number.isFinite(waitingMs)
     ? waitingMs < 60_000
       ? "just now"
@@ -192,17 +190,48 @@ export function pendingThreadVerdict(
     last_activity_at: null,
     waiting_input: null,
     failure: null,
-    liveness: stalled ? ATTEMPT_LIVENESS.MISSING : ATTEMPT_LIVENESS.RUNNING,
-    evidence: stalled
-      ? `no T3 thread for client request ${clientRequestId} ${Math.floor(waitingMs / 60_000)}m after dispatch`
-      : `T3 has not created the delegated thread for client request ${clientRequestId} yet`,
-    reason: stalled
-      ? sentAgo === null
-        ? "Sent, but T3 never started it"
-        : `Sent ${sentAgo}, but T3 never started it`
-      : sentAgo === null
+    liveness: ATTEMPT_LIVENESS.RUNNING,
+    evidence: `T3 has not created the delegated thread for client request ${clientRequestId} yet`,
+    reason:
+      sentAgo === null
         ? "Sent; T3 has not started it yet"
         : `Sent ${sentAgo}; T3 has not started it yet`,
+  };
+}
+
+/** Whether a live attempt has waited for its T3 thread longer than the dispatch timeout. */
+export function dispatchIsStale(startedAt: string, nowMs: number, timeoutMinutes: number): boolean {
+  const waitedMs = nowMs - Date.parse(startedAt);
+  return Number.isFinite(waitedMs) && waitedMs > timeoutMinutes * 60_000;
+}
+
+/**
+ * A live attempt that waited for its T3 thread past the dispatch timeout: the command that should
+ * have created a conversation never did, so the attempt holds its locks without doing any work.
+ */
+export function staleDispatchVerdict(
+  startedAt: string,
+  nowMs: number,
+  timeoutMinutes: number,
+): LivenessVerdict {
+  const waitedMs = nowMs - Date.parse(startedAt);
+  const waited = Number.isFinite(waitedMs) ? age(waitedMs) : null;
+  return {
+    run_id: null,
+    run_status: null,
+    run_requested_at: null,
+    last_activity_at: null,
+    waiting_input: null,
+    failure: null,
+    liveness: ATTEMPT_LIVENESS.STALE_DISPATCH,
+    evidence:
+      waited === null
+        ? `no T3 thread and an unreadable start time (dispatch timeout ${timeoutMinutes}m)`
+        : `no T3 thread ${waited} after the attempt started at ${startedAt} (dispatch timeout ${timeoutMinutes}m)`,
+    reason:
+      waited === null
+        ? "No conversation was ever recorded for this attempt"
+        : `No conversation ${waited} after it started; the dispatch is lost`,
   };
 }
 

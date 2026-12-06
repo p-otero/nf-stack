@@ -283,6 +283,11 @@ the project:
   (`quota`, `throttled`, `auth`, `availability`, `context_exhausted`, `cancelled`, `interrupted`,
   `rolled_back`, `failed`) and the host's error message.
 - `missing`: T3 has no thread for the attempt, or deleted it.
+- `stale_dispatch`: the attempt is live and still has no thread `recovery.dispatch_timeout_minutes`
+  after it started (default 15), whether it is `dispatching`, `active` or `unknown`. The command
+  that should have created its conversation never did, so nothing will ever move it.
+
+An attempt with a thread, or younger than the dispatch timeout, is never `stale_dispatch`.
 
 A `thread_send_reuse` attempt is judged by the run T3 created for its own `t3_thread_send`: T3
 keeps that command's client request id in the user message id it projects
@@ -292,23 +297,27 @@ such a message it only counts runs requested after it started. An attempt with n
 thread T3 created for it — the one whose client request id is the attempt's, else the one whose
 recorded brief names the attempt key under its own coordinator thread. Several sends into one
 conversation count once, and a key named in two conversations binds neither, so the coordinator
-need not hand the thread back. Until T3 creates it the attempt reads `running`; past
-`--stall-minutes` from its start the thread never existed, so it is `missing` again. Human output
-prints the last activity time and the evidence per attempt; `--json` returns the same as data.
+need not hand the thread back. Until T3 creates it the attempt reads `running`; past the dispatch
+timeout it never will, so the attempt is `stale_dispatch`. Human output prints the last activity
+time and the evidence per attempt; `--json` returns the same as data.
 
 ```sh
 nf attempt reconcile                     # read-only: report and the changes --apply would make
 nf attempt reconcile --stall-minutes 45  # a slower threshold for long tool runs
-nf attempt reconcile --apply             # record: missing -> unknown, finished_failed -> failed
+nf attempt reconcile --apply             # record: missing -> unknown, finished_failed -> failed,
+                                         #         stale_dispatch -> failed (dispatch_lost)
 ```
 
-`--apply` only marks a gone thread as `unknown` and a finished failure as `failed` (class and
-detail from T3), and records a delegated attempt's binding as its `thread_id`, moving a
+`--apply` only marks a gone thread as `unknown`, a finished failure as `failed` (class and detail
+from T3), and a `stale_dispatch` as `failed` with `failure_class: dispatch_lost` and the evidence
+as its detail — an attempt that never got a thread stops holding its branch's integration lock and
+its limit slots, so the next integration on that branch and new attempts under the caps start. It
+also records a delegated attempt's binding as its `thread_id`, moving a
 `dispatching` attempt whose thread is still running to `active`; it never marks a success and
 never changes a task's status, and each change is an event on the task. `nf status` shows each
 live attempt's liveness and the resolved NF_HOME and policy file, and `nf board` puts it on the
-task cards: a stalled or missing thread reads `Possibly stuck`, a question `Waiting for input`,
-and the reason behind either verdict sits in a tooltip; every other state is only a dot.
+task cards: a stalled, missing or stale dispatch reads `Possibly stuck`, a question `Waiting for
+input`, and the reason behind either verdict sits in a tooltip; every other state is only a dot.
 
 ## Location and links
 
