@@ -26,15 +26,14 @@ const CheckInput = Schema.Struct({
 });
 const decodeCheck = Schema.decodeUnknownOption(CheckInput);
 
-/** The policy kinds that never continue a thread; a machine without a policy still forbids reviews. */
-const reuseForbiddenKinds = Effect.fn("cli.attempt.reuseForbiddenKinds")(function* (home: string) {
-  const policy = yield* loadPolicy(home).pipe(
+/** The machine policy, or null when this machine has none; a broken one still fails. */
+const machinePolicy = Effect.fn("cli.attempt.machinePolicy")(function* (home: string) {
+  return yield* loadPolicy(home).pipe(
     Effect.catchIf(
       (error) => error.code === "no_policy",
       () => Effect.succeed(null),
     ),
   );
-  return policy?.context_transfer.never_reuse_for ?? [];
 });
 
 const start = Effect.fn("cli.attempt.start")(function* (argv: string[]) {
@@ -52,6 +51,8 @@ const start = Effect.fn("cli.attempt.start")(function* (argv: string[]) {
     "context-mode": { type: "string" },
     "source-thread": { type: "string" },
     "repair-of": { type: "string" },
+    branch: { type: "string" },
+    override: { type: "boolean" },
     "client-request-id": { type: "string" },
     "base-commit": { type: "string" },
     "environment-id": { type: "string" },
@@ -61,8 +62,11 @@ const start = Effect.fn("cli.attempt.start")(function* (argv: string[]) {
   const taskRef = yield* a.pos(0, "task");
   const task = yield* store.getTask(project.id, taskRef);
   const contextMode = a.str("context-mode");
+  const policy = yield* machinePolicy(cli.home);
   const neverReuseFor =
-    contextMode === CONTEXT_MODE.REUSE ? yield* reuseForbiddenKinds(cli.home) : undefined;
+    contextMode === CONTEXT_MODE.REUSE
+      ? (policy?.context_transfer.never_reuse_for ?? [])
+      : undefined;
   const evidenceThemes = task.ui
     ? (yield* loadProjectConfig(cli.home, project.prefix)).themes
     : null;
@@ -80,6 +84,9 @@ const start = Effect.fn("cli.attempt.start")(function* (argv: string[]) {
     sourceThread: a.str("source-thread"),
     neverReuseFor,
     repairOf: a.str("repair-of"),
+    branch: a.str("branch"),
+    limits: policy?.limits ?? null,
+    override: a.bool("override"),
     clientRequestId: a.str("client-request-id"),
     baseCommit: a.str("base-commit"),
     environmentId: a.str("environment-id"),

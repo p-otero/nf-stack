@@ -19,6 +19,7 @@ import type {
   AttemptStatus,
   FinalAttemptStatus,
   LiveAttemptStatus,
+  PolicyLimits,
   TaskStatus,
 } from "@nf/contracts";
 import { formatAttemptKey, splitAttemptKey } from "../domain/keys.ts";
@@ -57,6 +58,12 @@ export interface StartAttemptInput {
   /** `context_transfer.never_reuse_for` of the machine policy. */
   neverReuseFor?: readonly string[] | undefined;
   repairOf?: string | null | undefined;
+  /** Target branch of an integration; the kind needs it unless overridden. */
+  branch?: string | null | undefined;
+  /** The machine policy's caps on live attempts; absent means a start is never capped. */
+  limits?: PolicyLimits | null | undefined;
+  /** Bypasses a policy limit refusal; `reason` says why, and an event records both. */
+  override?: boolean | undefined;
   /** Idempotency key of the dispatch; defaults to `<project name>-<attempt key>`. */
   clientRequestId?: string | null | undefined;
   baseCommit?: string | null | undefined;

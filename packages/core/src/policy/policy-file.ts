@@ -141,6 +141,18 @@ function policyIssues(policy: PolicyFileType): string[] {
       issues.push(`disabled[${index}]: expected provider:model, got '${entry}'`);
   }
   issues.push(...reviewGateIssues(policy.review_gate));
+  const limits = policy.limits;
+  for (const cap of ["max_writers", "max_reviews"] as const) {
+    const value = limits?.[cap];
+    if (value !== undefined && value < 1)
+      issues.push(`limits.${cap}: must be a cap of at least 1, got ${String(value)}`);
+  }
+  for (const [route, cap] of Object.entries(limits?.per_route ?? {})) {
+    if (!parseRouteRef(route))
+      issues.push(`limits.per_route['${route}']: expected provider:model, got '${route}'`);
+    if (cap < 1)
+      issues.push(`limits.per_route['${route}']: must be a cap of at least 1, got ${String(cap)}`);
+  }
   return issues;
 }
 
