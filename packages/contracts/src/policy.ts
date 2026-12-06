@@ -128,6 +128,25 @@ export type ProfilePolicy = typeof ProfilePolicy.Type;
 export const ProfileEntry = Schema.Union([Schema.Array(PolicyCandidate), ProfilePolicy]);
 export type ProfileEntry = typeof ProfileEntry.Type;
 
+/** Caps on how many live attempts one project may run; an unset cap never refuses a start. */
+export const PolicyLimits = Schema.Struct({
+  max_writers: Schema.optional(Schema.Int),
+  max_reviews: Schema.optional(Schema.Int),
+  /** Live attempts allowed per route, keyed `provider:model`. */
+  per_route: Schema.optional(Schema.Record(Schema.String, Schema.Int)),
+});
+export type PolicyLimits = typeof PolicyLimits.Type;
+
+/** The limits an attempt start may bypass with `--override`; the override event names one. */
+export const ATTEMPT_LIMIT = {
+  WRITERS: "max_writers",
+  REVIEWS: "max_reviews",
+  ROUTE: "per_route",
+  BRANCH: "branch",
+  INTEGRATION: "integration",
+} as const;
+export type AttemptLimit = (typeof ATTEMPT_LIMIT)[keyof typeof ATTEMPT_LIMIT];
+
 /** `$NF_HOME/policy.yaml` as nf reads it: every profile has its candidates and its rules. */
 export const Policy = Schema.Struct({
   version: Schema.Literal(POLICY_VERSION),
@@ -137,6 +156,8 @@ export const Policy = Schema.Struct({
   disabled: Schema.Array(Schema.String),
   /** Manual price overrides, used after the LiteLLM and OpenRouter rates. */
   prices: Schema.optional(PolicyPrices),
+  /** Caps on live attempts per project; absent means every start is allowed. */
+  limits: Schema.optional(PolicyLimits),
   context_transfer: PolicyContextTransfer,
   recovery: PolicyRecovery,
   /** Absent: every decision is a review, as before the gate existed. */
@@ -152,6 +173,7 @@ export const PolicyFile = Schema.Struct({
   disabled: Schema.Array(Schema.String),
   /** Manual price overrides, used after the LiteLLM and OpenRouter rates. */
   prices: Schema.optional(PolicyPrices),
+  limits: Schema.optional(PolicyLimits),
   context_transfer: PolicyContextTransfer,
   recovery: PolicyRecovery,
   /** Absent: every decision is a review, as before the gate existed. */

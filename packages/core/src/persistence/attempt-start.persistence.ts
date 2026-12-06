@@ -13,6 +13,8 @@ import { formatAttemptKey } from "../domain/keys.ts";
 import { isLiveAttemptStatus } from "../domain/transitions.ts";
 import { optText } from "../domain/validate.ts";
 import { loadAttempt } from "./attempt-read.persistence.ts";
+import { ATTEMPT_GUARDS } from "./attempt-guards.persistence.ts";
+import type { AttemptGuardRequest, AttemptRefusal } from "./attempt-guards.persistence.ts";
 import { coordinatorTurnIn, selectCoordinatorThreadsIn } from "./coordinators.persistence.ts";
 import {
   decodeAttempt,
@@ -163,6 +165,30 @@ export const attemptStartStore = (
     };
   });
 
+  const assertGuards = Effect.fnUntraced(function* (
+    request: AttemptGuardRequest,
+    override: { readonly enabled: boolean; readonly reason: string | null },
+    taskId: string,
+    actor: ActorRole,
+  ) {
+    const bypassed: AttemptRefusal[] = [];
+    for (const guard of ATTEMPT_GUARDS) {
+      const refusal = yield* guard(sql, request);
+      if (refusal === null) continue;
+      if (!override.enabled) return yield* fail(refusal.code, refusal.message);
+      bypassed.push(refusal);
+    }
+    if (bypassed.length === 0) return bypassed;
+    if (override.reason === null)
+      return yield* fail(
+        "override_reason_required",
+        `--override needs --reason <text>; it would bypass ${bypassed.map((r) => r.limit).join(", ")}`,
+      );
+    for (const refusal of bypassed)
+      yield* event(taskId, "override", actor, { note: `${refusal.limit}: ${override.reason}` });
+    return bypassed;
+  });
+
   const insertAttempt = Effect.fnUntraced(function* (
     projectId: string,
     task: TaskRow,
@@ -188,7 +214,8 @@ export const attemptStartStore = (
       ),
     );
     const key = formatAttemptKey(taskKey, seq);
-    const clientRequestId = requested ?? `${(yield* getProject(projectId)).name}-${key}`;
+    const project = yield* getProject(projectId);
+    const clientRequestId = requested ?? `${project.name}-${key}`;
 
     const writing = WRITING_KINDS.includes(kind);
     if (writing) {
@@ -203,6 +230,21 @@ export const attemptStartStore = (
         );
       }
     }
+    yield* assertGuards(
+      {
+        projectId,
+        projectName: project.name,
+        taskKey,
+        kind,
+        provider: optText(input.provider),
+        model: optText(input.model),
+        branch: optText(input.branch),
+        limits: input.limits ?? null,
+      },
+      { enabled: input.override === true, reason: optText(input.reason) },
+      taskId,
+      input.actor ?? ACTOR_ROLE.COORDINATOR,
+    );
     let repairId: string | null = null;
     let repairOf: string | null = null;
     if (input.repairOf) {
@@ -244,6 +286,7 @@ export const attemptStartStore = (
       context_mode: contextMode,
       thread_id: reuse.threadId,
       thread_link: reuse.threadLink,
+      branch: optText(input.branch),
       source_thread_id:
         contextMode === CONTEXT_MODE.REUSE ? reuse.threadId : optText(input.sourceThread),
       repair_of: repairId,

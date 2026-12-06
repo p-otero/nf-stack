@@ -387,7 +387,7 @@ describe("attempts", () => {
     await f.store.updateAttempt(f.projectId, a1.key, { status: "active" });
     await rejects(() => startImpl(f, t.key), "live_writer");
     await f.store.finishAttempt(f.projectId, a1.key, { status: "superseded" });
-    const a4 = await startImpl(f, t.key, { kind: "integration" });
+    const a4 = await startImpl(f, t.key, { kind: "integration", branch: "main" });
     expect(a4.key).toBe("T-001-A4");
     // the database also refuses a second live writer behind the store's back
     await rejection(
@@ -575,7 +575,7 @@ describe("attempts", () => {
   test("an integration attempt moves the task too", async () => {
     const f = await fixture();
     const t = await addTask(f);
-    const a = await startImpl(f, t.key, { kind: "integration" });
+    const a = await startImpl(f, t.key, { kind: "integration", branch: "main" });
     expect((await f.store.getTask(f.projectId, t.key)).status).toBe("working");
     await f.store.finishAttempt(f.projectId, a.key, { status: "succeeded" });
     expect((await f.store.getTask(f.projectId, t.key)).status).toBe("review");

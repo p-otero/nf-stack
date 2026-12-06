@@ -46,6 +46,7 @@ export * from "./persistence/policy.persistence.ts";
 export * as SqliteLayer from "./persistence/sqlite-layer.ts";
 export * from "./persistence/store-layer.ts";
 export * from "./persistence/subagent.persistence.ts";
+export * from "./persistence/attempt-guards.persistence.ts";
 export * from "./persistence/attempts.persistence.ts";
 export * from "./persistence/projects.persistence.ts";
 export * from "./persistence/reports.persistence.ts";

@@ -10,6 +10,7 @@ import type {
   Policy,
   PolicyCandidate,
   PolicyCheck,
+  PolicyLimits,
   PolicyResolution,
   PolicyStatus,
   ProfilePolicy,
@@ -237,11 +238,26 @@ export function candidateText(candidate: PolicyCandidate): string {
 }
 
 export function policyText(policy: Policy): string {
-  const head = `policy v${policy.version} · analysis ${policy.analysis_mode} · ${Object.keys(policy.profiles).length} profiles · ${policy.disabled.length} disabled`;
+  const head = `policy v${policy.version} · analysis ${policy.analysis_mode} · ${Object.keys(policy.profiles).length} profiles · ${policy.disabled.length} disabled${limitsText(policy.limits)}`;
   return [
     head,
     ...Object.entries(policy.profiles).map(([name, entry]) => profileText(name, entry)),
   ].join("\n");
+}
+
+/** The caps on live attempts, for the head of `nf policy show`. */
+function limitsText(limits: PolicyLimits | undefined): string {
+  if (limits === undefined) return "";
+  const caps = [
+    limits.max_writers === undefined ? null : `writers ${limits.max_writers}`,
+    limits.max_reviews === undefined ? null : `reviews ${limits.max_reviews}`,
+    limits.per_route === undefined
+      ? null
+      : `per route ${Object.entries(limits.per_route)
+          .map(([route, cap]) => `${route} ${cap}`)
+          .join(", ")}`,
+  ].filter((cap): cap is string => cap !== null);
+  return caps.length === 0 ? "" : ` · limits ${caps.join(", ")}`;
 }
 
 /** The rules after a profile's candidates, e.g. ` · max output $15/M · needs approval`. */

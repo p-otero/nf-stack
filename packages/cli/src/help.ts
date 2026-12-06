@@ -35,11 +35,14 @@ usage: nf <command> [options]      add --json for machine output
            --strategy direct|plan|cheap|review|auto (default: the task's)
            --coordinator-model (default: the model of the coordinator's closest turn)
            --reason --context-mode fresh|fork|reuse|compact --source-thread <previous attempt's thread>
-           --repair-of --client-request-id --base-commit]
+           --repair-of --client-request-id --base-commit --branch --override]
                                prints the attempt key and its client request id; reuse binds the
                                new attempt to that finished attempt's thread and records why it
                                refuses a different task, a live attempt, a changed route or a
-                               kind the policy never reuses
+                               kind the policy never reuses; the policy's limits cap live
+                               writers, reviews and routes per project, and an integration needs
+                               --branch and holds that branch alone; --override --reason bypasses
+                               a refusal and records an override event
   attempt update NF-001-A1 [--status --thread-id --thread-link --t3-task-id --executed-model
            --worktree --branch --add-fallback JSON --add-commit sha --add-check JSON]
   attempt finish NF-001-A1 --status succeeded|failed|cancelled|superseded [--outcome
@@ -77,7 +80,9 @@ usage: nf <command> [options]      add --json for machine output
                                 turns and --profile-breakdown sub-rows)
   policy show [--profile p] [--json]
                                validate the machine policy $NF_HOME/policy.yaml (copy the template
-                               there when missing) and print its profiles
+                               there when missing) and print its profiles; limits
+                               {max_writers, max_reviews, per_route {provider:model: n}} cap the
+                               live attempts nf attempt start may add
   policy check [--file f] [--env id] [--json]
                                merge a T3 orchestrator_capabilities JSON result (stdin or --file)
                                into that environment's cached catalog; report policy models that
