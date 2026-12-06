@@ -23,6 +23,7 @@ import { loadCliPrices } from "../prices.ts";
 import {
   policyApplyText,
   policyCheckText,
+  policyLocationText,
   policyProposalText,
   policyResolveText,
   policyStatusText,
@@ -40,6 +41,7 @@ const show = Effect.fn("cli.policy.show")(function* (argv: string[]) {
   const policy = yield* loadPolicy(cli.home);
   const profile = a.str("profile");
   const prefix = created ? `created ${file} from ${TEMPLATE}\n` : "";
+  const location = `${policyLocationText(cli.home, file)}\n`;
   if (profile !== undefined) {
     const entry = policy.profiles[profile];
     if (!entry)
@@ -48,12 +50,15 @@ const show = Effect.fn("cli.policy.show")(function* (argv: string[]) {
         message: `profile '${profile}' is not in ${file} (${Object.keys(policy.profiles).join("|")})`,
       });
     yield* cli.emit(
-      { file, created, profile, ...entry },
-      () => prefix + profileText(profile, entry),
+      { home: cli.home, file, created, profile, ...entry },
+      () => prefix + location + profileText(profile, entry),
     );
     return yield* Effect.void;
   }
-  return yield* cli.emit({ file, created, policy }, () => prefix + policyText(policy));
+  return yield* cli.emit(
+    { home: cli.home, file, created, policy },
+    () => prefix + location + policyText(policy),
+  );
 });
 
 const readCatalog = Effect.fn("cli.policy.readCatalog")(function* (file: string | undefined) {

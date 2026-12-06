@@ -100,7 +100,7 @@ favour of NF's own and the stage filter's last toggle is `NO_STAGE` with `labels
 `$NF_HOME/nf.db` is the only database NF writes; `$NF_HOME/machine-id` names the machine. Its
 `PRAGMA user_version` is the schema version: `persistence/migration-sql.ts` holds one SQL text per
 version and `persistence/migrations.ts` applies them (see [Change policy](#change-policy)).
-**v12 is the stable baseline** reviewed here. Row counts are from a copy of a real store (three
+**v13 is the stable baseline** reviewed here. Row counts are from a copy of a real store (three
 projects, 31,550 usage events, taken 2026-11-17); they show what the store holds, not a limit.
 
 Portability rules for the planned Postgres layer: TEXT ULIDs, ISO-8601 UTC timestamps, JSON as TEXT,
@@ -125,7 +125,7 @@ SQLite-only function in a query. Anything that breaks one of them is a finding b
 | `usage_events` | 31,550 | One synced Pi/T3 usage measurement, its price and its attribution | `usage.persistence.ts` (sync: `persistEvents`, `reattributeEvents`) | `id`, `source` (`t3`/`pi`), `source_key` (unique), `machine_id`, `t3_thread_id`, `native_session_id`, `run_id`, `turn_id`, `provider`, `model`, `ts`, `input_tokens`, `output_tokens`, `cache_read_tokens`, `cache_write_tokens`, `reasoning_tokens`, `usage_status` (`complete`/`partial`/`unavailable`), `is_subagent` (0/1), `cost_usd`, `cost_quality` (`reported`/`estimated`/`unknown`), `price_source`, `price_date`, `attempt_id`, `parent_attempt_id` (v5), `bucket` (`attempt`/`coordination`/`unattributed`), `created_at` |
 | `sync_state` | 2 | Last result and cursor per source | `usage.persistence.ts` (`writeSyncState`) | `source` (PK, `t3`/`pi`), `cursor`, `last_run_at`, `last_status` (`ok`/`partial`/`failed`), `last_error`, `inserted`, `updated`, `skipped` |
 | `catalog_snapshots` | 1 | Last catalog a route policy was proposed from | `policy.persistence.ts` (`saveCatalog`) | `environment_id` (PK), `machine_id`, `checked_at`, `providers` (JSON), `created_at`, `updated_at` |
-| `route_blocks` | 1 | A blocked provider route | `policy.persistence.ts` (`upsertRouteBlock`, `removeRouteBlock` deletes) | `id`, `machine_id`, `provider_instance_id`, `model`, `reason` (`quota`/`auth`/`availability`/`other`), `reset_at`, `evidence`, `blocked_at`, `updated_at` |
+| `route_blocks` | 1 | One blocking period of a provider route (history) | `policy.persistence.ts` (`blockRoute`, `removeRouteBlock` ends the open periods), `policy/route-block.ts` (`autoBlockQuotaRoute`) | `id`, `machine_id`, `provider_instance_id`, `model`, `reason` (`quota`/`auth`/`availability`/`other`), `source` (v13, `manual`/`auto`), `attempt_id` (v13, the attempt an automatic block came from), `reset_at`, `ends_at` (v13, the provider reset or unblock time), `evidence`, `blocked_at`, `updated_at` |
 | `subagent_spawns` | 145 | A child thread a T3 thread spawned, from the sync | `subagent.persistence.ts` (`persistSpawns`, `reattributeSpawns`) | `id`, `source_key` (unique), `parent_t3_thread_id`, `parent_run_id`, `child_t3_thread_id`, `provider`, `model`, `kind` (`app_owned`/`native`), `started_at`, `ended_at`, `attempt_id`, `created_at` |
 | `attempt_attachments` | 131 | Recorded screenshots, recordings and files of an attempt | `attachments.persistence.ts` (`addAttachment`, `removeAttachments`) | `id`, `machine_id`, `attempt_id`, `kind` (`screenshot`/`recording`/`file`), `theme` (`light`/`dark`), `name`, `path`, `bytes`, `sha256`, `created_at` |
 | `coordinator_threads` | 0 | Extra coordinator threads of a project (v9) | `coordinators.persistence.ts` (`registerCoordinatorThread`, which also re-derives the project's attempts without a coordinator) | `project_id`, `thread_id` (PK with project), `created_at` |
@@ -169,7 +169,8 @@ in `persistence/**` on the reference store.
 | `usage_events_bucket` | `usage_events (bucket)` | coordination-turn stats |
 | `sqlite_autoindex_sync_state_1` | `sync_state (source)` | one row per source |
 | `sqlite_autoindex_catalog_snapshots_1` | `catalog_snapshots (environment_id)` | one snapshot per environment |
-| `sqlite_autoindex_route_blocks_1`, `_2` | `route_blocks (id)`, `(provider_instance_id, model)` UNIQUE | identity; one block per route |
+| `sqlite_autoindex_route_blocks_1` | `route_blocks (id)` | identity |
+| `route_blocks_route` | `route_blocks (provider_instance_id, model, blocked_at)` | open and historical periods of a route |
 | `sqlite_autoindex_subagent_spawns_1`, `_2` | `subagent_spawns (id)`, `(source_key)` UNIQUE | identity; sync idempotency |
 | `subagent_spawns_parent` | `subagent_spawns (parent_t3_thread_id, started_at)` | coordinator spawn counts |
 | `subagent_spawns_attempt` | `subagent_spawns (attempt_id)` | spawn groups and per-attempt counts |
@@ -233,7 +234,7 @@ stats plan only.
 
 ### Change policy
 
-The v12 schema is frozen. A change is a **new** migration appended to `MIGRATIONS`; an applied
+The v13 schema is frozen. A change is a **new** migration appended to `MIGRATIONS`; an applied
 migration is never edited, and no command alters the store outside `migrations.ts`.
 
 - **Additive, the default**: a table, a nullable column or one with a constant default, an index, a
@@ -283,8 +284,9 @@ migration is never edited, and no command alters the store outside `migrations.t
   at or before the attempt's start, else the first turn recorded after it, because usage lands when
   a turn completes and a dispatched attempt starts before its coordinator's turn is written), and v10
   drops the four indexes no query reads, and v11 adds the task `kind` (a constant default, so every
-  existing task stays `implementation`), and v12 adds `coordinator_notices`, the outbox of a board
-  decision. `persistence/migration-sql.ts` holds the versioned SQL and
+  existing task stays `implementation`), v12 adds `coordinator_notices`, the outbox of a board
+  decision, and v13 rebuilds `route_blocks` as a history ledger with `source`, `attempt_id` and
+  `ends_at`. `persistence/migration-sql.ts` holds the versioned SQL and
   `persistence/migrations.ts` the runner; [Schema](#schema) reviews the result. Migrations run with
   foreign key enforcement off and a `foreign_key_check` before commit, because SQLite cannot drop
   and recreate a referenced table inside an enforcing transaction. Effect's `Migrator` is not used:

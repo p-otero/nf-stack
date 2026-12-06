@@ -23,7 +23,7 @@ import {
   resolveCandidate,
   saveCatalog,
   ulid,
-  upsertRouteBlock,
+  blockRoute,
 } from "../src/index.ts";
 import type { PriceFile } from "../src/index.ts";
 import { cleanupAll, fixture, openStore, pricesOf, rejection, tempDir } from "./helpers.ts";
@@ -118,17 +118,21 @@ function block(
   at = AT,
 ) {
   return f.run(
-    upsertRouteBlock({
+    blockRoute({
       id: ulid(),
       machine: f.store.machine,
       block: {
         provider_instance_id: provider,
         model,
         reason: "quota",
+        source: "manual",
+        attempt: null,
         reset_at: resetAt,
+        ends_at: resetAt,
         evidence: "usage limit",
         blocked_at: at.toISOString(),
       },
+      attemptId: null,
       at: at.toISOString(),
     }),
   );
@@ -395,7 +399,7 @@ describe("resolve", () => {
     const result = await resolve(f, "bounded");
     expect(result.eligible?.provider).toBe("claudeAgent");
     expect(result.verdicts.map((v) => v.reason)).toEqual([
-      "route blocked (quota, reset at 2026-06-01T12:00:00.000Z)",
+      "route blocked (quota, until 2026-06-01T12:00:00.000Z)",
       "disabled in policy",
       "option 'thinking' value \"ultra\" not accepted",
       null,
@@ -415,7 +419,7 @@ describe("resolve", () => {
     const { f } = await checked("local", LOCAL);
     await block(f, "pi", "opencode-go/deepseek-v4.1-flash", null);
     expect((await resolve(f, "bounded")).eligible?.model).toBe("claude-sonnet-5-5");
-    await f.run(removeRouteBlock("pi", "opencode-go/deepseek-v4.1-flash"));
+    await f.run(removeRouteBlock("pi", "opencode-go/deepseek-v4.1-flash", AT.toISOString()));
     expect((await resolve(f, "bounded")).eligible?.model).toBe("opencode-go/deepseek-v4.1-flash");
   });
 
@@ -556,7 +560,7 @@ describe("migration v3", () => {
       expect((await opened.sql("PRAGMA user_version"))[0]).toEqual({
         user_version: LATEST_VERSION,
       });
-      expect(LATEST_VERSION).toBe(12);
+      expect(LATEST_VERSION).toBe(13);
       const tables = (
         await opened.sql<{ name: string }>(
           "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name",
@@ -577,17 +581,21 @@ describe("migration v3", () => {
       );
       expect((await opened.run(loadCatalog("local")))?.checked_at).toBe(checkedAt);
       await opened.run(
-        upsertRouteBlock({
+        blockRoute({
           id: ulid(),
           machine: opened.store.machine,
           block: {
             provider_instance_id: "pi",
             model: "x",
             reason: "auth",
+            source: "manual",
+            attempt: null,
             reset_at: null,
+            ends_at: null,
             evidence: null,
             blocked_at: checkedAt,
           },
+          attemptId: null,
           at: checkedAt,
         }),
       );

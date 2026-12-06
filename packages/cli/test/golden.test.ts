@@ -22,6 +22,16 @@ const golden = JSON.parse(readFileSync(join(FIXTURES, "nf-v2.golden.json"), "utf
 setDefaultTimeout(60_000);
 
 const home = realpathSync(mkdtempSync(join(tmpdir(), "nf-golden-home-")));
+const policyFile = join(home, "policy.yaml");
+/** The status recordings name the home and policy of this temporary store. */
+const RECORDED_PATHS: readonly (readonly [string, string])[] = [
+  [policyFile, "<POLICY>"],
+  [JSON.stringify(policyFile).slice(1, -1), "<POLICY>"],
+  [home, "<NF_HOME>"],
+  [JSON.stringify(home).slice(1, -1), "<NF_HOME>"],
+];
+const normalize = (text: string): string =>
+  RECORDED_PATHS.reduce((out, [from, to]) => out.split(from).join(to), text);
 const cwd = realpathSync(mkdtempSync(join(tmpdir(), "nf-golden-cwd-")));
 copyFileSync(join(FIXTURES, "nf-v2.db"), join(home, "nf.db"));
 copyFileSync(join(FIXTURES, "nf-v2.machine-id"), join(home, "machine-id"));
@@ -55,7 +65,7 @@ describe("nf output matches the previous implementation byte for byte", () => {
           NF_T3_STATE: join(FIXTURES, "statev2-absent.sqlite"),
         },
       });
-      expect({ code: r.status, out: r.stdout, err: r.stderr }).toEqual({
+      expect({ code: r.status, out: normalize(r.stdout), err: normalize(r.stderr) }).toEqual({
         code: g.code,
         out: g.out,
         err: g.err,

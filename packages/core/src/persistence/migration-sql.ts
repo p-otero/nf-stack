@@ -416,6 +416,49 @@ CREATE INDEX coordinator_notices_project ON coordinator_notices (project_id, tas
 CREATE INDEX coordinator_notices_state ON coordinator_notices (state, created_at);
 `;
 
+/**
+ * v13 turns `route_blocks` into a history ledger: one row per blocking period, with where it came
+ * from, the attempt that caused it, and when it stopped applying (`ends_at`). The unique route
+ * pair goes away so an ended period survives its replacement.
+ */
+const V13 = `
+CREATE TABLE route_blocks_v13 (
+  id TEXT PRIMARY KEY,
+  machine_id TEXT NOT NULL,
+  provider_instance_id TEXT NOT NULL,
+  model TEXT NOT NULL,
+  reason TEXT NOT NULL CHECK (reason IN ('quota','auth','availability','other')),
+  source TEXT NOT NULL CHECK (source IN ('manual','auto')),
+  attempt_id TEXT REFERENCES attempts (id),
+  reset_at TEXT,
+  ends_at TEXT,
+  evidence TEXT,
+  blocked_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+INSERT INTO route_blocks_v13 (id, machine_id, provider_instance_id, model, reason, source,
+    attempt_id, reset_at, ends_at, evidence, blocked_at, updated_at)
+  SELECT id, machine_id, provider_instance_id, model, reason, 'manual', NULL, reset_at, reset_at,
+    evidence, blocked_at, updated_at FROM route_blocks;
+DROP TABLE route_blocks;
+ALTER TABLE route_blocks_v13 RENAME TO route_blocks;
+CREATE INDEX route_blocks_route ON route_blocks (provider_instance_id, model, blocked_at);
+`;
+
 /** Index i holds the migration that brings user_version from i to i + 1. */
-export const MIGRATIONS: readonly string[] = [V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12];
+export const MIGRATIONS: readonly string[] = [
+  V1,
+  V2,
+  V3,
+  V4,
+  V5,
+  V6,
+  V7,
+  V8,
+  V9,
+  V10,
+  V11,
+  V12,
+  V13,
+];
 export const LATEST_VERSION = MIGRATIONS.length;

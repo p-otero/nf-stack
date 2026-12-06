@@ -2,13 +2,13 @@
   {
     "args": ["status", "--project", "demo"],
     "code": 0,
-    "out": "demo  C:/fixture/demo\ntasks 5: proposed 1, todo 1, working 1, review 1, done 1\nlive attempts:\n  DE-002-A2  active implementation thread=thread-w2 liveness=unknown\nready: none\nawaiting approval:\n  DE-005  Proposed follow-up\n",
+    "out": "demo  C:/fixture/demo\nhome  <NF_HOME>  policy <POLICY>\ntasks 5: proposed 1, todo 1, working 1, review 1, done 1\nlive attempts:\n  DE-002-A2  active implementation thread=thread-w2 liveness=unknown\nready: none\nawaiting approval:\n  DE-005  Proposed follow-up\n",
     "err": ""
   },
   {
     "args": ["status", "--project", "demo", "--json"],
     "code": 0,
-    "out": "{\"project\":{\"id\":\"01M7GMKFD22KAG73101C0JS7W7\",\"machine_id\":\"01M7GMKFCRWX4PWKKB09V9N1G8\",\"name\":\"demo\",\"prefix\":\"DE\",\"root_path\":\"C:/fixture/demo\",\"remote_url\":\"https://example.test/demo.git\",\"coordinator_environment_id\":null,\"coordinator_thread_id\":\"thread-coord\",\"coordinator_thread_link\":\"t3://thread/thread-coordinator-1\",\"created_at\":\"2026-11-15T22:17:48.706Z\"},\"counts\":{\"proposed\":1,\"todo\":1,\"working\":1,\"review\":1,\"blocked\":0,\"done\":1,\"cancelled\":0},\"total\":5,\"live_attempts\":[{\"key\":\"DE-002-A2\",\"task\":\"DE-002\",\"kind\":\"implementation\",\"status\":\"active\",\"thread_id\":\"thread-w2\",\"started_at\":\"2026-11-15T22:17:48.856Z\",\"liveness\":null,\"last_activity_at\":null}],\"ready\":[],\"proposals\":[{\"key\":\"DE-005\",\"title\":\"Proposed follow-up\"}]}\n",
+    "out": "{\"project\":{\"id\":\"01M7GMKFD22KAG73101C0JS7W7\",\"machine_id\":\"01M7GMKFCRWX4PWKKB09V9N1G8\",\"name\":\"demo\",\"prefix\":\"DE\",\"root_path\":\"C:/fixture/demo\",\"remote_url\":\"https://example.test/demo.git\",\"coordinator_environment_id\":null,\"coordinator_thread_id\":\"thread-coord\",\"coordinator_thread_link\":\"t3://thread/thread-coordinator-1\",\"created_at\":\"2026-11-15T22:17:48.706Z\"},\"home\":\"<NF_HOME>\",\"policy_file\":\"<POLICY>\",\"counts\":{\"proposed\":1,\"todo\":1,\"working\":1,\"review\":1,\"blocked\":0,\"done\":1,\"cancelled\":0},\"total\":5,\"live_attempts\":[{\"key\":\"DE-002-A2\",\"task\":\"DE-002\",\"kind\":\"implementation\",\"status\":\"active\",\"thread_id\":\"thread-w2\",\"started_at\":\"2026-11-15T22:17:48.856Z\",\"liveness\":null,\"last_activity_at\":null}],\"ready\":[],\"proposals\":[{\"key\":\"DE-005\",\"title\":\"Proposed follow-up\"}]}\n",
     "err": ""
   },
   {

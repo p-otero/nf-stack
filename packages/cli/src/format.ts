@@ -1,4 +1,4 @@
-import { TASK_KIND, routeKey, relativeAge } from "@nf/core";
+import { ROUTE_BLOCK_SOURCE, TASK_KIND, routeKey, relativeAge } from "@nf/core";
 import type {
   ApplyResult,
   Attempt,
@@ -172,13 +172,19 @@ export function attemptDetail(a: Attempt, reports: Report[] | null): string {
   return lines(...out);
 }
 
-export function statusText(project: Project, s: StatusSummary): string {
+export function statusText(
+  project: Project,
+  s: StatusSummary,
+  home: string,
+  policyFile: string,
+): string {
   const counts = Object.entries(s.counts)
     .filter(([, n]) => n > 0)
     .map(([k, n]) => `${k} ${n}`)
     .join(", ");
   const out = [
     `${project.name}  ${project.root_path}`,
+    policyLocationText(home, policyFile),
     `tasks ${s.total}${counts ? `: ${counts}` : ""}`,
     s.live_attempts.length > 0
       ? `live attempts:\n${s.live_attempts
@@ -371,18 +377,26 @@ export function policyResolveText(result: PolicyResolution): string {
   ].join("\n");
 }
 
+/** Where this nf reads its store and policy, for `nf status` and `nf policy show`. */
+export function policyLocationText(home: string, policyFile: string): string {
+  return `home  ${home}  policy ${policyFile}`;
+}
+
 export function routeBlockText(block: RouteBlock): string {
-  const until = block.reset_at === null ? "no reset" : `until ${block.reset_at}`;
+  const until = block.ends_at === null ? "no reset" : `until ${block.ends_at}`;
   const evidence = block.evidence === null ? "" : ` · ${block.evidence}`;
   return `blocked ${routeKey(block.provider_instance_id, block.model)} · ${block.reason} · ${until}${evidence}`;
 }
 
 export function routeBlockLine(block: RouteBlock, nowMs: number): string {
-  const reset = block.reset_at === null ? "until unblocked" : `until ${block.reset_at}`;
+  const until = block.ends_at === null ? "until unblocked" : `until ${block.ends_at}`;
   const age = relativeAge(Math.max(0, nowMs - Date.parse(block.blocked_at)));
-  const expired =
-    block.reset_at !== null && Date.parse(block.reset_at) <= nowMs ? "  (expired)" : "";
-  return `${routeKey(block.provider_instance_id, block.model)}  ${block.reason}  blocked ${age}  ${reset}${expired}`;
+  const origin =
+    block.source === ROUTE_BLOCK_SOURCE.AUTO && block.attempt !== null
+      ? `auto ${block.attempt}`
+      : block.source;
+  const expired = block.ends_at !== null && Date.parse(block.ends_at) <= nowMs ? "  (expired)" : "";
+  return `${routeKey(block.provider_instance_id, block.model)}  ${block.reason}  ${origin}  blocked ${age}  ${until}${expired}`;
 }
 
 /** One `nf skills link` or `nf setup` row: the action, its target and where that points. */

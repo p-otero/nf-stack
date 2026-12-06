@@ -7,7 +7,7 @@ import type {
   PolicyCandidate,
   RouteBlock,
 } from "@nf/contracts";
-import { routeKey } from "@nf/contracts";
+import { ROUTE_BLOCK_SOURCE, routeKey } from "@nf/contracts";
 
 /** A cached catalog older than this is stale: `nf policy status` exits 3 and the skills re-check. */
 export const STALE_AFTER_MS = 24 * 60 * 60 * 1000;
@@ -155,21 +155,22 @@ export function mergeCatalog(
   };
 }
 
-/** A block that still applies: no reset, or a reset in the future. */
+/** A block that still applies: no end, or an end in the future. A manual block wins over an auto one. */
 export function activeBlock(
   blocks: readonly RouteBlock[],
   provider: string,
   model: string,
   nowMs: number,
 ): RouteBlock | null {
+  let automatic: RouteBlock | null = null;
   for (const block of blocks) {
     if (block.provider_instance_id !== provider || block.model !== model) continue;
-    if (block.reset_at === null) return block;
-    const reset = Date.parse(block.reset_at);
-    if (Number.isNaN(reset)) return block;
-    if (nowMs < reset) return block;
+    const end = block.ends_at === null ? null : Date.parse(block.ends_at);
+    if (end !== null && !Number.isNaN(end) && nowMs >= end) continue;
+    if (block.source === ROUTE_BLOCK_SOURCE.MANUAL) return block;
+    automatic ??= block;
   }
-  return null;
+  return automatic;
 }
 
 export interface CandidateContext {
@@ -213,9 +214,9 @@ export function candidateReason(
   if (context.excluded.has(key)) return "excluded by --exclude";
   const block = activeBlock(context.blocks, candidate.provider, candidate.model, context.nowMs);
   if (block)
-    return block.reset_at === null
+    return block.ends_at === null
       ? `route blocked (${block.reason}, no reset)`
-      : `route blocked (${block.reason}, reset at ${block.reset_at})`;
+      : `route blocked (${block.reason}, until ${block.ends_at})`;
   const provider = findProvider(context.catalog, candidate.provider);
   if (!provider) return `provider '${candidate.provider}' not in ${context.environmentId} catalog`;
   if (provider.disabled)

@@ -9,7 +9,8 @@ usage: nf <command> [options]      add --json for machine output
   coordinator register [--thread <id>] [--project]
                                record one more coordinator thread of this project (idempotent);
                                its own turns count as coordination in stats
-  status                       counts, live attempts, ready tasks, proposals
+  status                       counts, live attempts, ready tasks, proposals, and the NF_HOME
+                               and policy file this nf reads
   task add --title --goal --acceptance (repeatable) [--depends-on NF-001] [--profile]
            [--analysis-mode review|autonomous] [--strategy direct|plan|cheap|review|auto]
            [--status proposed|todo] [--ui|--no-ui] [--kind implementation|design]
@@ -54,6 +55,9 @@ usage: nf <command> [options]      add --json for machine output
                                 a succeeded writing attempt moves the task to review unless
                                 acceptance items are unverified: it then stays in working and
                                 the note names them; --override --reason moves it anyway
+                                a failed attempt on quota (or with the provider's 429 body in
+                                --failure-detail) blocks its route automatically until the
+                                provider reset, or recovery.quota_block_minutes (default 60)
   attempt report NF-001-A1 --kind checkpoint|result [--file f]   (body on stdin; workers use this)
   attempt reconcile [--apply] [--stall-minutes N]
                                judge every live attempt from T3's state: running, stalled,
@@ -89,9 +93,9 @@ usage: nf <command> [options]      add --json for machine output
                                 reviews, skips, repairs and first-pass rate)
   policy show [--profile p] [--json]
                                validate the machine policy $NF_HOME/policy.yaml (copy the template
-                               there when missing) and print its profiles; limits
-                               {max_writers, max_reviews, per_route {provider:model: n}} cap the
-                               live attempts nf attempt start may add
+                               there when missing), print NF_HOME and the policy file, and its
+                               profiles; limits {max_writers, max_reviews, per_route
+                               {provider:model: n}} cap the live attempts nf attempt start may add
   policy check [--file f] [--env id] [--json]
                                merge a T3 orchestrator_capabilities JSON result (stdin or --file)
                                into that environment's cached catalog; report policy models that
@@ -113,8 +117,10 @@ usage: nf <command> [options]      add --json for machine output
                                head: HEAD), print {review, rule, reason, diff_lines,
                                touched_note_paths} and record a review_decision task event
   route block --provider --model --reason quota|auth|availability|other [--reset-at ISO]
-              [--evidence text]    stop routing to a route until reset (or until unblocked)
-  route unblock --provider --model | --all      route list
+              [--evidence text]    stop routing to a route until reset (or until unblocked);
+                               a manual block wins over an automatic one
+  route unblock --provider --model | --all      route list shows each block's source and, for an
+                               automatic block, the attempt that caused it
   board [--out path] [--json-only]
                                write a self-contained HTML snapshot of this project's tasks
                                (default $NF_HOME/boards/<project>-<UTC timestamp>.html)
