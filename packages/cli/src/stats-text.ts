@@ -331,6 +331,26 @@ export function reviewText(data: ReviewStats): string {
   return out.join("\n");
 }
 
+function elapsed(value: number | null): string {
+  if (value === null) return UNKNOWN;
+  if (value < 1000) return `${Math.round(value)}ms`;
+  const seconds = Math.round(value / 1000);
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.floor(seconds / 60);
+  const restSeconds = seconds % 60;
+  if (minutes < 60) return restSeconds === 0 ? `${minutes}m` : `${minutes}m${restSeconds}s`;
+  const hours = Math.floor(minutes / 60);
+  const restMinutes = minutes % 60;
+  return restMinutes === 0 ? `${hours}h` : `${hours}h${restMinutes}m`;
+}
+
+function wallText(usage: TaskUsage): string {
+  return (
+    `wall: ${elapsed(usage.wall_ms)}  blocked on route: ${elapsed(usage.blocked_on_route_ms)}  ` +
+    `wall excluding blocks: ${elapsed(usage.wall_ms_excluding_blocks)}`
+  );
+}
+
 export function taskText(usage: TaskUsage): string {
   const out = [
     `${usage.task.key}  ${usage.task.status}  ${usage.task.title}`,
@@ -340,6 +360,7 @@ export function taskText(usage: TaskUsage): string {
       usage.attempts.map((a: AttemptUsage) => [a.key, a.kind, a.status, ...metricCells(a)]),
     ),
   ];
+  if (usage.wall_ms !== null) out.push("", wallText(usage));
   const groups = usage.attempts.flatMap((attempt) =>
     attempt.subagents.groups.map((group) => ({ attempt: attempt.key, group })),
   );

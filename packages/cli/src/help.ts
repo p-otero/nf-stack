@@ -8,7 +8,8 @@ usage: nf <command> [options]      add --json for machine output
   project set [--prefix XYZ]   change the project's key prefix (re-keys its tasks/attempts)
   coordinator register [--thread <id>] [--project]
                                record one more coordinator thread of this project (idempotent);
-                               its own turns count as coordination in stats
+                               its own turns count as coordination in stats; task and attempt
+                               changes never need a registered coordinator
   status                       counts, live attempts, ready tasks, proposals, and the NF_HOME
                                and policy file this nf reads
   task add --title --goal --acceptance (repeatable) [--depends-on NF-001] [--profile]
@@ -86,7 +87,8 @@ usage: nf <command> [options]      add --json for machine output
                                ingest per-turn token usage from T3 Code and Pi (read-only)
   stats [--by task|attempt|model|profile|month|strategy|context|coordinator|review]
         [--profile-breakdown] [--all-projects]
-        stats task NF-001       token usage, API-equivalent cost and per-attempt cost to acceptance
+        stats task NF-001       token usage, API-equivalent cost, wall time (with the part blocked
+                                on an unavailable route) and per-attempt cost to acceptance
                                (--by strategy: tasks, cost to acceptance and first-pass rate;
                                 --by context: the same per context transfer;
                                 --by coordinator: the same per coordinating model, with its own

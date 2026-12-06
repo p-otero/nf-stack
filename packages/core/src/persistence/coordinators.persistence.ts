@@ -4,6 +4,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import type { CostQuality } from "@nf/contracts";
 import { textId } from "../domain/usage.ts";
 import { text } from "../domain/validate.ts";
+import { markThreadCoordination } from "./usage.persistence.ts";
 import type { StrategyScope } from "./usage-queries.persistence.ts";
 
 /** The coordinator thread whose turn started an attempt, and that turn's model. */
@@ -144,7 +145,8 @@ export const backfillAttemptCoordinators = Effect.fn(
 
 /**
  * Record one more coordinator thread of a project; registering a known thread changes nothing. A
- * new thread re-derives the project's attempts it would have started.
+ * new thread re-derives the project's attempts it would have started, and moves the turns already
+ * stored on it from unattributed to coordination.
  */
 export const registerCoordinatorThread = Effect.fn("CoordinatorStore.registerCoordinatorThread")(
   function* (projectId: string, value: string) {
@@ -161,6 +163,7 @@ export const registerCoordinatorThread = Effect.fn("CoordinatorStore.registerCoo
           created_at: at,
         })} ON CONFLICT DO NOTHING`;
         yield* backfillIn(sql);
+        yield* markThreadCoordination(thread);
         return { thread, created: true, threads: [...known, thread] };
       }),
     );

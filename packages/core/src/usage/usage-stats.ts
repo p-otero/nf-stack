@@ -1,3 +1,4 @@
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import { COST_QUALITY, NfError, TASK_STATUS, USAGE_BUCKET, USAGE_GROUPS } from "@nf/contracts";
 import type {
@@ -14,8 +15,10 @@ import type {
   UsageStats,
   UsageTotals,
 } from "@nf/contracts";
-import { isAggregateSourceKey } from "../domain/usage.ts";
+import { isAggregateSourceKey, modelAliases } from "../domain/usage.ts";
+import { fromJson } from "../domain/validate.ts";
 import { selectCoordinatorThreads } from "../persistence/coordinators.persistence.ts";
+import { listRouteBlocks } from "../persistence/policy.persistence.ts";
 import { TaskStore } from "../persistence/task-store.persistence.ts";
 import {
   selectChildSpawns,
@@ -28,8 +31,17 @@ import type {
   SpawnGroupRow,
   SpawnScope,
 } from "../persistence/subagent.persistence.ts";
-import { selectStatsEvents } from "../persistence/usage-queries.persistence.ts";
-import type { StatsEventRow } from "../persistence/usage-queries.persistence.ts";
+import {
+  selectStatsEvents,
+  selectTaskAcceptances,
+  selectTaskAttemptWindows,
+} from "../persistence/usage-queries.persistence.ts";
+import type {
+  StatsEventRow,
+  TaskAttemptWindowRow,
+} from "../persistence/usage-queries.persistence.ts";
+import { attemptWindow, fallbackRoutes, taskWallTime } from "./route-block-time.ts";
+import type { RouteRef, WallTime } from "./route-block-time.ts";
 
 /** Anything the cost summary needs: a stored event or one column of one. */
 export type CostedEvent = { readonly cost_usd: number | null; readonly cost_quality: CostQuality };
@@ -129,6 +141,57 @@ export interface StatsOptions {
   allProjects?: boolean | undefined;
 }
 
+function rowRoutes(row: TaskAttemptWindowRow): RouteRef[] {
+  const routes: RouteRef[] = [];
+  if (row.provider_instance_id !== null) {
+    if (row.model !== null) routes.push({ provider: row.provider_instance_id, model: row.model });
+    if (row.executed_model !== null)
+      routes.push({ provider: row.provider_instance_id, model: row.executed_model });
+  }
+  return [...routes, ...fallbackRoutes(fromJson(row.fallbacks))];
+}
+
+const taskWallTimes = Effect.fn("UsageStats.taskWallTimes")(function* (
+  rows: readonly StatsEventRow[],
+) {
+  const taskIds = [...new Set(rows.flatMap((row) => (row.task_id === null ? [] : [row.task_id])))];
+  const times = new Map<string, WallTime>();
+  if (taskIds.length === 0) return times;
+  const attempts = yield* selectTaskAttemptWindows(taskIds);
+  const acceptances = yield* selectTaskAcceptances(taskIds);
+  const blocks = yield* listRouteBlocks();
+  const nowMs = yield* Clock.currentTimeMillis;
+  for (const taskId of taskIds) {
+    times.set(
+      taskId,
+      taskWallTime({
+        attempts: attempts
+          .filter((row) => row.task_id === taskId)
+          .map((row) => ({
+            started_at: row.started_at,
+            ended_at: row.ended_at,
+            routes: rowRoutes(row),
+          })),
+        acceptedAt: acceptances.get(taskId) ?? null,
+        blocks,
+        nowMs,
+      }),
+    );
+  }
+  return times;
+});
+
+/** A `by: task` group belongs to one task only; a merged all-projects group stays without a span. */
+function groupWallTime(
+  list: readonly StatsEventRow[],
+  times: ReadonlyMap<string, WallTime>,
+): WallTime | undefined {
+  const ids = new Set(list.flatMap((row) => (row.task_id === null ? [] : [row.task_id])));
+  const [id] = ids;
+  if (ids.size !== 1 || id === undefined) return undefined;
+  return times.get(id);
+}
+
 /** Aggregate stored usage by task, attempt, model, profile or month. */
 export const usageStats = Effect.fn("UsageStats.usageStats")(function* (opts: StatsOptions) {
   const store = yield* TaskStore;
@@ -162,23 +225,38 @@ export const usageStats = Effect.fn("UsageStats.usageStats")(function* (opts: St
     project = { id: p.id, name: p.name };
   }
   const groups = new Map<string, StatsEventRow[]>();
+  const spawnScope: SpawnScope = project
+    ? { kind: "project", projectId: project.id, coordinatorThreads }
+    : { kind: "all" };
+  const rawSpawnsByModel =
+    by === "model" ? yield* selectSpawnCountsByModel(spawnScope) : new Map<string, number>();
+  const aliases =
+    by === "model"
+      ? modelAliases([
+          ...rows.flatMap((row) => (row.model === null ? [] : [row.model])),
+          ...rawSpawnsByModel.keys(),
+        ])
+      : new Map<string, string>();
+  const modelKey = (model: string | null): string =>
+    model === null ? "(unknown)" : (aliases.get(model) ?? model);
   for (const row of rows) {
-    const key = groupKey(row, by);
+    const key = by === "model" ? modelKey(row.model) : groupKey(row, by);
     const list = groups.get(key) ?? [];
     list.push(row);
     groups.set(key, list);
   }
-  const spawnScope: SpawnScope = project
-    ? { kind: "project", projectId: project.id, coordinatorThreads }
-    : { kind: "all" };
-  const spawnsByModel =
-    by === "model" ? yield* selectSpawnCountsByModel(spawnScope) : new Map<string, number>();
+  const spawnsByModel = new Map<string, number>();
+  for (const [model, count] of rawSpawnsByModel) {
+    const key = model === "(unknown)" ? model : modelKey(model);
+    spawnsByModel.set(key, (spawnsByModel.get(key) ?? 0) + count);
+  }
   const spawnsByAttempt =
     by === "model" ? new Map<string, number>() : yield* selectSpawnCountsByAttempt(spawnScope);
   if (by === "model") {
     // A model used only for provider-native subagents has no priced events of its own.
     for (const model of spawnsByModel.keys()) if (!groups.has(model)) groups.set(model, []);
   }
+  const wallTimes = by === "task" ? yield* taskWallTimes(rows) : new Map<string, WallTime>();
   const spawnsOf = (key: string, list: readonly StatsEventRow[]): number => {
     if (by === "model") return spawnsByModel.get(key) ?? 0;
     const attempts = new Set<string>();
@@ -190,11 +268,15 @@ export const usageStats = Effect.fn("UsageStats.usageStats")(function* (opts: St
     for (const attempt of attempts) total += spawnsByAttempt.get(attempt) ?? 0;
     return total;
   };
-  const usageRow = (key: string, list: readonly StatsEventRow[]): UsageRow => ({
-    key,
-    spawns: spawnsOf(key, list),
-    ...totals(list),
-  });
+  const usageRow = (key: string, list: readonly StatsEventRow[]): UsageRow => {
+    const wall = groupWallTime(list, wallTimes);
+    return {
+      key,
+      spawns: spawnsOf(key, list),
+      ...wall,
+      ...totals(list),
+    };
+  };
   const out: UsageRow[] = [...groups.entries()]
     .map(([key, list]) => usageRow(key, list))
     .toSorted((a, b) =>
@@ -258,6 +340,12 @@ export const taskUsage = Effect.fn("UsageStats.taskUsage")(function* (
   });
   const spawns = yield* selectSpawnGroups(attempts.map((a) => a.id));
   const children = yield* selectChildSpawns(attempts.map((a) => a.id));
+  const wall = taskWallTime({
+    attempts: attempts.map(attemptWindow),
+    acceptedAt: (yield* selectTaskAcceptances([task.id])).get(task.id) ?? null,
+    blocks: yield* listRouteBlocks(),
+    nowMs: yield* Clock.currentTimeMillis,
+  });
   const attemptUsage = (attempt: Attempt): AttemptUsage => {
     const own = rows.filter((row) => row.attempt_id === attempt.id);
     const childRows = rows.filter((row) => row.parent_attempt_id === attempt.id);
@@ -276,6 +364,7 @@ export const taskUsage = Effect.fn("UsageStats.taskUsage")(function* (
   const usage: TaskUsage = {
     task: { key: task.key, title: task.title, status: task.status },
     done: task.status === TASK_STATUS.DONE,
+    ...wall,
     attempts: attemptRows,
     totals: sum,
     cost_to_acceptance: sum.cost,
