@@ -72,7 +72,8 @@ prices: {}
 #     kinds: [ design ]
 #     strategy: [ review ]
 #     paths: [ "**/migrations/**", "**/auth/**", "**/security/**", "**/package.json" ]
-#     lockfile_changed: true
+#     lockfile_changed: true      # or created_too: also a lockfile the change creates
+#     module_collision: true      # a specifier two files answer
 #     diff_lines_over: 400
 #     unverified_acceptance: true
 #   never_when:
@@ -90,3 +91,4 @@ recovery:
   reasoning_escalations: 1                   # automatic diagnostic escalations per blocker
   # quota_block_minutes: 60                   # automatic quota block when the provider gives no reset
   # quota_probe_minutes: 45                   # a quota block becomes probe due after this long
+  # dispatch_timeout_minutes: 15              # a live attempt with no thread after this long is stale_dispatch

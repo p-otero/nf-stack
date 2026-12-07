@@ -1,10 +1,10 @@
 # Integration brief
 
-Copy this template into the brief you give the integrator. The integrator merges the sources in the target branch's worktree with `delegate_task`; the coordinator does not cherry-pick, resolve conflicts or commit in product paths.
+Copy this template into the integrator's brief. The integrator merges the sources in the target branch's worktree with `delegate_task`; the coordinator does not cherry-pick, resolve conflicts or commit in product paths.
 
 ## Goal
 
-<The outcome the merged result delivers, and the task or tasks it completes.>
+<The outcome the merged result delivers and the tasks it completes.>
 
 ## Inputs
 
@@ -34,19 +34,19 @@ A shared contract changes (schema, status or kind enum, public type, CLI output)
 - Task acceptance: <each acceptance item, the command or artifact that shows it, and its result>.
 - Merged surfaces: <targeted commands for the code both sources touch>.
 
-Run every check on the merged tree, not on a source. Record the exact command and its result; an unrun check is reported as unrun, never as a pass.
+Run every check on the merged tree, not on a source. Name the run that produced each result (your attempt key, exact command, ports), never the implementer's; an unrun check is reported as unrun.
 
 ## Commit identity and window
 
-- Author: <name and email from the repository configuration>; never change the configuration.
+- Author: <name and email from the repository configuration>; never change it.
 - Window: <the commit window the coordinator authorized; stop and report outside it>.
-- One commit per logical change. No unrelated formatting or cleanup.
+- One commit per logical change; no unrelated cleanup.
 
 ## Report
 
 ```text
 MERGED SHAS: <one per source, plus the merge commit if there is one>
 CONFLICTS: <file -> both sides -> how they compose; or none>
-CHECKS: <command -> PASS | FAIL -> acceptance items covered>
+CHECKS: <attempt key, command, ports -> PASS | FAIL -> acceptance items covered>
 REMAINING RISKS: <untested surfaces, follow-ups, or none>
 ```
