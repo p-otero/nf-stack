@@ -216,7 +216,7 @@ function livenessLine(attempt: AttemptLivenessReport["attempts"][number]): strin
 /** `nf attempt reconcile`: per-attempt liveness with its evidence, then what --apply did. */
 export function livenessText(project: Project, report: AttemptLivenessReport): string {
   const out = [
-    `${project.name}  ${project.root_path}  stall ${report.stall_minutes}m  ${report.applied ? "applied" : "read-only"}`,
+    `${project.name}  ${project.root_path}  stall ${report.stall_minutes}m  dispatch ${report.dispatch_timeout_minutes}m  ${report.applied ? "applied" : "read-only"}`,
     ...(report.attempts.length === 0
       ? ["no live attempts"]
       : report.attempts.flatMap((attempt) => livenessLine(attempt))),

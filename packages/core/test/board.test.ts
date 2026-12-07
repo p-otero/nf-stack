@@ -425,7 +425,7 @@ describe("board views", () => {
       thread_id: null,
     });
 
-    // A dispatch T3 never turned into a thread past the stall window is flagged, not hidden.
+    // A dispatch T3 never turned into a thread past the dispatch timeout is flagged, not hidden.
     const unbound = await addTask(f, { title: "Unbound" });
     await startImpl(f, unbound.key, { clientRequestId: "demo-T-002-A1" });
     await f.sql(
@@ -434,7 +434,9 @@ describe("board views", () => {
     );
     const [, stale] = await f.run(boardViews(f.projectId, AT, { t3State: state.file }));
     expect(stale?.attempts[0]).toMatchObject({ status: "dispatching", liveness: "suspect_dead" });
-    expect(stale?.attempts[0]?.livenessEvidence).toBe("Sent 52 hours ago, but T3 never started it");
+    expect(stale?.attempts[0]?.livenessEvidence).toBe(
+      "No conversation 52 hours after it started; the dispatch is lost",
+    );
   });
 
   test("the views decode against the board contract schema", async () => {

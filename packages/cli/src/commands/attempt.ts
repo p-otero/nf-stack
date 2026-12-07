@@ -9,7 +9,6 @@ import {
   attemptLiveness,
   autoBlockQuotaRoute,
   detachArtifact,
-  loadPolicy,
   loadProjectConfig,
   pullRequestHref,
   t3StatePath,
@@ -18,6 +17,7 @@ import type { AttemptAttachment, AttemptPatch } from "@nf/core";
 import { UsageError, parse } from "../args.ts";
 import { Cli } from "../context.ts";
 import { attachmentLine, attemptDetail, livenessText, uiEvidenceHint } from "../format.ts";
+import { dispatchTimeoutMinutes, machinePolicy } from "../policy-read.ts";
 
 /** `--add-check` JSON: command and result are required text. */
 const CheckInput = Schema.Struct({
@@ -26,16 +26,6 @@ const CheckInput = Schema.Struct({
   detail: Schema.optional(Schema.NullOr(Schema.String)),
 });
 const decodeCheck = Schema.decodeUnknownOption(CheckInput);
-
-/** The machine policy, or null when this machine has none; a broken one still fails. */
-const machinePolicy = Effect.fn("cli.attempt.machinePolicy")(function* (home: string) {
-  return yield* loadPolicy(home).pipe(
-    Effect.catchIf(
-      (error) => error.code === "no_policy",
-      () => Effect.succeed(null),
-    ),
-  );
-});
 
 const start = Effect.fn("cli.attempt.start")(function* (argv: string[]) {
   const cli = yield* Cli;
@@ -233,7 +223,8 @@ const report = Effect.fn("cli.attempt.report")(function* (argv: string[]) {
 
 /**
  * Judge the project's live attempts from T3's projections. Read-only by default; `--apply` only
- * records a gone thread as `unknown` and a finished failure as `failed`.
+ * records a gone thread as `unknown`, a finished failure as `failed`, and a dispatch that never got
+ * a thread within the dispatch timeout as `failed` with `dispatch_lost`.
  */
 const reconcile = Effect.fn("cli.attempt.reconcile")(function* (argv: string[]) {
   const cli = yield* Cli;
@@ -251,6 +242,7 @@ const reconcile = Effect.fn("cli.attempt.reconcile")(function* (argv: string[]) 
     attemptLiveness(project.id, {
       t3State: t3StatePath(cli.env),
       stallMinutes,
+      dispatchTimeoutMinutes: yield* dispatchTimeoutMinutes(cli.home),
       apply: a.bool("apply"),
     }),
   );

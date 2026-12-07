@@ -10,8 +10,9 @@ usage: nf <command> [options]      add --json for machine output
                                record one more coordinator thread of this project (idempotent);
                                its own turns count as coordination in stats; task and attempt
                                changes never need a registered coordinator
-  status                       counts, live attempts, ready tasks, proposals, and the NF_HOME
-                               and policy file this nf reads
+  status                       counts, live attempts with their liveness (stale_dispatch:
+                               no thread after recovery.dispatch_timeout_minutes), ready
+                               tasks, proposals, and the NF_HOME and policy file this nf reads
   task add --title --goal --acceptance (repeatable) [--depends-on NF-001] [--parent NF-001] [--profile]
            [--analysis-mode review|autonomous] [--strategy direct|plan|cheap|review|auto]
            [--status proposed|todo] [--ui|--no-ui] [--kind implementation|design]
@@ -72,9 +73,13 @@ usage: nf <command> [options]      add --json for machine output
   attempt report NF-001-A1 --kind checkpoint|result [--file f]   (body on stdin; workers use this)
   attempt reconcile [--apply] [--stall-minutes N]
                                judge every live attempt from T3's state: running, stalled,
-                               waiting_input, finished_ok, finished_failed or missing
-                               (read-only unless --apply); binds an attempt with no thread to
-                               the delegated thread T3 created for it
+                               waiting_input, finished_ok, finished_failed, missing or
+                               stale_dispatch (live with no thread after
+                               recovery.dispatch_timeout_minutes, default 15)
+                               (read-only unless --apply); --apply finishes a stale dispatch
+                               failed with failure_class dispatch_lost, which releases its
+                               integration lock and limit slots, and binds an attempt with no
+                               thread to the delegated thread T3 created for it
   attempt show NF-001-A1 [--reports] [--attachments]
   attempt attach NF-001-A1 --file path [--kind screenshot|recording|file]
            [--theme light|dark] [--name screen]

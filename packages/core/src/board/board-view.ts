@@ -12,16 +12,18 @@ import {
   TaskView,
 } from "@nf/contracts";
 import type {
+  Attempt,
   AttemptLiveness,
   AttemptLivenessView,
   AttemptView,
   AttachmentView,
   Liveness,
+  Project,
   Quantity,
+  Task,
   TokenFields,
   UsageSummary,
 } from "@nf/contracts";
-import type { Attempt, Project, Task } from "@nf/contracts";
 import { attemptLiveness } from "../attempts/attempt-liveness.ts";
 import { taskUiChange } from "../attempts/ui-change.ts";
 import {
@@ -71,15 +73,12 @@ function tokenQuantity(rows: readonly StatsEventRow[], key: keyof TokenFields): 
  * priced ones makes the total a floor, so it is estimated rather than measured.
  */
 function costQuantity(rows: readonly StatsEventRow[]): Quantity {
-  const priced = rows.filter(
-    (row) => !isAggregateSourceKey(row.source_key) && row.cost_usd !== null,
-  );
+  const costed = rows.filter((row) => !isAggregateSourceKey(row.source_key));
+  const priced = costed.filter((row) => row.cost_usd !== null);
   if (priced.length === 0) return unknown();
   const value = Number(priced.reduce((total, row) => total + (row.cost_usd ?? 0), 0).toFixed(12));
-  const unpriced = rows.some(
-    (row) => !isAggregateSourceKey(row.source_key) && row.cost_usd === null,
-  );
   const estimated = priced.some((row) => row.cost_quality === COST_QUALITY.ESTIMATED);
+  const unpriced = priced.length < costed.length;
   return unpriced || estimated
     ? { value, quality: QUALITY.ESTIMATED, source: "litellm" }
     : { value, quality: QUALITY.MEASURED, source: "pi" };
@@ -100,9 +99,8 @@ function usageSummary(rows: readonly StatsEventRow[], durationMs?: number): Usag
 }
 
 /**
- * The store keeps no heartbeat, so liveness follows the status and the newest usage event the
- * attempt produced: dispatching is running, a live attempt that reported usage within 10 minutes
- * is running, within 6 hours idle, and older (or an `unknown` status) suspect_dead.
+ * The store keeps no heartbeat: liveness follows the status and the newest usage event — dispatching
+ * is running, usage within 10 minutes is running, within 6 hours idle, and older suspect_dead.
  */
 function attemptLivenessHeuristic(
   attempt: Attempt,
@@ -127,6 +125,7 @@ const BOARD_LIVENESS = {
   [ATTEMPT_LIVENESS.FINISHED_OK]: LIVENESS.FINISHED,
   [ATTEMPT_LIVENESS.FINISHED_FAILED]: LIVENESS.FINISHED,
   [ATTEMPT_LIVENESS.MISSING]: LIVENESS.SUSPECT_DEAD,
+  [ATTEMPT_LIVENESS.STALE_DISPATCH]: LIVENESS.SUSPECT_DEAD,
 } satisfies Record<AttemptLiveness, Liveness>;
 
 /** Liveness from T3's projections when they were read; the recorded heuristic otherwise. */
@@ -137,10 +136,9 @@ function attemptLivenessOf(
   nowMs: number,
 ): Liveness {
   if (!isLiveAttemptStatus(attempt.status)) return LIVENESS.FINISHED;
-  if (verdict === undefined || verdict.liveness === null) {
-    return attemptLivenessHeuristic(attempt, lastActivityAt, nowMs);
-  }
-  return BOARD_LIVENESS[verdict.liveness];
+  return verdict === undefined || verdict.liveness === null
+    ? attemptLivenessHeuristic(attempt, lastActivityAt, nowMs)
+    : BOARD_LIVENESS[verdict.liveness];
 }
 
 function lastActivity(rows: readonly StatsEventRow[]): string | undefined {
@@ -162,9 +160,8 @@ function duration(attempt: Attempt): number | undefined {
 }
 
 function attemptBlocker(attempt: Attempt): AttemptView["blocker"] {
-  if (attempt.status !== ATTEMPT_STATUS.FAILED) return undefined;
   const summary = attempt.failure_detail ?? attempt.outcome;
-  if (!summary) return undefined;
+  if (attempt.status !== ATTEMPT_STATUS.FAILED || !summary) return undefined;
   return {
     kind: attempt.failure_class ?? ATTEMPT_STATUS.FAILED,
     summary,
@@ -326,10 +323,7 @@ export interface BoardOptions {
   artifactBase?: string | undefined;
 }
 
-/**
- * Liveness of the project's live attempts from T3's projections, by attempt key. A missing or
- * unreadable source leaves the map empty and the board on its recorded heuristic.
- */
+/** Live attempts' liveness from T3's projections by key; an unreadable source leaves it empty. */
 const livenessVerdicts = Effect.fnUntraced(function* (
   projectId: string,
   t3State: string | undefined,
@@ -345,10 +339,9 @@ const livenessVerdicts = Effect.fnUntraced(function* (
 });
 
 /**
- * The board views of one project: tasks with their attempts, dependencies and usage, ready for
- * the Eskais UI AgentTaskBoard. `at` is the snapshot's "now": it dates the liveness heuristic and
- * is what the board displays as `generatedAt`. With `t3State`, live attempts get T3's own
- * liveness (running, stalled, waiting, finished, missing); without it, the recorded heuristic.
+ * The board views of one project: tasks with attempts, dependencies and usage for the Eskais UI
+ * AgentTaskBoard. `at` is the snapshot's "now", dating the liveness heuristic and shown as
+ * `generatedAt`; with `t3State`, live attempts get T3's own liveness, else the recorded heuristic.
  */
 export const boardViews = Effect.fn("Board.boardViews")(function* (
   projectId: string,

@@ -41,6 +41,8 @@ export const PolicyRecovery = Schema.Struct({
   quota_block_minutes: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
   /** How long a quota block waits before NF may probe it for an early recovery. */
   quota_probe_minutes: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
+  /** How long a live attempt may wait for its T3 thread before its dispatch counts as lost. */
+  dispatch_timeout_minutes: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
 });
 export type PolicyRecovery = typeof PolicyRecovery.Type;
 

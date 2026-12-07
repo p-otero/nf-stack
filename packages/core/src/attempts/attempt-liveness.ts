@@ -6,6 +6,7 @@ import {
   ATTEMPT_LIVENESS,
   ATTEMPT_STATUS,
   AttemptLivenessReport,
+  DEFAULT_DISPATCH_TIMEOUT_MINUTES,
   DEFAULT_STALL_MINUTES,
   MECHANISM,
 } from "@nf/contracts";
@@ -16,7 +17,12 @@ import type {
   AttemptLivenessReport as AttemptLivenessReportType,
   AttemptLivenessView,
 } from "@nf/contracts";
-import { classifyThread, pendingThreadVerdict } from "../domain/liveness.ts";
+import {
+  classifyThread,
+  dispatchIsStale,
+  pendingThreadVerdict,
+  staleDispatchVerdict,
+} from "../domain/liveness.ts";
 import type { ThreadActivity } from "../domain/liveness.ts";
 import { errorText } from "../domain/errors.ts";
 import { TaskStore } from "../persistence/task-store.persistence.ts";
@@ -30,8 +36,13 @@ export interface AttemptLivenessOptions {
   t3State: string;
   /** Minutes of silence that make a running run stalled. */
   stallMinutes?: number | undefined;
+  /** Minutes a live attempt may wait for its T3 thread before its dispatch counts as lost. */
+  dispatchTimeoutMinutes?: number | undefined;
   now?: Date | undefined;
-  /** Record `missing` as `unknown` and `finished_failed` as `failed`. Never touches tasks. */
+  /**
+   * Record `missing` as `unknown`, `finished_failed` and `stale_dispatch` as `failed`. Never
+   * touches tasks.
+   */
   apply?: boolean | undefined;
   /** A missing or unreadable source yields null liveness instead of an error. */
   bestEffort?: boolean | undefined;
@@ -41,6 +52,14 @@ export interface AttemptLivenessOptions {
 function changeOf(view: AttemptLivenessView): AttemptLivenessChange | null {
   if (view.status === ATTEMPT_STATUS.UNKNOWN && view.liveness === ATTEMPT_LIVENESS.MISSING) {
     return null;
+  }
+  if (view.liveness === ATTEMPT_LIVENESS.STALE_DISPATCH) {
+    return {
+      attempt: view.attempt,
+      from: view.status,
+      to: ATTEMPT_STATUS.FAILED,
+      liveness: view.liveness,
+    };
   }
   if (view.liveness === ATTEMPT_LIVENESS.MISSING) {
     return {
@@ -175,8 +194,9 @@ function bindChange(judged: JudgedAttempt): AttemptLivenessChange | null {
 
 /**
  * Judge every live attempt from T3's own projections: read-only unless `apply` records a gone
- * thread as `unknown` or a finished failure as `failed`; an attempt with no thread id binds to the
- * thread T3 created for it. Never a success and never the task's status.
+ * thread as `unknown`, a finished failure as `failed`, or a dispatch that never got a thread within
+ * the dispatch timeout as `failed`/`dispatch_lost`; an attempt with no thread id binds to the thread
+ * T3 created for it. Never a success and never the task's status.
  */
 export const attemptLiveness = Effect.fn("AttemptLiveness.attemptLiveness")(function* (
   projectId: string,
@@ -186,6 +206,7 @@ export const attemptLiveness = Effect.fn("AttemptLiveness.attemptLiveness")(func
   const project = yield* store.getProject(projectId);
   const live = yield* store.liveAttempts(projectId);
   const stallMinutes = options.stallMinutes ?? DEFAULT_STALL_MINUTES;
+  const dispatchTimeoutMinutes = options.dispatchTimeoutMinutes ?? DEFAULT_DISPATCH_TIMEOUT_MINUTES;
   const nowMs = (options.now ?? new Date()).getTime();
   const threadIds = new Set(live.flatMap((a) => (a.thread_id === null ? [] : [a.thread_id])));
   const dispatches = live.flatMap((attempt) => {
@@ -289,28 +310,27 @@ export const attemptLiveness = Effect.fn("AttemptLiveness.attemptLiveness")(func
     const threadId = attempt.thread_id ?? bindings.get(attempt.key) ?? null;
     const reuse = attempt.mechanism === MECHANISM.THREAD_SEND_REUSE;
     const runId = runIds.get(attempt.key) ?? null;
-    const verdict = !read.available
-      ? null
-      : threadId !== null
-        ? classifyThread(
-            read.threads.get(threadId) ?? null,
-            { thread_id: threadId, started_at: attempt.started_at, reuse, run_id: runId },
-            nowMs,
-            stallMinutes,
-          )
-        : dispatch === null
+    const stale =
+      threadId === null && dispatchIsStale(attempt.started_at, nowMs, dispatchTimeoutMinutes);
+    const verdict = stale
+      ? staleDispatchVerdict(attempt.started_at, nowMs, dispatchTimeoutMinutes)
+      : !read.available
+        ? null
+        : threadId !== null
           ? classifyThread(
-              null,
-              { thread_id: null, started_at: attempt.started_at, reuse, run_id: runId },
+              read.threads.get(threadId) ?? null,
+              { thread_id: threadId, started_at: attempt.started_at, reuse, run_id: runId },
               nowMs,
               stallMinutes,
             )
-          : pendingThreadVerdict(
-              dispatch.client_request_id,
-              attempt.started_at,
-              nowMs,
-              stallMinutes,
-            );
+          : dispatch === null
+            ? classifyThread(
+                null,
+                { thread_id: null, started_at: attempt.started_at, reuse, run_id: runId },
+                nowMs,
+                stallMinutes,
+              )
+            : pendingThreadVerdict(dispatch.client_request_id, attempt.started_at, nowMs);
     const view: AttemptLivenessView = {
       attempt: attempt.key,
       task: attempt.task_key,
@@ -354,10 +374,15 @@ export const attemptLiveness = Effect.fn("AttemptLiveness.attemptLiveness")(func
         });
         if (updated.status === entry.view.status) continue;
       } else if (change.to === ATTEMPT_STATUS.FAILED) {
+        const lost = entry.view.liveness === ATTEMPT_LIVENESS.STALE_DISPATCH;
         yield* store.finishAttempt(projectId, entry.view.attempt, {
           status: ATTEMPT_STATUS.FAILED,
-          failure_class: entry.view.failure?.class ?? ATTEMPT_FAILURE.FAILED,
-          failure_detail: entry.view.failure?.message ?? entry.view.evidence,
+          failure_class: lost
+            ? ATTEMPT_FAILURE.DISPATCH_LOST
+            : (entry.view.failure?.class ?? ATTEMPT_FAILURE.FAILED),
+          failure_detail: lost
+            ? entry.view.evidence
+            : (entry.view.failure?.message ?? entry.view.evidence),
           actor: ACTOR_ROLE.COORDINATOR,
         });
       }
@@ -381,6 +406,7 @@ export const attemptLiveness = Effect.fn("AttemptLiveness.attemptLiveness")(func
     project: { id: project.id, name: project.name },
     applied: options.apply === true,
     stall_minutes: stallMinutes,
+    dispatch_timeout_minutes: dispatchTimeoutMinutes,
     attempts: views.map(withApplied),
     changes,
     warnings: read.warnings,

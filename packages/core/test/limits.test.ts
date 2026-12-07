@@ -1,9 +1,13 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import type { PolicyLimits } from "@nf/contracts";
-import { NfError } from "../src/index.ts";
+import { NfError, attemptLiveness } from "../src/index.ts";
 import { addTask, cleanupAll, fixture, reviewed, startImpl, tempDir } from "./helpers.ts";
+import { t3State } from "./t3-state.ts";
 
 afterEach(cleanupAll);
+
+const minutesAgo = (minutes: number): string =>
+  new Date(Date.now() - minutes * 60_000).toISOString();
 
 async function rejects(fn: () => Promise<unknown>, code: string, match?: RegExp): Promise<NfError> {
   try {
@@ -167,5 +171,40 @@ describe("policy limits at attempt start", () => {
       "created",
     ]);
     expect((await f.store.listAttempts(f.projectId, b.key)).length).toBe(0);
+  });
+
+  test("a stale dispatch holds its locks until reconcile --apply finishes it", async () => {
+    const f = await fixture();
+    const state = t3State();
+    state.db.close();
+    const [a, b, c] = [await addTask(f), await addTask(f), await addTask(f)];
+    await reviewed(f, a.key);
+    await reviewed(f, b.key);
+    const cap: PolicyLimits = { max_writers: 1 };
+    const held = await startImpl(f, a.key, { kind: "integration", branch: "main", limits: cap });
+    await f.sql("UPDATE attempts SET started_at = ? WHERE key = ?", minutesAgo(30), held.key);
+    await rejects(
+      () => startImpl(f, b.key, { kind: "integration", branch: "main" }),
+      "integration_locked",
+      /main already has a live integration/,
+    );
+    await rejects(() => startImpl(f, c.key, { limits: cap }), "writer_limit", /max_writers 1/);
+
+    const judged = await f.run(attemptLiveness(f.projectId, { t3State: state.file, apply: true }));
+    expect(judged.changes).toEqual([
+      { attempt: held.key, from: "dispatching", to: "failed", liveness: "stale_dispatch" },
+    ]);
+    expect(await f.store.getAttempt(f.projectId, held.key)).toMatchObject({
+      status: "failed",
+      failure_class: "dispatch_lost",
+    });
+
+    const writer = await startImpl(f, c.key, { limits: cap });
+    await f.store.finishAttempt(f.projectId, writer.key, { status: "failed" });
+    const next = await startImpl(f, b.key, { kind: "integration", branch: "main", limits: cap });
+    expect(next.branch).toBe("main");
+    expect((await f.store.liveAttempts(f.projectId)).map((attempt) => attempt.key)).toEqual([
+      next.key,
+    ]);
   });
 });

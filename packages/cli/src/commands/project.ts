@@ -4,6 +4,7 @@ import type { AttemptLivenessView, StatusSummary } from "@nf/core";
 import { parse, UsageError } from "../args.ts";
 import { Cli } from "../context.ts";
 import { statusText } from "../format.ts";
+import { dispatchTimeoutMinutes } from "../policy-read.ts";
 
 type LiveAttempt = StatusSummary["live_attempts"][number];
 
@@ -76,7 +77,11 @@ export const status = Effect.fn("cli.status")(function* (argv: string[]) {
   const project = yield* cli.project;
   const summary = yield* (yield* cli.store).summary(project.id);
   const report = yield* cli.withStore(
-    attemptLiveness(project.id, { t3State: t3StatePath(cli.env), bestEffort: true }),
+    attemptLiveness(project.id, {
+      t3State: t3StatePath(cli.env),
+      dispatchTimeoutMinutes: yield* dispatchTimeoutMinutes(cli.home),
+      bestEffort: true,
+    }),
   );
   const verdicts = new Map(report.attempts.map((attempt) => [attempt.attempt, attempt]));
   const merged: StatusSummary = {

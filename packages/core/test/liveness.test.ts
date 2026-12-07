@@ -50,7 +50,11 @@ async function project(specs: readonly AttemptSpec[]): Promise<Fixture> {
   return f;
 }
 
-function judge(f: Fixture, state: string, over: { apply?: boolean; stallMinutes?: number } = {}) {
+function judge(
+  f: Fixture,
+  state: string,
+  over: { apply?: boolean; stallMinutes?: number; dispatchTimeoutMinutes?: number } = {},
+) {
   return f.run(attemptLiveness(f.projectId, { t3State: state, now: new Date(NOW), ...over }));
 }
 
@@ -826,7 +830,7 @@ describe("binding a delegated attempt to the thread T3 created", () => {
     });
   });
 
-  test("a dispatch with no thread past the stall window is missing, and --apply records unknown", async () => {
+  test("a dispatch with no thread past the dispatch timeout is stale, and --apply finishes it failed", async () => {
     const state = t3State();
     const f = await dispatch("repo-T-001-A1");
     await f.sql("UPDATE attempts SET started_at = ? WHERE key = 'T-001-A1'", minutesAgo(90));
@@ -835,20 +839,88 @@ describe("binding a delegated attempt to the thread T3 created", () => {
     const read = await judge(f, state.file);
     expect(byKey(read).get("T-001-A1")).toMatchObject({
       status: "dispatching",
-      liveness: "missing",
+      liveness: "stale_dispatch",
       thread_id: null,
       run_id: null,
+      last_activity_at: null,
     });
     expect(byKey(read).get("T-001-A1")?.evidence).toBe(
-      "no T3 thread for client request repo-T-001-A1 90m after dispatch",
+      `no T3 thread 1 hour after the attempt started at ${minutesAgo(90)} (dispatch timeout 15m)`,
     );
-    expect(byKey(read).get("T-001-A1")?.reason).toBe("Sent 1 hour ago, but T3 never started it");
+    expect(byKey(read).get("T-001-A1")?.reason).toBe(
+      "No conversation 1 hour after it started; the dispatch is lost",
+    );
     expect(read.changes).toEqual([
-      { attempt: "T-001-A1", from: "dispatching", to: "unknown", liveness: "missing" },
+      { attempt: "T-001-A1", from: "dispatching", to: "failed", liveness: "stale_dispatch" },
     ]);
 
     await judge(f, state.file, { apply: true });
-    expect(await f.store.getAttempt(f.projectId, "T-001-A1")).toMatchObject({ status: "unknown" });
+    expect(await f.store.getAttempt(f.projectId, "T-001-A1")).toMatchObject({
+      status: "failed",
+      failure_class: "dispatch_lost",
+      failure_detail: `no T3 thread 1 hour after the attempt started at ${minutesAgo(90)} (dispatch timeout 15m)`,
+    });
+  });
+
+  test("a stale dispatch is flagged whatever the live status, and only past the timeout", async () => {
+    const f = await dispatch("repo-T-001-A1");
+    await f.sql("UPDATE attempts SET started_at = ? WHERE key = 'T-001-A1'", minutesAgo(10));
+    const state = t3State();
+    state.db.close();
+
+    // Younger than the timeout: no thread is still a dispatch in flight.
+    const young = await judge(f, state.file);
+    expect(byKey(young).get("T-001-A1")).toMatchObject({
+      status: "dispatching",
+      liveness: "running",
+    });
+    expect(young.changes).toEqual([]);
+
+    // Past the timeout, never having left dispatching.
+    await f.sql("UPDATE attempts SET started_at = ? WHERE key = 'T-001-A1'", minutesAgo(16));
+    const late = byKey(await judge(f, state.file)).get("T-001-A1");
+    expect(late).toMatchObject({ liveness: "stale_dispatch" });
+
+    // The same attempt once active holds the same verdict.
+    await f.store.updateAttempt(f.projectId, "T-001-A1", { status: "active" });
+    expect(byKey(await judge(f, state.file)).get("T-001-A1")).toMatchObject({
+      status: "active",
+      liveness: "stale_dispatch",
+    });
+    await f.store.updateAttempt(f.projectId, "T-001-A1", { status: "unknown" });
+    expect(byKey(await judge(f, state.file)).get("T-001-A1")).toMatchObject({
+      status: "unknown",
+      liveness: "stale_dispatch",
+    });
+  });
+
+  test("the dispatch timeout is an option, and an attempt with a thread is never stale", async () => {
+    const f = await project([{ thread: "thread-live" }, { thread: null }]);
+    const state = t3State();
+    thread(state.db, "thread-live");
+    run(state.db, {
+      id: "run-live",
+      thread: "thread-live",
+      ordinal: 1,
+      status: "running",
+      requestedAt: minutesAgo(90),
+    });
+    turnItem(state.db, {
+      id: "item-live",
+      thread: "thread-live",
+      run: "run-live",
+      updatedAt: minutesAgo(1),
+    });
+    state.db.close();
+    await f.sql("UPDATE attempts SET started_at = ?", minutesAgo(90));
+
+    const byDefault = byKey(await judge(f, state.file));
+    expect(byDefault.get("T-001-A1")).toMatchObject({ liveness: "running" });
+    expect(byDefault.get("T-001-A2")).toMatchObject({ liveness: "stale_dispatch" });
+
+    const patient = await judge(f, state.file, { dispatchTimeoutMinutes: 180 });
+    expect(patient.dispatch_timeout_minutes).toBe(180);
+    expect(byKey(patient).get("T-001-A2")).toMatchObject({ liveness: "running" });
   });
 
   test("a brief under another thread never binds, and neither does one without a coordinator", async () => {
