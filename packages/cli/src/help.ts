@@ -144,7 +144,9 @@ usage: nf <command> [options]      add --json for machine output
                                reason, diff_lines, base, head, module_collisions,
                                touched_note_paths} and record a review_decision task event;
                                always_when.lockfile_changed fires for a lockfile that existed
-                               at the base, created_too for one the change creates, and
+                               at the base, created_too for one the change creates,
+                               always_when.manifest_changed: any for every package.json change,
+                               non_registry only beyond registry-only dependency edits, and
                                always_when.module_collision for a specifier two files answer
   route block --provider --model --reason quota|auth|availability|other [--reset-at ISO]
               [--evidence text]    stop routing to a route until reset (or until unblocked);

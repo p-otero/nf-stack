@@ -508,6 +508,32 @@ hash no longer matches `policy.yaml`, backs the previous file up next to it
 document API and validates the result with the Policy schema. `skills/nf-autoconfigure` wraps the
 two commands and applies only after the user approves the printed diff.
 
+### Review gate
+
+`review_gate` decides what `nf review decide` does before integration. Rules apply in order:
+`always_when` first, then `never_when`, then `default` (`always`, `never` or `sample`, the last
+comparing `sample_rate` with a stable hash of the task key). Without a `review_gate` every task is
+reviewed. `always_when` takes `kinds`, `strategy`, `paths` (globs over the changed paths),
+`manifest_changed`, `lockfile_changed`, `module_collision`, `diff_lines_over` and
+`unverified_acceptance`; `never_when` takes `diff_lines_under` and `all_acceptance_by_command`.
+Lockfiles, build output, `.gitattributes` `linguist-generated` files and `ignore_paths` stay out of
+the diff count; `note_paths` is reported on the decision but never forces a review.
+
+`always_when.manifest_changed` reads every changed `package.json` at both ends of the diff:
+
+- `any` reviews whenever a `package.json` changed, like listing `**/package.json` in `paths` but
+  with its own rule and reason.
+- `non_registry` reviews only a hand-made manifest change: any field outside `dependencies`,
+  `devDependencies`, `peerDependencies` and `optionalDependencies` (a new `scripts` entry, an
+  `overrides` or `workspaces` change, a version bump, ...), or a dependency specifier that is not a
+  plain registry version, range or tag — `git:`/`github:`, `file:`, `link:`, `http(s)` and tarball
+  URLs, `workspace:` and `npm:` aliases. Adding, bumping or removing a dependency with a registry
+  specifier never triggers it, so a registry install that also updates the lockfile stays out of
+  review. A manifest the change creates or deletes reads as empty on the missing side: it triggers
+  only when it carries such content. The reason names the manifest and the fields.
+
+`nf stats --by review` groups the recorded decisions by the rule that made them.
+
 ### Price caps, allow-lists and the frontier profile
 
 A profile in `~/.nf/policy.yaml` may carry `max_input_per_m` and `max_output_per_m` (USD per
