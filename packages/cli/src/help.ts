@@ -42,7 +42,8 @@ usage: nf <command> [options]      add --json for machine output
            --strategy direct|plan|cheap|review|auto (default: the task's)
            --coordinator-model (default: the model of the coordinator's closest turn)
            --reason --context-mode fresh|fork|reuse|compact --source-thread <previous attempt's thread>
-           --repair-of --client-request-id --base-commit --branch --override]
+           --repair-of <attempt key, e.g. NF-001-A1>
+           --client-request-id --base-commit --branch --override]
                                prints the attempt key and its client request id; reuse binds the
                                new attempt to that finished attempt's thread and records why it
                                refuses a different task, a live attempt, a changed route or a
