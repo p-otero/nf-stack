@@ -71,7 +71,11 @@ prices: {}
 #   always_when:
 #     kinds: [ design ]
 #     strategy: [ review ]
-#     paths: [ "**/migrations/**", "**/auth/**", "**/security/**", "**/package.json" ]
+#     paths: [ "**/migrations/**", "**/auth/**", "**/security/**" ]
+#     manifest_changed: non_registry  # any: every package.json change; non_registry: only one
+#                                     # beyond registry-only dependency edits, so a git/file/
+#                                     # link/url/workspace specifier, an npm alias or another
+#                                     # field (scripts, overrides, ...) asks for the review
 #     lockfile_changed: true      # or created_too: also a lockfile the change creates
 #     module_collision: true      # a specifier two files answer
 #     diff_lines_over: 400

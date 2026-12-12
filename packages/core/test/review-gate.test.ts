@@ -12,7 +12,7 @@ import {
   touchedNotePaths,
   verifiedByCommand,
 } from "../src/index.ts";
-import type { AcceptanceItem, ReviewGate, ReviewGateFacts } from "../src/index.ts";
+import type { AcceptanceItem, ManifestChange, ReviewGate, ReviewGateFacts } from "../src/index.ts";
 import { rejection } from "./helpers.ts";
 
 const POLICY = `version: 1
@@ -40,9 +40,25 @@ const facts = (over: Partial<ReviewGateFacts> = {}): ReviewGateFacts => ({
   changed_paths: [],
   created_paths: [],
   module_collisions: [],
+  manifest_changes: [],
   diff_lines: 0,
   ...over,
 });
+
+const manifest = (path: string, base: string | null, head: string | null): ManifestChange => ({
+  path,
+  base,
+  head,
+});
+
+const manifestFacts = (path: string, base: string | null, head: string | null): ReviewGateFacts =>
+  facts({ changed_paths: [path], manifest_changes: [manifest(path, base, head)] });
+
+const createdManifest = (head: string): ReviewGateFacts =>
+  manifestFacts("package.json", null, head);
+
+const deletedManifest = (base: string): ReviewGateFacts =>
+  manifestFacts("package.json", base, null);
 
 const gate = (over: Partial<ReviewGate> = {}): ReviewGate => ({
   default: "never",
@@ -155,6 +171,148 @@ describe("review gate rules", () => {
     expect(evaluateReviewGate(gate({}), facts({ module_collisions: collisions })).review).toBe(
       false,
     );
+  });
+
+  test("manifest_changed: non_registry ignores registry-only dependency edits", () => {
+    const manifests = gate({ always_when: { manifest_changed: "non_registry" } });
+    const registryOnly = facts({
+      changed_paths: ["packages/app/package.json", "bun.lock"],
+      manifest_changes: [
+        manifest(
+          "packages/app/package.json",
+          '{"name":"app","dependencies":{"effect":"4.1.2"},"devDependencies":{"typescript":"5.9.0"}}',
+          '{"name":"app","dependencies":{"effect":"4.1.3","@nf/contracts":"^0.4.0"},"devDependencies":{"typescript":"5.9.0"}}',
+        ),
+      ],
+    });
+    expect(evaluateReviewGate(manifests, registryOnly)).toEqual({
+      review: false,
+      rule: REVIEW_RULE.DEFAULT,
+      reason: "default never",
+    });
+
+    const verdictFor = (specifier: string) =>
+      evaluateReviewGate(
+        manifests,
+        manifestFacts(
+          "package.json",
+          '{"dependencies":{"lib":"^1.0.0"}}',
+          JSON.stringify({ dependencies: { lib: specifier } }),
+        ),
+      );
+    for (const registry of ["^1.2.3", "~1.2", ">=1.2.3 <2", "1.2.3", "*", "latest"]) {
+      expect({ specifier: registry, verdict: verdictFor(registry).rule }).toEqual({
+        specifier: registry,
+        verdict: REVIEW_RULE.DEFAULT,
+      });
+    }
+    for (const beyond of [
+      "git+https://github.com/acme/lib.git#v1",
+      "github:acme/lib",
+      "file:../lib",
+      "link:../lib",
+      "https://example.test/lib-1.0.0.tgz",
+      "workspace:*",
+      "npm:@acme/lib@^1.0.0",
+      "acme/lib",
+    ]) {
+      expect({ specifier: beyond, verdict: verdictFor(beyond).rule }).toEqual({
+        specifier: beyond,
+        verdict: REVIEW_RULE.ALWAYS_MANIFEST_CHANGED,
+      });
+    }
+    expect(verdictFor("git+https://github.com/acme/lib.git#v1").reason).toBe(
+      "package.json changed beyond registry dependencies: package.json (dependencies)",
+    );
+  });
+
+  test("manifest_changed: non_registry names every field beyond dependencies", () => {
+    const manifests = gate({ always_when: { manifest_changed: "non_registry" } });
+    const ui = "packages/ui/package.json";
+
+    expect(
+      evaluateReviewGate(
+        manifests,
+        manifestFacts(
+          ui,
+          '{"name":"ui","scripts":{"build":"tsc"}}',
+          '{"name":"ui","scripts":{"build":"vite build"}}',
+        ),
+      ),
+    ).toEqual({
+      review: true,
+      rule: REVIEW_RULE.ALWAYS_MANIFEST_CHANGED,
+      reason:
+        "package.json changed beyond registry dependencies: packages/ui/package.json (scripts)",
+    });
+    expect(
+      evaluateReviewGate(
+        manifests,
+        manifestFacts(
+          ui,
+          '{"name":"ui","overrides":{"effect":"4.1.2"}}',
+          '{"name":"ui","overrides":{"effect":"4.1.3"}}',
+        ),
+      ).reason,
+    ).toContain("overrides");
+    expect(
+      evaluateReviewGate(
+        manifests,
+        manifestFacts(
+          ui,
+          '{"name":"ui","exports":{".":"./a.ts"}}',
+          '{"name":"ui","exports":{".":"./b.ts"}}',
+        ),
+      ).reason,
+    ).toContain("exports");
+    expect(
+      evaluateReviewGate(
+        manifests,
+        manifestFacts(
+          ui,
+          '{"dependencies":{"effect":"4.1.2"},"scripts":{"test":"bun test"}}',
+          '{"scripts":{"test":"bun test"},"dependencies":{"effect":"4.1.2"}}',
+        ),
+      ).rule,
+    ).toBe(REVIEW_RULE.DEFAULT);
+    expect(
+      evaluateReviewGate(manifests, manifestFacts(ui, '{"name":"ui"}', "not json")).reason,
+    ).toContain("unparsable");
+  });
+
+  test("manifest_changed: non_registry reads a created or deleted manifest as empty", () => {
+    const manifests = gate({ always_when: { manifest_changed: "non_registry" } });
+    expect(
+      evaluateReviewGate(manifests, createdManifest('{"dependencies":{"effect":"4.1.2"}}')).rule,
+    ).toBe(REVIEW_RULE.DEFAULT);
+    expect(
+      evaluateReviewGate(manifests, createdManifest('{"name":"app","dependencies":{}}')).reason,
+    ).toContain("name");
+    expect(evaluateReviewGate(manifests, deletedManifest('{"name":"app"}')).reason).toContain(
+      "name",
+    );
+  });
+
+  test("manifest_changed: any reviews every package.json change", () => {
+    const anyChanged = gate({ always_when: { manifest_changed: "any" } });
+    const registryOnly = facts({
+      changed_paths: ["src/app.ts", "apps/web/package.json"],
+      manifest_changes: [
+        manifest(
+          "apps/web/package.json",
+          '{"dependencies":{"effect":"4.1.2"}}',
+          '{"dependencies":{"effect":"4.1.3"}}',
+        ),
+      ],
+    });
+    expect(evaluateReviewGate(anyChanged, registryOnly)).toEqual({
+      review: true,
+      rule: REVIEW_RULE.ALWAYS_MANIFEST_CHANGED,
+      reason: "package.json changed apps/web/package.json",
+    });
+    expect(
+      evaluateReviewGate(anyChanged, facts({ changed_paths: ["src/app.ts", "bun.lock"] })).rule,
+    ).toBe(REVIEW_RULE.DEFAULT);
   });
 
   test("always_when is applied before never_when and default", () => {
@@ -373,6 +531,27 @@ review_gate:
       ),
     );
     expect(badStrategy.message).toContain("review_gate.always_when.strategy");
+  });
+
+  test("parses manifest_changed any and non_registry", async () => {
+    for (const mode of ["any", "non_registry"] as const) {
+      const policy = await Effect.runPromise(
+        parsePolicy(
+          `${POLICY}review_gate: { always_when: { manifest_changed: ${mode} } }\n`,
+          "policy.yaml",
+        ),
+      );
+      expect(policy.review_gate?.always_when).toEqual({ manifest_changed: mode });
+    }
+    const rejected = await rejection(
+      Effect.runPromise(
+        parsePolicy(
+          `${POLICY}review_gate: { always_when: { manifest_changed: sometimes } }\n`,
+          "policy.yaml",
+        ),
+      ),
+    );
+    expect(rejected.message).toContain("review_gate.always_when.manifest_changed");
   });
 
   test("parses lockfile_changed created_too and module_collision", async () => {

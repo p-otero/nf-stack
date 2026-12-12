@@ -68,11 +68,20 @@ export const LockfileChanged = Schema.Union([
   Schema.Literal(LOCKFILE_CHANGED.CREATED_TOO),
 ]);
 
+/** `always_when.manifest_changed`: any package.json change, or only one beyond registry installs. */
+export const MANIFEST_CHANGED = {
+  ANY: "any",
+  NON_REGISTRY: "non_registry",
+} as const;
+export type ManifestChanged = (typeof MANIFEST_CHANGED)[keyof typeof MANIFEST_CHANGED];
+export const ManifestChanged = Schema.Literals(Object.values(MANIFEST_CHANGED));
+
 /** The rule a review decision names, in the order `nf review decide` applies them. */
 export const REVIEW_RULE = {
   ALWAYS_KINDS: "always_when.kinds",
   ALWAYS_STRATEGY: "always_when.strategy",
   ALWAYS_PATHS: "always_when.paths",
+  ALWAYS_MANIFEST_CHANGED: "always_when.manifest_changed",
   ALWAYS_LOCKFILE_CHANGED: "always_when.lockfile_changed",
   ALWAYS_MODULE_COLLISION: "always_when.module_collision",
   ALWAYS_DIFF_LINES_OVER: "always_when.diff_lines_over",
@@ -89,6 +98,8 @@ export const ReviewGateAlwaysWhen = Schema.Struct({
   strategy: Schema.optional(Schema.Array(Strategy)),
   /** Globs matched against every changed path. */
   paths: Schema.optional(Schema.Array(Schema.String)),
+  /** `any`: every package.json change; `non_registry`: only one beyond registry-only installs. */
+  manifest_changed: Schema.optional(ManifestChanged),
   /** `true`: a lockfile that existed at the base changed; `created_too`: its creation counts too. */
   lockfile_changed: Schema.optional(LockfileChanged),
   /** One module specifier resolving to more than one file at head. */

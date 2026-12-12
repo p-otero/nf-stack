@@ -14,9 +14,11 @@ import {
   REVIEW_DECISION_EVENT,
   countsTowardDiff,
   evaluateReviewGate,
+  isManifestPath,
   moduleCollisions,
   moduleOf,
   touchedNotePaths,
+  type ManifestChange,
 } from "../domain/review-gate.ts";
 import { generatedPaths } from "../git/git-attributes.ts";
 import { gitTextOrNull } from "../git/git-read.ts";
@@ -41,6 +43,7 @@ interface GateDiff {
   readonly paths: readonly string[];
   readonly created_paths: readonly string[];
   readonly module_collisions: readonly ModuleCollision[];
+  readonly manifest_changes: readonly ManifestChange[];
   readonly diff_lines: number;
   readonly base: string | null;
   readonly head: string | null;
@@ -50,6 +53,7 @@ const NO_DIFF: GateDiff = {
   paths: [],
   created_paths: [],
   module_collisions: [],
+  manifest_changes: [],
   diff_lines: 0,
   base: null,
   head: null,
@@ -141,6 +145,27 @@ const collisionsAt = Effect.fnUntraced(function* (
   return moduleCollisions(related);
 });
 
+/** The changed manifests with the content they had on each side of the diff. */
+const manifestChanges = Effect.fnUntraced(function* (
+  root: string,
+  base: string,
+  head: string,
+  paths: readonly string[],
+) {
+  return yield* Effect.forEach(
+    paths.filter(isManifestPath),
+    (path) =>
+      Effect.all(
+        [
+          gitTextOrNull(root, ["show", `${base}:${path}`]),
+          gitTextOrNull(root, ["show", `${head}:${path}`]),
+        ],
+        { concurrency: 2 },
+      ).pipe(Effect.map(([baseText, headText]) => ({ path, base: baseText, head: headText }))),
+    { concurrency: 4 },
+  );
+});
+
 const gateDiff = Effect.fnUntraced(function* (input: ReviewDecisionInput, gate: ReviewGate) {
   const attempt = defaultAttempt(input.attempts);
   const base = input.base ?? attempt?.base_commit ?? null;
@@ -164,10 +189,12 @@ const gateDiff = Effect.fnUntraced(function* (input: ReviewDecisionInput, gate: 
     .filter((file) => countsTowardDiff(file.path, gate, generated))
     .reduce((total, file) => total + file.lines, 0);
   const collisions = yield* collisionsAt(input.root, head, paths);
+  const manifests = yield* manifestChanges(input.root, base, head, paths);
   return {
     paths,
     created_paths: files.filter((file) => file.added).map((file) => file.path),
     module_collisions: collisions,
+    manifest_changes: manifests,
     diff_lines: diffLines,
     base,
     head,
@@ -187,6 +214,7 @@ export const decideReview = Effect.fn("Review.decide")(function* (input: ReviewD
     changed_paths: diff.paths,
     created_paths: diff.created_paths,
     module_collisions: diff.module_collisions,
+    manifest_changes: diff.manifest_changes,
     diff_lines: diff.diff_lines,
   });
   const decision: ReviewDecision = {

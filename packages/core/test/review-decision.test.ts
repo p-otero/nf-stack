@@ -170,6 +170,65 @@ describe("nf review decide", () => {
     });
   });
 
+  test("manifest_changed tells registry installs from hand-made package.json edits", async () => {
+    const f = await fixture();
+    git(f.root, ["init", "-q", "-b", "main"]);
+    const base = commit(
+      f.root,
+      {
+        "src/app.ts": "base\n",
+        "packages/app/package.json": '{"name":"app","dependencies":{"effect":"4.1.2"}}\n',
+        "bun.lock": "lock-v1\n",
+      },
+      "base",
+    );
+    const task = await addTask(f, { title: "Dependency bump" });
+    await startImpl(f, task.key, { baseCommit: base });
+    git(f.root, ["checkout", "-q", "-b", "feature/bump"]);
+    const bumped = commit(
+      f.root,
+      {
+        "src/app.ts": "changed\n",
+        "packages/app/package.json":
+          '{"name":"app","dependencies":{"effect":"4.1.3","@nf/contracts":"^0.4.0"}}\n',
+        "bun.lock": "lock-v2\n",
+      },
+      "bump",
+    );
+    const attempts = await f.store.listAttempts(f.projectId, task.key);
+    const gate: ReviewGate = {
+      default: "never",
+      always_when: { manifest_changed: "non_registry" },
+    };
+
+    const registryOnly = await f.run(decideReview({ task, attempts, root: f.root, gate }));
+    expect(registryOnly).toMatchObject({
+      review: false,
+      rule: "default",
+      base,
+      head: bumped,
+    });
+
+    const handMade = commit(
+      f.root,
+      {
+        "packages/app/package.json":
+          '{"name":"app","dependencies":{"effect":"4.1.3","@nf/contracts":"^0.4.0","lib":"git+https://github.com/acme/lib.git#v1"},"scripts":{"test":"bun test"}}\n',
+      },
+      "hand made",
+    );
+    const forced = await f.run(decideReview({ task, attempts, root: f.root, gate }));
+    expect(forced).toMatchObject({
+      review: true,
+      rule: "always_when.manifest_changed",
+      base,
+      head: handMade,
+    });
+    expect(forced.reason).toBe(
+      "package.json changed beyond registry dependencies: packages/app/package.json (dependencies, scripts)",
+    );
+  });
+
   test("reports module collisions at head and forces a review when configured", async () => {
     const f = await fixture();
     git(f.root, ["init", "-q", "-b", "main"]);

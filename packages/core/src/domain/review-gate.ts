@@ -1,5 +1,11 @@
 import { createHash } from "node:crypto";
-import { LOCKFILE_CHANGED, REVIEW_GATE_DEFAULT, REVIEW_RULE } from "@nf/contracts";
+import { isDeepStrictEqual } from "node:util";
+import {
+  LOCKFILE_CHANGED,
+  MANIFEST_CHANGED,
+  REVIEW_GATE_DEFAULT,
+  REVIEW_RULE,
+} from "@nf/contracts";
 import type {
   AcceptanceItem,
   ModuleCollision,
@@ -9,6 +15,7 @@ import type {
   TaskKind,
 } from "@nf/contracts";
 import { listPaths, matchesPathGlobs } from "./path-globs.ts";
+import { isRecord } from "./validate.ts";
 
 /** The `task_events` kind that records each `nf review decide` outcome. */
 export const REVIEW_DECISION_EVENT = "review_decision";
@@ -33,6 +40,26 @@ export const BUILD_OUTPUT_DIRECTORIES: readonly string[] = [
 /** Extensions a bare specifier resolves through, so two files with one name shadow each other. */
 export const MODULE_EXTENSIONS: readonly string[] = [".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"];
 
+/** The package.json fields a registry install edits; every other field is a hand-made change. */
+const DEPENDENCY_FIELDS: readonly string[] = [
+  "dependencies",
+  "devDependencies",
+  "peerDependencies",
+  "optionalDependencies",
+];
+
+/** The field list a manifest that is not a JSON object reports instead of its fields. */
+const UNPARSABLE_MANIFEST = "unparsable";
+
+/** A changed `package.json` the `non_registry` rule reads, with its content on each side. */
+export interface ManifestChange {
+  readonly path: string;
+  /** The manifest at the base; null when the diff creates it. */
+  readonly base: string | null;
+  /** The manifest at the head; null when the diff deletes it. */
+  readonly head: string | null;
+}
+
 export interface ReviewGateFacts {
   readonly key: string;
   readonly kind: TaskKind;
@@ -44,6 +71,8 @@ export interface ReviewGateFacts {
   readonly created_paths: readonly string[];
   /** Module specifiers a changed file shares with another file at head. */
   readonly module_collisions: readonly ModuleCollision[];
+  /** The changed package.json files, with the content they had on each side of the diff. */
+  readonly manifest_changes: readonly ManifestChange[];
   readonly diff_lines: number;
 }
 
@@ -57,6 +86,11 @@ const pathName = (path: string): string => path.slice(path.lastIndexOf("/") + 1)
 
 export function isLockfilePath(path: string): boolean {
   return LOCKFILES.includes(pathName(path));
+}
+
+/** Whether `path` is a package.json the `manifest_changed` rule reads. */
+export function isManifestPath(path: string): boolean {
+  return pathName(path) === "package.json";
 }
 
 export function isBuildOutputPath(path: string): boolean {
@@ -96,6 +130,66 @@ export function verifiedByCommand(item: AcceptanceItem): boolean {
 export function gateSampleBucket(key: string): number {
   const digest = createHash("sha256").update(key.trim().toUpperCase()).digest();
   return digest.readUInt32BE(0) / 0x1_0000_0000;
+}
+
+/** Characters a plain registry specifier writes: a version, a range or a dist-tag. */
+const REGISTRY_SPECIFIER = /^[0-9A-Za-z.^~*<>=+| -]+$/;
+
+/** Markers of a path, protocol, git ref, npm alias or tarball instead of a registry version. */
+const NON_REGISTRY_MARKERS: readonly RegExp[] = [
+  /^[a-z][a-z0-9+.-]*:/i,
+  /^[./]/,
+  /#/,
+  /\.(?:tgz|tar|tar\.gz|zip)$/i,
+];
+
+const isRegistrySpecifier = (specifier: unknown): boolean =>
+  typeof specifier === "string" &&
+  REGISTRY_SPECIFIER.test(specifier) &&
+  !NON_REGISTRY_MARKERS.some((marker) => marker.test(specifier));
+
+type JsonObject = Record<string, unknown>;
+
+const asObject = (value: unknown): JsonObject | null =>
+  isRecord(value) && !Array.isArray(value) ? value : null;
+
+/** A side's top-level fields; a side the diff creates or deletes reads as an empty manifest. */
+function manifestFields(text: string | null): JsonObject | null {
+  if (text === null) return {};
+  try {
+    return asObject(JSON.parse(text));
+  } catch {
+    return null;
+  }
+}
+
+function dependencyFieldBeyondRegistry(before: unknown, after: unknown): boolean {
+  const from = before === undefined ? {} : asObject(before);
+  const to = after === undefined ? {} : asObject(after);
+  if (from === null || to === null) return true;
+  return [...new Set([...Object.keys(from), ...Object.keys(to)])].some((name) => {
+    const [fromSpecifier, toSpecifier] = [from[name], to[name]];
+    if (isDeepStrictEqual(fromSpecifier, toSpecifier)) return false;
+    return [fromSpecifier, toSpecifier].some(
+      (specifier) => specifier !== undefined && !isRegistrySpecifier(specifier),
+    );
+  });
+}
+
+/** The fields a manifest change edits beyond registry-only dependency installs, sorted. */
+function manifestChangedFields(change: ManifestChange): string[] {
+  const base = manifestFields(change.base);
+  const head = manifestFields(change.head);
+  if (base === null || head === null) return [UNPARSABLE_MANIFEST];
+  const changed = new Set<string>();
+  for (const field of DEPENDENCY_FIELDS) {
+    if (dependencyFieldBeyondRegistry(base[field], head[field])) changed.add(field);
+  }
+  for (const field of new Set([...Object.keys(base), ...Object.keys(head)])) {
+    if (DEPENDENCY_FIELDS.includes(field)) continue;
+    if (!isDeepStrictEqual(base[field], head[field])) changed.add(field);
+  }
+  return [...changed].toSorted();
 }
 
 /** Whether a changed path's lines count: lockfiles, build output, generated files and ignores do not. */
@@ -162,6 +256,29 @@ function alwaysVerdict(gate: ReviewGate, facts: ReviewGateFacts): ReviewVerdict 
       rule: REVIEW_RULE.ALWAYS_PATHS,
       reason: `changed path ${listPaths(protectedPaths)}`,
     };
+  }
+  if (always.manifest_changed === MANIFEST_CHANGED.ANY) {
+    const manifests = facts.changed_paths.filter(isManifestPath);
+    if (manifests.length > 0) {
+      return {
+        review: true,
+        rule: REVIEW_RULE.ALWAYS_MANIFEST_CHANGED,
+        reason: `package.json changed ${listPaths(manifests)}`,
+      };
+    }
+  }
+  if (always.manifest_changed === MANIFEST_CHANGED.NON_REGISTRY) {
+    const beyondRegistry = facts.manifest_changes
+      .map((change) => ({ path: change.path, fields: manifestChangedFields(change) }))
+      .filter((change) => change.fields.length > 0)
+      .map((change) => `${change.path} (${change.fields.join(", ")})`);
+    if (beyondRegistry.length > 0) {
+      return {
+        review: true,
+        rule: REVIEW_RULE.ALWAYS_MANIFEST_CHANGED,
+        reason: `package.json changed beyond registry dependencies: ${listPaths(beyondRegistry)}`,
+      };
+    }
   }
   if (
     always.lockfile_changed === LOCKFILE_CHANGED.EXISTING ||
