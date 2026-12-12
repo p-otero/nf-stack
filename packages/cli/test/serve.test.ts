@@ -1304,7 +1304,7 @@ function piSessions(dir: string): string {
 
 /** Reads the served store without writing to it. */
 function storeRows<T>(home: string, query: string): T[] {
-  const db = new DatabaseSync(join(home, "nf.db"), { readOnly: true });
+  const db = new DatabaseSync(join(home, "nf.db"), { readOnly: true, timeout: 5000 });
   try {
     return db.prepare(query).all() as T[];
   } finally {
@@ -1505,7 +1505,7 @@ function storedTask(
     note: string | null;
   }[];
 } {
-  const db = new DatabaseSync(join(home, "nf.db"), { readOnly: true });
+  const db = new DatabaseSync(join(home, "nf.db"), { readOnly: true, timeout: 5000 });
   try {
     const task = db.prepare("SELECT status, decision_needed FROM tasks WHERE key = ?").get(key) as {
       status: string;
@@ -1537,7 +1537,7 @@ function closeServer(server: Server): Promise<void> {
 function storeState(home: string): Record<string, number> {
   const file = join(home, "nf.db");
   if (!existsSync(file)) throw new Error(`${file} is missing`);
-  const db = new DatabaseSync(file, { readOnly: true });
+  const db = new DatabaseSync(file, { readOnly: true, timeout: 5000 });
   try {
     const state: Record<string, number> = { mtimeMs: statSync(file).mtimeMs };
     for (const table of [
