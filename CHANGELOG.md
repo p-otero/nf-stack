@@ -1,0 +1,139 @@
+# Changelog
+
+What changed for people who use `nf`, newest first. How to update is in
+[Upgrading](docs/upgrading.md). The data in `~/.nf` migrates by itself, after a backup.
+
+## 0.5.0 (unreleased)
+
+### What you must do
+
+- **If you used `nf task add --parent X --depends-on Y` in 0.4.0:** that version stored both links as
+  `parent`. Accepting `Y` can now fail with `children not done: ...`. The message names the repair:
+  `nf task depend <task> --on <Y> --kind needs`.
+  [Details](docs/upgrading.md#upgrading-from-040).
+- **If your scripts run `nf attempt start` without `--provider` and `--model`:** it now takes both from
+  your policy, and fails when the policy gives none. Pass both, or `--profile`. Passing only one of the
+  two also fails.
+- **If your scripts run `nf task set --status done`:** it now runs the same checks as `nf task accept`. A
+  design task, or a large interface change, closes only with `nf task accept --approved-by-user`.
+- **If `nf review decide` asks for `--head` or `--base`:** pass it. It no longer guesses from the
+  checkout's current commit when the attempt didn't record one.
+
+### Added
+
+- `nf task depend --kind needs|parent` changes the kind of an existing link. (NF-111)
+- The review gate can react to `package.json` changes with `manifest_changed: any` or `non_registry`.
+  (NF-118)
+- `nf task accept --override --reason` closes a task with open children and records why. (NF-116)
+
+### Changed
+
+- `nf attempt start` records the same model that `nf policy resolve` gives, including price caps and the
+  environment. Reviews use the policy's `review` profile first. Continuing a thread keeps its model.
+  (NF-117, NF-121)
+- A cancelled child no longer keeps its parent open once another child is done. Accepting from review now
+  checks the task's children. (NF-116)
+- Closing a task always runs the same checks, whichever command closes it. (NF-122)
+- `nf-review` runs the checks that cover the change instead of the whole test suite. (NF-114)
+
+### Fixed
+
+- `nf task add --parent X --depends-on Y` stores one link of each kind. (NF-111)
+- `nf review decide` compares the right commits when an attempt continued another one, and never uses an
+  unrelated commit. (NF-113, NF-120)
+- A model that ran out of quota stays blocked until the time its provider gives, in the right time zone.
+  Dates in the past or more than 35 days ahead are ignored. (NF-115, NF-123)
+- `--repair-of` says that it needs an attempt key. (NF-112)
+
+### Known limitation
+
+- A loop that mixes parent and needs links isn't detected: P has child C, C needs D, and D needs P.
+  Closing P then needs `nf task accept P --override --reason "..."`.
+
+## 0.4.0 (2026-12-07)
+
+### Added
+
+- Two kinds of link between tasks: `--parent` groups tasks and never blocks; `--depends-on` sets the
+  order. Links from earlier versions become `needs`. (NF-105)
+- A dependency also counts as met once its work is integrated on the branch you target. (NF-105)
+- `nf status` and `nf attempt reconcile` report `stale_dispatch`: an attempt that never got a thread.
+  `nf attempt reconcile --apply` closes it and frees what it was holding. (NF-106)
+- `nf review decide` reports files that the same import name matches, and can require a review for them.
+  (NF-107)
+
+### Changed
+
+- `nf attempt update` can still fill in the thread, branch, commits and pull request after the attempt
+  finished. (NF-108)
+- `lockfile_changed: true` ignores a lockfile the change creates. Use `created_too` for the old
+  behaviour. (NF-107)
+- `nf review decide` starts from the latest successful implementation or repair. (NF-107)
+
+## 0.3.0 (2026-12-06)
+
+### What you must do
+
+- **Check every acceptance item before review.** A task moves to review only when each item has a pass or
+  a fail. (NF-098)
+- **Finish dependencies first.** An attempt is refused while a task it depends on isn't done. (NF-100)
+- **Pass `--branch` to integrations,** and review first: an integration needs a successful review, or a
+  `nf review decide` that skips it. Only one can run per branch. (NF-099, NF-100)
+
+`--override --reason "..."` bypasses each of these and records why.
+
+### Added
+
+- `nf review decide` and the policy's `review_gate`: rules for when a change needs an independent review.
+  `nf stats --by review` shows the results. (NF-094, NF-095)
+- Policy `limits` for how many agents run at once. (NF-099)
+- A model that runs out of quota is blocked automatically, and `nf route probe-result` brings it back
+  early. (NF-096, NF-101)
+- `nf brief lint` finds restrictions that the coordinator added to a worker's instructions. (NF-097)
+- A parent task closes straight from its finished children. (NF-098)
+- Design tasks (`--kind design`), which only a person can accept. (NF-083)
+- `nf attempt detach` removes a screenshot. The board shows the latest attempt's screenshots first.
+  (NF-086)
+- Approving or rejecting on the live board sends a message to the coordinator, and the card shows whether
+  it arrived. (NF-089 to NF-093)
+- `nf serve` updates token usage by itself, every ten minutes by default. (NF-085)
+
+### Changed
+
+- `nf stats --by model` shows one row per model, whichever provider ran it. (NF-102)
+- `nf stats` separates the time spent waiting for a blocked model. (NF-102)
+
+### Fixed
+
+- "Open in T3" works for attempts started by a coordinator. (NF-082)
+- The Git tab no longer jumps while it loads. (NF-084)
+
+## 0.2.0 (2026-12-04)
+
+### Added
+
+- A follow-up attempt can continue the previous one's thread:
+  `nf attempt start --context-mode reuse --source-thread <thread>`. (NF-077)
+- `nf-meta` ships its coordination rules and a template for integration instructions. (NF-080)
+
+### Changed
+
+- Starting an implementation or integration attempt on a task in review moves it back to working. (NF-079)
+
+### Fixed
+
+- The `nf-meta` skill loads in agents that read its header strictly, and `nf setup` refuses to link a
+  skill with an invalid one. (NF-078)
+
+## 0.1.0 (2026-11-29)
+
+First release on npm, as `@p.otero/nf-stack`.
+
+- Tasks with acceptance checks, dependencies and a history; attempts with their model, thread, branch,
+  commits and reports.
+- `nf board` writes the board to one offline HTML file. `nf serve` runs it live, with Approve and Reject
+  for interface changes, and a Git tab with worktrees and uncommitted changes.
+- `nf sync` and `nf stats`: token usage and estimated cost from T3 Code and Pi.
+- A policy per machine that says which models do which work, with price caps.
+- `nf attempt reconcile` finds agents that stalled, failed or wait for an answer.
+- Five skills: `nf-meta`, `nf-direct`, `nf-worker`, `nf-review` and `nf-autoconfigure`.

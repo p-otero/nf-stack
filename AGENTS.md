@@ -1,7 +1,8 @@
 # NF-Stack: agent instructions
 
-Read [`README.md`](README.md) for what NF is and [`docs/architecture.md`](docs/architecture.md) for
-the package layout and Effect conventions.
+Read [`README.md`](README.md) for what NF is, [`docs/README.md`](docs/README.md) for the reference by
+topic and [`docs/architecture.md`](docs/architecture.md) for the package layout and Effect
+conventions. A change users notice goes in [`CHANGELOG.md`](CHANGELOG.md).
 
 ## Working rules
 

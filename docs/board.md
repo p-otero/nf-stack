@@ -1,0 +1,185 @@
+# Board
+
+The board shows a project's tasks, attempts, checks, dependencies, usage, cost, liveness, screenshots
+and where the code is. It comes in two forms:
+
+- `nf board` writes a **snapshot**: one HTML file that works offline.
+- `nf serve` runs the **live board** of every project, which follows the store and records review
+  decisions.
+
+![The board of an invented project, with tasks in five columns](images/board.png)
+
+## What it shows
+
+- **Tasks**: a board with columns, the same tasks as a table, and the backlog of proposed tasks and
+  to-dos still waiting on a dependency. The columns leave out proposals; the table and the search
+  list every task. Every backlog row ends with a copyable `nf task approve <key>`.
+- **Telemetry**: what it cost to reach acceptance per strategy, model or coordinator.
+- **Git** (live board only): the project's repositories, branches, history and changes.
+
+The stage filter ends in **No code** for tasks without a derived location
+([how it is derived](attempts.md#branch-commits-and-pull-request)).
+
+Every task opens in one dialog. Its header carries the task's stats and a git line, above a collapsible
+Changes section with the branch's commits, uncommitted work and diff. A snapshot has no branch data
+and says so.
+
+Liveness comes from the T3 reading of [`nf attempt reconcile`](attempts.md#liveness) when the state
+database is readable, and from the recorded attempt status and usage timestamps otherwise.
+
+### Attachments
+
+The dialog shows the latest attempt with attachments and collapses the earlier attempts' strips under
+one toggle each. A light and a dark screenshot of the same name on one attempt become one item. An
+attachment whose file is gone from `$NF_HOME/artifacts` becomes a file item named after it, with no
+link, rather than a broken image.
+
+A snapshot embeds a 320 px JPEG thumbnail per image, up to 8 MiB per board, and links to the full-size
+file with `file://`. The live board serves the full image over `/artifacts` and needs no thumbnail.
+
+### Telemetry tab
+
+The numbers come from the same events and cost rules as [`nf stats`](usage.md). The totals are the
+project's tasks alone: the coordinator thread is its own row and is never added to a task metric, so
+the tab shows its spend beside the cost, not inside it.
+
+- Cost to acceptance (stacked per strategy, model or coordinator) beside cost against first pass (a
+  scatter sized by the task count).
+- A cache card: cache read share per context transfer or model, the savings at the price chain, and
+  the cost per accepted task with repairs apart.
+- Cost per day, with stacked workers and coordination series, a legend with both totals, and their
+  total (the same total as `nf stats`).
+- A table that adds each row's cache read share.
+
+Above the statistics the tab says when the telemetry last synced, in relative time, and the live board
+offers Refresh. The board's task view has no strategy field, so the recorded strategy is only in this
+tab, `nf task show`, `--json` and `nf stats`.
+
+## Snapshot
+
+```sh
+nf board
+nf board --out board.html
+nf board --json-only
+```
+
+The first form writes `$NF_HOME/boards/<project>-<UTC timestamp>.html` and prints the path.
+`--json-only` writes the JSON the page embeds to a file instead, for debugging.
+
+The page opens from `file://` with no network, also in an HTML preview: React, the board components,
+the stylesheet, the Geist font and the data are all inlined. `generatedAt` is the snapshot time, every
+relative time is computed against it, and the time zone is the machine's.
+
+## Live board
+
+```sh
+nf serve
+nf serve --port 5000
+```
+
+It serves every project in `$NF_HOME` at `http://localhost:4646/`, bound to `127.0.0.1` only.
+`--port 0` picks a free port. The page refetches every 5 seconds while its tab is visible, so the board
+follows the store without a model turn. The project selector switches project, or shows all of them, and
+keeps the choice in the URL without a reload.
+
+One server serves the whole store. A second `nf serve` on the same port finds the running one and exits
+0, so several worktrees and threads share it. A running server whose `NF_HOME` differs is refused with
+an error rather than answered from another store, and a port held by anything else fails with a clear
+message. There is no daemon: the terminal owns the process, and stopping it stops the server.
+
+### Review decisions
+
+A live page can record a review decision. Approve runs the same checks as `nf task accept
+--approved-by-user`; Reject asks for the comment of `nf task reject`. Everything they record is a
+`user` event, each decision in one transaction with its event. The page refetches once it succeeds and
+shows the server's message inline when it does not.
+
+After a decision, `nf serve` sends a message to the task's coordinator thread through the `t3` command,
+so the coordinator continues without you writing to it. The card shows whether the message arrived and
+offers **Notify again** when it did not. Without a registered coordinator it says how to register one.
+
+### Telemetry sync
+
+While it runs, `nf serve` does the same work as `nf sync --source all` every ten minutes
+([`sync.intervalMinutes`](configuration.md#machine-config), `0` stops the timer), and again after an
+attempt finishes, which it notices by watching the newest recorded attempt end. It never runs two
+passes at once: a refresh that arrives during one joins it. A machine with neither a T3 database nor a
+Pi sessions directory skips quietly instead of failing.
+
+The Telemetry tab's Refresh runs a pass, shows it in progress and puts a failed pass's message inline.
+
+### Git tab
+
+The Git tab picks a repository and, when it has more than one, one of its worktrees. The branch, its
+history and its uncommitted changes (staged, unstaged and untracked, in the same tree and diff viewer
+as a commit) follow that checkout. The worktree travels in the URL with the repository, branch and
+commit.
+
+## Register the board in T3 Code
+
+Once per project:
+
+```sh
+nf t3 init
+nf t3 init --port 5000
+```
+
+This merges the Board script into T3 Code's checked-in project file, `t3.json`, at the root of the
+registered checkout. It creates the file with T3's `$schema` when it is missing, updates that one
+script in place on a rerun, and leaves every other script and key as written. `--port` changes both
+the command and the preview URL. The entry is the same in every project's file, and only its
+`previewUrl` names the prefix:
+
+```json
+{ "name": "Board", "command": "nf serve", "icon": "play", "previewUrl": "http://localhost:4646/?project=NF", "autoOpenPreview": true, "runOnWorktreeCreate": false }
+```
+
+T3 Code reads it from the checkout: in the project's Actions settings choose **Import scripts** →
+**Import from t3.json** (a thread's scripts menu lists it under **From t3.json**). `autoOpenPreview`
+opens the URL in T3's in-app browser, and `runOnWorktreeCreate: false` keeps it out of a fresh worktree.
+
+## HTTP routes
+
+The routes exist for the page alone and are not a public API.
+
+| Route | What it does |
+| --- | --- |
+| `GET /api/health` | `{ app: "nf", version, nfHome }` |
+| `GET /api/board[?project=<PREFIX>]` | The JSON a snapshot embeds. Without `project`, every project's board |
+| `GET /artifacts/<id>` | A recorded attachment |
+| `GET /api/git/{repos,worktrees,branches,log,commit,compare,worktree}?project=<PREFIX>` | Read-only git data for the Git tab |
+| `GET /api/tasks/<KEY>/branch` | Read-only git data for a task's Changes section |
+| `POST /api/tasks/<KEY>/accept` | Approve |
+| `POST /api/tasks/<KEY>/reject` | Reject; needs `{ "comment" }` |
+| `POST /api/tasks/<KEY>/notices/<id>/retry` | Notify the coordinator again |
+| `POST /api/sync` | Refresh the telemetry |
+
+### Writes
+
+`nf serve` makes a random token per run, embeds it in the served HTML and requires it in
+`X-NF-Board-Token` on every `POST`. The request's `Origin` and `Host` must be this server's own origin,
+the body must be JSON of at most 16 KiB, and no CORS header is ever sent. Approve and Reject answer the
+gate's own message with 409 when it refuses.
+
+### Reads
+
+`GET /api/board` answers `tasks` (for one project, exactly what `nf board --json-only` writes),
+`stages`, `telemetry`, `sync`, `project` (`null` for every project), `projects`, `generatedAt` and
+`timeZone`.
+
+Each request rebuilds the payload from SQLite; nothing is cached in the store and no `GET` changes
+anything. The one thing kept between requests is the git and `gh` derivation behind a task's location
+and links, in memory for five minutes. One `gh pr list` per repository answers every recorded pull
+request and attempt branch of it (an older pull request costs one lookup). A request that finds those
+facts stale still answers from them, and one background refresh warms their replacement, so only the
+first request after a start waits for them. A merge outside NF shows up that much later, or after a
+restart.
+
+Every answer carries an `ETag` over the data, not over its render time, so an unchanged board can
+revalidate with `304` and a running sync does not invalidate the page.
+
+Attachments are not inlined over HTTP: their `src`, `srcDark` and `href` point at `/artifacts/<id>`,
+which checks that the file is inside `$NF_HOME/artifacts` and answers 404 for anything else. The git
+routes answer from the project's workspace folder and refuse a path outside it.
+
+How the page is built is in [Development](development.md#the-board-page).
