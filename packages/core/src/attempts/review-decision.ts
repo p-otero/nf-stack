@@ -1,5 +1,5 @@
 import * as Effect from "effect/Effect";
-import { ACTOR_ROLE, ATTEMPT_KIND, ATTEMPT_STATUS, NfError } from "@nf/contracts";
+import { ACTOR_ROLE, ATTEMPT_KIND, ATTEMPT_STATUS, CONTEXT_MODE, NfError } from "@nf/contracts";
 import type {
   ActorRole,
   Attempt,
@@ -32,9 +32,11 @@ export interface ReviewDecisionInput {
   readonly root: string;
   /** Null without a `review_gate`: the decision is always a review. */
   readonly gate: ReviewGate | null;
-  /** Defaults to the base commit of the newest succeeded implementation or repair attempt. */
+  /** Defaults to the base of the newest succeeded implementation or repair attempt, inherited from
+   * the attempt it continues when it recorded none. */
   readonly base?: string | undefined;
-  /** Defaults to that attempt's recorded commit or branch, else the project checkout's HEAD. */
+  /** Defaults to that attempt's recorded commit, else the continued attempt's, else the project
+   * checkout's HEAD when the attempt ran there. */
   readonly head?: string | undefined;
   readonly actor?: ActorRole | undefined;
 }
@@ -69,10 +71,45 @@ const picksDefaultRange = (attempt: Attempt): boolean =>
   attempt.kind === ATTEMPT_KIND.IMPLEMENTATION ||
   (attempt.repair_of !== null && !NON_WRITING_ATTEMPT_KINDS.has(attempt.kind));
 
+/** The attempt continues an earlier one instead of running in a fresh checkout of its own. */
+const continuesAnother = (attempt: Attempt): boolean =>
+  attempt.repair_of !== null || attempt.context_mode === CONTEXT_MODE.REUSE;
+
+const earlierAttempts = (attempt: Attempt, attempts: readonly Attempt[]): readonly Attempt[] => {
+  const index = attempts.findIndex((other) => other.key === attempt.key);
+  return index <= 0 ? [] : attempts.slice(0, index);
+};
+
+/** The attempt this one continued: its repair target, else the attempt of the thread it reused. */
+const continuedAttempt = (attempt: Attempt, attempts: readonly Attempt[]): Attempt | null => {
+  const earlier = earlierAttempts(attempt, attempts);
+  if (attempt.repair_of !== null)
+    return earlier.findLast((other) => other.key === attempt.repair_of) ?? null;
+  if (attempt.context_mode !== CONTEXT_MODE.REUSE || attempt.source_thread_id === null) return null;
+  const thread = attempt.source_thread_id;
+  return earlier.findLast((other) => other.thread_id === thread) ?? null;
+};
+
+/** The attempt and every attempt it continued, newest first. */
+const attemptChain = (attempt: Attempt, attempts: readonly Attempt[]): readonly Attempt[] => {
+  const chain = [attempt];
+  let cursor = attempt;
+  for (;;) {
+    const continued = continuedAttempt(cursor, attempts);
+    if (continued === null) return chain;
+    chain.push(continued);
+    cursor = continued;
+  }
+};
+
+const baseOf = (attempt: Attempt, attempts: readonly Attempt[]): string | null =>
+  attemptChain(attempt, attempts).find((candidate) => candidate.base_commit !== null)
+    ?.base_commit ?? null;
+
 /** The attempt the default range comes from: its newest succeeded implementation, else its newest. */
 const defaultAttempt = (attempts: readonly Attempt[]): Attempt | null => {
   const writers = attempts.filter(
-    (attempt) => picksDefaultRange(attempt) && attempt.base_commit !== null,
+    (attempt) => picksDefaultRange(attempt) && baseOf(attempt, attempts) !== null,
   );
   return (
     writers.findLast((attempt) => attempt.status === ATTEMPT_STATUS.SUCCEEDED) ??
@@ -86,16 +123,43 @@ const resolveCommit = Effect.fnUntraced(function* (root: string, ref: string) {
   return sha === null || sha.length === 0 ? null : sha;
 });
 
+const recordedHead = Effect.fnUntraced(function* (
+  root: string,
+  attempt: Attempt,
+  attempts: readonly Attempt[],
+) {
+  for (const candidate of attemptChain(attempt, attempts)) {
+    for (const commit of candidate.commits.toReversed()) {
+      const resolved = yield* resolveCommit(root, commit);
+      if (resolved !== null) return resolved;
+    }
+    if (candidate.branch !== null) {
+      const resolved = yield* resolveCommit(root, candidate.branch);
+      if (resolved !== null) return resolved;
+    }
+  }
+  return null;
+});
+
 const headOf = Effect.fnUntraced(function* (
   root: string,
   given: string | undefined,
   attempt: Attempt | null,
+  attempts: readonly Attempt[],
 ) {
   if (given !== undefined) return given;
-  const recorded = attempt?.commits.at(-1) ?? attempt?.branch ?? null;
-  if (recorded !== null) {
-    const resolved = yield* resolveCommit(root, recorded);
-    if (resolved !== null) return resolved;
+  if (attempt !== null) {
+    const recorded = yield* recordedHead(root, attempt, attempts);
+    if (recorded !== null) return recorded;
+    const branchRecorded = attemptChain(attempt, attempts).some(
+      (candidate) => candidate.branch !== null,
+    );
+    if (continuesAnother(attempt) || branchRecorded) {
+      return yield* new NfError({
+        code: "invalid_value",
+        message: `${attempt.key} has no commit or branch to review; pass --head`,
+      });
+    }
   }
   const head = yield* gitTextOrNull(root, ["rev-parse", "HEAD"]);
   if (head === null || head.length === 0) {
@@ -168,14 +232,14 @@ const manifestChanges = Effect.fnUntraced(function* (
 
 const gateDiff = Effect.fnUntraced(function* (input: ReviewDecisionInput, gate: ReviewGate) {
   const attempt = defaultAttempt(input.attempts);
-  const base = input.base ?? attempt?.base_commit ?? null;
+  const base = input.base ?? (attempt === null ? null : baseOf(attempt, input.attempts));
   if (base === null) {
     return yield* new NfError({
       code: "invalid_value",
       message: `${input.task.key} has no attempt with a base commit; pass --base`,
     });
   }
-  const head = yield* headOf(input.root, input.head, attempt);
+  const head = yield* headOf(input.root, input.head, attempt, input.attempts);
   const files = yield* changedFiles(input.root, base, head);
   if (files === null) {
     return yield* new NfError({

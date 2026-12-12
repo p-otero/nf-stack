@@ -388,6 +388,88 @@ describe("nf review decide", () => {
     expect(decision.head).toBe(repairHead);
   });
 
+  test("a reuse repair without its own base takes the range it continues", async () => {
+    const f = await fixture();
+    git(f.root, ["init", "-q", "-b", "main"]);
+    const base = commit(f.root, BASE_FILES, "base");
+    const task = await addTask(f, { title: "Reused repair" });
+    const first = await startImpl(f, task.key, { baseCommit: base });
+    await f.store.updateAttempt(f.projectId, first.key, { thread_id: "thread-first" });
+    await f.store.finishAttempt(f.projectId, first.key, { status: "failed", outcome: "no" });
+    git(f.root, ["checkout", "-q", "-b", "feature/first"]);
+    const firstHead = commit(f.root, HEAD_FILES, "first change");
+    await f.store.updateAttempt(f.projectId, first.key, { addCommits: [firstHead] });
+    const repair = await startImpl(f, task.key, {
+      contextMode: "reuse",
+      sourceThread: "thread-first",
+      repairOf: first.key,
+      reason: "continue the failed thread",
+    });
+    await f.store.finishAttempt(f.projectId, repair.key, { status: "succeeded", outcome: "ok" });
+    git(f.root, ["checkout", "-q", "-b", "feature/reuse"]);
+    const reuseHead = commit(f.root, { "src/app.ts": numbered(3) }, "reused repair");
+    await f.store.updateAttempt(f.projectId, repair.key, { addCommits: [reuseHead] });
+    git(f.root, ["checkout", "-q", "main"]);
+    const attempts = await f.store.listAttempts(f.projectId, task.key);
+
+    const decided = await f.run(decideReview({ task, attempts, root: f.root, gate: GATE }));
+    const explicit = await f.run(
+      decideReview({ task, attempts, root: f.root, gate: GATE, base, head: reuseHead }),
+    );
+    expect(decided).toEqual(explicit);
+    expect(decided).toMatchObject({ base, head: reuseHead });
+  });
+
+  test("a reuse attempt without commits uses the head it continues", async () => {
+    const f = await fixture();
+    git(f.root, ["init", "-q", "-b", "main"]);
+    const base = commit(f.root, BASE_FILES, "base");
+    const task = await addTask(f, { title: "Reused thread" });
+    const first = await startImpl(f, task.key, { baseCommit: base });
+    await f.store.updateAttempt(f.projectId, first.key, {
+      thread_id: "thread-first",
+      branch: "feature/first",
+    });
+    await f.store.finishAttempt(f.projectId, first.key, { status: "succeeded", outcome: "ok" });
+    git(f.root, ["checkout", "-q", "-b", "feature/first"]);
+    const firstHead = commit(f.root, HEAD_FILES, "first change");
+    await f.store.updateAttempt(f.projectId, first.key, { addCommits: [firstHead] });
+    const reuse = await startImpl(f, task.key, {
+      contextMode: "reuse",
+      sourceThread: "thread-first",
+      reason: "continue in the same thread",
+    });
+    await f.store.finishAttempt(f.projectId, reuse.key, { status: "succeeded", outcome: "ok" });
+    const attempts = await f.store.listAttempts(f.projectId, task.key);
+
+    const decision = await f.run(decideReview({ task, attempts, root: f.root, gate: GATE }));
+    expect(decision).toMatchObject({ base, head: firstHead, diff_lines: 10 });
+  });
+
+  test("a reuse attempt with nothing recorded asks for --head instead of the checkout", async () => {
+    const f = await fixture();
+    git(f.root, ["init", "-q", "-b", "main"]);
+    const base = commit(f.root, BASE_FILES, "base");
+    const task = await addTask(f, { title: "Reused thread" });
+    const first = await startImpl(f, task.key, { baseCommit: base });
+    await f.store.updateAttempt(f.projectId, first.key, { thread_id: "thread-first" });
+    await f.store.finishAttempt(f.projectId, first.key, { status: "succeeded", outcome: "ok" });
+    const reuse = await startImpl(f, task.key, {
+      contextMode: "reuse",
+      sourceThread: "thread-first",
+      reason: "continue in the same thread",
+    });
+    await f.store.finishAttempt(f.projectId, reuse.key, { status: "succeeded", outcome: "ok" });
+    const attempts = await f.store.listAttempts(f.projectId, task.key);
+
+    const failure = await f.run(decideReview({ task, attempts, root: f.root, gate: GATE })).then(
+      () => null,
+      (error: unknown) => error as Error,
+    );
+    expect(failure?.message).toContain(reuse.key);
+    expect(failure?.message).toContain("pass --head");
+  });
+
   test("a task without a recorded base commit needs --base", async () => {
     const f = await fixture();
     const task = await addTask(f);
