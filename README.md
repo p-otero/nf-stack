@@ -65,32 +65,42 @@ run the command again. Costs are estimates from public prices; a model without a
 Paste this into your coding agent in T3 Code, in the project where you want to use NF-Stack:
 
 ```text
-Set up NF-Stack (the nf command, its board and its agent skills) for this project. It needs Node 24.13 or newer and git; gh is optional. Every command works the same in bash and PowerShell.
+Set up NF-Stack (the nf command, its board and its agent skills) in this project. It needs
+Node 24.13+ and git; gh is optional. The commands are the same in bash and PowerShell.
 
-This changes things outside this repository: a global npm package, skill links in ~/.agents/skills and ~/.claude/skills, and data in ~/.nf. Tell me that and wait for my OK before step 2.
+It also changes things outside this repository: a global npm package, skill links in
+~/.agents/skills and ~/.claude/skills, and data in ~/.nf. Tell me so and wait for my OK
+before step 2.
 
-If a step fails, stop, show me the command and its output, and ask. Don't work around it: no sudo, no --force, and no changes to the release-age settings of npm or any other package manager. Never overwrite an existing ~/.nf/nf.db or ~/.nf/policy.yaml.
+If a step fails, stop, show me the command and its output, and ask. Don't work around it: no
+sudo, no --force, no changes to the release-age settings of npm or any package manager. Never
+overwrite an existing ~/.nf/nf.db or ~/.nf/policy.yaml.
 
-1. Check the versions. If Node is too old or git is missing, stop and tell me. If only gh is missing, continue.
+1. Check versions. Stop if Node is too old or git is missing; continue without gh.
    node --version
    git --version
    gh --version
 2. Install the package:
    npm i -g @p.otero/nf-stack
-3. See which skill links it would make. If any says skipped, show me which and ask before replacing it:
+3. Preview the skill links. If any says "skipped", ask me before replacing that folder:
    nf skills link --dry-run
 4. Link the skills and check the install:
    nf setup
 5. Register this repository:
    nf init
-6. Ask me if I want a Board button in T3 Code. If I do, run this and tell me how to import it. It writes t3.json in this repository:
+6. Ask if I want a Board button in T3 Code. If so, run this (it writes t3.json here) and
+   tell me how to import it:
    nf t3 init
-7. Choose which models do which work, with the nf-autoconfigure skill. If you can't see that skill yet, skip to step 8 and tell me to open a new thread and run /nf-autoconfigure there. Run nf policy propose without --init, even if there is no policy yet: it only saves a proposal. Show me its diff, and run this only after I approve it:
+7. Choose which models do which work with the nf-autoconfigure skill. If you can't see the
+   skill yet, skip this and tell me to run /nf-autoconfigure in a new thread. Use
+   "nf policy propose" without --init, even with no policy yet: it only saves a proposal.
+   Show me its diff, and run this only after I approve it:
    nf policy apply
-8. Check it:
+8. Check the result:
    nf status
 
-Then report: the versions of Node, git, gh and nf, what changed on this machine and in this repository, and what you skipped and why.
+Then report the versions of Node, git, gh and nf, what changed on this machine and in this
+repository, and what you skipped and why.
 ```
 
 ## Set up by hand
