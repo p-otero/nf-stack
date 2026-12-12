@@ -123,7 +123,7 @@ describe("nf route blocks from quota failures", () => {
         attempt: "T-001-A1",
         reset_at: "2999-01-01T19:04:05.000Z",
         ends_at: "2999-01-01T19:04:05.000Z",
-        probe_after: expect.any(String),
+        probe_after: "2999-01-01T19:04:05.000Z",
         probe_due: false,
         evidence: detail,
         blocked_at: expect.any(String),
@@ -143,8 +143,7 @@ describe("nf route blocks from quota failures", () => {
   test("a provider 429 body without a failure class blocks with the policy fallback", () => {
     const { run } = setup();
     start(run, "T-002", "opencode-go/deepseek-v4.1-flash");
-    const detail =
-      '{"error":{"code":"1308","message":"Your limit will reset at 2999-01-02 03:04:05"}}';
+    const detail = '{"error":{"message":"usage limit reached, buy more credits"}}';
     expect(
       run(["attempt", "finish", "T-002-A1", "--status", "failed", "--failure-detail", detail]).code,
     ).toBe(0);
@@ -159,6 +158,37 @@ describe("nf route blocks from quota failures", () => {
     const blockedMs = Date.parse(block.blocked_at);
     const endsMs = Date.parse(block.ends_at);
     expect(endsMs - blockedMs).toBe(60 * 60_000);
+  });
+
+  test("a provider reset is honoured as written and keeps the probe window closed until it", () => {
+    const { run } = setup();
+    start(run, "T-001", "zai/glm-5.3");
+    const detail =
+      '429: {"error":{"code":"1308","message":"Your 5-hour usage limit will reset at 2999-01-02T03:04:05Z"}}';
+    expect(
+      run([
+        "attempt",
+        "finish",
+        "T-001-A1",
+        "--status",
+        "failed",
+        "--failure-class",
+        "quota",
+        "--failure-detail",
+        detail,
+      ]).code,
+    ).toBe(0);
+
+    const [block] = run(["route", "list", "--json"]).json();
+    expect(block).toMatchObject({
+      reset_at: "2999-01-02T03:04:05.000Z",
+      ends_at: "2999-01-02T03:04:05.000Z",
+      probe_after: "2999-01-02T03:04:05.000Z",
+      probe_due: false,
+    });
+    expect(run(["route", "list"]).out).toMatch(
+      /^pi:zai\/glm-5\.3  quota  auto T-001-A1  blocked just now  until 2999-01-02T03:04:05\.000Z\n$/,
+    );
   });
 
   test("a manual block wins over the automatic one and unblock ends it", () => {
@@ -196,10 +226,8 @@ describe("nf route blocks from quota failures", () => {
 });
 
 describe("nf route probes", () => {
-  const RESET_DETAIL =
-    '{"error":{"code":"1308","message":"Your limit will reset at 2999-01-02 03:04:05"}}';
-
-  function quotaBlock(run: (args: string[]) => Run): void {
+  test("a probe is due once per window: fail moves it and ok unblocks", () => {
+    const { home, run } = setup();
     start(run, "T-001", "zai/glm-5.3");
     expect(
       run([
@@ -211,14 +239,9 @@ describe("nf route probes", () => {
         "--failure-class",
         "quota",
         "--failure-detail",
-        RESET_DETAIL,
+        "usage limit, buy more credits",
       ]).code,
     ).toBe(0);
-  }
-
-  test("a probe is due once per window: fail moves it and ok unblocks", () => {
-    const { home, run } = setup();
-    quotaBlock(run);
 
     const [blocked] = run(["route", "list", "--json"]).json();
     expect(Date.parse(blocked.probe_after) - Date.parse(blocked.blocked_at)).toBe(45 * 60_000);

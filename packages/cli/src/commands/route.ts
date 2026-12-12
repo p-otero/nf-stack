@@ -49,7 +49,7 @@ const block = Effect.fn("cli.route.block")(function* (argv: string[]) {
     attempt: null,
     reset_at: resetAt,
     ends_at: resetAt,
-    probe_after: yield* quotaProbeAfter({ home: cli.home, reason, blockedAt: now }),
+    probe_after: yield* quotaProbeAfter({ home: cli.home, reason, blockedAt: now, resetAt }),
     evidence: a.str("evidence") ?? null,
     blocked_at: now,
   };

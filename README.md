@@ -453,13 +453,16 @@ nf route list                               # source manual|auto, the attempt of
 A failed attempt on quota blocks its route by itself: `nf attempt finish --status failed
 --failure-class quota`, or a failure detail carrying the provider's 429 body, records a block with
 `source: auto` linked to that attempt. NF reads the reset from the provider's message and
-normalises it to UTC (zai's code 1308 states UTC+8; OpenAI and Codex give an ISO instant or a
-"try again in …"), and falls back to `recovery.quota_block_minutes` (default 60) when the message
-has no readable reset. A manual block or `nf route unblock` wins over an automatic one, and every
-blocking period keeps its start and end in the store so stats can measure blocked time.
+normalises it to UTC: zai's code 1308 states UTC+8 and is recognised on any route it arrives
+through, an instant it spells with `Z` or an offset is used as written, and OpenAI and Codex give an
+ISO instant or a "try again in …". A message without a readable reset falls back to
+`recovery.quota_block_minutes` (default 60). A manual block or `nf route unblock` wins over an
+automatic one, and every blocking period keeps its start and end in the store so stats can measure
+blocked time.
 
 A quota block, manual or automatic, also records when it may be probed: `blocked_at` +
-`recovery.quota_probe_minutes` (default 45). Once that passes, `nf route list` and
+`recovery.quota_probe_minutes` (default 45), or the provider reset when that is later, so no probe
+fires before the reset. Once that passes, `nf route list` and
 `nf policy resolve` report the route as `probe_due` — once per window, since every probe result
 opens a new one. `nf route probe-result --provider p --model m ok|fail [--note text]` records the
 check as a route probe event, never an attempt: `ok` ends the block, so resolution and delegation

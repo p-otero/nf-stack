@@ -34,15 +34,24 @@ const recoveryMinutes = Effect.fnUntraced(function* (home: string) {
   };
 });
 
+/** The first probe window: the policy interval, but never before a provider reset that is later. */
+function probeWindow(earliestMs: number, resetAt: string | null): string {
+  const resetMs = resetAt === null ? Number.NaN : Date.parse(resetAt);
+  return new Date(
+    Number.isFinite(resetMs) && resetMs > earliestMs ? resetMs : earliestMs,
+  ).toISOString();
+}
+
 /** When a quota block's first probe window opens; another reason is never probed. */
 export const quotaProbeAfter = Effect.fn("Policy.quotaProbeAfter")(function* (input: {
   home: string;
   reason: RouteBlockReason;
   blockedAt: string;
+  resetAt: string | null;
 }) {
   if (input.reason !== ROUTE_BLOCK_REASON.QUOTA) return null;
   const { probe } = yield* recoveryMinutes(input.home);
-  return new Date(Date.parse(input.blockedAt) + probe * 60_000).toISOString();
+  return probeWindow(Date.parse(input.blockedAt) + probe * 60_000, input.resetAt);
 });
 
 /**
@@ -71,10 +80,8 @@ export const autoBlockQuotaRoute = Effect.fn("Policy.autoBlockQuotaRoute")(funct
   const nowMs = now.getTime();
   const resetMs = parsed === null ? Number.NaN : Date.parse(parsed.reset_at);
   const minutes = yield* recoveryMinutes(input.home);
-  const endsAt =
-    Number.isFinite(resetMs) && resetMs > nowMs
-      ? (parsed?.reset_at ?? null)
-      : new Date(nowMs + minutes.block * 60_000).toISOString();
+  const resetAt = Number.isFinite(resetMs) && resetMs > nowMs ? (parsed?.reset_at ?? null) : null;
+  const endsAt = resetAt ?? new Date(nowMs + minutes.block * 60_000).toISOString();
   const block: RouteBlock = {
     provider_instance_id: provider,
     model,
@@ -83,7 +90,7 @@ export const autoBlockQuotaRoute = Effect.fn("Policy.autoBlockQuotaRoute")(funct
     attempt: attempt.key,
     reset_at: parsed?.reset_at ?? null,
     ends_at: endsAt,
-    probe_after: new Date(nowMs + minutes.probe * 60_000).toISOString(),
+    probe_after: probeWindow(nowMs + minutes.probe * 60_000, resetAt),
     evidence: input.failureDetail,
     blocked_at: now.toISOString(),
   };
@@ -132,7 +139,12 @@ export const probeRoute = Effect.fn("Policy.probeRoute")(function* (input: {
   const unblocked = input.result === ROUTE_PROBE_RESULT.OK;
   const probeAfter = unblocked
     ? null
-    : yield* quotaProbeAfter({ home: input.home, reason: block.reason, blockedAt: at });
+    : yield* quotaProbeAfter({
+        home: input.home,
+        reason: block.reason,
+        blockedAt: at,
+        resetAt: block.reset_at,
+      });
   const probe: RouteProbe = {
     provider_instance_id: input.provider,
     model: input.model,

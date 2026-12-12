@@ -46,6 +46,33 @@ describe("provider reset parsing", () => {
     ).toEqual({ reset_at: "2026-12-06T22:54:00.000Z", provider: "zai" });
   });
 
+  test("a zai instant that carries Z or an offset is used as written", () => {
+    const utc =
+      '{"error":{"code":"1308","message":"Your 5-hour usage limit will reset at 2026-12-07T06:54:00Z"}}';
+    expect(
+      parseQuotaReset({ providerInstanceId: "pi", model: "zai/glm-5.3", detail: utc, now: NOW }),
+    ).toEqual({ reset_at: "2026-12-07T06:54:00.000Z", provider: "zai" });
+
+    const offset =
+      '{"error":{"code":"1308","message":"Your 5-hour usage limit will reset at 2026-12-07T14:54:00+08:00"}}';
+    expect(
+      parseQuotaReset({ providerInstanceId: "pi", model: "zai/glm-5.3", detail: offset, now: NOW }),
+    ).toEqual({ reset_at: "2026-12-07T06:54:00.000Z", provider: "zai" });
+  });
+
+  test("a code 1308 body is read on any route the model arrived through", () => {
+    const detail =
+      '429 Too Many Requests: {"error":{"code":"1308","message":"5-hour limit resets at 2026-12-07 06:54:00"}}';
+    expect(
+      parseQuotaReset({
+        providerInstanceId: "pi",
+        model: "opencode-go/glm-5.3-flash",
+        detail,
+        now: NOW,
+      }),
+    ).toEqual({ reset_at: "2026-12-06T22:54:00.000Z", provider: "zai" });
+  });
+
   test("OpenAI and Codex absolute resets parse as written", () => {
     expect(
       parseQuotaReset({
