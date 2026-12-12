@@ -1,5 +1,5 @@
-import { TASK_STATUS } from "@nf/contracts";
-import type { AttemptStatus, TaskStatus } from "@nf/contracts";
+import { DEPENDENCY_KIND, TASK_STATUS } from "@nf/contracts";
+import type { AttemptStatus, DependencyKind, TaskStatus } from "@nf/contracts";
 
 const S = TASK_STATUS;
 
@@ -27,10 +27,33 @@ export const PARENT_ACCEPT_FROM: readonly TaskStatus[] = [S.TODO, S.WORKING];
 export interface ChildTaskRef {
   readonly key: string;
   readonly status: TaskStatus;
+  readonly kind: DependencyKind;
 }
 
+/**
+ * The children whose readiness gates an acceptance from `status`. From review only `parent` children
+ * count, so an ordinary `needs` chain still closes before its dependent starts; the close shortcut
+ * from todo or working keeps the legacy rule of every dependent when no parent edge exists.
+ */
+export function childrenGatingAccept(
+  status: TaskStatus,
+  dependents: readonly ChildTaskRef[],
+): readonly ChildTaskRef[] {
+  const parents = dependents.filter((child) => child.kind === DEPENDENCY_KIND.PARENT);
+  if (status === S.REVIEW) return parents;
+  if (!PARENT_ACCEPT_FROM.includes(status)) return [];
+  return parents.length > 0 ? parents : dependents;
+}
+
+/**
+ * Children that keep a parent open. A cancelled child counts as closed once a sibling is done,
+ * so replaced work does not hold the parent; with no done child it still blocks and is named.
+ */
 export function unfinishedChildren(children: readonly ChildTaskRef[]): ChildTaskRef[] {
-  return children.filter((child) => child.status !== S.DONE);
+  const closedCancellation = children.some((child) => child.status === S.DONE);
+  return children.filter(
+    (child) => child.status !== S.DONE && !(closedCancellation && child.status === S.CANCELLED),
+  );
 }
 
 export function isClosedStatus(s: TaskStatus): boolean {

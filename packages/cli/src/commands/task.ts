@@ -262,11 +262,13 @@ const transition = Effect.fn("cli.task.transition")(function* (
     reason: { type: "string" },
     evidence: { type: "string" },
     "approved-by-user": { type: "boolean" },
+    ...(kind === "accept" ? { override: { type: "boolean" } } : {}),
   });
   const project = yield* cli.project;
   const store = yield* cli.store;
   const key = yield* a.pos(0, "task");
   const actor = yield* a.actor(kind === "approve" ? "user" : "coordinator");
+  const override = kind === "accept" ? yield* a.overrideReason() : undefined;
   const config = kind === "accept" ? yield* loadProjectConfig(cli.home, project.prefix) : undefined;
   const task = config === undefined ? undefined : yield* store.getTask(project.id, key);
   const uiChange =
@@ -287,6 +289,7 @@ const transition = Effect.fn("cli.task.transition")(function* (
             reason: a.str("reason"),
             actor,
             approvedByUser: a.bool("approved-by-user"),
+            ...(override === undefined ? {} : { override: true }),
             ...(config === undefined ? {} : { themes: config.themes }),
             uiChange,
           })).task;

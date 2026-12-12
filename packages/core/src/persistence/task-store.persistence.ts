@@ -125,6 +125,8 @@ export class TaskStore extends Context.Service<
           approvedByUser?: boolean | undefined;
           themes?: readonly AttachmentTheme[] | undefined;
           uiChange?: UiChange | null | undefined;
+          /** Accept despite unfinished children; `reason` is audited as an override. */
+          override?: boolean | undefined;
         },
       ]
     >;

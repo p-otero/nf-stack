@@ -1415,9 +1415,112 @@ describe("parent tasks and the review gate", () => {
     STEP_TIMEOUT_MS,
   );
 
+  test(
+    "a cancelled child counts as closed once a sibling is done; all cancelled is refused",
+    async () => {
+      const app = (await addTask("Cancelled children app", "--json")).json();
+      const doneChild = (await addTask("Done child", "--parent", app.key, "--json")).json();
+      const replaced = (await addTask("Replaced child", "--parent", app.key, "--json")).json();
+      await nf(["task", "check", doneChild.key, "--item", "1", "--result", "pass"]);
+      await nf(["task", "set", doneChild.key, "--status", "working"]);
+      await nf(["task", "set", doneChild.key, "--status", "review"]);
+      expect((await nf(["task", "accept", doneChild.key])).code).toBe(0);
+      await nf(["task", "set", replaced.key, "--status", "cancelled"]);
+      await nf(["task", "check", app.key, "--item", "1", "--result", "pass"]);
+
+      const accepted = await nf(["task", "accept", app.key, "--json"]);
+      expect(accepted.code).toBe(0);
+      expect(accepted.json().status).toBe("done");
+
+      const stuck = (await addTask("All cancelled app", "--json")).json();
+      const first = (await addTask("First cancelled", "--parent", stuck.key, "--json")).json();
+      const second = (await addTask("Second cancelled", "--parent", stuck.key, "--json")).json();
+      await nf(["task", "set", first.key, "--status", "cancelled"]);
+      await nf(["task", "set", second.key, "--status", "cancelled"]);
+      await nf(["task", "check", stuck.key, "--item", "1", "--result", "pass"]);
+
+      const refused = await nf(["task", "accept", stuck.key]);
+      expect(refused.code).toBe(1);
+      expect(refused.err).toContain(
+        `children not done: ${first.key} (cancelled), ${second.key} (cancelled)`,
+      );
+      expect((await nf(["task", "show", stuck.key, "--json"])).json().status).toBe("todo");
+    },
+    STEP_TIMEOUT_MS,
+  );
+
+  test(
+    "accepting from review checks the children, and --override --reason closes the parent",
+    async () => {
+      const app = (await addTask("Review parent", "--json")).json();
+      const doneChild = (await addTask("Review done child", "--parent", app.key, "--json")).json();
+      const openChild = (await addTask("Review open child", "--parent", app.key, "--json")).json();
+      await nf(["task", "check", doneChild.key, "--item", "1", "--result", "pass"]);
+      await nf(["task", "set", doneChild.key, "--status", "working"]);
+      await nf(["task", "set", doneChild.key, "--status", "review"]);
+      expect((await nf(["task", "accept", doneChild.key])).code).toBe(0);
+      await nf(["task", "check", app.key, "--item", "1", "--result", "pass"]);
+      await nf(["task", "set", app.key, "--status", "working"]);
+      await nf(["task", "set", app.key, "--status", "review"]);
+
+      const refused = await nf(["task", "accept", app.key]);
+      expect(refused.code).toBe(1);
+      expect(refused.err).toContain(
+        `cannot be accepted from review; children not done: ${openChild.key} (todo)`,
+      );
+      expect((await nf(["task", "show", app.key, "--json"])).json().status).toBe("review");
+
+      const noReason = await nf(["task", "accept", app.key, "--override"]);
+      expect(noReason.code).toBe(2);
+      expect(noReason.err).toContain("--override needs --reason");
+
+      const overridden = await nf([
+        "task",
+        "accept",
+        app.key,
+        "--override",
+        "--reason",
+        "the child moves to the next round",
+        "--json",
+      ]);
+      expect(overridden.code).toBe(0);
+      expect(overridden.json().status).toBe("done");
+      const overrideEvent = (await nf(["task", "show", app.key, "--events", "--json"]))
+        .json()
+        .events.at(-2);
+      expect(overrideEvent).toMatchObject({
+        kind: "override",
+        from_status: "review",
+        to_status: "done",
+        note: "the child moves to the next round",
+      });
+    },
+    STEP_TIMEOUT_MS,
+  );
+
+  test(
+    "a needs dependent does not gate an acceptance from review",
+    async () => {
+      const first = (await addTask("Needs chain first", "--json")).json();
+      const second = (
+        await addTask("Needs chain second", "--depends-on", first.key, "--json")
+      ).json();
+      await nf(["task", "check", first.key, "--item", "1", "--result", "pass"]);
+      await nf(["task", "set", first.key, "--status", "working"]);
+      await nf(["task", "set", first.key, "--status", "review"]);
+
+      const accepted = await nf(["task", "accept", first.key, "--json"]);
+      expect(accepted.code).toBe(0);
+      expect(accepted.json().status).toBe("done");
+      expect((await nf(["task", "show", second.key, "--json"])).json().status).toBe("todo");
+    },
+    STEP_TIMEOUT_MS,
+  );
+
   test("help documents the parent close, the review gate and the override", async () => {
     const help = await nf(["help"]);
     expect(help.out).toContain("closes from todo or");
+    expect(help.out).toContain("a cancelled child counts as");
     expect(help.out).toContain("review needs every acceptance");
     expect(help.out).toContain("--override --reason");
   });
