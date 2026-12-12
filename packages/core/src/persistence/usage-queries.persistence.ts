@@ -322,7 +322,7 @@ export const selectStatsEvents = Effect.fn("UsageStore.selectStatsEvents")(funct
     COALESCE(t.id, pt.id) AS task_id,
     COALESCE(a.coordinator_model, pa.coordinator_model) AS attempt_coordinator_model,
     COALESCE(a.key, pa.key) AS attempt_key, COALESCE(t.key, pt.key) AS task_key,
-    COALESCE(t.profile, pt.profile) AS profile, COALESCE(a.repair_of, pa.repair_of) AS attempt_repair_of,
+    COALESCE(a.profile, pa.profile, t.profile, pt.profile) AS profile, COALESCE(a.repair_of, pa.repair_of) AS attempt_repair_of,
     COALESCE(a.context_mode, pa.context_mode) AS context_mode
     FROM usage_events e
     LEFT JOIN attempts a ON a.id = e.attempt_id
