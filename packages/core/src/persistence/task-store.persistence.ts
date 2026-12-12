@@ -10,6 +10,7 @@ import type {
   AttemptAttachment,
   AttachmentTheme,
   CoordinatorNotice,
+  DependencyKind,
   Project,
   Report,
   StatusSummary,
@@ -90,17 +91,7 @@ export class TaskStore extends Context.Service<
         ref: string,
         dependsOnRef: string,
         actor?: ActorRole,
-        kind?: "parent" | "needs",
-      ]
-    >;
-    readonly insertDependency: Op<
-      void,
-      [
-        taskId: string,
-        dependsOnId: string,
-        taskKey?: string,
-        depKey?: string,
-        kind?: "parent" | "needs",
+        kind?: DependencyKind,
       ]
     >;
     readonly updateTask: Op<

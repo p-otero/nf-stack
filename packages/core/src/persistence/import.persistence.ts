@@ -22,6 +22,7 @@ import { formatAttemptKey, normalizeTaskKey, splitAttemptKey, taskSeq } from "..
 import { obj } from "../domain/usage.ts";
 import type { Obj } from "../domain/usage.ts";
 import { oneOf } from "../domain/validate.ts";
+import { insertDependency } from "./task-dependencies.persistence.ts";
 import { TaskStore } from "./task-store.persistence.ts";
 
 const bad = (message: string) => Effect.fail(new NfError({ code: "bad_import", message }));
@@ -334,7 +335,7 @@ export const importTasksJson = Effect.fn("TaskImport.importTasksJson")(function*
             }>`SELECT id FROM tasks WHERE project_id = ${projectId} AND key = ${dep}`,
           );
           if (!target) return yield* bad(`${p.key} depends on unknown task ${dep}`);
-          yield* store.insertDependency(p.taskId, target.id, p.key, dep);
+          yield* insertDependency(sql, p.taskId, target.id, p.key, dep);
         }
         if (p.supersededBy) {
           const target = firstRow(

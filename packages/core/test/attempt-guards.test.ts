@@ -101,11 +101,34 @@ describe("explicit dependencies must be done", () => {
   test("parent edges never block an attempt", async () => {
     const f = await fixture();
     const parent = await addTask(f);
-    const child = await addTask(f, { title: "Child", dependsOn: [parent.key], parent: true });
+    const child = await addTask(f, { title: "Child", parent: parent.key });
     expect((await f.store.getTask(f.projectId, child.key)).dependencies).toEqual([
       { key: parent.key, kind: "parent" },
     ]);
     await startImpl(f, child.key);
+  });
+
+  test("a parent edge and a needs edge added together keep their kinds; only needs blocks", async () => {
+    const f = await fixture();
+    const app = await addTask(f, { title: "App" });
+    const dependency = await addTask(f, { title: "Dependency" });
+    const child = await addTask(f, {
+      title: "Child",
+      dependsOn: [dependency.key],
+      parent: app.key,
+    });
+    expect((await f.store.getTask(f.projectId, child.key)).dependencies).toEqual([
+      { key: app.key, kind: "parent" },
+      { key: dependency.key, kind: "needs" },
+    ]);
+    await rejects(
+      () => startImpl(f, child.key),
+      "dependency_not_done",
+      new RegExp(`${child.key} waits on ${dependency.key} \\(todo\\)`),
+    );
+    await closeDone(f, dependency.key);
+    const attempt = await startImpl(f, child.key);
+    expect(attempt.task_id).toBe(child.id);
   });
 
   test("succeeded integration satisfies a needs edge only for the target branch", async () => {

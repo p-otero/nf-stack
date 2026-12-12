@@ -1,9 +1,16 @@
 import * as Effect from "effect/Effect";
 import type * as Statement from "effect/sql/Statement";
-import { ACTOR_ROLE, ANALYSIS_MODES, STRATEGIES, TASK_STATUS } from "@nf/contracts";
+import {
+  ACTOR_ROLE,
+  ANALYSIS_MODES,
+  DEPENDENCY_KIND,
+  STRATEGIES,
+  TASK_STATUS,
+} from "@nf/contracts";
 import type {
   AcceptanceItem,
   ActorRole,
+  DependencyKind,
   StatusSummary,
   Task,
   TaskEvent,
@@ -14,7 +21,6 @@ import { formatTaskKey, normalizeTaskKey } from "../domain/keys.ts";
 import { fromJson, oneOf, optText, taskKind, text, toJson } from "../domain/validate.ts";
 import {
   decodeAcceptance,
-  decodeDependency,
   decodeEvent,
   decodeKey,
   decodeLiveAttempt,
@@ -30,14 +36,18 @@ import {
   type TaskRow,
 } from "./store-rows.ts";
 import type { ProjectStore } from "./projects.persistence.ts";
-import { loadTaskDependencies } from "./task-dependencies.persistence.ts";
+import {
+  findDependencyKind,
+  insertDependency,
+  loadTaskDependencies,
+} from "./task-dependencies.persistence.ts";
 
 export interface AddTaskInput {
   title: string;
   goal: string;
   acceptance: readonly string[];
   dependsOn?: readonly string[] | undefined;
-  parent?: boolean | undefined;
+  parent?: string | undefined;
   status?: string | undefined;
   profile?: string | null | undefined;
   analysisMode?: string | null | undefined;
@@ -181,39 +191,6 @@ export const taskStore = (ctx: StoreContext, projects: Pick<ProjectStore, "getPr
     return id;
   });
 
-  const reaches = Effect.fnUntraced(function* (from: string, target: string) {
-    const seen = new Set<string>();
-    const queue = [from];
-    while (queue.length > 0) {
-      const cur = queue.pop();
-      if (cur === undefined) return false;
-      if (cur === target) return true;
-      if (seen.has(cur)) continue;
-      seen.add(cur);
-      const next = yield* sql`SELECT depends_on_task_id AS d FROM task_deps WHERE task_id = ${cur}`;
-      for (const row of next) queue.push(decodeDependency(row).d);
-    }
-    return false;
-  });
-
-  const insertDependency = Effect.fn("TaskStore.insertDependency")(function* (
-    taskId: string,
-    dependsOnId: string,
-    taskKey: string = taskId,
-    depKey: string = dependsOnId,
-    kind: "parent" | "needs" = "needs",
-  ) {
-    if (taskId === dependsOnId) return yield* fail("cycle", `${taskKey} cannot depend on itself`);
-    const exists = yield* one(sql`SELECT 1 AS ok FROM task_deps
-      WHERE task_id = ${taskId} AND depends_on_task_id = ${dependsOnId}`);
-    if (exists) return yield* Effect.void;
-    if (yield* reaches(dependsOnId, taskId)) {
-      return yield* fail("cycle", `dependency ${taskKey} -> ${depKey} would create a cycle`);
-    }
-    yield* sql`INSERT INTO task_deps ${sql.insert({ task_id: taskId, depends_on_task_id: dependsOnId, kind })}`;
-    return yield* Effect.void;
-  });
-
   const addTask = Effect.fn("TaskStore.addTask")(function* (
     projectId: string,
     input: AddTaskInput,
@@ -241,7 +218,16 @@ export const taskStore = (ctx: StoreContext, projects: Pick<ProjectStore, "getPr
         ),
       ),
     ];
-    const depRows = yield* Effect.forEach(deps, (k) => findTaskRow(projectId, k));
+    const parentKey =
+      input.parent === undefined
+        ? undefined
+        : yield* normalizeTaskKey(project.prefix, input.parent);
+    const parentRow =
+      parentKey === undefined ? undefined : yield* findTaskRow(projectId, parentKey);
+    const depRows = yield* Effect.forEach(
+      deps.filter((dep) => dep !== parentKey),
+      (k) => findTaskRow(projectId, k),
+    );
     const seq = maxPlusOne(
       (yield* sql`SELECT MAX(seq) AS m FROM tasks WHERE project_id = ${projectId}`).map((row) =>
         decodeMax(row),
@@ -274,8 +260,11 @@ export const taskStore = (ctx: StoreContext, projects: Pick<ProjectStore, "getPr
     for (const [i, a] of acceptance.entries()) {
       yield* sql`INSERT INTO task_acceptance ${sql.insert({ task_id: id, position: i + 1, text: a })}`;
     }
+    if (parentRow !== undefined) {
+      yield* insertDependency(sql, id, parentRow.id, key, parentRow.key, DEPENDENCY_KIND.PARENT);
+    }
     for (const dep of depRows) {
-      yield* insertDependency(id, dep.id, key, dep.key, input.parent === true ? "parent" : "needs");
+      yield* insertDependency(sql, id, dep.id, key, dep.key, DEPENDENCY_KIND.NEEDS);
     }
     yield* event(id, "created", input.actor ?? ACTOR_ROLE.COORDINATOR, { to: status });
     return yield* getTask(projectId, key);
@@ -300,16 +289,22 @@ export const taskStore = (ctx: StoreContext, projects: Pick<ProjectStore, "getPr
     ref: string,
     dependsOnRef: string,
     actor: ActorRole = ACTOR_ROLE.COORDINATOR,
-    kind: "parent" | "needs" = "needs",
+    kind: DependencyKind = DEPENDENCY_KIND.NEEDS,
   ) {
     const task = yield* findTaskRow(projectId, ref);
     const dep = yield* findTaskRow(projectId, dependsOnRef);
-    yield* insertDependency(task.id, dep.id, task.key, dep.key, kind);
+    const current = yield* findDependencyKind(sql, task.id, dep.id);
+    if (current === kind) return yield* loadTask(task);
+    if (current === undefined) {
+      yield* insertDependency(sql, task.id, dep.id, task.key, dep.key, kind);
+      yield* event(task.id, "dependency", actor, { note: `depends on ${dep.key}` });
+    } else {
+      yield* sql`UPDATE task_deps SET kind = ${kind}
+        WHERE task_id = ${task.id} AND depends_on_task_id = ${dep.id}`;
+      yield* event(task.id, "dependency", actor, { note: `${dep.key} ${current} -> ${kind}` });
+    }
     yield* touch(task.id);
-    yield* event(task.id, "dependency", actor, {
-      note: `depends on ${dep.key}`,
-    });
-    return yield* getTask(projectId, ref);
+    return yield* loadTask(task);
   }, sql.withTransaction);
 
   const updateTask = Effect.fn("TaskStore.updateTask")(function* (
@@ -412,7 +407,6 @@ export const taskStore = (ctx: StoreContext, projects: Pick<ProjectStore, "getPr
     listTasks,
     addTask,
     readyTasks,
-    insertDependency,
     addDependency,
     updateTask,
     listEvents,
