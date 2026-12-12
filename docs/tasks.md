@@ -1,0 +1,121 @@
+# Tasks and store
+
+A task has a title, a goal, a list of acceptance checks and a state. It closes when every check has
+passed. The tries at it are its [attempts](attempts.md).
+
+```sh
+nf task add --title "Add a health endpoint" --goal "Monitoring can tell whether the API is up" --acceptance "GET /health answers 200"
+nf task list
+nf task next
+nf task show OR-001
+```
+
+`nf task list` takes `--status` and `--all-projects`, `nf task next` prints the next ready task, and
+`nf task show` takes `--events` for the history. Commands print compact text; add `--json` for
+machine output. A rejected operation exits non-zero with a one-line error.
+
+## Task keys
+
+Task keys are `<PREFIX>-<number>` (`NF-018`). Attempt keys add `-A<attempt>` (`NF-018-A1`).
+
+Every project has a key prefix, unique in the store, derived from its name:
+
+- A two-letter first word is already an abbreviation and becomes the prefix: `nf-stack` → `NF`.
+- Otherwise it is the first two letters of the first word plus the first letter of the following
+  words: `oxlint-rules` → `OXR`, `demo` → `DE`.
+- A collision extends the prefix with the name's following letters (`NFS`), then a number.
+
+Choose it yourself when registering, or change it later for the current project:
+
+```sh
+nf init --prefix XYZ
+nf project set --prefix XYZ
+```
+
+The change re-keys the project's tasks and attempts without changing their numbers. A duplicate
+prefix is rejected.
+
+Every command that takes a key also accepts the legacy form (`T-018`, `T-018-A1`). Migration v6
+assigned prefixes to existing projects and re-keyed their tasks. Recorded event notes keep the keys
+they were written with: the audit trail is append-only.
+
+## States
+
+| State | Meaning | Next |
+| --- | --- | --- |
+| `proposed` | Suggested, waiting for a person's `nf task approve` | `todo`, `cancelled` |
+| `todo` | Approved, not started | `working`, `cancelled` |
+| `working` | A writing attempt has started | `review`, `blocked`, `cancelled` |
+| `review` | The work is done and every check has a recorded result | `done`, `working`, `cancelled` |
+| `blocked` | Waiting on a stated condition | `todo`, `cancelled` |
+| `done`, `cancelled` | Closed; `--reopen` returns it to `todo` | |
+
+Starting a writing attempt moves the task to `working`, also from `review`. A writing attempt that
+succeeds moves it to `review` unless a check is still unverified: then it stays in `working` and the
+note names the missing ones.
+
+`nf task reject OR-001 --comment "..."` sends a task in `review` back to `working`; see
+[UI review](ui-review.md#reject-with-a-comment).
+
+## Acceptance
+
+Record each check with its evidence, then accept the task:
+
+```sh
+nf task check OR-001 --item 1 --result pass --evidence "cmd: npm test"
+nf task accept OR-001
+```
+
+Start the evidence with `cmd:` when a command verifies it; the [review gate](review-gate.md) can
+count those.
+
+`nf task accept` and `nf task set --status done` run the same checks before they close a task:
+
+- every acceptance check passed;
+- the task's children are closed (next section);
+- a design task, or a large interface change, has a person's approval, and a `ui` task has its
+  screenshots ([UI review and design tasks](ui-review.md)).
+
+`--override --reason "..."` bypasses open children and records it. It does not bypass the design
+and UI checks.
+
+## Dependencies
+
+There are two kinds of edge between tasks:
+
+- **needs** (`--depends-on OR-002`): real ordering. No attempt on the task starts until `OR-002` is
+  done, or integrated on the attempt's `--branch`.
+- **parent** (`--parent OR-001`): the task is part of a larger one. It never blocks an attempt.
+
+A parent closes with `nf task accept` straight from `todo` or `working` once its children are done.
+A cancelled child counts as closed once another child is done.
+
+```sh
+nf task depend OR-003 --on OR-002 --kind needs
+nf task depend OR-003 --on OR-001 --kind parent
+```
+
+`nf task depend` adds an edge or changes the kind of an existing one. A new edge without `--kind` is
+a needs edge, and an existing one keeps its kind.
+
+Known limitation: nf refuses an edge that would close a circle of dependencies, but it does not count
+that a parent waits for its children. If P has child C, C needs D and D needs P, the loop is not
+detected, and closing P needs `--override --reason`.
+
+## Store
+
+The store is `$NF_HOME/nf.db` (default `~/.nf`): SQLite in WAL mode through Effect SQL
+(`@effect/sql-sqlite-node`, backed by `node:sqlite`). Migrations run by themselves; see
+[Upgrading](upgrading.md#the-store-migrates-itself).
+
+### Backups
+
+```sh
+nf backup
+```
+
+This writes a consistent snapshot to `$NF_HOME/backups/nf-<UTC timestamp>.db`. These and the copies
+made before a migration are pruned to the newest 10 files. `NF_BACKUP_KEEP=n` keeps another number;
+a value that is not a positive integer keeps 10.
+
+To restore a backup, copy it to `$NF_HOME/nf.db` while no `nf` command runs.
