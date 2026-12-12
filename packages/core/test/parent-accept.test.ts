@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { NfError } from "../src/index.ts";
+import * as Effect from "effect/Effect";
+import { NfError, TaskStore } from "../src/index.ts";
 import type { Task } from "../src/index.ts";
 import { addTask, cleanupAll, fixture, passAll, rejection, startImpl } from "./helpers.ts";
 import type { Fixture } from "./helpers.ts";
@@ -11,6 +12,12 @@ async function rejects(fn: () => Promise<unknown>, code: string, match?: RegExp)
   expect(error).toBeInstanceOf(NfError);
   expect((error as NfError).code).toBe(code);
   if (match) expect((error as NfError).message).toMatch(match);
+}
+
+async function rejectionError(promise: Promise<unknown>): Promise<NfError> {
+  const error = await rejection(promise);
+  expect(error).toBeInstanceOf(NfError);
+  return error as NfError;
 }
 
 /** A child of `parent` that reaches `done` through the review the task contract asks for. */
@@ -28,6 +35,12 @@ async function doneChild(
   await f.store.setStatus(f.projectId, child.key, "working");
   await f.store.setStatus(f.projectId, child.key, "review");
   return (await f.store.acceptTask(f.projectId, child.key)).task;
+}
+
+/** A task of this suite's shape walks to review: working, then review with its items passing. */
+async function inReview(f: Fixture, key: string): Promise<void> {
+  await f.store.setStatus(f.projectId, key, "working");
+  await f.store.setStatus(f.projectId, key, "review");
 }
 
 describe("a parent task closes from its children", () => {
@@ -186,6 +199,188 @@ describe("a parent task closes from its children", () => {
     await passAll(f, t.key);
     await f.store.setStatus(f.projectId, t.key, "working");
     await rejects(() => f.store.acceptTask(f.projectId, t.key), "illegal_transition");
+  });
+});
+
+describe("every path to done runs the accept checks", () => {
+  test("a 0.4.0 parent edge names its repair command, and the repair unblocks the accept", async () => {
+    const f = await fixture();
+    const parent = await addTask(f, { title: "Parent" });
+    const dependency = await addTask(f, { title: "Dependency" });
+    const child = await addTask(f, {
+      title: "Child",
+      parent: parent.key,
+      dependsOn: [dependency.key],
+    });
+    await f.sql(
+      "UPDATE task_deps SET kind = 'parent' WHERE task_id = ? AND depends_on_task_id = ?",
+      child.id,
+      dependency.id,
+    );
+    await passAll(f, dependency.key);
+    await inReview(f, dependency.key);
+
+    const refused = await rejectionError(f.store.acceptTask(f.projectId, dependency.key));
+    expect(refused.code).toBe("children_incomplete");
+    expect(refused.message).toContain(`children not done: ${child.key} (todo)`);
+    expect(refused.message).toContain(
+      `repair it with 'nf task depend ${child.key} --on ${dependency.key} --kind needs'`,
+    );
+    expect((await f.store.getTask(f.projectId, dependency.key)).status).toBe("review");
+
+    await f.store.addDependency(f.projectId, child.key, dependency.key, "coordinator", "needs");
+    const accepted = await f.store.acceptTask(f.projectId, dependency.key);
+    expect(accepted.task.status).toBe("done");
+    expect((await f.store.getTask(f.projectId, child.key)).dependencies).toEqual([
+      { key: parent.key, kind: "parent" },
+      { key: dependency.key, kind: "needs" },
+    ]);
+  });
+
+  test("setStatus done refuses open children and audits a --override --reason bypass", async () => {
+    const f = await fixture();
+    const app = await addTask(f, { title: "App" });
+    const open = await addTask(f, { title: "Open child", parent: app.key });
+    await passAll(f, app.key);
+    await inReview(f, app.key);
+
+    await rejects(
+      () => f.store.setStatus(f.projectId, app.key, "done"),
+      "children_incomplete",
+      new RegExp(`cannot be accepted from review; children not done: ${open.key} \\(todo\\)`),
+    );
+    await rejects(
+      () => f.store.setStatus(f.projectId, app.key, "done", { override: true }),
+      "invalid_value",
+      /--override needs a reason/,
+    );
+    expect((await f.store.getTask(f.projectId, app.key)).status).toBe("review");
+
+    const closed = await f.store.setStatus(f.projectId, app.key, "done", {
+      override: true,
+      reason: "the child moved to the next round",
+    });
+    expect(closed.status).toBe("done");
+    const events = await f.store.listEvents(f.projectId, app.key);
+    expect(events.at(-2)).toMatchObject({
+      kind: "override",
+      from_status: "review",
+      to_status: "done",
+      note: "the child moved to the next round",
+    });
+    expect(events.at(-1)).toMatchObject({ kind: "status", to_status: "done" });
+  });
+
+  test("setStatus done refuses a design task without a person and a ui task without evidence", async () => {
+    const f = await fixture();
+    const design = await addTask(f, { title: "Design", kind: "design" });
+    await passAll(f, design.key);
+    await inReview(f, design.key);
+    await rejects(
+      () => f.store.setStatus(f.projectId, design.key, "done"),
+      "design_needs_approval",
+      new RegExp(
+        `a person accepts it: use Approve on the board or 'nf task accept ${design.key} --approved-by-user'`,
+      ),
+    );
+    expect((await f.store.getTask(f.projectId, design.key)).status).toBe("review");
+
+    const ui = await addTask(f, { title: "Ui", ui: true });
+    await passAll(f, ui.key);
+    await inReview(f, ui.key);
+    await rejects(
+      () => f.store.setStatus(f.projectId, ui.key, "done"),
+      "ui_not_approved",
+      new RegExp(
+        `acceptance is missing an attempt with a screenshot per project theme \\(light, dark\\); a person's approval: use Approve on the board or 'nf task accept ${ui.key} --approved-by-user'`,
+      ),
+    );
+    expect((await f.store.getTask(f.projectId, ui.key)).status).toBe("review");
+  });
+
+  test("overriding open children still runs the ui evidence check", async () => {
+    const f = await fixture();
+    const ui = await addTask(f, { title: "Ui parent", ui: true });
+    await addTask(f, { title: "Open child", parent: ui.key });
+    await passAll(f, ui.key);
+    await inReview(f, ui.key);
+
+    await rejects(
+      () =>
+        f.store.setStatus(f.projectId, ui.key, "done", {
+          override: true,
+          reason: "the child moved to the next round",
+        }),
+      "ui_not_approved",
+      new RegExp(
+        `acceptance is missing an attempt with a screenshot per project theme \\(light, dark\\); a person's approval: use Approve on the board or 'nf task accept ${ui.key} --approved-by-user'`,
+      ),
+    );
+    const task = await f.store.getTask(f.projectId, ui.key);
+    expect(task.status).toBe("review");
+    expect(
+      (await f.store.listEvents(f.projectId, ui.key)).map((event) => event.kind),
+    ).not.toContain("override");
+  });
+
+  test("an accept rolled back by its caller leaves no partial writes", async () => {
+    const f = await fixture();
+    const app = await addTask(f, { title: "App" });
+    await addTask(f, { title: "Open child", parent: app.key });
+    await passAll(f, app.key);
+    await inReview(f, app.key);
+
+    await rejection(
+      f.run(
+        Effect.gen(function* () {
+          const store = yield* TaskStore;
+          return yield* store.transaction(
+            Effect.gen(function* () {
+              yield* store.acceptTask(f.projectId, app.key, {
+                override: true,
+                reason: "the child moved to the next round",
+              });
+              return yield* new NfError({ code: "test", message: "rollback" });
+            }),
+          );
+        }),
+      ),
+    );
+    const task = await f.store.getTask(f.projectId, app.key);
+    expect(task.status).toBe("review");
+    expect(task.accepted_first_pass).toBe(null);
+    const kinds = (await f.store.listEvents(f.projectId, app.key))
+      .filter((event) => event.kind === "override" || event.kind === "accept")
+      .map((event) => event.kind);
+    expect(kinds).toEqual([]);
+  });
+  test("a setStatus close rolled back by its caller leaves no partial writes", async () => {
+    const f = await fixture();
+    const app = await addTask(f, { title: "App" });
+    await addTask(f, { title: "Open child", parent: app.key });
+    await passAll(f, app.key);
+    await inReview(f, app.key);
+    const before = await f.store.listEvents(f.projectId, app.key);
+
+    await rejection(
+      f.run(
+        Effect.gen(function* () {
+          const store = yield* TaskStore;
+          return yield* store.transaction(
+            Effect.gen(function* () {
+              yield* store.setStatus(f.projectId, app.key, "done", {
+                override: true,
+                reason: "the child moved to the next round",
+              });
+              return yield* new NfError({ code: "test", message: "rollback" });
+            }),
+          );
+        }),
+      ),
+    );
+    const task = await f.store.getTask(f.projectId, app.key);
+    expect(task.status).toBe("review");
+    expect(await f.store.listEvents(f.projectId, app.key)).toEqual(before);
   });
 });
 

@@ -26,7 +26,11 @@ usage: nf <command> [options]      add --json for machine output
                                 an unchanged one keeps its result; a done or cancelled task
                                 needs --reopen in the same call; review needs every acceptance
                                 item checked (pass or fail), else it names the unverified ones
-                                and --override --reason records the bypass
+                                and --override --reason records the bypass; --status done runs
+                                the accept checks (children, design, UI evidence): a design
+                                task, and a ui change the user must approve, close with
+                                'nf task accept --approved-by-user'; --override --reason
+                                bypasses open children and records it
   task approve NF-001           task accept NF-001 [--approved-by-user] [--override --reason]
                                 (a task with dependents — a parent — closes from todo or
                                 working once all of them are done; a cancelled child counts as
@@ -41,7 +45,8 @@ usage: nf <command> [options]      add --json for machine output
   task check NF-001 --item N --result pass|fail|unverified [--evidence]
   task depend NF-001 --on NF-002 [--kind needs|parent] [--parent]
                                 add an edge, or change the kind of an existing one (recorded
-                                as a task event); --parent is --kind parent
+                                as a task event); --parent is --kind parent; without --kind or
+                                --parent a new edge is needs and an existing one keeps its kind
   attempt start NF-001 --kind --mechanism [--provider --model --options JSON --profile
            --strategy direct|plan|cheap|review|auto (default: the task's)
            --coordinator-model (default: the model of the coordinator's closest turn)

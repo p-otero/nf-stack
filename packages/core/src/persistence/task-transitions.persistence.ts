@@ -16,6 +16,7 @@ import { asksForPersonApproval } from "../domain/approval.ts";
 import {
   PARENT_ACCEPT_FROM,
   childrenGatingAccept,
+  childrenRefusal,
   isClosedStatus,
   isLegalTransition,
   legalTargets,
@@ -103,10 +104,9 @@ export const taskTransitionStore = (
       }
     }
     if (gate.approvalRequired && !gate.approvedByUser) {
+      const verdict = gate.uiChange === null ? "" : ` (UI change: ${gate.uiChange})`;
       missing.push(
-        gate.uiChange === null
-          ? "--approved-by-user"
-          : `--approved-by-user (UI change: ${gate.uiChange})`,
+        `a person's approval${verdict}: use Approve on the board or 'nf task accept ${row.key} --approved-by-user'`,
       );
     }
     if (missing.length > 0) {
@@ -116,6 +116,45 @@ export const taskTransitionStore = (
       );
     }
     return yield* Effect.void;
+  });
+
+  /**
+   * The refusals every path to `done` shares with `task accept`: a person approves a design task,
+   * its children are closed and a `ui` task carries its evidence. Returns the override note a
+   * children bypass records.
+   */
+  const requireAcceptChecks = Effect.fnUntraced(function* (row: TaskRow, opts: TransitionOptions) {
+    if (row.kind === TASK_KIND.DESIGN && opts.personApproved !== true) {
+      return yield* fail(
+        "design_needs_approval",
+        `${row.key} is a design task; a person accepts it: use Approve on the board or 'nf task accept ${row.key} --approved-by-user'`,
+      );
+    }
+    const dependents = (yield* sql`SELECT t.key, t.status, d.kind FROM task_deps d
+        JOIN tasks t ON t.id = d.task_id
+        WHERE d.depends_on_task_id = ${row.id} ORDER BY t.seq`).map((child) =>
+      decodeChildTask(child),
+    );
+    const childrenOpen = unfinishedChildren(childrenGatingAccept(row.status, dependents));
+    let childrenNote: string | null = null;
+    if (childrenOpen.length > 0) {
+      const refusal = childrenRefusal(row, childrenOpen);
+      if (opts.override !== true) return yield* fail("children_incomplete", refusal);
+      const reason = optText(opts.reason);
+      if (reason === null) {
+        return yield* fail("invalid_value", `${row.key}: --override needs a reason`);
+      }
+      childrenNote = reason;
+    }
+    if (row.ui === 1) {
+      yield* requireUiEvidence(row, {
+        approvedByUser: opts.approvedByUser === true,
+        approvalRequired: opts.uiChange == null || opts.uiChange.size === UI_CHANGE_SIZE.LARGE,
+        themes: opts.themes ?? [ATTACHMENT_THEME.LIGHT, ATTACHMENT_THEME.DARK],
+        uiChange: opts.uiChange?.text ?? null,
+      });
+    }
+    return childrenNote;
   });
 
   const transition = Effect.fn("TaskStore.transition")(function* (
@@ -140,7 +179,7 @@ export const taskTransitionStore = (
         `${key}: ${from} -> ${target} is not allowed${hint}`,
       );
     }
-    let overrideNote: string | null = optText(opts.overrideNote);
+    let overrideNote: string | null = null;
     if (target === TASK_STATUS.REVIEW) {
       const unchecked = (yield* sql`SELECT position, text, result FROM task_acceptance
           WHERE task_id = ${id} AND result = 'unverified' ORDER BY position`).map((item) =>
@@ -160,6 +199,7 @@ export const taskTransitionStore = (
         overrideNote = reason;
       }
     }
+    if (target === TASK_STATUS.DONE) overrideNote = yield* requireAcceptChecks(row, opts);
     if (isClosedStatus(target)) {
       const live = yield* one(sql`SELECT key, status FROM attempts
           WHERE task_id = ${id} AND status IN ('dispatching','active','unknown') ORDER BY seq LIMIT 1`);
@@ -211,11 +251,11 @@ export const taskTransitionStore = (
     } else {
       yield* sql`UPDATE tasks SET status = ${target}, updated_at = ${at} WHERE id = ${id}`;
     }
-    if (opts.uiChange !== undefined) {
+    if (opts.uiChange != null) {
       yield* event(id, UI_CHANGE_EVENT, opts.actor ?? ACTOR_ROLE.COORDINATOR, {
         from,
         to: target,
-        note: opts.uiChange,
+        note: opts.uiChange.text,
       });
     }
     if (overrideNote !== null) {
@@ -276,51 +316,24 @@ export const taskTransitionStore = (
     } = {},
   ) {
     const row = yield* findTaskRow(projectId, ref);
-    const design = row.kind === TASK_KIND.DESIGN;
-    if (design && opts.approvedByUser !== true) {
-      return yield* fail(
-        "design_needs_approval",
-        `${row.key} is a design task; a person accepts it: use Approve on the board or 'nf task accept ${row.key} --approved-by-user'`,
-      );
-    }
     const dependents = (yield* sql`SELECT t.key, t.status, d.kind FROM task_deps d
         JOIN tasks t ON t.id = d.task_id
         WHERE d.depends_on_task_id = ${row.id} ORDER BY t.seq`).map((child) =>
       decodeChildTask(child),
     );
     const closeFromParent = dependents.length > 0 && PARENT_ACCEPT_FROM.includes(row.status);
-    const childrenOpen = unfinishedChildren(childrenGatingAccept(row.status, dependents));
-    let childrenNote: string | null = null;
-    if (childrenOpen.length > 0) {
-      const refusal = `${row.key}: cannot be accepted from ${row.status}; children not done: ${childrenOpen
-        .map((child) => `${child.key} (${child.status})`)
-        .join(", ")}`;
-      if (opts.override !== true) return yield* fail("children_incomplete", refusal);
-      const reason = optText(opts.reason);
-      if (reason === null) {
-        return yield* fail("invalid_value", `${row.key}: --override needs a reason`);
-      }
-      childrenNote = reason;
-    }
-    const uiChange = opts.uiChange ?? null;
-    if (row.ui === 1) {
-      yield* requireUiEvidence(row, {
-        approvedByUser: opts.approvedByUser === true,
-        approvalRequired: uiChange === null || uiChange.size === UI_CHANGE_SIZE.LARGE,
-        themes: opts.themes ?? [ATTACHMENT_THEME.LIGHT, ATTACHMENT_THEME.DARK],
-        uiChange: uiChange?.text ?? null,
-      });
-    }
     return yield* transition(projectId, ref, TASK_STATUS.DONE, {
       reason: opts.reason ?? null,
       actor: opts.actor ?? ACTOR_ROLE.COORDINATOR,
       kind: "accept",
-      personApproved: design,
+      personApproved: row.kind === TASK_KIND.DESIGN && opts.approvedByUser === true,
+      approvedByUser: opts.approvedByUser === true,
+      themes: opts.themes,
+      uiChange: opts.uiChange ?? null,
+      ...(opts.override === true ? { override: true } : {}),
       ...(closeFromParent ? { allowedFrom: [row.status] } : {}),
-      ...(childrenNote === null ? {} : { overrideNote: childrenNote }),
-      ...(row.ui === 1 && uiChange !== null ? { uiChange: uiChange.text } : {}),
     });
-  });
+  }, sql.withTransaction);
 
   /** A rejected review goes back to `working` with the comment as the repair note and event. */
   const rejectReview = Effect.fn("TaskStore.rejectReview")(function* (

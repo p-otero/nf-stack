@@ -1525,3 +1525,89 @@ describe("parent tasks and the review gate", () => {
     expect(help.out).toContain("--override --reason");
   });
 });
+
+describe("closing a task runs the accept checks", () => {
+  const shared: string[] = [];
+  const home = tmp("nf-home-", shared);
+  const cwd = repo(shared);
+  const nf = inProcess(home, cwd);
+
+  afterAll(() => cleanup(shared));
+
+  const addTask = (title: string, ...flags: string[]) =>
+    nf(["task", "add", "--title", title, "--goal", "g", "--acceptance", "it works", ...flags]);
+
+  const reviewTask = async (key: string) => {
+    await nf(["task", "check", key, "--item", "1", "--result", "pass"]);
+    await nf(["task", "set", key, "--status", "working"]);
+    await nf(["task", "set", key, "--status", "review"]);
+  };
+
+  test(
+    "task set --status done is refused while a child is open, and --override --reason closes it",
+    async () => {
+      expect((await nf(["init", "--json", "--prefix", "T"])).code).toBe(0);
+      const app = (await addTask("Set app", "--json")).json();
+      await addTask("Set open child", "--parent", app.key);
+      await reviewTask(app.key);
+
+      const refused = await nf(["task", "set", app.key, "--status", "done"]);
+      expect(refused.code).toBe(1);
+      expect(refused.err).toContain(
+        "cannot be accepted from review; children not done: T-002 (todo)",
+      );
+      expect(refused.err).toContain("'nf task depend T-002 --on T-001 --kind needs'");
+      expect((await nf(["task", "show", app.key, "--json"])).json().status).toBe("review");
+
+      const closed = await nf([
+        "task",
+        "set",
+        app.key,
+        "--status",
+        "done",
+        "--override",
+        "--reason",
+        "the child moved to the next round",
+        "--json",
+      ]);
+      expect(closed.code).toBe(0);
+      expect(closed.json().status).toBe("done");
+      const events = (await nf(["task", "show", app.key, "--events", "--json"])).json().events;
+      expect(events.at(-2)).toMatchObject({
+        kind: "override",
+        from_status: "review",
+        to_status: "done",
+        note: "the child moved to the next round",
+      });
+      expect(events.at(-1)).toMatchObject({ kind: "status", to_status: "done" });
+    },
+    STEP_TIMEOUT_MS,
+  );
+
+  test(
+    "task depend without --kind or --parent leaves an existing edge's kind alone",
+    async () => {
+      const parent = (await addTask("Depend parent", "--json")).json();
+      const child = (await addTask("Depend child", "--parent", parent.key, "--json")).json();
+      expect((await nf(["task", "show", child.key, "--json"])).json().dependencies).toEqual([
+        { key: parent.key, kind: "parent" },
+      ]);
+
+      const untouched = await nf(["task", "depend", child.key, "--on", parent.key, "--json"]);
+      expect(untouched.code).toBe(0);
+      expect(untouched.json().dependencies).toEqual([{ key: parent.key, kind: "parent" }]);
+
+      const fresh = (await addTask("Depend late child", "--json")).json();
+      const added = await nf(["task", "depend", fresh.key, "--on", parent.key, "--json"]);
+      expect(added.code).toBe(0);
+      expect(added.json().dependencies).toEqual([{ key: parent.key, kind: "needs" }]);
+    },
+    STEP_TIMEOUT_MS,
+  );
+
+  test("help documents that --status done runs the accept checks", async () => {
+    const help = await nf(["help"]);
+    expect(help.out).toContain("--status done runs");
+    expect(help.out).toContain("an existing one keeps its kind");
+  });
+});

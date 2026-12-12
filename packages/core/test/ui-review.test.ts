@@ -377,7 +377,7 @@ describe("accepting a UI change", () => {
       }),
     );
     expect(attempted).toContain(
-      "--approved-by-user (UI change: large (new screen packages/board/src/components/confirm-dialog.tsx))",
+      "a person's approval (UI change: large (new screen packages/board/src/components/confirm-dialog.tsx)): use Approve on the board or 'nf task accept T-001 --approved-by-user'",
     );
 
     const { task: done } = await f.store.acceptTask(f.projectId, task.key, {

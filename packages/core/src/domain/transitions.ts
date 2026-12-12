@@ -46,6 +46,26 @@ export function childrenGatingAccept(
 }
 
 /**
+ * The `children_incomplete` refusal. 0.4.0 stored both edges of `task add --parent X --depends-on Y`
+ * as `parent`, so a mis-stored needs edge blocks an accept from review; each unfinished child whose
+ * edge is `parent` names the command that turns it back into `needs`.
+ */
+export function childrenRefusal(
+  row: { readonly key: string; readonly status: TaskStatus },
+  children: readonly ChildTaskRef[],
+): string {
+  const listed = children.map((child) => `${child.key} (${child.status})`).join(", ");
+  const repairs = children
+    .filter((child) => child.kind === DEPENDENCY_KIND.PARENT)
+    .map((child) => `nf task depend ${child.key} --on ${row.key} --kind needs`);
+  const hint =
+    repairs.length === 0
+      ? ""
+      : `; if 0.4.0 stored a needs edge as parent, repair it with ${repairs.map((command) => `'${command}'`).join(", ")}`;
+  return `${row.key}: cannot be accepted from ${row.status}; children not done: ${listed}${hint}`;
+}
+
+/**
  * Children that keep a parent open. A cancelled child counts as closed once a sibling is done,
  * so replaced work does not hold the parent; with no done child it still blocks and is named.
  */

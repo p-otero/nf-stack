@@ -107,6 +107,15 @@ The store records its schema version in SQLite's `user_version`. A store migrate
 is refused before it is opened: nf prints the store's version, its own latest version and the
 commands that update it (`git pull && bun install` in the nf checkout), and touches nothing.
 
+### Upgrading from 0.4.0
+
+0.4.0 stored both edges of `nf task add --parent X --depends-on Y` as `parent`, so a task that
+merely needed `Y` looks like a child of `Y`. `nf task accept` from review now checks parent
+children, so such a store can refuse an accept with `children not done: T-003 (todo)`; the refusal
+itself names the repair, `nf task depend T-003 --on T-002 --kind needs`, which turns the mis-stored
+edge back into a needs edge. Nothing is migrated automatically, because the rows cannot say which
+edge was the real parent.
+
 ## Usage
 
 `nf sync` reads token usage read-only from T3 Code and Pi and attributes it to attempts. It also

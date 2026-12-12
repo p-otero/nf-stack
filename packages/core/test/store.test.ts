@@ -340,6 +340,9 @@ describe("dependencies and readiness", () => {
     expect(await dependencyEvents()).toEqual(["depends on T-001", "T-001 needs -> parent"]);
     await f.store.addDependency(f.projectId, b.key, a.key, "coordinator", "parent");
     expect(await dependencyEvents()).toHaveLength(2);
+    const untouched = await f.store.addDependency(f.projectId, b.key, a.key);
+    expect(untouched.dependencies).toEqual([{ key: a.key, kind: "parent" }]);
+    expect(await dependencyEvents()).toHaveLength(2);
     const back = await f.store.addDependency(f.projectId, b.key, a.key, "coordinator", "needs");
     expect(back.dependencies).toEqual([{ key: a.key, kind: "needs" }]);
     expect((await dependencyEvents()).at(-1)).toBe("T-001 parent -> needs");
