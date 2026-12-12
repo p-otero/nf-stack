@@ -1282,6 +1282,76 @@ describe("parent tasks and the review gate", () => {
     STEP_TIMEOUT_MS,
   );
 
+  test(
+    "task add with --parent and --depends-on keeps one parent and one needs edge",
+    async () => {
+      const app = (await addTask("Content app", "--json")).json();
+      const dependency = (await addTask("Needed work", "--json")).json();
+      const child = (
+        await addTask("Kind child", "--parent", app.key, "--depends-on", dependency.key, "--json")
+      ).json();
+      expect(child.dependencies).toEqual([
+        { key: app.key, kind: "parent" },
+        { key: dependency.key, kind: "needs" },
+      ]);
+      expect((await nf(["task", "show", child.key])).out).toContain(
+        `depends on: ${app.key} (parent), ${dependency.key} (needs)`,
+      );
+      const start = () =>
+        nf(["attempt", "start", child.key, "--kind", "implementation", "--mechanism", "direct"]);
+      const refused = await start();
+      expect(refused.code).toBe(1);
+      expect(refused.err).toContain(`waits on ${dependency.key} (todo)`);
+      await nf(["task", "check", dependency.key, "--item", "1", "--result", "pass"]);
+      await nf(["task", "set", dependency.key, "--status", "working"]);
+      await nf(["task", "set", dependency.key, "--status", "review"]);
+      expect((await nf(["task", "accept", dependency.key])).code).toBe(0);
+      expect((await start()).code).toBe(0);
+    },
+    STEP_TIMEOUT_MS,
+  );
+
+  test(
+    "task depend --kind changes an existing edge and records it",
+    async () => {
+      const app = (await addTask("Kind app", "--json")).json();
+      const child = (await addTask("Kind dependent", "--json")).json();
+      const needs = (await nf(["task", "depend", child.key, "--on", app.key, "--json"])).json();
+      expect(needs.dependencies).toEqual([{ key: app.key, kind: "needs" }]);
+      const parent = (
+        await nf(["task", "depend", child.key, "--on", app.key, "--kind", "parent", "--json"])
+      ).json();
+      expect(parent.dependencies).toEqual([{ key: app.key, kind: "parent" }]);
+      const dependencyEvents = async () =>
+        (await nf(["task", "show", child.key, "--events", "--json"]))
+          .json()
+          .events.filter((event: { kind: string }) => event.kind === "dependency")
+          .map((event: { note: string }) => event.note);
+      expect(await dependencyEvents()).toEqual([
+        `depends on ${app.key}`,
+        `${app.key} needs -> parent`,
+      ]);
+      const alias = (
+        await nf(["task", "depend", child.key, "--on", app.key, "--parent", "--json"])
+      ).json();
+      expect(alias.dependencies).toEqual([{ key: app.key, kind: "parent" }]);
+      expect(await dependencyEvents()).toHaveLength(2);
+      const conflicted = await nf([
+        "task",
+        "depend",
+        child.key,
+        "--on",
+        app.key,
+        "--parent",
+        "--kind",
+        "needs",
+      ]);
+      expect(conflicted.code).toBe(2);
+      expect(conflicted.err).toContain("--parent conflicts with --kind needs");
+    },
+    STEP_TIMEOUT_MS,
+  );
+
   test("help documents the parent close, the review gate and the override", async () => {
     const help = await nf(["help"]);
     expect(help.out).toContain("closes from todo or");

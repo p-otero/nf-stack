@@ -37,7 +37,9 @@ usage: nf <command> [options]      add --json for machine output
   task reject NF-001 --comment  send a review back to working with the comment as its repair note
   task intervene NF-001 --note
   task check NF-001 --item N --result pass|fail|unverified [--evidence]
-  task depend NF-001 --on NF-002 [--parent]
+  task depend NF-001 --on NF-002 [--kind needs|parent] [--parent]
+                                add an edge, or change the kind of an existing one (recorded
+                                as a task event); --parent is --kind parent
   attempt start NF-001 --kind --mechanism [--provider --model --options JSON --profile
            --strategy direct|plan|cheap|review|auto (default: the task's)
            --coordinator-model (default: the model of the coordinator's closest turn)

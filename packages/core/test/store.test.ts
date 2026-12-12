@@ -325,6 +325,26 @@ describe("dependencies and readiness", () => {
     expect(cols).not.toContain("ready");
   });
 
+  test("a new edge records its kind, and an existing edge changes kind with an event", async () => {
+    const f = await fixture();
+    const a = await addTask(f, { title: "A" });
+    const b = await addTask(f, { title: "B" });
+    const dependencyEvents = async () =>
+      (await f.store.listEvents(f.projectId, b.key))
+        .filter((event) => event.kind === "dependency")
+        .map((event) => event.note);
+    const needs = await f.store.addDependency(f.projectId, b.key, a.key);
+    expect(needs.dependencies).toEqual([{ key: a.key, kind: "needs" }]);
+    const parent = await f.store.addDependency(f.projectId, b.key, a.key, "coordinator", "parent");
+    expect(parent.dependencies).toEqual([{ key: a.key, kind: "parent" }]);
+    expect(await dependencyEvents()).toEqual(["depends on T-001", "T-001 needs -> parent"]);
+    await f.store.addDependency(f.projectId, b.key, a.key, "coordinator", "parent");
+    expect(await dependencyEvents()).toHaveLength(2);
+    const back = await f.store.addDependency(f.projectId, b.key, a.key, "coordinator", "needs");
+    expect(back.dependencies).toEqual([{ key: a.key, kind: "needs" }]);
+    expect((await dependencyEvents()).at(-1)).toBe("T-001 parent -> needs");
+  });
+
   test("self-reference and cycles are rejected", async () => {
     const f = await fixture();
     const a = await addTask(f);

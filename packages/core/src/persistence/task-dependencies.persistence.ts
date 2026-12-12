@@ -1,6 +1,14 @@
 import * as Effect from "effect/Effect";
-import type { TaskDependency } from "@nf/contracts";
-import { decodeDependencyKind, decodeKey, type StoreContext } from "./store-rows.ts";
+import { DEPENDENCY_KIND } from "@nf/contracts";
+import type { DependencyKind, TaskDependency } from "@nf/contracts";
+import {
+  decodeDependency,
+  decodeDependencyKind,
+  decodeKey,
+  fail,
+  one,
+  type StoreContext,
+} from "./store-rows.ts";
 
 export const loadTaskDependencies = Effect.fnUntraced(function* (
   sql: StoreContext["sql"],
@@ -12,4 +20,56 @@ export const loadTaskDependencies = Effect.fnUntraced(function* (
     key: decodeKey(row).key,
     kind: decodeDependencyKind(row.kind),
   }));
+});
+
+const reaches = Effect.fnUntraced(function* (
+  sql: StoreContext["sql"],
+  from: string,
+  target: string,
+) {
+  const seen = new Set<string>();
+  const queue = [from];
+  while (queue.length > 0) {
+    const cur = queue.pop();
+    if (cur === undefined) return false;
+    if (cur === target) return true;
+    if (seen.has(cur)) continue;
+    seen.add(cur);
+    const next = yield* sql`SELECT depends_on_task_id AS d FROM task_deps WHERE task_id = ${cur}`;
+    for (const row of next) queue.push(decodeDependency(row).d);
+  }
+  return false;
+});
+
+export const findDependencyKind = Effect.fnUntraced(function* (
+  sql: StoreContext["sql"],
+  taskId: string,
+  dependsOnId: string,
+) {
+  const row = yield* one(sql<{ kind: string }>`SELECT kind FROM task_deps
+    WHERE task_id = ${taskId} AND depends_on_task_id = ${dependsOnId}`);
+  return row === undefined ? undefined : decodeDependencyKind(row.kind);
+});
+
+export const insertDependency = Effect.fn("TaskStore.insertDependency")(function* (
+  sql: StoreContext["sql"],
+  taskId: string,
+  dependsOnId: string,
+  taskKey: string = taskId,
+  depKey: string = dependsOnId,
+  kind: DependencyKind = DEPENDENCY_KIND.NEEDS,
+) {
+  if (taskId === dependsOnId) return yield* fail("cycle", `${taskKey} cannot depend on itself`);
+  const exists = yield* one(sql`SELECT 1 AS ok FROM task_deps
+    WHERE task_id = ${taskId} AND depends_on_task_id = ${dependsOnId}`);
+  if (exists) return yield* Effect.void;
+  if (yield* reaches(sql, dependsOnId, taskId)) {
+    return yield* fail("cycle", `dependency ${taskKey} -> ${depKey} would create a cycle`);
+  }
+  yield* sql`INSERT INTO task_deps ${sql.insert({
+    task_id: taskId,
+    depends_on_task_id: dependsOnId,
+    kind,
+  })}`;
+  return yield* Effect.void;
 });

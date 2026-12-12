@@ -81,8 +81,10 @@ export const AcceptanceItem = Schema.Struct({
 });
 export type AcceptanceItem = typeof AcceptanceItem.Type;
 
-export const DependencyKind = Schema.Literals(["parent", "needs"]);
-export type DependencyKind = typeof DependencyKind.Type;
+export const DEPENDENCY_KIND = { PARENT: "parent", NEEDS: "needs" } as const;
+export type DependencyKind = (typeof DEPENDENCY_KIND)[keyof typeof DEPENDENCY_KIND];
+export const DEPENDENCY_KINDS: readonly DependencyKind[] = Object.values(DEPENDENCY_KIND);
+export const DependencyKind = Schema.Literals(Object.values(DEPENDENCY_KIND));
 
 export const TaskDependency = Schema.Struct({ key: Schema.String, kind: DependencyKind });
 export type TaskDependency = typeof TaskDependency.Type;

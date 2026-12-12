@@ -1,5 +1,7 @@
 import * as Effect from "effect/Effect";
 import {
+  DEPENDENCY_KIND,
+  DEPENDENCY_KINDS,
   TASK_STATUS,
   TASK_STATUSES,
   asksForPersonApproval,
@@ -9,7 +11,7 @@ import {
   taskUiChange,
   uiChangeOf,
 } from "@nf/core";
-import type { BriefEdit, Task, TaskPatch } from "@nf/core";
+import type { BriefEdit, DependencyKind, Task, TaskPatch } from "@nf/core";
 import { UsageError, parse } from "../args.ts";
 import type { Args } from "../args.ts";
 import { Cli } from "../context.ts";
@@ -75,8 +77,8 @@ const add = Effect.fn("cli.task.add")(function* (argv: string[]) {
     title: yield* a.need("title"),
     goal: yield* a.need("goal"),
     acceptance,
-    dependsOn: [...a.strs("depends-on"), ...(a.str("parent") ? [a.str("parent")!] : [])],
-    parent: a.str("parent") !== undefined,
+    dependsOn: a.strs("depends-on"),
+    parent: a.str("parent"),
     status: a.str("status"),
     profile: a.str("profile"),
     analysisMode: a.str("analysis-mode"),
@@ -345,16 +347,33 @@ const check = Effect.fn("cli.task.check")(function* (argv: string[]) {
   return yield* cli.emit(t, () => `${t.key} #${item} ${it?.result ?? ""}`);
 });
 
+const dependencyKindFlag = (a: Args) => {
+  const parent = a.bool("parent");
+  const given = a.str("kind");
+  if (given === undefined) {
+    return Effect.succeed<DependencyKind>(parent ? DEPENDENCY_KIND.PARENT : DEPENDENCY_KIND.NEEDS);
+  }
+  return Effect.filterOrFail(
+    oneOf("kind", given, DEPENDENCY_KINDS),
+    (kind) => !parent || kind === DEPENDENCY_KIND.PARENT,
+    () => new UsageError({ message: "--parent conflicts with --kind needs; pass one of them" }),
+  );
+};
+
 const depend = Effect.fn("cli.task.depend")(function* (argv: string[]) {
   const cli = yield* Cli;
-  const a = yield* parse(argv, { on: { type: "string" }, parent: { type: "boolean" } });
+  const a = yield* parse(argv, {
+    on: { type: "string" },
+    parent: { type: "boolean" },
+    kind: { type: "string" },
+  });
   const project = yield* cli.project;
   const t = yield* (yield* cli.store).addDependency(
     project.id,
     yield* a.pos(0, "task"),
     yield* a.need("on"),
     yield* a.actor("coordinator"),
-    a.bool("parent") ? "parent" : "needs",
+    yield* dependencyKindFlag(a),
   );
   yield* cli.emit(t, () => taskLine(t));
 });
