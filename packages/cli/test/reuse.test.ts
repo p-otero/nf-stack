@@ -83,6 +83,8 @@ async function project() {
         "ship",
         "--acceptance",
         "it works",
+        "--profile",
+        "bounded",
       ])
     ).code,
   ).toBe(0);
@@ -231,6 +233,7 @@ describe("nf attempt start with a reused thread", () => {
       provider_instance_id: "pi",
       model: "zai/glm-5.3",
       options: { thinking: "high" },
+      profile: "bounded",
       context_mode: "reuse",
       thread_id: "thread-mockup",
       source_thread_id: "thread-mockup",

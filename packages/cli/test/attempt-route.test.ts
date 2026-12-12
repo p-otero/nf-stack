@@ -3,6 +3,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 
 // Attempt route resolution runs through the real `nf` under node against a temporary NF_HOME.
 setDefaultTimeout(60_000);
@@ -210,6 +211,49 @@ describe("attempt start resolves its route from the machine policy", () => {
     });
   });
 
+  test("stats --by profile counts a review under the profile that resolved its route", () => {
+    const { home, run } = project({ taskProfile: "bounded" });
+    const review = run([
+      "attempt",
+      "start",
+      "T-001",
+      "--kind",
+      "review",
+      "--mechanism",
+      "delegate_task",
+    ]);
+    expect(review.code).toBe(0);
+    const started = attempt(run, "T-001-A1");
+    expect(started).toMatchObject({ profile: "review", model: REVIEW_ROUTE });
+
+    const db = new DatabaseSync(join(home, "nf.db"));
+    db.prepare(
+      `INSERT INTO usage_events (id, source, source_key, machine_id, provider, model, ts,
+        usage_status, cost_usd, cost_quality, attempt_id, bucket, created_at)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    ).run(
+      "ev-review",
+      "pi",
+      "pi:turn:review",
+      "m",
+      "pi",
+      REVIEW_ROUTE,
+      "2026-03-01T10:00:00.000Z",
+      "complete",
+      0.02,
+      "estimated",
+      started.id,
+      "attempt",
+      "2026-03-01T10:00:00.000Z",
+    );
+    db.close();
+
+    const stats = run(["stats", "--by", "profile", "--json"]);
+    expect(stats.code).toBe(0);
+    expect(stats.json().rows.map((row: { key: string }) => row.key)).toEqual(["review"]);
+    expect(stats.json().rows[0]).toMatchObject({ key: "review", events: 1 });
+  });
+
   test("no route and no --provider/--model fails as a usage error naming the flags", () => {
     const { run } = project();
     const missing = run(start());
@@ -230,14 +274,21 @@ describe("attempt start resolves its route from the machine policy", () => {
   });
 
   test("--override --reason starts without a route and records the override", () => {
-    const { run } = project();
+    const { run } = project({ taskProfile: "bounded" });
     const started = run(
-      start("--override", "--reason", "the coordinator dispatches the route itself"),
+      start(
+        "--environment-id",
+        "nowhere",
+        "--override",
+        "--reason",
+        "the coordinator dispatches the route itself",
+      ),
     );
     expect(started.code).toBe(0);
     expect(attempt(run, "T-001-A1")).toMatchObject({
       provider_instance_id: null,
       model: null,
+      profile: "bounded",
     });
     const events = run(["task", "show", "T-001", "--events", "--json"]).json().events as {
       kind: string;
@@ -258,6 +309,8 @@ describe("attempt start resolves its route from the machine policy", () => {
       "research",
       "--mechanism",
       "delegate_task",
+      "--environment-id",
+      "nowhere",
       "--override",
     ]);
     expect(noReason.code).toBe(1);
@@ -266,7 +319,7 @@ describe("attempt start resolves its route from the machine policy", () => {
   });
 
   test("--provider and --model always win over the policy route", () => {
-    const { run } = project();
+    const { run } = project({ taskProfile: "bounded" });
     const started = run(
       start("--profile", "bounded", "--provider", "codex", "--model", "gpt-6.1-sol"),
     );
@@ -275,6 +328,28 @@ describe("attempt start resolves its route from the machine policy", () => {
       provider_instance_id: "codex",
       model: "gpt-6.1-sol",
       options: null,
+      profile: "bounded",
+    });
+
+    const named = run([
+      "attempt",
+      "start",
+      "T-002",
+      "--kind",
+      "implementation",
+      "--mechanism",
+      "delegate_task",
+      "--provider",
+      "codex",
+      "--model",
+      "gpt-6.1-sol",
+    ]);
+    expect(named.err).toBe("");
+    expect(named.code).toBe(0);
+    expect(attempt(run, "T-002-A1")).toMatchObject({
+      provider_instance_id: "codex",
+      model: "gpt-6.1-sol",
+      profile: "bounded",
     });
   });
 
@@ -294,7 +369,7 @@ describe("attempt start resolves its route from the machine policy", () => {
       provider_instance_id: "pi",
       model: REVIEW_ROUTE,
       options: { thinking: "high" },
-      profile: "bounded",
+      profile: "review",
     });
 
     const implementation = run(start());

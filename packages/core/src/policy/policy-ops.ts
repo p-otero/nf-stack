@@ -249,6 +249,8 @@ export interface AttemptRouteResolution {
   route: AttemptRoute | null;
   /** Why no route resolved; null when `route` did. */
   reason: string | null;
+  /** The profile the route came from; null when no route resolved. */
+  profile: string | null;
 }
 
 /** The profile an attempt resolves its route for, by precedence. */
@@ -298,7 +300,11 @@ export const resolveAttemptRoute = Effect.fn("Policy.resolveAttemptRoute")(funct
   now: Date;
 }) {
   if (input.policy === null)
-    return { route: null, reason: "this machine has no policy" } satisfies AttemptRouteResolution;
+    return {
+      route: null,
+      reason: "this machine has no policy",
+      profile: null,
+    } satisfies AttemptRouteResolution;
   const profile = attemptProfile({
     policy: input.policy,
     explicitProfile: input.explicitProfile,
@@ -309,6 +315,7 @@ export const resolveAttemptRoute = Effect.fn("Policy.resolveAttemptRoute")(funct
     return {
       route: null,
       reason: "no --profile and the task has none",
+      profile: null,
     } satisfies AttemptRouteResolution;
   return yield* resolveInPolicy({
     policy: input.policy,
@@ -325,6 +332,7 @@ export const resolveAttemptRoute = Effect.fn("Policy.resolveAttemptRoute")(funct
         return {
           route: null,
           reason: `every route of profile '${profile}' is blocked, disabled, over its price cap or absent from the catalog`,
+          profile: null,
         };
       return {
         route: {
@@ -333,6 +341,7 @@ export const resolveAttemptRoute = Effect.fn("Policy.resolveAttemptRoute")(funct
           options: eligible.options ?? null,
         },
         reason: null,
+        profile,
       };
     }),
     Effect.catchTags({
@@ -340,6 +349,7 @@ export const resolveAttemptRoute = Effect.fn("Policy.resolveAttemptRoute")(funct
         Effect.succeed({
           route: null,
           reason: attemptReason(error, profile, input.environment),
+          profile: null,
         } satisfies AttemptRouteResolution),
     }),
   );

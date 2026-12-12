@@ -112,7 +112,7 @@ const start = Effect.fn("cli.attempt.start")(function* (argv: string[]) {
       provider: a.str("provider") ?? resolved?.provider,
       model: a.str("model") ?? resolved?.model,
       options: a.has("options") ? yield* a.json("options") : (resolved?.options ?? undefined),
-      profile: a.str("profile"),
+      profile: route?.profile ?? a.str("profile"),
       strategy: a.str("strategy"),
       coordinatorModel: a.str("coordinator-model"),
       reason: a.str("reason"),
