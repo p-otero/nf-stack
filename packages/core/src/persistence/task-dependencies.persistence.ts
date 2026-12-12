@@ -1,6 +1,6 @@
 import * as Effect from "effect/Effect";
-import { DEPENDENCY_KIND } from "@nf/contracts";
-import type { DependencyKind, TaskDependency } from "@nf/contracts";
+import { ACTOR_ROLE, DEPENDENCY_KIND } from "@nf/contracts";
+import type { ActorRole, DependencyKind, TaskDependency } from "@nf/contracts";
 import {
   decodeDependency,
   decodeDependencyKind,
@@ -9,6 +9,7 @@ import {
   one,
   type StoreContext,
 } from "./store-rows.ts";
+import type { TaskStoreFamily } from "./tasks.persistence.ts";
 
 export const loadTaskDependencies = Effect.fnUntraced(function* (
   sql: StoreContext["sql"],
@@ -73,3 +74,47 @@ export const insertDependency = Effect.fn("TaskStore.insertDependency")(function
   })}`;
   return yield* Effect.void;
 });
+
+/**
+ * The `task depend` write: a new edge records its kind (needs unless one is given), and an
+ * existing edge keeps its kind unless the caller names one to change.
+ */
+export const taskDependencyStore = (
+  ctx: StoreContext,
+  tasks: Pick<TaskStoreFamily, "findTaskRow" | "getTask" | "event" | "touch">,
+) => {
+  const { sql } = ctx;
+  const { findTaskRow, getTask, event, touch } = tasks;
+
+  const addDependency = Effect.fn("TaskStore.addDependency")(function* (
+    projectId: string,
+    ref: string,
+    dependsOnRef: string,
+    actor: ActorRole = ACTOR_ROLE.COORDINATOR,
+    kind?: DependencyKind,
+  ) {
+    const task = yield* findTaskRow(projectId, ref);
+    const dep = yield* findTaskRow(projectId, dependsOnRef);
+    const current = yield* findDependencyKind(sql, task.id, dep.id);
+    if (current !== undefined && (kind === undefined || current === kind)) {
+      return yield* getTask(projectId, task.key);
+    }
+    const target = kind ?? DEPENDENCY_KIND.NEEDS;
+    if (current === undefined) {
+      yield* insertDependency(sql, task.id, dep.id, task.key, dep.key, target);
+      yield* event(task.id, "dependency", actor, { note: `depends on ${dep.key}` });
+    } else {
+      yield* sql`UPDATE task_deps SET kind = ${target}
+        WHERE task_id = ${task.id} AND depends_on_task_id = ${dep.id}`;
+      yield* event(task.id, "dependency", actor, {
+        note: `${dep.key} ${current} -> ${target}`,
+      });
+    }
+    yield* touch(task.id);
+    return yield* getTask(projectId, task.key);
+  }, sql.withTransaction);
+
+  return { addDependency };
+};
+
+export type TaskDependencyStoreFamily = ReturnType<typeof taskDependencyStore>;

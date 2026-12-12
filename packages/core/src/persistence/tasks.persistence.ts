@@ -10,7 +10,7 @@ import {
 import type {
   AcceptanceItem,
   ActorRole,
-  DependencyKind,
+  AttachmentTheme,
   StatusSummary,
   Task,
   TaskEvent,
@@ -19,6 +19,7 @@ import type {
 import { ulid } from "../domain/ids.ts";
 import { formatTaskKey, normalizeTaskKey } from "../domain/keys.ts";
 import { fromJson, oneOf, optText, taskKind, text, toJson } from "../domain/validate.ts";
+import type { UiChange } from "../domain/ui-change.ts";
 import {
   decodeAcceptance,
   decodeEvent,
@@ -36,11 +37,7 @@ import {
   type TaskRow,
 } from "./store-rows.ts";
 import type { ProjectStore } from "./projects.persistence.ts";
-import {
-  findDependencyKind,
-  insertDependency,
-  loadTaskDependencies,
-} from "./task-dependencies.persistence.ts";
+import { insertDependency, loadTaskDependencies } from "./task-dependencies.persistence.ts";
 
 export interface AddTaskInput {
   title: string;
@@ -83,14 +80,16 @@ export interface TransitionOptions {
   kind?: string | undefined;
   /** A design task whose criteria asking for a person's approval are met by this approval. */
   personApproved?: boolean | undefined;
-  /** A `ui` change verdict to record beside the transition, e.g. `small (42 lines, 2 files)`. */
-  uiChange?: string | undefined;
+  /** A `ui` change verdict to gate the user's approval and record beside the transition. */
+  uiChange?: UiChange | null | undefined;
   /** Statuses the caller already validated for this target, beyond the task contract's table. */
   allowedFrom?: readonly TaskStatus[] | undefined;
   /** Move to review anyway; the unverified items and `reason` are audited as an override. */
   override?: boolean | undefined;
-  /** An `override` event recorded beside this transition, for a refusal the caller bypassed. */
-  overrideNote?: string | null | undefined;
+  /** The user's approval of a `ui` task's change, as `task accept --approved-by-user` records it. */
+  approvedByUser?: boolean | undefined;
+  /** Themes the UI evidence must cover when closing a `ui` task; the project config's `ui.themes`. */
+  themes?: readonly AttachmentTheme[] | undefined;
 }
 
 export const taskStore = (ctx: StoreContext, projects: Pick<ProjectStore, "getProject">) => {
@@ -286,29 +285,6 @@ export const taskStore = (ctx: StoreContext, projects: Pick<ProjectStore, "getPr
     return yield* Effect.forEach(rows, (row) => loadTask(decodeTask(row)));
   });
 
-  const addDependency = Effect.fn("TaskStore.addDependency")(function* (
-    projectId: string,
-    ref: string,
-    dependsOnRef: string,
-    actor: ActorRole = ACTOR_ROLE.COORDINATOR,
-    kind: DependencyKind = DEPENDENCY_KIND.NEEDS,
-  ) {
-    const task = yield* findTaskRow(projectId, ref);
-    const dep = yield* findTaskRow(projectId, dependsOnRef);
-    const current = yield* findDependencyKind(sql, task.id, dep.id);
-    if (current === kind) return yield* loadTask(task);
-    if (current === undefined) {
-      yield* insertDependency(sql, task.id, dep.id, task.key, dep.key, kind);
-      yield* event(task.id, "dependency", actor, { note: `depends on ${dep.key}` });
-    } else {
-      yield* sql`UPDATE task_deps SET kind = ${kind}
-        WHERE task_id = ${task.id} AND depends_on_task_id = ${dep.id}`;
-      yield* event(task.id, "dependency", actor, { note: `${dep.key} ${current} -> ${kind}` });
-    }
-    yield* touch(task.id);
-    return yield* loadTask(task);
-  }, sql.withTransaction);
-
   const updateTask = Effect.fn("TaskStore.updateTask")(function* (
     projectId: string,
     ref: string,
@@ -409,7 +385,6 @@ export const taskStore = (ctx: StoreContext, projects: Pick<ProjectStore, "getPr
     listTasks,
     addTask,
     readyTasks,
-    addDependency,
     updateTask,
     listEvents,
     event,

@@ -1,7 +1,5 @@
 import * as Effect from "effect/Effect";
 import {
-  DEPENDENCY_KIND,
-  DEPENDENCY_KINDS,
   TASK_STATUS,
   TASK_STATUSES,
   asksForPersonApproval,
@@ -11,11 +9,12 @@ import {
   taskUiChange,
   uiChangeOf,
 } from "@nf/core";
-import type { BriefEdit, DependencyKind, Task, TaskPatch } from "@nf/core";
+import type { BriefEdit, Project, Task, TaskPatch } from "@nf/core";
 import { UsageError, parse } from "../args.ts";
 import type { Args } from "../args.ts";
 import { Cli } from "../context.ts";
 import { taskDetail, taskLine } from "../format.ts";
+import { depend } from "./task-depend.ts";
 
 const FIELD_FLAGS = {
   profile: { type: "string" },
@@ -223,6 +222,7 @@ const set = Effect.fn("cli.task.set")(function* (argv: string[]) {
   const actor = yield* a.actor("coordinator");
   const reopen = a.bool("reopen");
   const override = yield* a.overrideReason();
+  const closing = to === TASK_STATUS.DONE ? yield* closingUi(cli, project, key) : undefined;
   const updated = yield* store.transaction(
     Effect.gen(function* () {
       const before = yield* store.getTask(project.id, key);
@@ -234,6 +234,8 @@ const set = Effect.fn("cli.task.set")(function* (argv: string[]) {
           actor,
           reopen,
           ...(override === undefined ? {} : { override: true }),
+          ...(closing === undefined ? {} : { themes: closing.themes }),
+          uiChange: closing?.uiChange ?? null,
         });
       }
       if (reopen && isClosedStatus(before.status)) {
@@ -253,6 +255,25 @@ const set = Effect.fn("cli.task.set")(function* (argv: string[]) {
   return yield* cli.emit(updated, () => taskLine(updated));
 });
 
+/** The verdict and themes `task accept` checks before it closes a `ui` task. */
+const closingUi = Effect.fn("cli.task.closingUi")(function* (
+  cli: Cli["Service"],
+  project: Project,
+  key: string,
+) {
+  const store = yield* cli.store;
+  const config = yield* loadProjectConfig(cli.home, project.prefix);
+  const task = yield* store.getTask(project.id, key);
+  const uiChange = task.ui
+    ? yield* uiChangeOf({
+        root: project.root_path,
+        attempts: yield* store.listAttempts(project.id, key),
+        review: config.uiReview,
+      })
+    : null;
+  return { themes: config.themes, uiChange };
+});
+
 const transition = Effect.fn("cli.task.transition")(function* (
   argv: string[],
   kind: "approve" | "accept",
@@ -269,16 +290,7 @@ const transition = Effect.fn("cli.task.transition")(function* (
   const key = yield* a.pos(0, "task");
   const actor = yield* a.actor(kind === "approve" ? "user" : "coordinator");
   const override = kind === "accept" ? yield* a.overrideReason() : undefined;
-  const config = kind === "accept" ? yield* loadProjectConfig(cli.home, project.prefix) : undefined;
-  const task = config === undefined ? undefined : yield* store.getTask(project.id, key);
-  const uiChange =
-    config === undefined || task === undefined || !task.ui
-      ? null
-      : yield* uiChangeOf({
-          root: project.root_path,
-          attempts: yield* store.listAttempts(project.id, key),
-          review: config.uiReview,
-        });
+  const closing = kind === "accept" ? yield* closingUi(cli, project, key) : undefined;
   const done: Task = yield* store.transaction(
     Effect.gen(function* () {
       if (a.has("evidence"))
@@ -290,8 +302,8 @@ const transition = Effect.fn("cli.task.transition")(function* (
             actor,
             approvedByUser: a.bool("approved-by-user"),
             ...(override === undefined ? {} : { override: true }),
-            ...(config === undefined ? {} : { themes: config.themes }),
-            uiChange,
+            ...(closing === undefined ? {} : { themes: closing.themes }),
+            uiChange: closing?.uiChange ?? null,
           })).task;
     }),
   );
@@ -348,37 +360,6 @@ const check = Effect.fn("cli.task.check")(function* (argv: string[]) {
   );
   const it = t.acceptance.find((x) => x.position === item);
   return yield* cli.emit(t, () => `${t.key} #${item} ${it?.result ?? ""}`);
-});
-
-const dependencyKindFlag = (a: Args) => {
-  const parent = a.bool("parent");
-  const given = a.str("kind");
-  if (given === undefined) {
-    return Effect.succeed<DependencyKind>(parent ? DEPENDENCY_KIND.PARENT : DEPENDENCY_KIND.NEEDS);
-  }
-  return Effect.filterOrFail(
-    oneOf("kind", given, DEPENDENCY_KINDS),
-    (kind) => !parent || kind === DEPENDENCY_KIND.PARENT,
-    () => new UsageError({ message: "--parent conflicts with --kind needs; pass one of them" }),
-  );
-};
-
-const depend = Effect.fn("cli.task.depend")(function* (argv: string[]) {
-  const cli = yield* Cli;
-  const a = yield* parse(argv, {
-    on: { type: "string" },
-    parent: { type: "boolean" },
-    kind: { type: "string" },
-  });
-  const project = yield* cli.project;
-  const t = yield* (yield* cli.store).addDependency(
-    project.id,
-    yield* a.pos(0, "task"),
-    yield* a.need("on"),
-    yield* a.actor("coordinator"),
-    yield* dependencyKindFlag(a),
-  );
-  yield* cli.emit(t, () => taskLine(t));
 });
 
 export const task = Effect.fn("cli.task")(function* (argv: string[]) {

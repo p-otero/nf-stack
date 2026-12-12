@@ -37,6 +37,7 @@ import type { EnqueueNoticeInput, NoticeResult } from "./coordinator-notices.per
 import { projectStore } from "./projects.persistence.ts";
 import { reportStore } from "./reports.persistence.ts";
 import { taskStore } from "./tasks.persistence.ts";
+import { taskDependencyStore } from "./task-dependencies.persistence.ts";
 import { taskBriefStore } from "./task-brief.persistence.ts";
 import { taskTransitionStore } from "./task-transitions.persistence.ts";
 import type { TaskDecision } from "./task-transitions.persistence.ts";
@@ -217,6 +218,7 @@ const make = Effect.fn("TaskStore.make")(function* (options: { readonly machine:
   };
   const projects = projectStore(ctx);
   const tasks = taskStore(ctx, projects);
+  const dependencies = taskDependencyStore(ctx, tasks);
   const brief = taskBriefStore(ctx, tasks);
   const transitions = taskTransitionStore(ctx, tasks);
   const attempts = attemptStore(ctx, tasks, projects);
@@ -228,6 +230,7 @@ const make = Effect.fn("TaskStore.make")(function* (options: { readonly machine:
     transaction: sql.withTransaction,
     ...projects,
     ...tasks,
+    ...dependencies,
     ...brief,
     ...transitions,
     ...attempts,

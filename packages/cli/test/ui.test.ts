@@ -120,9 +120,13 @@ function startUi(home: string, cwd: string, extra: string[] = []) {
   return r.err;
 }
 
-/** A light and a dark screenshot of the same screen on the task's accepted attempt. */
-function attachThemes(home: string, cwd: string): void {
-  for (const theme of ["light", "dark"]) {
+/** A screenshot of the same screen per theme on the task's accepted attempt. */
+function attachThemes(
+  home: string,
+  cwd: string,
+  themes: readonly ("light" | "dark")[] = ["light", "dark"],
+): void {
+  for (const theme of themes) {
     writeFileSync(join(cwd, `${theme}.png`), Buffer.concat([PNG, Buffer.from(theme)]));
     nf(home, cwd, [
       "attempt",
@@ -587,7 +591,96 @@ describe("nf ui tasks", () => {
     const denied = run(home, cwd, ["task", "accept", "T-001"]);
     expect(denied.code).toBe(1);
     expect(denied.err).toContain(
-      "--approved-by-user (UI change: large (new screen packages/board/src/components/confirm-dialog.tsx))",
+      "a person's approval (UI change: large (new screen packages/board/src/components/confirm-dialog.tsx)): use Approve on the board or 'nf task accept T-001 --approved-by-user'",
+    );
+    expect(nf(home, cwd, ["task", "accept", "T-001", "--approved-by-user"])).toContain(
+      "T-001  done",
+    );
+  });
+});
+
+describe("task set --status done runs the accept checks", () => {
+  test("it applies the project's themes and ui.review verdict like task accept", () => {
+    const { home, cwd } = project();
+    writeConfig(
+      home,
+      [
+        "ui:",
+        "  themes: [light]",
+        "  review:",
+        "    paths: ['packages/board/src/**']",
+        "    maxChangedLines: 100",
+        "",
+      ].join("\n"),
+    );
+    const base = commit(cwd, "packages/board/src/App.tsx", numbered(10));
+    nf(home, cwd, [
+      "task",
+      "add",
+      "--title",
+      "A screen",
+      "--goal",
+      "it renders",
+      "--acceptance",
+      "it renders",
+      "--ui",
+    ]);
+    startUi(home, cwd, ["--base-commit", base]);
+    git(cwd, ["checkout", "-q", "-b", "feature/ui"]);
+    const head = commit(cwd, "packages/board/src/App.tsx", numbered(30));
+    nf(home, cwd, ["attempt", "update", "T-001-A1", "--add-commit", head]);
+    nf(home, cwd, ["task", "check", "T-001", "--item", "1", "--result", "pass"]);
+    nf(home, cwd, ["attempt", "finish", "T-001-A1", "--status", "succeeded"]);
+    nf(home, cwd, ["task", "set", "T-001", "--status", "working"]);
+    nf(home, cwd, ["task", "set", "T-001", "--status", "review"]);
+    attachThemes(home, cwd, ["light"]);
+
+    expect(nf(home, cwd, ["task", "set", "T-001", "--status", "done"])).toContain("T-001  done");
+    const events = nf(home, cwd, ["task", "show", "T-001", "--events"]);
+    expect(events).toContain("ui_change");
+    expect(events).toContain("small (20 lines, 1 file)");
+  });
+
+  test("it names task accept when the change still needs the user", () => {
+    const { home, cwd } = project();
+    writeConfig(
+      home,
+      [
+        "ui:",
+        "  themes: [light, dark]",
+        "  review:",
+        "    paths: ['packages/board/src/**']",
+        "    maxChangedLines: 100",
+        "",
+      ].join("\n"),
+    );
+    const base = commit(cwd, "packages/board/src/App.tsx", numbered(10));
+    nf(home, cwd, [
+      "task",
+      "add",
+      "--title",
+      "A screen",
+      "--goal",
+      "it renders",
+      "--acceptance",
+      "it renders",
+      "--ui",
+    ]);
+    startUi(home, cwd, ["--base-commit", base]);
+    git(cwd, ["checkout", "-q", "-b", "feature/ui"]);
+    commit(cwd, "packages/board/src/App.tsx", numbered(12));
+    const head = commit(cwd, "packages/board/src/components/confirm-dialog.tsx", numbered(20));
+    nf(home, cwd, ["attempt", "update", "T-001-A1", "--add-commit", head]);
+    nf(home, cwd, ["task", "check", "T-001", "--item", "1", "--result", "pass"]);
+    nf(home, cwd, ["attempt", "finish", "T-001-A1", "--status", "succeeded"]);
+    nf(home, cwd, ["task", "set", "T-001", "--status", "working"]);
+    nf(home, cwd, ["task", "set", "T-001", "--status", "review"]);
+    attachThemes(home, cwd);
+
+    const denied = run(home, cwd, ["task", "set", "T-001", "--status", "done"]);
+    expect(denied.code).toBe(1);
+    expect(denied.err).toContain(
+      "a person's approval (UI change: large (new screen packages/board/src/components/confirm-dialog.tsx)): use Approve on the board or 'nf task accept T-001 --approved-by-user'",
     );
     expect(nf(home, cwd, ["task", "accept", "T-001", "--approved-by-user"])).toContain(
       "T-001  done",
