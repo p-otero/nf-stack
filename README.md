@@ -152,15 +152,17 @@ and no route block or `disabled` entry excludes, as `nf policy resolve <profile>
 the route's provider, model and options. With no policy, no such profile or no free route the start
 fails as a usage error naming `--provider`, `--model` and `--profile`; a profile that needs the
 user's approval never resolves that way, and `--override --reason` starts the attempt without a
-route and records the override as it does for a policy limit.
+route and records the override as it does for a policy limit. A `--context-mode reuse` start is the
+exception: without `--provider` and `--model` it inherits the provider, model and options of the
+attempt it continues.
 A follow-up attempt on the same task continues its previous worker's thread with
 `nf attempt start NF-001 --context-mode reuse --source-thread <thread>`: the new attempt records
 that thread as its own, its source thread and the attempt it continues. nf refuses the reuse when
 the thread belongs to another task, its attempt is still live, the provider or model changed, or
 the kind is never reused (`context_transfer.never_reuse_for`, with independent reviews always
 fresh), and records the reason as a `reuse_refused` event so the coordinator opens a new thread.
-Without `--provider` and `--model` the policy route above applies, so pass the finished attempt's
-`--provider` and `--model` when the policy's first free route is not the one that thread ran.
+The follow-up inherits the finished attempt's `--provider`, `--model` and `--options` unless the
+start names them, and an explicit provider or model that differs still refuses the reuse.
 `nf stats task` lists an
 attempt's subagents by kind and model, with the usage of its app-owned child threads as a
 sub-bucket; a child thread that is itself an NF attempt keeps its own usage.

@@ -178,6 +178,65 @@ describe("nf attempt start with a reused thread", () => {
     expect(attempt.out).toContain("thread: thread-mockup");
   });
 
+  test("a reuse start without --provider/--model inherits the finished attempt's route", async () => {
+    const { run } = await project();
+    const a1 = await run([
+      "attempt",
+      "start",
+      "T-001",
+      "--kind",
+      "implementation",
+      "--mechanism",
+      "delegate_task",
+      "--provider",
+      "pi",
+      "--model",
+      "zai/glm-5.3",
+      "--options",
+      '{"thinking":"high"}',
+    ]);
+    expect(a1.code).toBe(0);
+    expect(
+      (
+        await run([
+          "attempt",
+          "update",
+          "T-001-A1",
+          "--status",
+          "active",
+          "--thread-id",
+          "thread-mockup",
+        ])
+      ).code,
+    ).toBe(0);
+    expect((await run(["attempt", "finish", "T-001-A1", "--status", "succeeded"])).code).toBe(0);
+
+    const a2 = await run([
+      "attempt",
+      "start",
+      "T-001",
+      "--kind",
+      "implementation",
+      "--mechanism",
+      "thread_send_reuse",
+      "--context-mode",
+      "reuse",
+      "--source-thread",
+      "thread-mockup",
+    ]);
+    expect(a2.err).toBe("");
+    expect(a2.code).toBe(0);
+    expect(a2.out).toContain("T-001-A2");
+    expect(JSON.parse((await run(["attempt", "show", "T-001-A2", "--json"])).out)).toMatchObject({
+      provider_instance_id: "pi",
+      model: "zai/glm-5.3",
+      options: { thinking: "high" },
+      context_mode: "reuse",
+      thread_id: "thread-mockup",
+      source_thread_id: "thread-mockup",
+    });
+  });
+
   test("a refused reuse fails and records the reason on the task", async () => {
     const { run } = await project();
     const a1 = await run([

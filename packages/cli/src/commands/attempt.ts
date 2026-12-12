@@ -75,10 +75,13 @@ const start = Effect.fn("cli.attempt.start")(function* (argv: string[]) {
   const contextMode = a.str("context-mode");
   const policy = yield* machinePolicy(cli.home);
   const kind = yield* a.need("kind");
-  const namedRoute = a.str("provider") !== undefined || a.str("model") !== undefined;
-  const route = namedRoute
-    ? null
-    : yield* cli.withStore(
+  // A reuse start continues the route the finished attempt ran, which the store inherits.
+  const resolvesRoute =
+    contextMode !== CONTEXT_MODE.REUSE &&
+    a.str("provider") === undefined &&
+    a.str("model") === undefined;
+  const route = resolvesRoute
+    ? yield* cli.withStore(
         resolveAttemptRoute({
           policy,
           profile: a.str("profile") ?? task.profile,
@@ -86,7 +89,8 @@ const start = Effect.fn("cli.attempt.start")(function* (argv: string[]) {
           environment: LOCAL_ENVIRONMENT,
           now: new Date(),
         }),
-      );
+      )
+    : null;
   const resolved = route?.route ?? null;
   const neverReuseFor =
     contextMode === CONTEXT_MODE.REUSE

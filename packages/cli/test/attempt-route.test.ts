@@ -142,7 +142,7 @@ describe("attempt start resolves its route from the machine policy", () => {
     });
   });
 
-  test("the attempt kind resolves the profile of the same name", () => {
+  test("a review attempt without a route records the model of the profile named after its kind", () => {
     const { run } = project();
     const review = run([
       "attempt",
