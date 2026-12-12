@@ -31,10 +31,16 @@ export interface QuotaReset {
   provider: string;
 }
 
-/** zai reports the reset in UTC+8 without an offset, e.g. code 1308's "will reset at". */
+/**
+ * The farthest ahead NF believes a provider reset: a monthly quota states the widest window, and a
+ * farther date is a misread that would block the route, with no probe, for as long as it names.
+ */
+const MAX_RESET_AHEAD_MS = 35 * 86_400_000;
+
+/** zai reports the reset in UTC+8 unless it states a zone, e.g. code 1308's "will reset at". */
 const ZAI_OFFSET_MINUTES = 8 * 60;
 const ZAI_RESET =
-  /(?:limit\s+will\s+reset|limit\s+resets?|resets?|reset)\s*(?:at|on)?\s*(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?\s*(Z|[+-]\d{2}:?\d{2})?/i;
+  /(?:limit\s+will\s+reset|limit\s+resets?|resets?|reset)\s*(?:at|on)?\s*(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?\s*(Z(?![A-Za-z])|UTC|GMT|[+-]\d{2}:?\d{2})?/gi;
 
 function utcMsFromParts(
   year: number,
@@ -55,25 +61,32 @@ function utcMsFromParts(
     : null;
 }
 
-function zaiReset(text: string): string | null {
-  const match = ZAI_RESET.exec(text);
-  if (match === null) return null;
+function zaiInstant(match: RegExpExecArray): number | null {
   const [year = 0, month = 0, day = 0, hour = 0, minute = 0, second = 0] = match
     .slice(1, 7)
     .map((part) => Number(part ?? 0));
   const localMs = utcMsFromParts(year, month, day, hour, minute, second);
   if (localMs === null) return null;
   const zone = match[7];
-  if (zone === undefined) return new Date(localMs - ZAI_OFFSET_MINUTES * 60_000).toISOString();
+  if (zone === undefined) return localMs - ZAI_OFFSET_MINUTES * 60_000;
+  if (/^(?:utc|gmt)$/i.test(zone)) return localMs;
   const offset = zone.toUpperCase() === "Z" ? "Z" : zone.replace(/^([+-]\d{2})(\d{2})$/, "$1:$2");
   const wall = `${match[1]}-${match[2]}-${match[3]}T${match[4]}:${match[5]}:${match[6] ?? "00"}`;
   const ms = Date.parse(`${wall}${offset}`);
-  return Number.isNaN(ms) ? null : new Date(ms).toISOString();
+  return Number.isNaN(ms) ? null : ms;
+}
+
+/** Every zai instant a message states; which of them counts is the caller's choice. */
+function zaiResets(text: string): number[] {
+  return [...text.matchAll(ZAI_RESET)].flatMap((match) => {
+    const instant = zaiInstant(match);
+    return instant === null ? [] : [instant];
+  });
 }
 
 /** An ISO instant the message spells out, which needs no timezone table. */
 const ISO_RESET =
-  /(?:resets?|try again)\s+at\s+(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2}))/i;
+  /(?:resets?|try again)\s+at\s+(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2}))/gi;
 const DURATION_RESET = /(?:try again|resets?|reset|available)\s+in\s+(.+?)(?:\.(?=\s|$)|[;\n]|$)/i;
 const DURATION_PART =
   /(\d+(?:\.\d+)?)\s*(milliseconds?|ms|seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h|days?|d)\b/gi;
@@ -114,23 +127,26 @@ function durationMs(text: string): number | null {
   return found ? total : null;
 }
 
-/** OpenAI and Codex state either an absolute instant or the time left ("try again in 1h 2m"). */
-function openaiReset(text: string, nowMs: number): string | null {
-  const iso = ISO_RESET.exec(text);
-  if (iso !== null) {
-    const ms = Date.parse(iso[1] ?? "");
-    if (!Number.isNaN(ms)) return new Date(ms).toISOString();
-  }
+/**
+ * OpenAI and Codex state absolute instants, or the time left ("try again in 1h 2m") when they
+ * state none, so a stated instant is never overridden by a shorter retry hint.
+ */
+function openaiResets(text: string, nowMs: number): number[] {
+  const stated = [...text.matchAll(ISO_RESET)]
+    .map((match) => Date.parse(match[1] ?? ""))
+    .filter((ms) => !Number.isNaN(ms));
+  if (stated.length > 0) return stated;
   const phrase = DURATION_RESET.exec(text);
-  if (phrase === null) return null;
+  if (phrase === null) return [];
   const ms = durationMs(phrase[1] ?? "");
-  return ms === null ? null : new Date(nowMs + ms).toISOString();
+  return ms === null ? [] : [nowMs + ms];
 }
 
 interface ResetRule {
   provider: string;
   claims: (vendor: string, detail: string) => boolean;
-  parse: (text: string, nowMs: number) => string | null;
+  /** Every reset instant the message states, in epoch milliseconds. */
+  parse: (text: string, nowMs: number) => readonly number[];
 }
 
 /** Provider messages NF understands; anything else is unparseable and takes the policy fallback. */
@@ -138,16 +154,30 @@ const RESET_RULES: readonly ResetRule[] = [
   {
     provider: "zai",
     claims: (vendor, detail) => ["zai", "z-ai", "zhipu"].includes(vendor) || ZAI_CODE.test(detail),
-    parse: zaiReset,
+    parse: zaiResets,
   },
   {
     provider: "openai",
     claims: (vendor) => ["openai", "openai-codex", "codex"].includes(vendor),
-    parse: openaiReset,
+    parse: openaiResets,
   },
 ];
 
-/** The provider reset named by a failure message, normalised to UTC; null when unknown. */
+/** The earliest reset ahead of `now` and inside the limit; anything else reads as no reset. */
+function nextReset(instants: readonly number[], nowMs: number): number | null {
+  let next: number | null = null;
+  for (const ms of instants) {
+    if (ms <= nowMs || ms - nowMs > MAX_RESET_AHEAD_MS) continue;
+    if (next === null || ms < next) next = ms;
+  }
+  return next;
+}
+
+/**
+ * The provider reset named by a failure message, normalised to UTC; null when unknown, already past
+ * or farther ahead than the limit. A rule that claims the message but reads no reset leaves the
+ * next applicable rule its chance, since the body may carry another vendor's code.
+ */
 export function parseQuotaReset(input: {
   providerInstanceId: string;
   model: string;
@@ -156,9 +186,13 @@ export function parseQuotaReset(input: {
 }): QuotaReset | null {
   const detail = input.detail;
   if (detail === null) return null;
+  const nowMs = input.now.getTime();
   const vendor = routeVendor(input.providerInstanceId, input.model);
-  const rule = RESET_RULES.find((candidate) => candidate.claims(vendor, detail));
-  if (rule === undefined) return null;
-  const resetAt = rule.parse(detail, input.now.getTime());
-  return resetAt === null ? null : { reset_at: resetAt, provider: rule.provider };
+  for (const rule of RESET_RULES) {
+    if (!rule.claims(vendor, detail)) continue;
+    const resetMs = nextReset(rule.parse(detail, nowMs), nowMs);
+    if (resetMs !== null)
+      return { reset_at: new Date(resetMs).toISOString(), provider: rule.provider };
+  }
+  return null;
 }

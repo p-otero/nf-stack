@@ -466,9 +466,13 @@ A failed attempt on quota blocks its route by itself: `nf attempt finish --statu
 --failure-class quota`, or a failure detail carrying the provider's 429 body, records a block with
 `source: auto` linked to that attempt. NF reads the reset from the provider's message and
 normalises it to UTC: zai's code 1308 states UTC+8 and is recognised on any route it arrives
-through, an instant it spells with `Z` or an offset is used as written, and OpenAI and Codex give an
-ISO instant or a "try again in …". A message without a readable reset falls back to
-`recovery.quota_block_minutes` (default 60). A manual block or `nf route unblock` wins over an
+through, an instant it spells with `Z`, `UTC`, `GMT` or an offset is used as written, a word that
+merely starts with `z` is not a zone, and OpenAI and Codex give an ISO instant or a "try again in
+…". When a message names several dates, the earliest one still ahead wins. NF only believes a reset
+up to 35 days ahead, longer than any monthly quota, and ignores one that is already past, so a
+misread date cannot block a route for years; either case falls back to
+`recovery.quota_block_minutes` (default 60). A manual `nf route block --reset-at` is kept as written.
+A manual block or `nf route unblock` wins over an
 automatic one, and every blocking period keeps its start and end in the store so stats can measure
 blocked time.
 
