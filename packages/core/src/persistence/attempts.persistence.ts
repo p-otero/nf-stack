@@ -65,6 +65,8 @@ export interface StartAttemptInput {
   branch?: string | null | undefined;
   /** The machine policy's caps on live attempts; absent means a start is never capped. */
   limits?: PolicyLimits | null | undefined;
+  /** Why the policy resolved no route; the caller passes one when it has no `--provider`/`--model`. */
+  routeUnresolved?: string | null | undefined;
   /** Bypasses a policy limit refusal; `reason` says why, and an event records both. */
   override?: boolean | undefined;
   /** Idempotency key of the dispatch; defaults to `<project name>-<attempt key>`. */

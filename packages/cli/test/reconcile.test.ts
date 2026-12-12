@@ -140,6 +140,10 @@ function setup(): { nf: ReturnType<typeof runner>; t3: string } {
       "research",
       "--mechanism",
       "delegate_task",
+      "--provider",
+      "pi",
+      "--model",
+      "gpt-x",
     ]);
     expect(start.code).toBe(0);
     const key = start.out.trim().split(/\s+/)[0] ?? "";
@@ -232,6 +236,10 @@ function staleDispatch(minutes: number): {
     "implementation",
     "--mechanism",
     "delegate_task",
+    "--provider",
+    "pi",
+    "--model",
+    "gpt-x",
   ]);
   expect(started.code).toBe(0);
   const key = started.out.trim().split(/\s+/)[0] ?? "";
@@ -332,6 +340,10 @@ describe("nf attempt reconcile", () => {
       "implementation",
       "--mechanism",
       "delegate_task",
+      "--provider",
+      "pi",
+      "--model",
+      "gpt-x",
     ]);
     expect(started.code).toBe(0);
     expect(started.out.trim()).toBe(`T-001-A1  ${clientRequestId}`);
@@ -369,6 +381,10 @@ describe("nf attempt reconcile", () => {
       "implementation",
       "--mechanism",
       "delegate_task",
+      "--provider",
+      "pi",
+      "--model",
+      "gpt-x",
     ]);
     expect(started.out.trim()).toBe(`T-001-A1  ${clientRequestId}`);
 
@@ -435,6 +451,10 @@ describe("nf attempt reconcile", () => {
       "research",
       "--mechanism",
       "thread_send_reuse",
+      "--provider",
+      "pi",
+      "--model",
+      "gpt-x",
     ]);
     expect(started.code).toBe(0);
     expect(started.out.trim()).toBe("T-001-A1  demo-T-001-A1");
@@ -497,6 +517,10 @@ describe("nf attempt reconcile", () => {
       "implementation",
       "--mechanism",
       "delegate_task",
+      "--provider",
+      "pi",
+      "--model",
+      "gpt-x",
     ]);
     expect(started.out.trim()).toBe("T-001-A1  demo-T-001-A1");
 

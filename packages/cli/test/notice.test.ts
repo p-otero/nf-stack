@@ -85,6 +85,10 @@ describe("nf task accept and reject send no coordinator notice", () => {
       "implementation",
       "--mechanism",
       "delegate_task",
+      "--provider",
+      "pi",
+      "--model",
+      "gpt-x",
       "--json",
     ]);
     expect((await nf(["task", "check", key, "--item", "1", "--result", "pass"])).code).toBe(0);

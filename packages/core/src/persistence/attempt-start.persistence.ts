@@ -242,6 +242,7 @@ export const attemptStartStore = (
         model: optText(input.model),
         branch: optText(input.branch),
         limits: input.limits ?? null,
+        routeUnresolved: optText(input.routeUnresolved),
       },
       { enabled: input.override === true, reason: optText(input.reason) },
       taskId,

@@ -5,12 +5,15 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import {
   CONTEXT_MODE,
+  LOCAL_ENVIRONMENT,
   attachArtifact,
   attemptLiveness,
   autoBlockQuotaRoute,
   detachArtifact,
+  isNfError,
   loadProjectConfig,
   pullRequestHref,
+  resolveAttemptRoute,
   t3StatePath,
 } from "@nf/core";
 import type { AttemptAttachment, AttemptPatch } from "@nf/core";
@@ -71,6 +74,20 @@ const start = Effect.fn("cli.attempt.start")(function* (argv: string[]) {
   const repairOf = yield* repairOfValue(a.str("repair-of"));
   const contextMode = a.str("context-mode");
   const policy = yield* machinePolicy(cli.home);
+  const kind = yield* a.need("kind");
+  const namedRoute = a.str("provider") !== undefined || a.str("model") !== undefined;
+  const route = namedRoute
+    ? null
+    : yield* cli.withStore(
+        resolveAttemptRoute({
+          policy,
+          profile: a.str("profile") ?? task.profile,
+          kind,
+          environment: LOCAL_ENVIRONMENT,
+          now: new Date(),
+        }),
+      );
+  const resolved = route?.route ?? null;
   const neverReuseFor =
     contextMode === CONTEXT_MODE.REUSE
       ? (policy?.context_transfer.never_reuse_for ?? [])
@@ -78,28 +95,36 @@ const start = Effect.fn("cli.attempt.start")(function* (argv: string[]) {
   const evidenceThemes = task.ui
     ? (yield* loadProjectConfig(cli.home, project.prefix)).themes
     : null;
-  const created = yield* store.startAttempt(project.id, taskRef, {
-    kind: yield* a.need("kind"),
-    mechanism: yield* a.need("mechanism"),
-    provider: a.str("provider"),
-    model: a.str("model"),
-    options: yield* a.json("options"),
-    profile: a.str("profile"),
-    strategy: a.str("strategy"),
-    coordinatorModel: a.str("coordinator-model"),
-    reason: a.str("reason"),
-    contextMode,
-    sourceThread: a.str("source-thread"),
-    neverReuseFor,
-    repairOf,
-    branch: a.str("branch"),
-    limits: policy?.limits ?? null,
-    override: a.bool("override"),
-    clientRequestId: a.str("client-request-id"),
-    baseCommit: a.str("base-commit"),
-    environmentId: a.str("environment-id"),
-    actor: yield* a.actor("coordinator"),
-  });
+  const created = yield* store
+    .startAttempt(project.id, taskRef, {
+      kind,
+      mechanism: yield* a.need("mechanism"),
+      provider: a.str("provider") ?? resolved?.provider,
+      model: a.str("model") ?? resolved?.model,
+      options: a.has("options") ? yield* a.json("options") : (resolved?.options ?? undefined),
+      profile: a.str("profile"),
+      strategy: a.str("strategy"),
+      coordinatorModel: a.str("coordinator-model"),
+      reason: a.str("reason"),
+      contextMode,
+      sourceThread: a.str("source-thread"),
+      neverReuseFor,
+      repairOf,
+      branch: a.str("branch"),
+      limits: policy?.limits ?? null,
+      routeUnresolved: route?.reason ?? null,
+      override: a.bool("override"),
+      clientRequestId: a.str("client-request-id"),
+      baseCommit: a.str("base-commit"),
+      environmentId: a.str("environment-id"),
+      actor: yield* a.actor("coordinator"),
+    })
+    .pipe(
+      Effect.catchIf(
+        (err) => isNfError(err) && err.code === "route_required",
+        (err) => Effect.fail(new UsageError({ message: err.message })),
+      ),
+    );
   // human output is the key and the client request id the coordinator may pass on dispatch
   yield* cli.emit(created, () => `${created.key}  ${created.client_request_id ?? "—"}`);
   if (evidenceThemes !== null) {

@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import * as Effect from "effect/Effect";
 import { LOCAL_ENVIRONMENT, NfError, parseRouteRef, routeKey } from "@nf/contracts";
-import type { OptionScalar, Policy, PolicyCandidate } from "@nf/contracts";
+import type { OptionScalar, Policy, PolicyCandidate, PolicyOptions } from "@nf/contracts";
 import {
   ageOf,
   disabledRoutes,
@@ -215,6 +215,80 @@ export const resolveCandidate = Effect.fn("Policy.resolve")(function* (input: {
     verdicts,
     target: eligible ? delegateTarget(eligible, input.environment) : null,
   } satisfies PolicyResolution;
+});
+
+export interface AttemptRoute {
+  provider: string;
+  model: string;
+  options: PolicyOptions | null;
+}
+
+export interface AttemptRouteResolution {
+  route: AttemptRoute | null;
+  /** Why no route resolved; null when `route` did. */
+  reason: string | null;
+}
+
+/**
+ * The route an attempt runs on when its caller names no `--provider`/`--model`: the first candidate
+ * of `profile` that the cached catalog and the route blocks allow, picked as `nf policy resolve`
+ * picks it. Without a profile the attempt kind resolves when the policy names a profile after it,
+ * and a profile that needs the user's approval never resolves here.
+ */
+export const resolveAttemptRoute = Effect.fn("Policy.resolveAttemptRoute")(function* (input: {
+  policy: Policy | null;
+  profile: string | null;
+  kind: string;
+  environment: string;
+  now: Date;
+}) {
+  if (input.policy === null)
+    return { route: null, reason: "this machine has no policy" } satisfies AttemptRouteResolution;
+  const policy = input.policy;
+  const profile = input.profile ?? (policy.profiles[input.kind] ? input.kind : null);
+  if (profile === null)
+    return {
+      route: null,
+      reason: "no --profile and the task has none",
+    } satisfies AttemptRouteResolution;
+  const entry = policy.profiles[profile];
+  if (!entry)
+    return {
+      route: null,
+      reason: `profile '${profile}' is not in the policy`,
+    } satisfies AttemptRouteResolution;
+  if (entry.requires_approval === true)
+    return {
+      route: null,
+      reason: `profile '${profile}' needs the user's approval`,
+    } satisfies AttemptRouteResolution;
+  const catalog = yield* loadCatalog(input.environment);
+  if (catalog === null)
+    return {
+      route: null,
+      reason: `no cached catalog for '${input.environment}'`,
+    } satisfies AttemptRouteResolution;
+  const { eligible } = resolveProfile(profile, entry.candidates, {
+    environmentId: input.environment,
+    catalog,
+    blocks: yield* listRouteBlocks(),
+    disabled: disabledRoutes(policy),
+    excluded: new Set(),
+    nowMs: input.now.getTime(),
+  });
+  if (eligible === null)
+    return {
+      route: null,
+      reason: `every route of profile '${profile}' is blocked, disabled or absent from the catalog`,
+    } satisfies AttemptRouteResolution;
+  return {
+    route: {
+      provider: eligible.provider,
+      model: eligible.model,
+      options: eligible.options ?? null,
+    },
+    reason: null,
+  } satisfies AttemptRouteResolution;
 });
 
 export interface ProposeResult {

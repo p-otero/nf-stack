@@ -336,6 +336,10 @@ describe("nf board", () => {
       "implementation",
       "--mechanism",
       "direct",
+      "--provider",
+      "pi",
+      "--model",
+      "gpt-x",
     ]);
 
     const viewsPath = nf(home, cwd, ["board", "--json-only"]);
@@ -368,6 +372,10 @@ describe("nf board", () => {
         "implementation",
         "--mechanism",
         "direct",
+        "--provider",
+        "pi",
+        "--model",
+        "gpt-x",
       ]).split(/\s+/)[0],
     ).toBe("T-001-A1");
     writeFileSync(join(cwd, "light.png"), PNG);
@@ -427,6 +435,10 @@ describe("nf board", () => {
       "implementation",
       "--mechanism",
       "direct",
+      "--provider",
+      "pi",
+      "--model",
+      "gpt-x",
     ]);
     writeFileSync(join(cwd, "light.png"), PNG);
     writeFileSync(join(cwd, "dark.png"), Buffer.concat([PNG, Buffer.from("dark")]));
@@ -476,6 +488,10 @@ describe("nf board", () => {
       "implementation",
       "--mechanism",
       "direct",
+      "--provider",
+      "pi",
+      "--model",
+      "gpt-x",
       "--environment-id",
       "attempt-env",
     ]);
@@ -587,6 +603,10 @@ describe("nf board", () => {
       "implementation",
       "--mechanism",
       "direct",
+      "--provider",
+      "pi",
+      "--model",
+      "gpt-x",
     ]);
     nf(home, cwd, [
       "attempt",
@@ -682,6 +702,10 @@ describe("nf board", () => {
       "implementation",
       "--mechanism",
       "direct",
+      "--provider",
+      "pi",
+      "--model",
+      "gpt-x",
     ]);
     nf(home, cwd, [
       "attempt",
@@ -707,6 +731,10 @@ describe("nf board", () => {
       "implementation",
       "--mechanism",
       "direct",
+      "--provider",
+      "pi",
+      "--model",
+      "gpt-x",
       "--repair-of",
       "T-001-A1",
     ]);

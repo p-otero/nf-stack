@@ -145,12 +145,22 @@ closest turn at or before the start; because usage is written when a turn comple
 dispatched by the coordinator starts before that turn is recorded, so with no turn at or before the
 start the first turn after it answers. `--coordinator-model` overrides both. Human output notes
 `n < 10: indicative`.
+`nf attempt start` without `--provider` and `--model` records the route the machine policy resolves
+for the attempt's profile, taken from `--profile`, else the task's profile, else the policy profile
+named after the attempt kind. It picks the first route of that profile that the cached catalog lists
+and no route block or `disabled` entry excludes, as `nf policy resolve <profile>` does, and records
+the route's provider, model and options. With no policy, no such profile or no free route the start
+fails as a usage error naming `--provider`, `--model` and `--profile`; a profile that needs the
+user's approval never resolves that way, and `--override --reason` starts the attempt without a
+route and records the override as it does for a policy limit.
 A follow-up attempt on the same task continues its previous worker's thread with
 `nf attempt start NF-001 --context-mode reuse --source-thread <thread>`: the new attempt records
 that thread as its own, its source thread and the attempt it continues. nf refuses the reuse when
 the thread belongs to another task, its attempt is still live, the provider or model changed, or
 the kind is never reused (`context_transfer.never_reuse_for`, with independent reviews always
 fresh), and records the reason as a `reuse_refused` event so the coordinator opens a new thread.
+Without `--provider` and `--model` the policy route above applies, so pass the finished attempt's
+`--provider` and `--model` when the policy's first free route is not the one that thread ran.
 `nf stats task` lists an
 attempt's subagents by kind and model, with the usage of its app-owned child threads as a
 sub-bucket; a child thread that is itself an NF attempt keeps its own usage.

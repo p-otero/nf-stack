@@ -142,6 +142,10 @@ describe("nf CLI under node", () => {
         "implementation",
         "--mechanism",
         "direct",
+        "--provider",
+        "pi",
+        "--model",
+        "gpt-x",
       ]).out.trim(),
     ).toMatch(/^NF-001-A1\s+\S+$/);
     expect(nf(["attempt", "show", "T-001-A1", "--json"]).json().task_key).toBe("NF-001");
@@ -457,8 +461,19 @@ describe("nf CLI under node", () => {
 
     nf(["task", "add", "--title", "Coordinated", "--goal", "g", "--acceptance", "a"]);
     expect(
-      nf(["attempt", "start", "T-001", "--kind", "implementation", "--mechanism", "delegate_task"])
-        .code,
+      nf([
+        "attempt",
+        "start",
+        "T-001",
+        "--kind",
+        "implementation",
+        "--mechanism",
+        "delegate_task",
+        "--provider",
+        "pi",
+        "--model",
+        "gpt-x",
+      ]).code,
     ).toBe(0);
     expect(nf(["attempt", "show", "T-001-A1", "--json"]).json()).toMatchObject({
       coordinator_thread_id: "thread-meta",
@@ -475,6 +490,10 @@ describe("nf CLI under node", () => {
         "research",
         "--mechanism",
         "delegate_task",
+        "--provider",
+        "pi",
+        "--model",
+        "gpt-x",
         "--coordinator-model",
         "model-chosen",
       ]).code,
@@ -687,6 +706,10 @@ describe("task and attempt lifecycle", () => {
         "research",
         "--mechanism",
         "fork",
+        "--provider",
+        "pi",
+        "--model",
+        "gpt-x",
         "--strategy",
         "plan",
       ]);
@@ -703,6 +726,10 @@ describe("task and attempt lifecycle", () => {
         "design",
         "--mechanism",
         "fork",
+        "--provider",
+        "pi",
+        "--model",
+        "gpt-x",
         "--strategy",
         "x",
       ]);
@@ -716,6 +743,10 @@ describe("task and attempt lifecycle", () => {
         "implementation",
         "--mechanism",
         "fork",
+        "--provider",
+        "pi",
+        "--model",
+        "gpt-x",
       ]);
       expect(second.code).toBe(1);
       expect(second.err).toMatch(/already has a writing attempt T-001-A1/);
@@ -727,6 +758,10 @@ describe("task and attempt lifecycle", () => {
         "implementation",
         "--mechanism",
         "delegate_task",
+        "--provider",
+        "pi",
+        "--model",
+        "gpt-x",
         "--client-request-id",
         "req-1",
       ]);
@@ -992,6 +1027,10 @@ describe("repairing a delivered task", () => {
       "implementation",
       "--mechanism",
       "delegate_task",
+      "--provider",
+      "pi",
+      "--model",
+      "gpt-x",
       "--json",
       ...(repairOf === undefined ? [] : ["--repair-of", repairOf]),
     ]);
@@ -1092,6 +1131,10 @@ describe("repairing a delivered task", () => {
           "implementation",
           "--mechanism",
           "delegate_task",
+          "--provider",
+          "pi",
+          "--model",
+          "gpt-x",
           ...args,
         ]);
         expect(missing.code).toBe(2);
@@ -1215,6 +1258,10 @@ describe("parent tasks and the review gate", () => {
         "implementation",
         "--mechanism",
         "direct",
+        "--provider",
+        "pi",
+        "--model",
+        "gpt-x",
       ]);
       expect(started.code).toBe(0);
       const finished = await nf(["attempt", "finish", "T-006-A1", "--status", "succeeded"]);
@@ -1233,6 +1280,10 @@ describe("parent tasks and the review gate", () => {
         "implementation",
         "--mechanism",
         "direct",
+        "--provider",
+        "pi",
+        "--model",
+        "gpt-x",
       ]);
       expect(startedAgain.code).toBe(0);
       const overridden = await nf([
