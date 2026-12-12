@@ -1349,7 +1349,19 @@ describe("parent tasks and the review gate", () => {
         `depends on: ${app.key} (parent), ${dependency.key} (needs)`,
       );
       const start = () =>
-        nf(["attempt", "start", child.key, "--kind", "implementation", "--mechanism", "direct"]);
+        nf([
+          "attempt",
+          "start",
+          child.key,
+          "--kind",
+          "implementation",
+          "--mechanism",
+          "direct",
+          "--provider",
+          "pi",
+          "--model",
+          "gpt-x",
+        ]);
       const refused = await start();
       expect(refused.code).toBe(1);
       expect(refused.err).toContain(`waits on ${dependency.key} (todo)`);
