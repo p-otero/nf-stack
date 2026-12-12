@@ -89,6 +89,8 @@ export interface TransitionOptions {
   allowedFrom?: readonly TaskStatus[] | undefined;
   /** Move to review anyway; the unverified items and `reason` are audited as an override. */
   override?: boolean | undefined;
+  /** An `override` event recorded beside this transition, for a refusal the caller bypassed. */
+  overrideNote?: string | null | undefined;
 }
 
 export const taskStore = (ctx: StoreContext, projects: Pick<ProjectStore, "getProject">) => {

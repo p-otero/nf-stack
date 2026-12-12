@@ -27,13 +27,15 @@ usage: nf <command> [options]      add --json for machine output
                                 needs --reopen in the same call; review needs every acceptance
                                 item checked (pass or fail), else it names the unverified ones
                                 and --override --reason records the bypass
-  task approve NF-001           task accept NF-001 [--approved-by-user]
+  task approve NF-001           task accept NF-001 [--approved-by-user] [--override --reason]
                                 (a task with dependents — a parent — closes from todo or
-                                working once all of them are done; a UI task needs one
-                                screenshot per project theme on its accepted attempt; a large
-                                UI change also needs the user's approval, a small one does
-                                not — see ui.review; a design task is accepted only with a
-                                person's approval)
+                                working once all of them are done; a cancelled child counts as
+                                closed once one child is done; review checks parent children
+                                only; --override --reason accepts anyway and records an override
+                                event; a UI task needs one screenshot per project theme on its
+                                accepted attempt; a large UI change also needs the user's
+                                approval, a small one does not — see ui.review; a design task is
+                                accepted only with a person's approval)
   task reject NF-001 --comment  send a review back to working with the comment as its repair note
   task intervene NF-001 --note
   task check NF-001 --item N --result pass|fail|unverified [--evidence]
