@@ -45,10 +45,16 @@ const facts = (over: Partial<ReviewGateFacts> = {}): ReviewGateFacts => ({
   ...over,
 });
 
-const manifest = (path: string, base: string | null, head: string | null): ManifestChange => ({
+const manifest = (
+  path: string,
+  base: string | null,
+  head: string | null,
+  unreadable = false,
+): ManifestChange => ({
   path,
   base,
   head,
+  unreadable,
 });
 
 const manifestFacts = (path: string, base: string | null, head: string | null): ReviewGateFacts =>
@@ -291,6 +297,19 @@ describe("review gate rules", () => {
     expect(evaluateReviewGate(manifests, deletedManifest('{"name":"app"}')).reason).toContain(
       "name",
     );
+  });
+
+  test("manifest_changed: non_registry counts a manifest git cannot read as changed", () => {
+    const manifests = gate({ always_when: { manifest_changed: "non_registry" } });
+    const unreadable = facts({
+      changed_paths: ["package.json"],
+      manifest_changes: [manifest("package.json", null, null, true)],
+    });
+    expect(evaluateReviewGate(manifests, unreadable)).toEqual({
+      review: true,
+      rule: REVIEW_RULE.ALWAYS_MANIFEST_CHANGED,
+      reason: "package.json changed beyond registry dependencies: package.json (unreadable)",
+    });
   });
 
   test("manifest_changed: any reviews every package.json change", () => {
