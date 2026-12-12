@@ -15,6 +15,7 @@ import { acceptanceRefs } from "../domain/acceptance.ts";
 import { asksForPersonApproval } from "../domain/approval.ts";
 import {
   PARENT_ACCEPT_FROM,
+  childrenGatingAccept,
   isClosedStatus,
   isLegalTransition,
   legalTargets,
@@ -139,7 +140,7 @@ export const taskTransitionStore = (
         `${key}: ${from} -> ${target} is not allowed${hint}`,
       );
     }
-    let overrideNote: string | null = null;
+    let overrideNote: string | null = optText(opts.overrideNote);
     if (target === TASK_STATUS.REVIEW) {
       const unchecked = (yield* sql`SELECT position, text, result FROM task_acceptance
           WHERE task_id = ${id} AND result = 'unverified' ORDER BY position`).map((item) =>
@@ -270,6 +271,8 @@ export const taskTransitionStore = (
       themes?: readonly AttachmentTheme[] | undefined;
       /** The project's `ui.review` verdict; null or absent keeps the change on the user. */
       uiChange?: UiChange | null | undefined;
+      /** Accept despite unfinished children; `reason` is audited as an override. */
+      override?: boolean | undefined;
     } = {},
   ) {
     const row = yield* findTaskRow(projectId, ref);
@@ -280,21 +283,24 @@ export const taskTransitionStore = (
         `${row.key} is a design task; a person accepts it: use Approve on the board or 'nf task accept ${row.key} --approved-by-user'`,
       );
     }
-    const children = (yield* sql`SELECT t.key, t.status FROM task_deps d
+    const dependents = (yield* sql`SELECT t.key, t.status, d.kind FROM task_deps d
         JOIN tasks t ON t.id = d.task_id
-        WHERE d.depends_on_task_id = ${row.id}
-          AND (d.kind = 'parent' OR NOT EXISTS (
-            SELECT 1 FROM task_deps p WHERE p.depends_on_task_id = ${row.id} AND p.kind = 'parent'
-          )) ORDER BY t.seq`).map((child) => decodeChildTask(child));
-    const childrenDone = unfinishedChildren(children);
-    const closeFromParent = children.length > 0 && PARENT_ACCEPT_FROM.includes(row.status);
-    if (closeFromParent && childrenDone.length > 0) {
-      return yield* fail(
-        "children_incomplete",
-        `${row.key}: cannot be accepted from ${row.status}; children not done: ${childrenDone
-          .map((child) => `${child.key} (${child.status})`)
-          .join(", ")}`,
-      );
+        WHERE d.depends_on_task_id = ${row.id} ORDER BY t.seq`).map((child) =>
+      decodeChildTask(child),
+    );
+    const closeFromParent = dependents.length > 0 && PARENT_ACCEPT_FROM.includes(row.status);
+    const childrenOpen = unfinishedChildren(childrenGatingAccept(row.status, dependents));
+    let childrenNote: string | null = null;
+    if (childrenOpen.length > 0) {
+      const refusal = `${row.key}: cannot be accepted from ${row.status}; children not done: ${childrenOpen
+        .map((child) => `${child.key} (${child.status})`)
+        .join(", ")}`;
+      if (opts.override !== true) return yield* fail("children_incomplete", refusal);
+      const reason = optText(opts.reason);
+      if (reason === null) {
+        return yield* fail("invalid_value", `${row.key}: --override needs a reason`);
+      }
+      childrenNote = reason;
     }
     const uiChange = opts.uiChange ?? null;
     if (row.ui === 1) {
@@ -311,6 +317,7 @@ export const taskTransitionStore = (
       kind: "accept",
       personApproved: design,
       ...(closeFromParent ? { allowedFrom: [row.status] } : {}),
+      ...(childrenNote === null ? {} : { overrideNote: childrenNote }),
       ...(row.ui === 1 && uiChange !== null ? { uiChange: uiChange.text } : {}),
     });
   });
