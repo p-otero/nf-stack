@@ -28,6 +28,8 @@ export interface AttemptGuardRequest {
   readonly limits: PolicyLimits | null;
   /** Why the policy resolved no route for the start; null when the caller named one. */
   readonly routeUnresolved: string | null;
+  /** The finished attempt this start continues, whose route it was promised; null otherwise. */
+  readonly reuseOf: string | null;
 }
 
 /** A refused start: the code it fails with, and the limit an override bypasses. */
@@ -74,6 +76,24 @@ const routeRequired: AttemptGuard = (_sql, request) => {
     limit: ATTEMPT_LIMIT.ROUTE_UNRESOLVED,
     code: "route_required",
     message: `no route for this attempt (${request.routeUnresolved}): pass --provider and --model, or --profile with a free policy route; ${OVERRIDE_HINT}`,
+  });
+};
+
+/** A start records a whole route or none; half of one, inherited or named, is a usage mistake. */
+const partialRoute: AttemptGuard = (_sql, request) => {
+  if (request.routeUnresolved !== null) return Effect.succeed(null);
+  const missing = [
+    request.provider === null ? "--provider" : null,
+    request.model === null ? "--model" : null,
+  ].filter((flag): flag is string => flag !== null);
+  if (missing.length === 0) return Effect.succeed(null);
+  // A start that names no route leaves it to the dispatch; a reuse promised the source's route.
+  if (missing.length === 2 && request.reuseOf === null) return Effect.succeed(null);
+  const inherited = request.reuseOf === null ? "" : ` (${request.reuseOf} ran none)`;
+  return Effect.succeed({
+    limit: ATTEMPT_LIMIT.ROUTE_UNRESOLVED,
+    code: "route_required",
+    message: `this attempt records no complete route${inherited}: pass ${missing.join(" and ")}; ${OVERRIDE_HINT}`,
   });
 };
 
@@ -224,6 +244,7 @@ const dependencyNotDone: AttemptGuard = (sql, request) => {
 /** Every guard an attempt start runs, in order; a new guard is one more entry here. */
 export const ATTEMPT_GUARDS: readonly AttemptGuard[] = [
   routeRequired,
+  partialRoute,
   writerLimit,
   reviewLimit,
   routeLimit,

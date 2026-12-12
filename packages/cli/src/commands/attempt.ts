@@ -21,6 +21,7 @@ import { UsageError, parse } from "../args.ts";
 import { Cli } from "../context.ts";
 import { attachmentLine, attemptDetail, livenessText, uiEvidenceHint } from "../format.ts";
 import { dispatchTimeoutMinutes, machinePolicy } from "../policy-read.ts";
+import { loadCachedPrices } from "../prices.ts";
 
 /** `--add-check` JSON: command and result are required text. */
 const CheckInput = Schema.Struct({
@@ -61,9 +62,10 @@ const start = Effect.fn("cli.attempt.start")(function* (argv: string[]) {
     "base-commit": { type: "string" },
     "environment-id": { type: "string" },
   }).pipe(
-    // node's parseArgs refuses a string option without a value before this command can name it
+    // node's parseArgs names the option in its own wording; only that prefix is this option's
+    // error, so a misspelled `--repair-off` stays an unknown option.
     Effect.catchIf(
-      (err) => err.message.includes("--repair-of"),
+      (err) => err.message.startsWith("Option '--repair-of"),
       () => Effect.fail(new UsageError({ message: REPAIR_OF_HINT })),
     ),
   );
@@ -82,13 +84,17 @@ const start = Effect.fn("cli.attempt.start")(function* (argv: string[]) {
     a.str("model") === undefined;
   const route = resolvesRoute
     ? yield* cli.withStore(
-        resolveAttemptRoute({
-          policy,
-          profile: a.str("profile") ?? task.profile,
-          kind,
-          environment: LOCAL_ENVIRONMENT,
-          now: new Date(),
-        }),
+        Effect.flatMap(loadCachedPrices(cli.home, cli.env), (prices) =>
+          resolveAttemptRoute({
+            policy,
+            explicitProfile: a.str("profile") ?? null,
+            taskProfile: task.profile,
+            kind,
+            environment: a.str("environment-id") ?? LOCAL_ENVIRONMENT,
+            prices,
+            now: new Date(),
+          }),
+        ),
       )
     : null;
   const resolved = route?.route ?? null;

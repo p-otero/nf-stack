@@ -147,14 +147,20 @@ start the first turn after it answers. `--coordinator-model` overrides both. Hum
 `n < 10: indicative`.
 `nf attempt start` without `--provider` and `--model` records the route the machine policy resolves
 for the attempt's profile, taken from `--profile`, else the task's profile, else the policy profile
-named after the attempt kind. It picks the first route of that profile that the cached catalog lists
-and no route block or `disabled` entry excludes, as `nf policy resolve <profile>` does, and records
-the route's provider, model and options. With no policy, no such profile or no free route the start
+named after the attempt kind; a review attempt asks for the policy's `review` profile before the
+task's, because a review verifies work that is not its own. That route is the one `nf policy
+resolve <profile>` gives for the same environment: the cached catalog of `--environment-id`
+(default `local`), the route blocks, `disabled` entries and the profile's price caps, all priced
+from the cached chain described below (no network). A model without a cached price stays unpriced
+exactly as in `nf policy resolve`: a price cap never refuses it, so the start may record a route
+the profile's cap would refuse once its price is cached. With no policy, no such profile or no free route the start
 fails as a usage error naming `--provider`, `--model` and `--profile`; a profile that needs the
 user's approval never resolves that way, and `--override --reason` starts the attempt without a
-route and records the override as it does for a policy limit. A `--context-mode reuse` start is the
-exception: without `--provider` and `--model` it inherits the provider, model and options of the
-attempt it continues.
+route and records the override as it does for a policy limit. A start never records half a route:
+`--provider` without `--model` or the reverse fails naming the missing flag, again unless
+`--override --reason` records the decision. A `--context-mode reuse` start is the exception:
+without `--provider` and `--model` it inherits the provider, model and options of the attempt it
+continues, and the same refusal applies when that route is incomplete.
 A follow-up attempt on the same task continues its previous worker's thread with
 `nf attempt start NF-001 --context-mode reuse --source-thread <thread>`: the new attempt records
 that thread as its own, its source thread and the attempt it continues. nf refuses the reuse when

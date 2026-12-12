@@ -24,7 +24,7 @@ import type { BoardPageData, LocationCache, PriceFile, SyncReport, SyncScheduler
 import { parse, portValue } from "../args.ts";
 import { boardTemplate } from "../board-page.ts";
 import { Cli } from "../context.ts";
-import { loadBoardPrices } from "../prices.ts";
+import { loadCachedPrices } from "../prices.ts";
 import { version } from "../version.ts";
 import { serveGit } from "./serve-git.ts";
 import { ifNoneMatch, json, notModified, send, sendJson } from "./serve-http.ts";
@@ -363,7 +363,7 @@ export const serve = Effect.fn("cli.serve")(function* (argv: string[]) {
     actions: TASKS_API,
     token,
   });
-  const prices = yield* loadBoardPrices(cli.home, cli.env);
+  const prices = yield* loadCachedPrices(cli.home, cli.env);
   const machine = yield* loadMachineConfig(cli.home);
   const notices = noticeDelivery(cli);
   const scheduler = yield* usageSyncScheduler({
