@@ -164,7 +164,9 @@ describe("attempt start under policy limits", () => {
     const refused = await run(start("T-002", "review", "--provider", "pi", "--model", "gpt-x"));
     expect(refused.code).toBe(1);
     expect(refused.err).toContain("max_reviews 1");
-    expect((await run(start("T-002", "implementation"))).code).toBe(0);
+    expect(
+      (await run(start("T-002", "implementation", "--provider", "pi", "--model", "gpt-x"))).code,
+    ).toBe(0);
   });
 
   test("a per_route cap leaves another eligible route alone", async () => {
@@ -189,16 +191,22 @@ describe("attempt start under policy limits", () => {
       0,
     );
     expect((await run(["attempt", "finish", "T-001-A1", "--status", "succeeded"])).code).toBe(0);
-    const unbranched = await run(start("T-001", "integration"));
+    const unbranched = await run(
+      start("T-001", "integration", "--provider", "pi", "--model", "gpt-x"),
+    );
     expect(unbranched.code).toBe(1);
     expect(unbranched.err).toContain("needs --branch");
 
-    const branched = await run(start("T-001", "integration", "--branch", "main"));
+    const branched = await run(
+      start("T-001", "integration", "--branch", "main", "--provider", "pi", "--model", "gpt-x"),
+    );
     expect(branched.code).toBe(0);
     const shown = await run(["attempt", "show", "T-001-A2"]);
     expect(shown.out).toContain("branch: main");
 
-    const locked = await run(start("T-002", "integration", "--branch", "main"));
+    const locked = await run(
+      start("T-002", "integration", "--branch", "main", "--provider", "pi", "--model", "gpt-x"),
+    );
     expect(locked.code).toBe(1);
     expect(locked.err).toContain("main already has a live integration");
     expect(locked.err).toContain("T-001-A2");
@@ -207,7 +215,22 @@ describe("attempt start under policy limits", () => {
       0,
     );
     expect((await run(["attempt", "finish", "T-002-A1", "--status", "succeeded"])).code).toBe(0);
-    expect((await run(start("T-002", "integration", "--branch", "release/2"))).code).toBe(0);
+    expect(
+      (
+        await run(
+          start(
+            "T-002",
+            "integration",
+            "--branch",
+            "release/2",
+            "--provider",
+            "pi",
+            "--model",
+            "gpt-x",
+          ),
+        )
+      ).code,
+    ).toBe(0);
   });
 
   test("policy show reports the caps it enforces", async () => {
@@ -240,7 +263,9 @@ describe("attempt start under policy limits", () => {
 describe("attempt start guards beyond policy limits", () => {
   test("an integration waits for a succeeded review attempt", async () => {
     const { run } = await project(template());
-    const refused = await run(start("T-001", "integration", "--branch", "main"));
+    const refused = await run(
+      start("T-001", "integration", "--branch", "main", "--provider", "pi", "--model", "gpt-x"),
+    );
     expect(refused.code).toBe(1);
     expect(refused.err).toContain("no succeeded review attempt");
     expect(refused.err).toContain("--override --reason");
@@ -248,7 +273,13 @@ describe("attempt start guards beyond policy limits", () => {
     const review = await run(start("T-001", "review", "--provider", "pi", "--model", "gpt-x"));
     expect(review.code).toBe(0);
     expect((await run(["attempt", "finish", "T-001-A1", "--status", "succeeded"])).code).toBe(0);
-    expect((await run(start("T-001", "integration", "--branch", "main"))).code).toBe(0);
+    expect(
+      (
+        await run(
+          start("T-001", "integration", "--branch", "main", "--provider", "pi", "--model", "gpt-x"),
+        )
+      ).code,
+    ).toBe(0);
   });
 
   test("an attempt waits on an explicit dependency and names it", async () => {
@@ -266,7 +297,9 @@ describe("attempt start guards beyond policy limits", () => {
       "T-001",
     ]);
     expect(added.code).toBe(0);
-    const refused = await run(start("T-002", "implementation"));
+    const refused = await run(
+      start("T-002", "implementation", "--provider", "pi", "--model", "gpt-x"),
+    );
     expect(refused.code).toBe(1);
     expect(refused.err).toContain("T-002 waits on T-001 (todo)");
 
@@ -277,7 +310,9 @@ describe("attempt start guards beyond policy limits", () => {
     for (const status of ["working", "review", "done"]) {
       expect((await run(["task", "set", "T-001", "--status", status])).code).toBe(0);
     }
-    expect((await run(start("T-002", "implementation"))).code).toBe(0);
+    expect(
+      (await run(start("T-002", "implementation", "--provider", "pi", "--model", "gpt-x"))).code,
+    ).toBe(0);
   });
 
   test("--override --reason bypasses both guards and records each bypass", async () => {
@@ -304,6 +339,10 @@ describe("attempt start guards beyond policy limits", () => {
         "integration",
         "--branch",
         "main",
+        "--provider",
+        "pi",
+        "--model",
+        "gpt-x",
         "--override",
         "--reason",
         "the review reports in after the split",

@@ -354,6 +354,10 @@ describe("nf serve", () => {
       "implementation",
       "--mechanism",
       "direct",
+      "--provider",
+      "pi",
+      "--model",
+      "gpt-x",
     ]);
     expect(started.out.trim().split(/\s+/)[0]).toBe("SH-001-A1");
     writeFileSync(join(cwd, "light.png"), PNG);
@@ -969,6 +973,10 @@ describe("nf serve telemetry sync", () => {
       "implementation",
       "--mechanism",
       "direct",
+      "--provider",
+      "pi",
+      "--model",
+      "gpt-x",
     ]);
     expect(started.code).toBe(0);
     const attempt = started.out.trim().split(/\s+/)[0] ?? "";
@@ -1385,6 +1393,10 @@ function uiReview(
     "implementation",
     "--mechanism",
     "direct",
+    "--provider",
+    "pi",
+    "--model",
+    "gpt-x",
   ]);
   expect(started.code).toBe(0);
   const attempt = started.out.trim().split(/\s+/)[0] ?? "";

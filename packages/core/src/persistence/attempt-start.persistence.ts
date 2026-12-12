@@ -38,6 +38,11 @@ interface ReuseDecision {
   readonly threadId: string | null;
   readonly threadLink: string | null;
   readonly sourceKey: string | null;
+  /** The finished attempt's route, inherited by a start that names none. */
+  readonly provider: string | null;
+  readonly model: string | null;
+  /** The finished attempt's `options` JSON text, inherited the same way. */
+  readonly options: string | null;
   readonly refusal: string | null;
 }
 
@@ -73,6 +78,9 @@ const NOT_REUSED: ReuseDecision = {
   threadId: null,
   threadLink: null,
   sourceKey: null,
+  provider: null,
+  model: null,
+  options: null,
   refusal: null,
 };
 
@@ -162,6 +170,9 @@ export const attemptStartStore = (
       threadId: thread,
       threadLink: source.thread_link,
       sourceKey: source.key,
+      provider: source.provider_instance_id,
+      model: source.model,
+      options: source.options,
       refusal: null,
     };
   });
@@ -199,6 +210,8 @@ export const attemptStartStore = (
     const taskId = task.id;
     const taskKey = task.key;
     const { kind, mechanism, strategy, contextMode, requested, reuse } = decoded;
+    const provider = optText(input.provider) ?? reuse.provider;
+    const model = optText(input.model) ?? reuse.model;
 
     yield* assertTaskAccepts(task, kind);
 
@@ -238,10 +251,11 @@ export const attemptStartStore = (
         projectName: project.name,
         taskKey,
         kind,
-        provider: optText(input.provider),
-        model: optText(input.model),
+        provider,
+        model,
         branch: optText(input.branch),
         limits: input.limits ?? null,
+        routeUnresolved: optText(input.routeUnresolved),
       },
       { enabled: input.override === true, reason: optText(input.reason) },
       taskId,
@@ -267,7 +281,9 @@ export const attemptStartStore = (
       repairOf = repaired.key;
     }
     const options =
-      input.options !== undefined && input.options !== null ? JSON.stringify(input.options) : null;
+      input.options !== undefined && input.options !== null
+        ? JSON.stringify(input.options)
+        : reuse.options;
     const id = ulid();
     const at = yield* now;
     const coordinator = yield* coordinatorTurnIn(
@@ -286,8 +302,8 @@ export const attemptStartStore = (
       mechanism,
       environment_id: optText(input.environmentId),
       client_request_id: clientRequestId,
-      provider_instance_id: optText(input.provider),
-      model: optText(input.model),
+      provider_instance_id: provider,
+      model,
       options,
       profile: optText(input.profile) ?? task.profile,
       strategy,

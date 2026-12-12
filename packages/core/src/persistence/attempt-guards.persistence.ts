@@ -26,6 +26,8 @@ export interface AttemptGuardRequest {
   readonly model: string | null;
   readonly branch: string | null;
   readonly limits: PolicyLimits | null;
+  /** Why the policy resolved no route for the start; null when the caller named one. */
+  readonly routeUnresolved: string | null;
 }
 
 /** A refused start: the code it fails with, and the limit an override bypasses. */
@@ -65,6 +67,15 @@ const listedDependencies = (rows: readonly DependencyRow[]) =>
 
 const counted = (rows: readonly LiveKey[], noun: string) =>
   `${rows.length} live ${noun}${rows.length === 1 ? "" : "s"}`;
+
+const routeRequired: AttemptGuard = (_sql, request) => {
+  if (request.routeUnresolved === null) return Effect.succeed(null);
+  return Effect.succeed({
+    limit: ATTEMPT_LIMIT.ROUTE_UNRESOLVED,
+    code: "route_required",
+    message: `no route for this attempt (${request.routeUnresolved}): pass --provider and --model, or --profile with a free policy route; ${OVERRIDE_HINT}`,
+  });
+};
 
 const writerLimit: AttemptGuard = (sql, request) => {
   const cap = request.limits?.max_writers;
@@ -212,6 +223,7 @@ const dependencyNotDone: AttemptGuard = (sql, request) => {
 
 /** Every guard an attempt start runs, in order; a new guard is one more entry here. */
 export const ATTEMPT_GUARDS: readonly AttemptGuard[] = [
+  routeRequired,
   writerLimit,
   reviewLimit,
   routeLimit,

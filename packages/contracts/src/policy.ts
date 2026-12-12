@@ -179,6 +179,7 @@ export const ATTEMPT_LIMIT = {
   INTEGRATION: "integration",
   REVIEW: "review_required",
   DEPENDENCIES: "dependency_not_done",
+  ROUTE_UNRESOLVED: "route_unresolved",
 } as const;
 export type AttemptLimit = (typeof ATTEMPT_LIMIT)[keyof typeof ATTEMPT_LIMIT];
 

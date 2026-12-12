@@ -109,6 +109,10 @@ function startUi(home: string, cwd: string, extra: string[] = []) {
     "implementation",
     "--mechanism",
     "delegate_task",
+    "--provider",
+    "pi",
+    "--model",
+    "gpt-x",
     ...extra,
   ]);
   expect(r.code).toBe(0);
