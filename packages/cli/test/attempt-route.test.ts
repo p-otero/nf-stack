@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -11,9 +11,41 @@ const NODE = process.env["NF_TEST_NODE"] ?? "node";
 const BIN = join(import.meta.dir, "..", "bin", "nf.js");
 const FIXTURES = join(import.meta.dir, "..", "..", "core", "test", "fixtures");
 const LOCAL = join(FIXTURES, "t3-capabilities-local.json");
+const VPS = join(FIXTURES, "t3-capabilities-vps.json");
 const FIRST_BOUNDED = "opencode-go/deepseek-v4.1-flash";
 const SECOND_BOUNDED = "opencode-go/glm-5.3-flash";
 const REVIEW_ROUTE = "zai/glm-5.3";
+
+/** Manual rates for the template's candidates: offline, the manual layer is the only price. */
+const TEMPLATE_PRICES = `prices:
+  "opencode-go/deepseek-v4.1-flash": { input_per_m: 1, output_per_m: 1 }
+  "opencode-go/glm-5.3-flash": { input_per_m: 0.04, output_per_m: 0.08 }
+  "openai-codex/gpt-6-luna": { input_per_m: 0.1, output_per_m: 0.2 }
+  "zai/glm-5.3": { input_per_m: 0.5, output_per_m: 1 }
+  "openai-codex/gpt-6.1-sol": { input_per_m: 1, output_per_m: 2 }
+  "claude-sonnet-5-5": { input_per_m: 0.5, output_per_m: 1 }
+`;
+
+/** A policy whose bounded cap refuses the first candidate and accepts the second and third. */
+const CAPPED_POLICY = `version: 1
+analysis_mode: review
+profiles:
+  bounded:
+    max_output_per_m: 0.5
+    candidates:
+      - { provider: pi, model: opencode-go/deepseek-v4.1-flash, options: { thinking: max } }
+      - { provider: pi, model: opencode-go/glm-5.3-flash, options: { thinking: max } }
+      - { provider: claudeAgent, model: claude-sonnet-5-5, options: { effort: high } }
+      - { provider: pi, model: zai/glm-5.3, options: { thinking: high } }
+disabled: []
+context_transfer: { default: fresh, never_reuse_for: [ review ] }
+recovery: { pi_usage_limit_with_reset: schedule_task, max_repair_cycles: 2, reasoning_escalations: 1 }
+prices:
+  "opencode-go/deepseek-v4.1-flash": { input_per_m: 1, output_per_m: 1 }
+  "opencode-go/glm-5.3-flash": { input_per_m: 0.04, output_per_m: 0.08 }
+  "claude-sonnet-5-5": { input_per_m: 0.1, output_per_m: 0.2 }
+  "zai/glm-5.3": { input_per_m: 0.4, output_per_m: 0.2 }
+`;
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -64,7 +96,15 @@ function runner(home: string, cwd: string): (args: string[]) => Run {
 }
 
 /** A project whose machine policy is the repo template, with the local catalog cached. */
-function project(options: { policy?: boolean; tasks?: number } = {}) {
+function project(
+  options: {
+    policy?: boolean;
+    tasks?: number;
+    taskProfile?: string;
+    policyText?: string;
+    environments?: readonly string[];
+  } = {},
+) {
   const home = tmp("nf-attempt-route-home-");
   const cwd = repo();
   const run = runner(home, cwd);
@@ -79,12 +119,21 @@ function project(options: { policy?: boolean; tasks?: number } = {}) {
       "ship",
       "--acceptance",
       "it works",
+      ...(options.taskProfile === undefined ? [] : ["--profile", options.taskProfile]),
     ]);
     expect(added.code).toBe(0);
   }
   if (options.policy !== false) {
-    expect(run(["policy", "show"]).code).toBe(0);
+    if (options.policyText === undefined) {
+      expect(run(["policy", "show"]).code).toBe(0);
+      const file = join(home, "policy.yaml");
+      writeFileSync(file, readFileSync(file, "utf8").replace("prices: {}", TEMPLATE_PRICES));
+    } else {
+      writeFileSync(join(home, "policy.yaml"), options.policyText);
+    }
     expect(run(["policy", "check", "--file", LOCAL]).code).toBe(0);
+    for (const environment of options.environments ?? [])
+      expect(run(["policy", "check", "--env", environment, "--file", VPS]).code).toBe(0);
   }
   return { home, run };
 }
@@ -227,5 +276,172 @@ describe("attempt start resolves its route from the machine policy", () => {
       model: "gpt-6.1-sol",
       options: null,
     });
+  });
+
+  test("a review attempt of a task with a profile resolves the review profile before it", () => {
+    const { run } = project({ taskProfile: "bounded" });
+    const review = run([
+      "attempt",
+      "start",
+      "T-001",
+      "--kind",
+      "review",
+      "--mechanism",
+      "delegate_task",
+    ]);
+    expect(review.code).toBe(0);
+    expect(attempt(run, "T-001-A1")).toMatchObject({
+      provider_instance_id: "pi",
+      model: REVIEW_ROUTE,
+      options: { thinking: "high" },
+      profile: "bounded",
+    });
+
+    const implementation = run(start());
+    expect(implementation.code).toBe(0);
+    expect(attempt(run, "T-001-A2")).toMatchObject({
+      provider_instance_id: "pi",
+      model: FIRST_BOUNDED,
+    });
+  });
+
+  test("price caps and --environment-id decide the start as they decide policy resolve", () => {
+    const { run } = project({
+      taskProfile: "bounded",
+      policyText: CAPPED_POLICY,
+      environments: ["vps"],
+    });
+    const local = run(["policy", "resolve", "bounded", "--json"]);
+    expect(local.code).toBe(0);
+    const localTarget = local.json().target;
+    expect(localTarget.model).toBe(SECOND_BOUNDED);
+
+    const started = run(start());
+    expect(started.code).toBe(0);
+    expect(attempt(run, "T-001-A1")).toMatchObject({
+      provider_instance_id: localTarget.providerInstanceId,
+      model: localTarget.model,
+      options: Object.fromEntries(
+        (localTarget.options as { id: string; value: unknown }[]).map((o) => [o.id, o.value]),
+      ),
+    });
+
+    const vps = run(["policy", "resolve", "bounded", "--env", "vps", "--json"]);
+    expect(vps.code).toBe(0);
+    const vpsTarget = vps.json().target;
+    expect(vpsTarget).toMatchObject({ providerInstanceId: "pi", model: "zai/glm-5.3" });
+    const remote = run([
+      "attempt",
+      "start",
+      "T-002",
+      "--kind",
+      "implementation",
+      "--mechanism",
+      "delegate_task",
+      "--environment-id",
+      "vps",
+    ]);
+    expect(remote.code).toBe(0);
+    expect(attempt(run, "T-002-A1")).toMatchObject({
+      provider_instance_id: vpsTarget.providerInstanceId,
+      model: vpsTarget.model,
+      environment_id: "vps",
+    });
+
+    const noResolve = run(["policy", "resolve", "bounded", "--env", "nowhere"]);
+    expect(noResolve.code).toBe(1);
+    expect(noResolve.err).toContain("no cached catalog for 'nowhere'");
+    const noStart = run([
+      "attempt",
+      "start",
+      "T-003",
+      "--kind",
+      "implementation",
+      "--mechanism",
+      "delegate_task",
+      "--environment-id",
+      "nowhere",
+    ]);
+    expect(noStart.code).toBe(2);
+    expect(noStart.err).toContain("no cached catalog for 'nowhere'");
+    expect(noStart.err).toContain("--provider and --model");
+  });
+
+  test("a start never records half a route, named or inherited", () => {
+    const { run } = project();
+    const onlyProvider = run(start("--provider", "pi"));
+    expect(onlyProvider.code).toBe(2);
+    expect(onlyProvider.err).toContain("--model");
+    expect(onlyProvider.err).not.toContain("--provider");
+
+    const onlyModel = run(start("--model", FIRST_BOUNDED));
+    expect(onlyModel.code).toBe(2);
+    expect(onlyModel.err).toContain("--provider");
+    expect(onlyModel.err).not.toContain("--model");
+
+    const overridden = run(
+      start("--provider", "pi", "--override", "--reason", "the route is completed at dispatch"),
+    );
+    expect(overridden.code).toBe(0);
+    expect(attempt(run, "T-001-A1")).toMatchObject({ provider_instance_id: "pi", model: null });
+
+    const bare = project({ tasks: 1 });
+    expect(
+      bare.run(start("--override", "--reason", "the coordinator dispatches the route itself")).code,
+    ).toBe(0);
+    expect(
+      bare.run([
+        "attempt",
+        "update",
+        "T-001-A1",
+        "--status",
+        "active",
+        "--thread-id",
+        "thread-no-route",
+      ]).code,
+    ).toBe(0);
+    expect(bare.run(["attempt", "finish", "T-001-A1", "--status", "failed"]).code).toBe(0);
+
+    const reuse = [
+      "attempt",
+      "start",
+      "T-001",
+      "--kind",
+      "implementation",
+      "--mechanism",
+      "thread_send_reuse",
+      "--context-mode",
+      "reuse",
+      "--source-thread",
+      "thread-no-route",
+    ];
+    const inherited = bare.run(reuse);
+    expect(inherited.code).toBe(2);
+    expect(inherited.err).toContain("--provider and --model");
+
+    const reuseOverridden = bare.run([
+      ...reuse,
+      "--override",
+      "--reason",
+      "the route is completed at dispatch",
+    ]);
+    expect(reuseOverridden.code).toBe(0);
+    expect(attempt(bare.run, "T-001-A2")).toMatchObject({
+      provider_instance_id: null,
+      model: null,
+    });
+  });
+
+  test("a misspelled --repair-off is an unknown option, not a missing --repair-of value", () => {
+    const { run } = project();
+    const typo = run(start("--repair-off"));
+    expect(typo.code).toBe(2);
+    expect(typo.err).toContain("--repair-off");
+    expect(typo.err).toContain("Unknown option");
+    expect(typo.err).not.toContain("needs an attempt key");
+
+    const missingValue = run(start("--repair-of"));
+    expect(missingValue.code).toBe(2);
+    expect(missingValue.err).toContain("--repair-of needs an attempt key");
   });
 });

@@ -5,7 +5,7 @@ import { boardData, boardViews, renderBoardSnapshot, t3StatePath } from "@nf/cor
 import { parse } from "../args.ts";
 import { boardTemplate } from "../board-page.ts";
 import { Cli } from "../context.ts";
-import { loadBoardPrices } from "../prices.ts";
+import { loadCachedPrices } from "../prices.ts";
 
 /** `2026-11-15T22:50:00.000Z` -> `20261115T225000Z`, safe on every filesystem. */
 function stamp(at: string): string {
@@ -18,7 +18,7 @@ export const board = Effect.fn("cli.board")(function* (argv: string[]) {
   const project = yield* cli.project;
   const at = new Date().toISOString();
   const jsonOnly = a.bool("json-only");
-  const prices = yield* loadBoardPrices(cli.home, cli.env);
+  const prices = yield* loadCachedPrices(cli.home, cli.env);
   const extension = jsonOnly ? "json" : "html";
   const out = a.str("out") ?? join(cli.home, "boards", `${project.name}-${stamp(at)}.${extension}`);
   let text: string;

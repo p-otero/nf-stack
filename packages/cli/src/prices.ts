@@ -34,10 +34,10 @@ export const loadCliPrices = Effect.fn("cli.loadPrices")(function* (
 });
 
 /**
- * The chain a board reads: cached rates only, because `nf board` and `nf serve` show what the
- * store already holds and never refresh a cache.
+ * The price chain on its cache alone: no traffic, for a command that must answer without waiting
+ * and for `nf board` and `nf serve`, which show what the store already holds.
  */
-export const loadBoardPrices = Effect.fn("cli.loadBoardPrices")(function* (
+export const loadCachedPrices = Effect.fn("cli.loadCachedPrices")(function* (
   home: string,
   env: Record<string, string | undefined>,
 ) {

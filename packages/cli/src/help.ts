@@ -47,12 +47,16 @@ usage: nf <command> [options]      add --json for machine output
            --coordinator-model (default: the model of the coordinator's closest turn)
            --reason --context-mode fresh|fork|reuse|compact --source-thread <previous attempt's thread>
            --repair-of <attempt key, e.g. NF-001-A1>
-           --client-request-id --base-commit --branch --override]
+           --client-request-id --base-commit --branch --environment-id --override]
                                prints the attempt key and its client request id; without
-                               --provider and --model it records the route the policy resolves
-                               for --profile (else the task's profile, else the profile named
-                               after the attempt kind), and when no route resolves it fails
-                               naming --provider, --model and --profile; a reuse start inherits
+                               --provider and --model it records the route 'nf policy resolve'
+                               gives for --profile (else the task's profile, else the profile
+                               named after the attempt kind; a review attempt asks for the
+                               policy's review profile before the task's), reading the cached
+                               prices and the --environment-id catalog (default local) as that
+                               command does; when no route resolves it fails naming --provider,
+                               --model and --profile, and --provider without --model or the
+                               reverse fails naming the missing one; a reuse start inherits
                                the route of the attempt it continues; reuse binds the
                                new attempt to that finished attempt's thread and records why it
                                refuses a different task, a live attempt, a changed route or a

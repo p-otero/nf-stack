@@ -39,6 +39,7 @@ async function project(specs: readonly AttemptSpec[]): Promise<Fixture> {
     const attempt = await f.store.startAttempt(f.projectId, "T-001", {
       kind: "research",
       mechanism: spec.mechanism ?? "delegate_task",
+      provider: "codex",
       model: "gpt-x",
       reason: "test",
     });

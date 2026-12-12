@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import * as Effect from "effect/Effect";
-import { LOCAL_ENVIRONMENT, NfError, parseRouteRef, routeKey } from "@nf/contracts";
+import { ATTEMPT_KIND, LOCAL_ENVIRONMENT, NfError, parseRouteRef, routeKey } from "@nf/contracts";
 import type { OptionScalar, Policy, PolicyCandidate, PolicyOptions } from "@nf/contracts";
 import {
   ageOf,
@@ -155,8 +155,8 @@ export function delegateTarget(candidate: PolicyCandidate, environment: string):
  * candidate above the profile's price cap is skipped with its price. Without an eligible
  * candidate the verdicts carry the reason for each one.
  */
-export const resolveCandidate = Effect.fn("Policy.resolve")(function* (input: {
-  home: string;
+const resolveInPolicy = Effect.fn("Policy.resolveInPolicy")(function* (input: {
+  policy: Policy;
   profile: string;
   environment: string;
   exclude: readonly string[];
@@ -164,7 +164,7 @@ export const resolveCandidate = Effect.fn("Policy.resolve")(function* (input: {
   approved: boolean;
   now: Date;
 }) {
-  const policy = yield* loadPolicy(input.home);
+  const { policy } = input;
   const profilePolicy = policy.profiles[input.profile];
   if (!profilePolicy)
     return yield* new NfError({
@@ -217,6 +217,28 @@ export const resolveCandidate = Effect.fn("Policy.resolve")(function* (input: {
   } satisfies PolicyResolution;
 });
 
+/** `nf policy resolve`: the shared profile resolution against the policy of this machine. */
+export const resolveCandidate = Effect.fn("Policy.resolve")(function* (input: {
+  home: string;
+  profile: string;
+  environment: string;
+  exclude: readonly string[];
+  prices: PriceFile;
+  approved: boolean;
+  now: Date;
+}) {
+  const policy = yield* loadPolicy(input.home);
+  return yield* resolveInPolicy({
+    policy,
+    profile: input.profile,
+    environment: input.environment,
+    exclude: input.exclude,
+    prices: input.prices,
+    approved: input.approved,
+    now: input.now,
+  });
+});
+
 export interface AttemptRoute {
   provider: string;
   model: string;
@@ -229,66 +251,98 @@ export interface AttemptRouteResolution {
   reason: string | null;
 }
 
+/** The profile an attempt resolves its route for, by precedence. */
+function attemptProfile(input: {
+  policy: Policy;
+  explicitProfile: string | null;
+  taskProfile: string | null;
+  kind: string;
+}): string | null {
+  if (input.explicitProfile !== null) return input.explicitProfile;
+  const kindProfile = input.policy.profiles[input.kind] ? input.kind : null;
+  // A review verifies other work: the policy profile named after its kind outranks the task's.
+  return input.kind === ATTEMPT_KIND.REVIEW
+    ? (kindProfile ?? input.taskProfile)
+    : (input.taskProfile ?? kindProfile);
+}
+
+/** Why the shared resolution refused, as a start reports it rather than as `policy resolve` does. */
+function attemptReason(error: NfError, profile: string, environment: string): string {
+  switch (error.code) {
+    case "unknown_profile":
+      return `profile '${profile}' is not in the policy`;
+    case "approval_required":
+      return `profile '${profile}' needs the user's approval`;
+    case "no_catalog":
+      return `no cached catalog for '${environment}'`;
+    default:
+      return error.message;
+  }
+}
+
 /**
- * The route an attempt runs on when its caller names no `--provider`/`--model`: the first candidate
- * of `profile` that the cached catalog and the route blocks allow, picked as `nf policy resolve`
- * picks it. Without a profile the attempt kind resolves when the policy names a profile after it,
- * and a profile that needs the user's approval never resolves here.
+ * The route an attempt runs on when its caller names no `--provider`/`--model`: exactly what
+ * `nf policy resolve` gives for the attempt's profile, environment and prices. Without a profile
+ * the attempt kind resolves when the policy names a profile after it, and a profile that needs the
+ * user's approval never resolves here.
  */
 export const resolveAttemptRoute = Effect.fn("Policy.resolveAttemptRoute")(function* (input: {
   policy: Policy | null;
-  profile: string | null;
+  /** `--profile`, which wins over every other source. */
+  explicitProfile: string | null;
+  /** The task's profile: a start resolves it before the kind's profile, except for a review. */
+  taskProfile: string | null;
   kind: string;
   environment: string;
+  prices: PriceFile;
   now: Date;
 }) {
   if (input.policy === null)
     return { route: null, reason: "this machine has no policy" } satisfies AttemptRouteResolution;
-  const policy = input.policy;
-  const profile = input.profile ?? (policy.profiles[input.kind] ? input.kind : null);
+  const profile = attemptProfile({
+    policy: input.policy,
+    explicitProfile: input.explicitProfile,
+    taskProfile: input.taskProfile,
+    kind: input.kind,
+  });
   if (profile === null)
     return {
       route: null,
       reason: "no --profile and the task has none",
     } satisfies AttemptRouteResolution;
-  const entry = policy.profiles[profile];
-  if (!entry)
-    return {
-      route: null,
-      reason: `profile '${profile}' is not in the policy`,
-    } satisfies AttemptRouteResolution;
-  if (entry.requires_approval === true)
-    return {
-      route: null,
-      reason: `profile '${profile}' needs the user's approval`,
-    } satisfies AttemptRouteResolution;
-  const catalog = yield* loadCatalog(input.environment);
-  if (catalog === null)
-    return {
-      route: null,
-      reason: `no cached catalog for '${input.environment}'`,
-    } satisfies AttemptRouteResolution;
-  const { eligible } = resolveProfile(profile, entry.candidates, {
-    environmentId: input.environment,
-    catalog,
-    blocks: yield* listRouteBlocks(),
-    disabled: disabledRoutes(policy),
-    excluded: new Set(),
-    nowMs: input.now.getTime(),
-  });
-  if (eligible === null)
-    return {
-      route: null,
-      reason: `every route of profile '${profile}' is blocked, disabled or absent from the catalog`,
-    } satisfies AttemptRouteResolution;
-  return {
-    route: {
-      provider: eligible.provider,
-      model: eligible.model,
-      options: eligible.options ?? null,
-    },
-    reason: null,
-  } satisfies AttemptRouteResolution;
+  return yield* resolveInPolicy({
+    policy: input.policy,
+    profile,
+    environment: input.environment,
+    exclude: [],
+    prices: input.prices,
+    approved: false,
+    now: input.now,
+  }).pipe(
+    Effect.map((resolution): AttemptRouteResolution => {
+      const { eligible } = resolution;
+      if (eligible === null)
+        return {
+          route: null,
+          reason: `every route of profile '${profile}' is blocked, disabled, over its price cap or absent from the catalog`,
+        };
+      return {
+        route: {
+          provider: eligible.provider,
+          model: eligible.model,
+          options: eligible.options ?? null,
+        },
+        reason: null,
+      };
+    }),
+    Effect.catchTags({
+      NfError: (error) =>
+        Effect.succeed({
+          route: null,
+          reason: attemptReason(error, profile, input.environment),
+        } satisfies AttemptRouteResolution),
+    }),
+  );
 });
 
 export interface ProposeResult {
