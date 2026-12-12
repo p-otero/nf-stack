@@ -2,15 +2,16 @@
 
 ## Store
 
-Task keys are `<PREFIX>-001`, attempt keys `<PREFIX>-001-A1`, with the project's prefix. `nf project set --prefix XYZ` changes the current project's prefix and re-keys its tasks and attempts.
+Task keys are `<PREFIX>-001`, attempt keys `<PREFIX>-001-A1`. `nf project set --prefix XYZ` changes the project's prefix and re-keys both.
 
-Reuse the project's authorized tracker if any; keep only missing execution references locally. Otherwise, when `nf` is on PATH, it is the store (SQLite in `$NF_HOME`, default `~/.nf`). Only the coordinator writes tasks and attempts, only through `nf`; never touch the database or `.nf/tasks.json`. Add `--json` to read. `nf` rejects illegal transitions, a second live writing attempt, cycles and `done` with unpassed acceptance. Never restore a backup while an `nf` command runs.
+Reuse the project's authorized tracker if any, keeping only missing execution references locally. Otherwise `nf`, when on PATH, is the store (SQLite in `$NF_HOME`, default `~/.nf`). Only the coordinator writes tasks and attempts (workers: see below), only through `nf`; never touch the database or `.nf/tasks.json`. Add `--json` to read. `nf` rejects illegal transitions, cycles and `done` with unpassed acceptance. Never restore a backup while an `nf` command runs.
 
-- Tasks: `nf task add --title --goal --acceptance (repeat) [--depends-on NF-001] [--parent NF-001] [--profile] [--strategy s] [--status proposed|todo] [--ui] [--kind implementation|design]`; `list`, `show`, `next`, `approve`; `set NF-001 --status s [--reason] [--blocker JSON]`; `check NF-001 --item n --result pass|fail|unverified --evidence` (start evidence with `cmd: <command>` when a command verifies it; `nf review decide` counts those); `accept [--approved-by-user]`; `reject --comment`; `intervene --note`; `depend --on [--parent]`.
-- Attempts: `nf attempt start NF-001 --kind --mechanism --provider --model --profile --strategy --reason [--branch] [--override --reason]` prints the attempt key and its client request id before dispatch. It refuses past policy `limits`, an integration without `--branch`, a second live integration on that branch, an integration without a succeeded review or a `review_decision` skipping one, and any attempt while a `needs` dependency is neither done nor integrated on its `--branch` (any branch without one); `update` (`--status` while live; thread/task IDs, worktree, branch, `--add-commit` also after finish) and `finish --status succeeded|failed|cancelled|superseded`; `show A --reports --attachments`; `attach A --file path --theme light|dark --name screen`, `detach A <id|name>`; `reconcile` judges each live attempt from T3's state (read-only; `--apply` records a missing thread as `unknown`, a finished failure as `failed` and a `stale_dispatch` as failed `dispatch_lost`, freeing locks and limit slots; never the task); `nf status` lists live attempts with liveness and ready tasks.
-- Workers append `nf attempt report <attempt> --kind checkpoint|result`; it never changes task state. `nf import` loads an existing `.nf/tasks.json` once.
+- Tasks: `nf task add --title --goal --acceptance (repeat) [--depends-on NF-001] [--parent NF-001] [--profile] [--strategy s] [--status proposed|todo] [--ui] [--kind implementation|design]`; `list`, `show`, `next`, `approve`; `set NF-001 --status s [--reason] [--blocker JSON]`; `check NF-001 --item n --result pass|fail|unverified --evidence` (start evidence with `cmd: <command>` when a command verifies it; `nf review decide` counts those); `accept [--approved-by-user] [--override --reason]`; `reject --comment`; `intervene --note`; `depend NF-001 --on NF-002 [--kind needs|parent]`.
+- Attempts: `nf attempt start NF-001 --kind --mechanism [--provider --model] --profile --strategy --reason --base-commit [--branch] [--override --reason]` prints the attempt key and its client request id before dispatch. Without `--provider`/`--model` it records the route `nf policy resolve` gives for `--profile`, else the task's profile, else the one named after the kind (a review: the policy's `review` before the task's); a reuse inherits the continued attempt's. It refuses half a route or none, past policy `limits`, an integration without `--branch`, a second live integration on that branch, an integration without a succeeded review or a `review_decision` skipping one, and any attempt while a `needs` dependency is neither done nor integrated on its `--branch` (without one, on any); `update` (`--status` while live; thread/task IDs, `--worktree`, `--branch`, `--add-commit` also after finish) and `finish --status succeeded|failed|cancelled|superseded`; `show A --reports --attachments`; `attach A --file path --theme light|dark --name screen`, `detach A <id|name>`; `reconcile` judges each live attempt from T3's state (read-only; `--apply` records a missing thread as `unknown`, a finished failure as `failed`, a `stale_dispatch` as `dispatch_lost`; never the task); `nf status` lists live attempts with liveness and ready tasks.
+- `nf review decide NF-001 [--base] [--head]` diffs from the base commit of the latest succeeded implementation or repair to its last recorded commit, else its branch or worktree, else those of the attempt it continues; without one it fails asking for `--base` or `--head`. The policy's `review_gate` decides; `always_when.manifest_changed: any` reviews every `package.json` change, `non_registry` only those beyond registry dependency edits.
+- Workers write only `nf attempt report <attempt> --kind checkpoint|result`, attachments and their attempt's commits, branch and worktree; none changes task state. `nf import` loads an existing `.nf/tasks.json` once.
 
-Without `nf`, use `.nf/tasks.json` in the durable primary checkout, not a worktree; workers report only in their final message. Keep `.nf/` untracked: if `git ls-files -- .nf` lists files, stop and ask; otherwise append `/.nf/` to `info/exclude` in the Git directory if missing and confirm `git check-ignore .nf/tasks.json` before writing. Never edit the shared `.gitignore` or commit state. Write valid UTF-8 JSON, preserve unrelated records and re-read to validate.
+Without `nf`, use `.nf/tasks.json` in the durable primary checkout, not a worktree; workers report only in their final message. Keep `.nf/` untracked: if `git ls-files -- .nf` lists files, stop and ask; else ensure `/.nf/` is in the Git directory's `info/exclude` and confirm `git check-ignore .nf/tasks.json` before writing. Never edit the shared `.gitignore` or commit state. Write valid UTF-8 JSON, preserve unrelated records and re-read to validate.
 
 Times are ISO 8601 UTC. Record only real host IDs; unknown values stay `null`.
 
@@ -28,7 +29,7 @@ Upgrade a `schema_version: 1` file in place, adding missing fields as `null`.
 
 - `id` (`NF-001`, never renumbered), `title`, `goal`, `acceptance` (list of observable checks).
 - `status`: `proposed`, `todo`, `working`, `review`, `blocked`, `done`, `cancelled`.
-- `depends_on`: edges `{key, kind}`, no cycles. Link each subtask to its app with `parent` (`--parent`): never blocks; the app closes once its `parent` children are done. Use `needs` (`--depends-on`) only for real ordering: it blocks attempts until the dependency is done or integrated on the target branch.
+- `depends_on`: edges `{key, kind}`. `parent` (`--parent`) links a subtask to its app and never blocks; `needs` (`--depends-on`), only for real ordering, blocks attempts as above. `task add` takes both. `task depend` adds an edge (`needs` by default) or changes its kind; without `--kind` an existing edge keeps its own.
 - `authorization` (allowed work and exclusions).
 - `profile`, `analysis_mode` (`review` | `autonomous`) when relevant.
 - `strategy` (`direct`, `plan`, `cheap`, `review`, `auto` or none; attempts inherit).
@@ -39,7 +40,7 @@ Upgrade a `schema_version: 1` file in place, adding missing fields as `null`.
 
 A `todo` task is ready when `needs` dependencies are `done`, decisions resolved and no attempt may still own it. Ready is derived, never stored.
 
-Transitions: `proposed` → `todo` on user approval (or autonomous mode); `todo` or `review` → `working` when a writing attempt starts; `working` → `review` when a succeeded writing attempt ends with no other live one and every acceptance item is checked, or `blocked` with a concrete condition; `review` → `done` only with verified acceptance and integration evidence; a parent (a task with `parent` children, else any dependents) goes straight to `done` with `nf task accept` once they are all done; a `design` task needs a person's approval; `review` → `working` on `nf task reject --comment`, keeping the comment as `decision_needed`; `blocked` → `todo` once resolved; anything unfinished → `cancelled` after stopping its work. Reopen `done`/`cancelled` only on explicit request.
+Transitions: `proposed` → `todo` on user approval (or autonomous mode); `todo` or `review` → `working` when a writing attempt starts; `working` → `review` when a succeeded writing attempt ends with no other live one and every acceptance item is checked, or `blocked` with a concrete condition; `review` → `done` only with verified acceptance and integration evidence; a parent (a task with `parent` children, else any dependents) goes straight from `todo` or `working` to `done` with `nf task accept` once they are all done or cancelled, at least one done; from `review` only `parent` children are checked; `--override --reason` bypasses open children only and is recorded; `nf task set --status done` runs the same checks, from `review` only; a `design` task needs a person's approval; `review` → `working` on `nf task reject --comment`, keeping the comment as `decision_needed`; `blocked` → `todo` once resolved; anything unfinished → `cancelled` after stopping its work. Reopen `done`/`cancelled` only on explicit request.
 
 ## Attempt
 
@@ -59,21 +60,7 @@ Never store tokens, credentials, transcripts, tool logs or quota guesses; usage 
 
 ## Result contract
 
-Workers end with:
-
-```text
-TASK: NF-001
-ATTEMPT: NF-001-A1
-RESULT: SUCCEEDED | BLOCKED | FAILED
-OUTCOME: <observable result>
-WORKTREE / BRANCH: <path and branch, or n/a>
-COMMITS / DIFF: <SHAs or recoverable diff location>
-CHECKS: <exact command -> PASS | FAIL | NOT RUN + reason>
-REMAINING: <unfinished work and checkpoint, or none>
-RISKS: <residual risks or needed decision, or none>
-```
-
-A blocked result adds `BLOCKER` (`reasoning_stalled`, `environment`, `decision_needed` or a specific cause), `TRIED`, `LAST_VERIFIED`, `CHECKPOINT` and `NEEDS`.
+Workers end with the `nf-worker` block: `TASK`, `ATTEMPT`, `RESULT` (`SUCCEEDED`, `BLOCKED` or `FAILED`), `OUTCOME`, `WORKTREE / BRANCH`, `COMMITS / DIFF` (SHAs or recoverable location), `CHECKS` (exact command, `PASS`, `FAIL` or `NOT RUN` with reason), `REMAINING` and `RISKS`. A blocked result adds `BLOCKER` (`reasoning_stalled`, `environment`, `decision_needed` or a specific cause), `TRIED`, `LAST_VERIFIED`, `CHECKPOINT` and `NEEDS`.
 
 Discussion threads (review mode) end with a single message sent to the coordinator:
 

@@ -6,7 +6,7 @@ argument-hint: "[direct|plan|cheap|review|auto] [frontier] [autonomous]"
 
 # NF Meta
 
-Route this project's conversation: priorities, acceptance, routing, recovery. T3 executes; Git holds code evidence. Host instructions win.
+Own priorities, acceptance, routing and recovery. T3 executes; Git holds code evidence. Host instructions win.
 
 ## Strategy
 
@@ -38,23 +38,23 @@ If another coordinator is recorded, offer to continue there or transfer. Never i
   - `autonomous`: `delegate_task` with the reasoning profile; record returned tasks as `todo` when acceptance is verifiable and dependencies valid.
 - **Uncertain bug:** delegate reproduction and diagnosis before a fix.
 
-Read files only to answer, classify, brief or assess evidence; delegate everything else, never editing product code, tests or docs.
+Read files only to answer, classify, brief or assess evidence; delegate the rest, never editing product code, tests or docs.
 
-Split work by vertical slice (one user-visible path end to end), not by layer. Link each subtask to its app with `--parent <APP>` (never blocks; closes the parent). Use `--depends-on` only for real ordering (a task needs another's pages, APIs or data): it blocks until that task is done or integrated on the attempt's `--branch`.
+Split work by vertical slice (one user-visible path end to end), not by layer. Link each subtask to its app with `--parent <APP>` (never blocks; closes the parent) and, only for real ordering (it needs another's pages, APIs or data), `--depends-on`: it blocks until that task is done or integrated on the attempt's `--branch`; `nf task depend <KEY> --on <OTHER> --kind needs|parent` changes an edge.
 
 ## Delegate
 
-1. Classify with `references/routing.md`; `nf policy resolve <profile>` (`--env` linked environment). It returns the first eligible candidate; using another means `--exclude provider:model` and recording why. A non-zero exit is a report, not licence to substitute.
+1. Classify with `references/routing.md`; `nf policy resolve <profile>` (`--env` linked environment). It returns the first eligible candidate; another needs `--exclude provider:model` and a recorded reason. A non-zero exit never licenses a substitute.
 2. Choose the `context_mode`:
-   - `reuse` only to continue the same task: previous attempt finished, provider and model unchanged, scope and worktree still fit. `--context-mode reuse --source-thread <thread>`, then send the brief there. A refusal is recorded: open a new thread.
+   - `reuse` only to continue the same task: its attempt finished, route unchanged, scope and worktree still fit. `--context-mode reuse --source-thread <thread>`, then send the brief there. A refusal is recorded: open a new thread.
    - `fresh` (default): new `delegate_task` with a self-contained brief.
    - `fork`: `t3_thread_transfer` when the work needs this conversation and a long brief.
    - Independent reviews always run in a new thread.
 3. `delegate_task` async; completion wakes you. One writer per task; parallel writers only for independent slices, with `isolation: "worktree"`.
-4. Briefs are self-contained: task and attempt IDs, objective, acceptance, authorized actions, base/scope, verification, stop conditions, result contract. Copy constraints and prohibitions verbatim from the definer's brief (user, discussion or task); never add your own. If something seems missing, ask the definer. A `ui` task says `UI task` and names the themes. Point to `nf-worker` or `nf-review`. Never put `bun run setup` or `bun link` in a brief.
+4. Briefs are self-contained: task and attempt IDs, objective, acceptance, authorized actions, base/scope, verification, stop conditions, result contract. Copy constraints and prohibitions verbatim from the definer's brief (user, discussion or task); never add your own. Ask the definer if something seems missing. A `ui` task says `UI task` and names the themes. Point to `nf-worker` or `nf-review`. Never put `bun run setup` or `bun link` in a brief.
 5. Write the brief to a file and run `nf brief lint --source <definer brief> <worker brief> --attempt <ATTEMPT>` before every dispatch; remove each added prohibition, or justify it to the user.
-6. Record the attempt before dispatch (`nf attempt start`), then add returned thread/task IDs. Policy `limits` refuse starts past `max_writers`, `max_reviews` or `per_route`: wait or pick another route. `--override --reason` only with a real reason the user would accept. Tell the worker to report with `nf attempt report`. Announce profile, model, context mode.
-7. Do not poll; follow completion notifications and `next`.
+6. Record the attempt before dispatch (`nf attempt start --base-commit <sha>`), then add returned thread/task IDs. Without `--provider`/`--model` it records the route `nf policy resolve` gives (reuse: the continued attempt's) and fails when there is none; name both for an `--exclude` or `frontier` pick. Policy `limits` refuse starts past `max_writers`, `max_reviews` or `per_route`: wait or pick another route. `--override --reason` only for a reason the user would accept. Tell the worker to report with `nf attempt report`. Announce profile, model, context mode.
+7. Never poll; follow completion notifications and `next`.
 
 ## While work runs
 
@@ -73,9 +73,9 @@ A worker's success moves the task to `review` only when every acceptance item is
 - **Correction:** repair in a new attempt (`--repair-of`), reusing the implementer's thread when model, scope and worktree fit, quoting the comment.
 - **Design:** `--kind design`; one verifiable criterion about the deliverable. Approval is the board's Approve, never a criterion; only a person's approval accepts it.
 - **Shared config:** any change to ports, env, scripts or shared configuration is recorded with `nf task intervene --note` before integrating.
-- **Integration:** run `nf review decide <KEY>` (check the printed base/head); when it says `review`, delegate one independent `nf-review` in a new thread. Then start the integration with `--branch <target>` (one live integration per branch) and `delegate_task` it in the target branch's worktree with `references/integration-brief.md`. Never cherry-pick, resolve conflicts or commit in product paths.
+- **Integration:** record the result's commits on its attempt (`nf attempt update <ATTEMPT> --add-commit <sha>`, else `--branch` or `--worktree`); `nf review decide <KEY>` diffs the last one and fails without any. Check the printed base/head; when it says `review`, delegate one independent `nf-review` in a new thread. Then start the integration with `--branch <target>` (one live integration per branch) and `delegate_task` it in the target branch's worktree with `references/integration-brief.md`. Never cherry-pick, resolve conflicts or commit in product paths.
 
-Mark `done` only with verified acceptance and integration evidence (`nf task accept`, deriving `accepted_first_pass`). A parent closes with `nf task accept` once its children are done. A `ui` task needs a screenshot per project theme of every changed screen and state: accept `small` yourself; ask the user for `large` (`--approved-by-user`). Keep failures visible.
+Mark `done` only with verified acceptance and integration evidence (`nf task accept`, deriving `accepted_first_pass`). A parent closes with `nf task accept` once its children are done or cancelled, at least one done. `--override --reason` bypasses open children only, and is recorded. A `ui` task needs a screenshot per project theme of every changed screen and state: accept `small` yourself; ask the user for `large` (`--approved-by-user`). Keep failures visible.
 
 No push, PR, merge, deploy, production data change, destructive cleanup or tracker update without authorization. A user stop overrides everything.
 
