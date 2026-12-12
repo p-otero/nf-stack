@@ -27,6 +27,16 @@ const CheckInput = Schema.Struct({
 });
 const decodeCheck = Schema.decodeUnknownOption(CheckInput);
 
+const REPAIR_OF_HINT = "--repair-of needs an attempt key such as NF-001-A1";
+
+const repairOfValue = (value: string | undefined) => {
+  if (value === undefined) return Effect.undefined;
+  const key = value.trim();
+  return key === ""
+    ? Effect.fail(new UsageError({ message: REPAIR_OF_HINT }))
+    : Effect.succeed(key);
+};
+
 const start = Effect.fn("cli.attempt.start")(function* (argv: string[]) {
   const cli = yield* Cli;
   const a = yield* parse(argv, {
@@ -47,11 +57,18 @@ const start = Effect.fn("cli.attempt.start")(function* (argv: string[]) {
     "client-request-id": { type: "string" },
     "base-commit": { type: "string" },
     "environment-id": { type: "string" },
-  });
+  }).pipe(
+    // node's parseArgs refuses a string option without a value before this command can name it
+    Effect.catchIf(
+      (err) => err.message.includes("--repair-of"),
+      () => Effect.fail(new UsageError({ message: REPAIR_OF_HINT })),
+    ),
+  );
   const store = yield* cli.store;
   const project = yield* cli.project;
   const taskRef = yield* a.pos(0, "task");
   const task = yield* store.getTask(project.id, taskRef);
+  const repairOf = yield* repairOfValue(a.str("repair-of"));
   const contextMode = a.str("context-mode");
   const policy = yield* machinePolicy(cli.home);
   const neverReuseFor =
@@ -74,7 +91,7 @@ const start = Effect.fn("cli.attempt.start")(function* (argv: string[]) {
     contextMode,
     sourceThread: a.str("source-thread"),
     neverReuseFor,
-    repairOf: a.str("repair-of"),
+    repairOf,
     branch: a.str("branch"),
     limits: policy?.limits ?? null,
     override: a.bool("override"),

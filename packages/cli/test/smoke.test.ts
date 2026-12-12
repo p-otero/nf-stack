@@ -1061,6 +1061,52 @@ describe("repairing a delivered task", () => {
     },
     STEP_TIMEOUT_MS,
   );
+
+  test(
+    "repair-of names the attempt key it expects",
+    async () => {
+      expect((await nf(["help"])).out).toContain("--repair-of <attempt key, e.g. NF-001-A1>");
+      await nf(["init", "--json", "--prefix", "T"]);
+      const taskKey = (
+        await nf([
+          "task",
+          "add",
+          "--title",
+          "Repair key",
+          "--goal",
+          "g",
+          "--acceptance",
+          "it works",
+          "--json",
+        ])
+      ).json().key as string;
+      const first = (await start(taskKey)).json();
+      await nf(["attempt", "finish", first.key, "--status", "succeeded"]);
+
+      for (const args of [["--repair-of"], ["--repair-of", ""]]) {
+        const missing = await nf([
+          "attempt",
+          "start",
+          taskKey,
+          "--kind",
+          "implementation",
+          "--mechanism",
+          "delegate_task",
+          ...args,
+        ]);
+        expect(missing.code).toBe(2);
+        expect(missing.err).toContain("--repair-of needs an attempt key such as NF-001-A1");
+      }
+
+      const unknown = await start(taskKey, `${taskKey}-A9`);
+      expect(unknown.code).toBe(1);
+      expect(unknown.err).toContain(
+        `repair-of ${taskKey}-A9 not found (expected an attempt key such as ${taskKey}-A1)`,
+      );
+      expect((await nf(["attempt", "show", `${taskKey}-A9`, "--json"])).code).toBe(1);
+    },
+    STEP_TIMEOUT_MS,
+  );
 });
 
 describe("parent tasks and the review gate", () => {

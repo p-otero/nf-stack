@@ -6,6 +6,7 @@ import {
   REUSE_FORBIDDEN_KINDS,
   TASK_STATUS,
   WRITING_KINDS,
+  isNfError,
 } from "@nf/contracts";
 import type { ActorRole, Attempt, AttemptKind, ContextMode, TaskStatus } from "@nf/contracts";
 import { ulid } from "../domain/ids.ts";
@@ -249,7 +250,16 @@ export const attemptStartStore = (
     let repairId: string | null = null;
     let repairOf: string | null = null;
     if (input.repairOf) {
-      const repaired = yield* findAttemptRow(projectId, input.repairOf);
+      const repaired = yield* findAttemptRow(projectId, input.repairOf).pipe(
+        Effect.catchIf(
+          (err) => isNfError(err) && err.code === "not_found",
+          () =>
+            fail(
+              "not_found",
+              `repair-of ${input.repairOf} not found (expected an attempt key such as ${formatAttemptKey(taskKey, 1)})`,
+            ),
+        ),
+      );
       if (repaired.task_id !== taskId) {
         return yield* fail("invalid_value", `repair-of ${input.repairOf} belongs to another task`);
       }
