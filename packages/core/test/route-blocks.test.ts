@@ -106,6 +106,39 @@ describe("automatic route blocks on quota failures", () => {
     });
   });
 
+  test("a 5-hour limit blocks until the reset it names, and no probe fires before it", async () => {
+    const f = await fixture();
+    const failedAt = new Date("2026-12-09T22:00:00.000Z");
+    const done = await failedAttempt(f, {
+      failureClass: "quota",
+      failureDetail:
+        '429: {"error":{"code":"1308","message":"Your 5-hour usage limit will reset at 2026-12-10 07:18:02"}}',
+    });
+    const created = blocked(await autoBlock(f, done, failedAt));
+    expect(created).toMatchObject({
+      reset_at: "2026-12-09T23:18:02.000Z",
+      ends_at: "2026-12-09T23:18:02.000Z",
+      probe_after: "2026-12-09T23:18:02.000Z",
+    });
+    expect(probeDue(created, Date.parse("2026-12-09T23:18:01.999Z"))).toBe(false);
+    expect(await f.run(listActiveRouteBlocks("2026-12-09T23:18:01.999Z"))).toEqual([created]);
+    expect(await f.run(listActiveRouteBlocks("2026-12-09T23:18:02.000Z"))).toEqual([]);
+  });
+
+  test("a reset the provider states in UTC is not read as UTC+8", async () => {
+    const f = await fixture();
+    const done = await failedAttempt(f, {
+      failureClass: "quota",
+      failureDetail:
+        '429: {"error":{"code":"1308","message":"Your 5-hour usage limit will reset at 2026-12-10T07:18:02Z"}}',
+    });
+    expect(await autoBlock(f, done)).toMatchObject({
+      reset_at: "2026-12-10T07:18:02.000Z",
+      ends_at: "2026-12-10T07:18:02.000Z",
+      probe_after: "2026-12-10T07:18:02.000Z",
+    });
+  });
+
   test("an unparseable reset uses recovery.quota_block_minutes, default 60", async () => {
     const f = await fixture();
     const done = await failedAttempt(f, {

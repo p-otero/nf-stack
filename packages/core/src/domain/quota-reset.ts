@@ -1,12 +1,15 @@
 import { ATTEMPT_FAILURE } from "@nf/contracts";
 
+/** Z.ai's out-of-quota code; the body names its own vendor, whatever model route carried it. */
+const ZAI_CODE = /["']?code["']?\s*[:=]\s*["']?1308\b/i;
+
 const QUOTA_DETAIL_PATTERNS: readonly RegExp[] = [
   /quota/i,
   /usage.?limit/i,
   /limit will reset/i,
   /insufficient quota/i,
   /billing hard limit/i,
-  /["']?code["']?\s*[:=]\s*["']?1308\b/i,
+  ZAI_CODE,
 ];
 
 /** Whether a failed attempt says the provider is out of quota, not merely throttling. */
@@ -31,7 +34,7 @@ export interface QuotaReset {
 /** zai reports the reset in UTC+8 without an offset, e.g. code 1308's "will reset at". */
 const ZAI_OFFSET_MINUTES = 8 * 60;
 const ZAI_RESET =
-  /(?:limit will reset|resets?)\s+at\s+(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?/i;
+  /(?:limit\s+will\s+reset|limit\s+resets?|resets?|reset)\s*(?:at|on)?\s*(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?\s*(Z|[+-]\d{2}:?\d{2})?/i;
 
 function utcMsFromParts(
   year: number,
@@ -56,10 +59,16 @@ function zaiReset(text: string): string | null {
   const match = ZAI_RESET.exec(text);
   if (match === null) return null;
   const [year = 0, month = 0, day = 0, hour = 0, minute = 0, second = 0] = match
-    .slice(1)
+    .slice(1, 7)
     .map((part) => Number(part ?? 0));
-  const ms = utcMsFromParts(year, month, day, hour, minute, second);
-  return ms === null ? null : new Date(ms - ZAI_OFFSET_MINUTES * 60_000).toISOString();
+  const localMs = utcMsFromParts(year, month, day, hour, minute, second);
+  if (localMs === null) return null;
+  const zone = match[7];
+  if (zone === undefined) return new Date(localMs - ZAI_OFFSET_MINUTES * 60_000).toISOString();
+  const offset = zone.toUpperCase() === "Z" ? "Z" : zone.replace(/^([+-]\d{2})(\d{2})$/, "$1:$2");
+  const wall = `${match[1]}-${match[2]}-${match[3]}T${match[4]}:${match[5]}:${match[6] ?? "00"}`;
+  const ms = Date.parse(`${wall}${offset}`);
+  return Number.isNaN(ms) ? null : new Date(ms).toISOString();
 }
 
 /** An ISO instant the message spells out, which needs no timezone table. */
@@ -120,7 +129,7 @@ function openaiReset(text: string, nowMs: number): string | null {
 
 interface ResetRule {
   provider: string;
-  matches: (vendor: string) => boolean;
+  claims: (vendor: string, detail: string) => boolean;
   parse: (text: string, nowMs: number) => string | null;
 }
 
@@ -128,12 +137,12 @@ interface ResetRule {
 const RESET_RULES: readonly ResetRule[] = [
   {
     provider: "zai",
-    matches: (vendor) => ["zai", "z-ai", "zhipu"].includes(vendor),
+    claims: (vendor, detail) => ["zai", "z-ai", "zhipu"].includes(vendor) || ZAI_CODE.test(detail),
     parse: zaiReset,
   },
   {
     provider: "openai",
-    matches: (vendor) => ["openai", "openai-codex", "codex"].includes(vendor),
+    claims: (vendor) => ["openai", "openai-codex", "codex"].includes(vendor),
     parse: openaiReset,
   },
 ];
@@ -145,10 +154,11 @@ export function parseQuotaReset(input: {
   detail: string | null;
   now: Date;
 }): QuotaReset | null {
-  if (input.detail === null) return null;
+  const detail = input.detail;
+  if (detail === null) return null;
   const vendor = routeVendor(input.providerInstanceId, input.model);
-  const rule = RESET_RULES.find((candidate) => candidate.matches(vendor));
+  const rule = RESET_RULES.find((candidate) => candidate.claims(vendor, detail));
   if (rule === undefined) return null;
-  const resetAt = rule.parse(input.detail, input.now.getTime());
+  const resetAt = rule.parse(detail, input.now.getTime());
   return resetAt === null ? null : { reset_at: resetAt, provider: rule.provider };
 }
