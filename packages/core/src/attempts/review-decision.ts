@@ -35,8 +35,8 @@ export interface ReviewDecisionInput {
   /** Defaults to the base of the newest succeeded implementation or repair attempt, inherited from
    * the attempt it continues when it recorded none. */
   readonly base?: string | undefined;
-  /** Defaults to that attempt's recorded commit, else the continued attempt's, else the project
-   * checkout's HEAD when the attempt ran there. */
+  /** Defaults to that attempt's last recorded commit, else its branch or worktree, else the one
+   * it continued on; without a record the decision fails asking for --head. */
   readonly head?: string | undefined;
   readonly actor?: ActorRole | undefined;
 }
@@ -71,10 +71,6 @@ const picksDefaultRange = (attempt: Attempt): boolean =>
   attempt.kind === ATTEMPT_KIND.IMPLEMENTATION ||
   (attempt.repair_of !== null && !NON_WRITING_ATTEMPT_KINDS.has(attempt.kind));
 
-/** The attempt continues an earlier one instead of running in a fresh checkout of its own. */
-const continuesAnother = (attempt: Attempt): boolean =>
-  attempt.repair_of !== null || attempt.context_mode === CONTEXT_MODE.REUSE;
-
 const earlierAttempts = (attempt: Attempt, attempts: readonly Attempt[]): readonly Attempt[] => {
   const index = attempts.findIndex((other) => other.key === attempt.key);
   return index <= 0 ? [] : attempts.slice(0, index);
@@ -106,11 +102,10 @@ const baseOf = (attempt: Attempt, attempts: readonly Attempt[]): string | null =
   attemptChain(attempt, attempts).find((candidate) => candidate.base_commit !== null)
     ?.base_commit ?? null;
 
-/** The attempt the default range comes from: its newest succeeded implementation, else its newest. */
+/** The newest succeeded implementation or repair, else the newest: the range's subject, so one
+ * without a base asks for --base instead of falling back to an older attempt. */
 const defaultAttempt = (attempts: readonly Attempt[]): Attempt | null => {
-  const writers = attempts.filter(
-    (attempt) => picksDefaultRange(attempt) && baseOf(attempt, attempts) !== null,
-  );
+  const writers = attempts.filter(picksDefaultRange);
   return (
     writers.findLast((attempt) => attempt.status === ATTEMPT_STATUS.SUCCEEDED) ??
     writers.at(-1) ??
@@ -123,24 +118,42 @@ const resolveCommit = Effect.fnUntraced(function* (root: string, ref: string) {
   return sha === null || sha.length === 0 ? null : sha;
 });
 
-const recordedHead = Effect.fnUntraced(function* (
-  root: string,
-  attempt: Attempt,
-  attempts: readonly Attempt[],
-) {
-  for (const candidate of attemptChain(attempt, attempts)) {
-    for (const commit of candidate.commits.toReversed()) {
-      const resolved = yield* resolveCommit(root, commit);
-      if (resolved !== null) return resolved;
-    }
-    if (candidate.branch !== null) {
-      const resolved = yield* resolveCommit(root, candidate.branch);
-      if (resolved !== null) return resolved;
-    }
+const askForHead = (detail: string) =>
+  new NfError({
+    code: "invalid_value",
+    message: `${detail}; pass --head`,
+  });
+
+/** The attempt's newest recorded commit. When git cannot resolve it the decision fails naming it
+ * rather than reviewing an older commit. */
+const lastCommitHead = Effect.fnUntraced(function* (root: string, attempt: Attempt) {
+  const last = attempt.commits.at(-1);
+  if (last === undefined) return null;
+  const resolved = yield* resolveCommit(root, last);
+  if (resolved === null) {
+    return yield* askForHead(`cannot resolve commit ${last} recorded by ${attempt.key} in ${root}`);
   }
-  return null;
+  return resolved;
 });
 
+const branchHead = Effect.fnUntraced(function* (root: string, owner: Attempt, branch: string) {
+  const resolved = yield* resolveCommit(root, branch);
+  if (resolved === null) {
+    return yield* askForHead(`cannot resolve branch ${branch} recorded by ${owner.key} in ${root}`);
+  }
+  return resolved;
+});
+
+const worktreeHead = Effect.fnUntraced(function* (worktree: string) {
+  const head = yield* gitTextOrNull(worktree, ["rev-parse", "HEAD"]);
+  if (head === null || head.length === 0) {
+    return yield* askForHead(`cannot resolve HEAD in ${worktree}`);
+  }
+  return head;
+});
+
+/** The commit the gate diffs: only the attempt's own records or the branch or worktree it
+ * continued on, so neither another attempt's commit nor the checkout's HEAD answers for it. */
 const headOf = Effect.fnUntraced(function* (
   root: string,
   given: string | undefined,
@@ -148,27 +161,16 @@ const headOf = Effect.fnUntraced(function* (
   attempts: readonly Attempt[],
 ) {
   if (given !== undefined) return given;
-  if (attempt !== null) {
-    const recorded = yield* recordedHead(root, attempt, attempts);
-    if (recorded !== null) return recorded;
-    const branchRecorded = attemptChain(attempt, attempts).some(
-      (candidate) => candidate.branch !== null,
-    );
-    if (continuesAnother(attempt) || branchRecorded) {
-      return yield* new NfError({
-        code: "invalid_value",
-        message: `${attempt.key} has no commit or branch to review; pass --head`,
-      });
-    }
+  if (attempt === null) return yield* askForHead("no implementation or repair attempt to review");
+  const committed = yield* lastCommitHead(root, attempt);
+  if (committed !== null) return committed;
+  if (attempt.branch !== null) return yield* branchHead(root, attempt, attempt.branch);
+  if (attempt.worktree !== null) return yield* worktreeHead(attempt.worktree);
+  for (const candidate of attemptChain(attempt, attempts).slice(1)) {
+    if (candidate.branch !== null) return yield* branchHead(root, candidate, candidate.branch);
+    if (candidate.worktree !== null) return yield* worktreeHead(candidate.worktree);
   }
-  const head = yield* gitTextOrNull(root, ["rev-parse", "HEAD"]);
-  if (head === null || head.length === 0) {
-    return yield* new NfError({
-      code: "invalid_value",
-      message: `cannot resolve HEAD in ${root}; pass --head`,
-    });
-  }
-  return head;
+  return yield* askForHead(`${attempt.key} has no commit, branch or worktree to review`);
 });
 
 /** Every file a bare specifier for `module` resolves to, its own extensions and its index. */
@@ -209,6 +211,16 @@ const collisionsAt = Effect.fnUntraced(function* (
   return moduleCollisions(related);
 });
 
+/** `git show` answers null both for a path the side does not carry and for one it carries but
+ * cannot read (a submodule gitlink); `ls-tree` tells the two apart. */
+const manifestAt = Effect.fnUntraced(function* (root: string, rev: string, path: string) {
+  const text = yield* gitTextOrNull(root, ["show", `${rev}:${path}`]);
+  if (text !== null) return { text, unreadable: false };
+  const listed = yield* gitTextOrNull(root, ["ls-tree", rev, "--", path]);
+  const present = listed !== null && listed.split("\n").some((line) => line.endsWith(`\t${path}`));
+  return { text: null, unreadable: listed === null || present };
+});
+
 /** The changed manifests with the content they had on each side of the diff. */
 const manifestChanges = Effect.fnUntraced(function* (
   root: string,
@@ -219,13 +231,16 @@ const manifestChanges = Effect.fnUntraced(function* (
   return yield* Effect.forEach(
     paths.filter(isManifestPath),
     (path) =>
-      Effect.all(
-        [
-          gitTextOrNull(root, ["show", `${base}:${path}`]),
-          gitTextOrNull(root, ["show", `${head}:${path}`]),
-        ],
-        { concurrency: 2 },
-      ).pipe(Effect.map(([baseText, headText]) => ({ path, base: baseText, head: headText }))),
+      Effect.all([manifestAt(root, base, path), manifestAt(root, head, path)], {
+        concurrency: 2,
+      }).pipe(
+        Effect.map(([atBase, atHead]) => ({
+          path,
+          base: atBase.text,
+          head: atHead.text,
+          unreadable: atBase.unreadable || atHead.unreadable,
+        })),
+      ),
     { concurrency: 4 },
   );
 });
@@ -236,7 +251,10 @@ const gateDiff = Effect.fnUntraced(function* (input: ReviewDecisionInput, gate: 
   if (base === null) {
     return yield* new NfError({
       code: "invalid_value",
-      message: `${input.task.key} has no attempt with a base commit; pass --base`,
+      message:
+        attempt === null
+          ? `${input.task.key} has no attempt with a base commit; pass --base`
+          : `${attempt.key} has no base commit; pass --base`,
     });
   }
   const head = yield* headOf(input.root, input.head, attempt, input.attempts);

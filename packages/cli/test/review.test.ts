@@ -148,6 +148,7 @@ function project(
   writeFileSync(join(home, "policy.yaml"), POLICY(gate), "utf8");
   git(root, ["checkout", "-q", "-b", "feature/gated"]);
   const head = commit(root, headFiles, "gated change");
+  expect(nf(["attempt", "update", "T-001-A1", "--worktree", root]).code).toBe(0);
   return { nf, home, base, head };
 }
 

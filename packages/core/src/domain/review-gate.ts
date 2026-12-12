@@ -51,13 +51,19 @@ const DEPENDENCY_FIELDS: readonly string[] = [
 /** The field list a manifest that is not a JSON object reports instead of its fields. */
 const UNPARSABLE_MANIFEST = "unparsable";
 
+/** The field list a manifest git cannot read reports instead of its fields. */
+const UNREADABLE_MANIFEST = "unreadable";
+
 /** A changed `package.json` the `non_registry` rule reads, with its content on each side. */
 export interface ManifestChange {
   readonly path: string;
-  /** The manifest at the base; null when the diff creates it. */
+  /** The manifest at the base; null when the diff creates it or git cannot read it. */
   readonly base: string | null;
-  /** The manifest at the head; null when the diff deletes it. */
+  /** The manifest at the head; null when the diff deletes it or git cannot read it. */
   readonly head: string | null;
+  /** Git cannot read the manifest at a side it exists at (a submodule gitlink, a missing
+   * object); the rule then counts the change as beyond registry dependencies. */
+  readonly unreadable: boolean;
 }
 
 export interface ReviewGateFacts {
@@ -178,6 +184,7 @@ function dependencyFieldBeyondRegistry(before: unknown, after: unknown): boolean
 
 /** The fields a manifest change edits beyond registry-only dependency installs, sorted. */
 function manifestChangedFields(change: ManifestChange): string[] {
+  if (change.unreadable) return [UNREADABLE_MANIFEST];
   const base = manifestFields(change.base);
   const head = manifestFields(change.head);
   if (base === null || head === null) return [UNPARSABLE_MANIFEST];

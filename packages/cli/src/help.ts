@@ -145,15 +145,19 @@ usage: nf <command> [options]      add --json for machine output
   review decide NF-001 [--base <sha>] [--head <sha>]
                                apply the policy's review_gate to the task, its acceptance
                                evidence and its diff (base: the base commit of the latest
-                               succeeded implementation or repair attempt; head: that attempt's
-                               recorded commit or branch, else HEAD), print {review, rule,
-                               reason, diff_lines, base, head, module_collisions,
-                               touched_note_paths} and record a review_decision task event;
-                               always_when.lockfile_changed fires for a lockfile that existed
-                               at the base, created_too for one the change creates,
-                               always_when.manifest_changed: any for every package.json change,
-                               non_registry only beyond registry-only dependency edits, and
-                               always_when.module_collision for a specifier two files answer
+                               succeeded implementation or repair attempt, inherited from the
+                               attempt it continues; head: that attempt's last recorded commit,
+                               its branch tip or its worktree's HEAD, else the branch or
+                               worktree of the attempt it continues, or it fails asking for
+                               --head), print {review, rule, reason, diff_lines, base, head,
+                               module_collisions, touched_note_paths} and record a
+                               review_decision task event; always_when.lockfile_changed fires
+                               for a lockfile that existed at the base, created_too for one the
+                               change creates, always_when.manifest_changed: any for every
+                               package.json change, non_registry only beyond registry-only
+                               dependency edits (a package.json git cannot read counts as
+                               changed), and always_when.module_collision for a specifier two
+                               files answer
   route block --provider --model --reason quota|auth|availability|other [--reset-at ISO]
               [--evidence text]    stop routing to a route until reset (or until unblocked);
                                a manual block wins over an automatic one, and a quota block

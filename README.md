@@ -540,7 +540,10 @@ the diff count; `note_paths` is reported on the decision but never forces a revi
   URLs, `workspace:` and `npm:` aliases. Adding, bumping or removing a dependency with a registry
   specifier never triggers it, so a registry install that also updates the lockfile stays out of
   review. A manifest the change creates or deletes reads as empty on the missing side: it triggers
-  only when it carries such content. The reason names the manifest and the fields.
+  only when it carries such content, and one git cannot read at a side it exists at (a submodule
+  gitlink, a missing object) counts as changed. The rule reads `package.json` files alone, so
+  `pnpm-workspace.yaml` overrides and `.npmrc` registries stay invisible to it. The reason names
+  the manifest and the fields.
 
 `nf stats --by review` groups the recorded decisions by the rule that made them.
 
