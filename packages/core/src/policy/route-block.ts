@@ -56,7 +56,8 @@ export const quotaProbeAfter = Effect.fn("Policy.quotaProbeAfter")(function* (in
 
 /**
  * Block the route an attempt ran on when it failed on quota. A readable provider reset becomes the
- * block's end; otherwise the policy fallback (`recovery.quota_block_minutes`, default 60) does.
+ * block's end; one that is past or beyond the parsing limit reads as no reset, so the policy
+ * fallback (`recovery.quota_block_minutes`, default 60) ends the block.
  */
 export const autoBlockQuotaRoute = Effect.fn("Policy.autoBlockQuotaRoute")(function* (input: {
   home: string;
@@ -78,9 +79,8 @@ export const autoBlockQuotaRoute = Effect.fn("Policy.autoBlockQuotaRoute")(funct
     now,
   });
   const nowMs = now.getTime();
-  const resetMs = parsed === null ? Number.NaN : Date.parse(parsed.reset_at);
   const minutes = yield* recoveryMinutes(input.home);
-  const resetAt = Number.isFinite(resetMs) && resetMs > nowMs ? (parsed?.reset_at ?? null) : null;
+  const resetAt = parsed?.reset_at ?? null;
   const endsAt = resetAt ?? new Date(nowMs + minutes.block * 60_000).toISOString();
   const block: RouteBlock = {
     provider_instance_id: provider,

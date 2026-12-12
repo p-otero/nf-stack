@@ -12,6 +12,12 @@ const NODE = process.env["NF_TEST_NODE"] ?? "node";
 const BIN = join(import.meta.dir, "..", "bin", "nf.js");
 const FIXTURES = join(import.meta.dir, "..", "..", "core", "test", "fixtures");
 const LOCAL = join(FIXTURES, "t3-capabilities-local.json");
+/** A reset inside NF's parsing limit, stated the way zai does: a UTC+8 wall clock, no offset. */
+const ZAI_RESET_AT = new Date(Math.ceil((Date.now() + 2 * 86_400_000) / 1000) * 1000);
+const ZAI_RESET_WALL = new Date(ZAI_RESET_AT.getTime() + 8 * 3_600_000)
+  .toISOString()
+  .slice(0, 19)
+  .replace("T", " ");
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -97,8 +103,7 @@ describe("nf route blocks from quota failures", () => {
   test("a quota failure blocks the route automatically and resolve skips it", () => {
     const { run } = setup();
     start(run, "T-001", "zai/glm-5.3");
-    const detail =
-      '{"error":{"code":"1308","message":"Your limit will reset at 2999-01-02 03:04:05"}}';
+    const detail = `{"error":{"code":"1308","message":"Your limit will reset at ${ZAI_RESET_WALL}"}}`;
     const finished = run([
       "attempt",
       "finish",
@@ -121,16 +126,16 @@ describe("nf route blocks from quota failures", () => {
         reason: "quota",
         source: "auto",
         attempt: "T-001-A1",
-        reset_at: "2999-01-01T19:04:05.000Z",
-        ends_at: "2999-01-01T19:04:05.000Z",
-        probe_after: "2999-01-01T19:04:05.000Z",
+        reset_at: ZAI_RESET_AT.toISOString(),
+        ends_at: ZAI_RESET_AT.toISOString(),
+        probe_after: ZAI_RESET_AT.toISOString(),
         probe_due: false,
         evidence: detail,
         blocked_at: expect.any(String),
       },
     ]);
-    expect(run(["route", "list"]).out).toMatch(
-      /^pi:zai\/glm-5\.3  quota  auto T-001-A1  blocked just now  until 2999-01-01T19:04:05\.000Z\n$/,
+    expect(run(["route", "list"]).out).toBe(
+      `pi:zai/glm-5.3  quota  auto T-001-A1  blocked just now  until ${ZAI_RESET_AT.toISOString()}\n`,
     );
 
     const resolved = run(["policy", "resolve", "review"]);
@@ -163,8 +168,7 @@ describe("nf route blocks from quota failures", () => {
   test("a provider reset is honoured as written and keeps the probe window closed until it", () => {
     const { run } = setup();
     start(run, "T-001", "zai/glm-5.3");
-    const detail =
-      '429: {"error":{"code":"1308","message":"Your 5-hour usage limit will reset at 2999-01-02T03:04:05Z"}}';
+    const detail = `429: {"error":{"code":"1308","message":"Your 5-hour usage limit will reset at ${ZAI_RESET_AT.toISOString()}"}}`;
     expect(
       run([
         "attempt",
@@ -181,13 +185,13 @@ describe("nf route blocks from quota failures", () => {
 
     const [block] = run(["route", "list", "--json"]).json();
     expect(block).toMatchObject({
-      reset_at: "2999-01-02T03:04:05.000Z",
-      ends_at: "2999-01-02T03:04:05.000Z",
-      probe_after: "2999-01-02T03:04:05.000Z",
+      reset_at: ZAI_RESET_AT.toISOString(),
+      ends_at: ZAI_RESET_AT.toISOString(),
+      probe_after: ZAI_RESET_AT.toISOString(),
       probe_due: false,
     });
-    expect(run(["route", "list"]).out).toMatch(
-      /^pi:zai\/glm-5\.3  quota  auto T-001-A1  blocked just now  until 2999-01-02T03:04:05\.000Z\n$/,
+    expect(run(["route", "list"]).out).toBe(
+      `pi:zai/glm-5.3  quota  auto T-001-A1  blocked just now  until ${ZAI_RESET_AT.toISOString()}\n`,
     );
   });
 
@@ -198,8 +202,7 @@ describe("nf route blocks from quota failures", () => {
       run(["route", "block", "--provider", "pi", "--model", "zai/glm-5.3", "--reason", "quota"])
         .code,
     ).toBe(0);
-    const detail =
-      '{"error":{"code":"1308","message":"Your limit will reset at 2999-01-02 03:04:05"}}';
+    const detail = `{"error":{"code":"1308","message":"Your limit will reset at ${ZAI_RESET_WALL}"}}`;
     expect(
       run([
         "attempt",

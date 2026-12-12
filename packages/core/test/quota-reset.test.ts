@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { isQuotaFailure, parseQuotaReset, routeVendor } from "../src/index.ts";
+import type { QuotaReset } from "../src/index.ts";
 
 const NOW = new Date("2026-12-06T10:00:00.000Z");
 
@@ -126,4 +127,86 @@ describe("provider reset parsing", () => {
     expect(routeVendor("pi", "zai/glm-5.3")).toBe("zai");
     expect(routeVendor("openai", "gpt-6-luna")).toBe("openai");
   });
+});
+
+interface BoundedResetCase {
+  name: string;
+  model: string;
+  detail: string;
+  expected: QuotaReset | null;
+}
+
+const BOUNDED_RESET_CASES: readonly BoundedResetCase[] = [
+  {
+    name: "a reset in 2126 is ignored",
+    model: "zai/glm-5.3",
+    detail: '{"error":{"code":"1308","message":"Your limit will reset at 2126-12-07 18:00:00"}}',
+    expected: null,
+  },
+  {
+    name: "a reset 36 days ahead is ignored",
+    model: "zai/glm-5.3",
+    detail: '{"error":{"code":"1308","message":"Your limit will reset at 2027-01-11 18:00:00"}}',
+    expected: null,
+  },
+  {
+    name: "a reset 34 days ahead still counts",
+    model: "zai/glm-5.3",
+    detail: '{"error":{"code":"1308","message":"Your limit will reset at 2027-01-09 18:00:00"}}',
+    expected: { reset_at: "2027-01-09T10:00:00.000Z", provider: "zai" },
+  },
+  {
+    name: "a reset that is already past is ignored",
+    model: "zai/glm-5.3",
+    detail: '{"error":{"code":"1308","message":"Your limit will reset at 2026-12-05 06:54:00"}}',
+    expected: null,
+  },
+  {
+    name: "a UTC suffix is used as written, not as UTC+8",
+    model: "zai/glm-5.3",
+    detail:
+      '{"error":{"code":"1308","message":"Your limit will reset at 2026-12-10 07:18:02 UTC"}}',
+    expected: { reset_at: "2026-12-10T07:18:02.000Z", provider: "zai" },
+  },
+  {
+    name: "a GMT suffix is used as written, not as UTC+8",
+    model: "zai/glm-5.3",
+    detail:
+      '{"error":{"code":"1308","message":"Your limit will reset at 2026-12-10 07:18:02 GMT"}}',
+    expected: { reset_at: "2026-12-10T07:18:02.000Z", provider: "zai" },
+  },
+  {
+    name: "a word starting with z is not a zone, so the time stays UTC+8",
+    model: "zai/glm-5.3",
+    detail: "Your 5-hour usage limit will reset at 2026-12-10 07:18:02 zai time",
+    expected: { reset_at: "2026-12-09T23:18:02.000Z", provider: "zai" },
+  },
+  {
+    name: "the earliest future date wins over an earlier past one",
+    model: "zai/glm-5.3",
+    detail:
+      "Your last reset at 2026-12-05 06:00:00 UTC is spent; your next reset at 2026-12-07 06:54:00 UTC.",
+    expected: { reset_at: "2026-12-07T06:54:00.000Z", provider: "zai" },
+  },
+  {
+    name: "a code 1308 body on an OpenAI route falls through to its retry hint",
+    model: "openai/gpt-6.1-sol",
+    detail: '429 Too Many Requests: {"error":{"code":"1308","message":"try again in 3h"}}',
+    expected: { reset_at: "2026-12-06T13:00:00.000Z", provider: "openai" },
+  },
+];
+
+describe("bounded and zone-aware resets", () => {
+  for (const resetCase of BOUNDED_RESET_CASES) {
+    test(resetCase.name, () => {
+      expect(
+        parseQuotaReset({
+          providerInstanceId: "pi",
+          model: resetCase.model,
+          detail: resetCase.detail,
+          now: NOW,
+        }),
+      ).toEqual(resetCase.expected);
+    });
+  }
 });

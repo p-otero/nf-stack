@@ -167,6 +167,38 @@ describe("automatic route blocks on quota failures", () => {
     });
   });
 
+  test("a reset beyond the parsing limit or already past falls back to the default block", async () => {
+    const fallbackEnds = new Date(
+      NOW.getTime() + DEFAULT_QUOTA_BLOCK_MINUTES * 60_000,
+    ).toISOString();
+
+    const far = await fixture();
+    const farDone = await failedAttempt(far, {
+      failureClass: "quota",
+      failureDetail:
+        '429: {"error":{"code":"1308","message":"Your limit will reset at 2126-12-07 06:54:00"}}',
+    });
+    const farBlock = blocked(await autoBlock(far, farDone));
+    expect(farBlock).toMatchObject({
+      reset_at: null,
+      ends_at: fallbackEnds,
+      probe_after: probeAfter(NOW),
+    });
+    expect(probeDue(farBlock, Date.parse(probeAfter(NOW)))).toBe(true);
+
+    const past = await fixture();
+    const pastDone = await failedAttempt(past, {
+      failureClass: "quota",
+      failureDetail:
+        '{"error":{"code":"1308","message":"Your limit will reset at 2026-12-05 06:54:00"}}',
+    });
+    expect(await autoBlock(past, pastDone)).toMatchObject({
+      reset_at: null,
+      ends_at: fallbackEnds,
+      probe_after: probeAfter(NOW),
+    });
+  });
+
   test("a non-quota failure leaves the route unblocked", async () => {
     const f = await fixture();
     const done = await failedAttempt(f, {
