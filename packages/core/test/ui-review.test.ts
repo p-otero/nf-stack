@@ -492,6 +492,49 @@ describe("accepting a UI change", () => {
     expect(attempted).toContain("--approved-by-user");
   });
 
+  test("a repair on the branch the first attempt recorded still covers its screen", async () => {
+    const f = await fixture();
+    writeConfig(f, CONFIG);
+    const code = uiBranch(
+      f,
+      { "packages/board/src/App.tsx": numbered(10) },
+      {
+        "packages/board/src/App.tsx": numbered(10),
+        "packages/board/src/components/confirm-dialog.tsx": numbered(20),
+      },
+    );
+    const task = await addTask(f, { ui: true });
+    const first = await startImpl(f, task.key, { baseCommit: code.base });
+    await f.store.updateAttempt(f.projectId, first.key, { branch: "feature/ui" });
+    await f.store.finishAttempt(f.projectId, first.key, { status: "failed" });
+
+    const repair = await startImpl(f, task.key, {
+      baseCommit: code.head,
+      repairOf: first.key,
+    });
+    git(f.root, ["checkout", "-q", "feature/ui"]);
+    const repairHead = commit(f.root, { "packages/board/src/App.tsx": numbered(12) }, "repair");
+    await f.store.updateAttempt(f.projectId, repair.key, {
+      branch: "feature/ui",
+      addCommits: [repairHead],
+    });
+    await inReview(f, task.key, repair.key);
+    await attachScreenshots(f, repair.key);
+
+    const attempts = await f.store.listAttempts(f.projectId, task.key);
+    const change = await changeOf(f, attempts, await review(f));
+    expect(change?.text).toBe(
+      "large (new screen packages/board/src/components/confirm-dialog.tsx)",
+    );
+    const attempted = await rejectionMessage(
+      f.store.acceptTask(f.projectId, task.key, {
+        themes: ["light", "dark"],
+        uiChange: change,
+      }),
+    );
+    expect(attempted).toContain("--approved-by-user");
+  });
+
   test("a change whose earlier base does not resolve counts as large", async () => {
     const f = await fixture();
     writeConfig(f, CONFIG);

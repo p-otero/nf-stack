@@ -131,6 +131,69 @@ async function authRepair(
   };
 }
 
+/**
+ * A first attempt that changed auth, recorded only the branch it worked on and failed, then a second
+ * attempt on that same branch. The tip now points at the second attempt's head, not where the first
+ * ended.
+ */
+async function branchOnlyRepair(f: Fixture, options: { readonly repairOf: boolean }) {
+  git(f.root, ["init", "-q", "-b", "main"]);
+  const base = commit(f.root, BASE_FILES, "base");
+  const task = await addTask(f, { title: "Branch-only first attempt" });
+  const first = await startImpl(f, task.key, { baseCommit: base });
+  git(f.root, ["checkout", "-q", "-b", "feature/shared"]);
+  const firstHead = commit(f.root, { "auth/login.ts": numbered(4) }, "auth change");
+  await f.store.updateAttempt(f.projectId, first.key, { branch: "feature/shared" });
+  await f.store.finishAttempt(f.projectId, first.key, { status: "failed", outcome: "no" });
+  git(f.root, ["checkout", "-q", "main"]);
+  const repair = await startImpl(f, task.key, {
+    baseCommit: firstHead,
+    ...(options.repairOf ? { repairOf: first.key } : {}),
+  });
+  git(f.root, ["checkout", "-q", "feature/shared"]);
+  const repairHead = commit(f.root, { "docs/repair.md": "repair notes\n" }, "repair");
+  await f.store.updateAttempt(f.projectId, repair.key, {
+    branch: "feature/shared",
+    addCommits: [repairHead],
+  });
+  await f.store.finishAttempt(f.projectId, repair.key, { status: "succeeded", outcome: "ok" });
+  return {
+    taskKey: task.key,
+    base,
+    firstHead,
+    repairHead,
+    attempts: await f.store.listAttempts(f.projectId, task.key),
+  };
+}
+
+/**
+ * A first attempt that recorded only its branch on an older main, then main gained a commit and a
+ * fresh attempt started from it. `deleted` removes the old branch before the decision.
+ */
+async function branchTakeover(f: Fixture, options: { readonly deleted: boolean }) {
+  git(f.root, ["init", "-q", "-b", "main"]);
+  const base = commit(f.root, BASE_FILES, "base");
+  const task = await addTask(f, { title: "Branch-only takeover" });
+  const first = await startImpl(f, task.key, { baseCommit: base });
+  git(f.root, ["checkout", "-q", "-b", "feature/old"]);
+  commit(f.root, { "auth/login.ts": "login one\n" }, "first auth change");
+  await f.store.updateAttempt(f.projectId, first.key, { branch: "feature/old" });
+  await f.store.finishAttempt(f.projectId, first.key, { status: "failed", outcome: "no" });
+  git(f.root, ["checkout", "-q", "main"]);
+  const gained = commit(f.root, { "src/main-gain.ts": numbered(20) }, "main gain");
+  if (options.deleted) git(f.root, ["branch", "-q", "-D", "feature/old"]);
+  const second = await startImpl(f, task.key, { baseCommit: gained });
+  const secondHead = commit(f.root, { "src/app.ts": numbered(4) }, "second change");
+  await f.store.updateAttempt(f.projectId, second.key, { addCommits: [secondHead] });
+  await f.store.finishAttempt(f.projectId, second.key, { status: "succeeded", outcome: "ok" });
+  return {
+    taskKey: task.key,
+    gained,
+    secondHead,
+    attempts: await f.store.listAttempts(f.projectId, task.key),
+  };
+}
+
 describe("nf review decide", () => {
   test("counts no lockfiles, build output, generated paths or ignored paths", async () => {
     const f = await fixture();
@@ -550,6 +613,105 @@ describe("nf review decide", () => {
       base: repaired.base,
       head: repaired.repairHead,
     });
+  });
+
+  test("a repair on the branch the first attempt recorded still reviews its change", async () => {
+    const f = await fixture();
+    const repaired = await branchOnlyRepair(f, { repairOf: true });
+    const task = await f.store.getTask(f.projectId, repaired.taskKey);
+    const decision = await f.run(
+      decideReview({ task, attempts: repaired.attempts, root: f.root, gate: AUTH_GATE }),
+    );
+    expect(decision).toMatchObject({
+      review: true,
+      rule: "always_when.paths",
+      reason: "changed path auth/login.ts",
+      base: repaired.base,
+      head: repaired.repairHead,
+    });
+
+    const failure = await startImpl(f, repaired.taskKey, {
+      kind: "integration",
+      branch: "main",
+    }).then(
+      () => null,
+      (error: unknown) => error as Error,
+    );
+    expect(failure?.message).toContain("no succeeded review attempt");
+  });
+
+  test("a second attempt on the branch an earlier attempt recorded still reviews its change", async () => {
+    const f = await fixture();
+    const repaired = await branchOnlyRepair(f, { repairOf: false });
+    const task = await f.store.getTask(f.projectId, repaired.taskKey);
+    const decision = await f.run(
+      decideReview({ task, attempts: repaired.attempts, root: f.root, gate: AUTH_GATE }),
+    );
+    expect(decision).toMatchObject({
+      review: true,
+      rule: "always_when.paths",
+      reason: "changed path auth/login.ts",
+      base: repaired.base,
+      head: repaired.repairHead,
+    });
+  });
+
+  test("a takeover from a newer main keeps the old branch's work out", async () => {
+    const f = await fixture();
+    const takeover = await branchTakeover(f, { deleted: false });
+    const task = await f.store.getTask(f.projectId, takeover.taskKey);
+    const decision = await f.run(
+      decideReview({
+        task,
+        attempts: takeover.attempts,
+        root: f.root,
+        gate: { default: "never", always_when: { paths: ["src/main-gain.ts"] } },
+      }),
+    );
+    expect(decision).toMatchObject({
+      review: false,
+      base: takeover.gained,
+      head: takeover.secondHead,
+    });
+  });
+
+  test("a takeover from a newer main after the old branch was deleted keeps its range", async () => {
+    const f = await fixture();
+    const takeover = await branchTakeover(f, { deleted: true });
+    const task = await f.store.getTask(f.projectId, takeover.taskKey);
+    const decision = await f.run(
+      decideReview({
+        task,
+        attempts: takeover.attempts,
+        root: f.root,
+        gate: { default: "never", always_when: { paths: ["src/main-gain.ts"] } },
+      }),
+    );
+    expect(decision).toMatchObject({
+      review: false,
+      base: takeover.gained,
+      head: takeover.secondHead,
+    });
+  });
+
+  test("a cancelled first attempt whose branch was deleted still decides", async () => {
+    const f = await fixture();
+    git(f.root, ["init", "-q", "-b", "main"]);
+    const base = commit(f.root, BASE_FILES, "base");
+    const task = await addTask(f, { title: "Cancelled first attempt" });
+    const first = await startImpl(f, task.key, { baseCommit: base });
+    git(f.root, ["branch", "feature/abandoned"]);
+    await f.store.updateAttempt(f.projectId, first.key, { branch: "feature/abandoned" });
+    await f.store.finishAttempt(f.projectId, first.key, { status: "cancelled" });
+    git(f.root, ["branch", "-q", "-D", "feature/abandoned"]);
+    const second = await startImpl(f, task.key, { baseCommit: base });
+    const secondHead = commit(f.root, { "src/app.ts": numbered(4) }, "second change");
+    await f.store.updateAttempt(f.projectId, second.key, { addCommits: [secondHead] });
+    await f.store.finishAttempt(f.projectId, second.key, { status: "succeeded", outcome: "ok" });
+    const attempts = await f.store.listAttempts(f.projectId, task.key);
+
+    const decision = await f.run(decideReview({ task, attempts, root: f.root, gate: GATE }));
+    expect(decision).toMatchObject({ base, head: secondHead });
   });
 
   test("the repaired task cannot start an integration until a review reports in", async () => {

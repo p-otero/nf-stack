@@ -102,7 +102,8 @@ const walkBack = Effect.fnUntraced(function* (
     if (earlier.kind === ATTEMPT_KIND.INTEGRATION && earlier.status === ATTEMPT_STATUS.SUCCEEDED)
       break;
     if (!deliversTaskChange(earlier)) continue;
-    const recordedHead = earlier.commits.at(-1) ?? earlier.branch;
+    const recordedCommit = earlier.commits.at(-1) ?? null;
+    const recordedHead = recordedCommit ?? earlier.branch;
     const head = recordedHead === null ? null : yield* resolveCommit(root, recordedHead);
     const recordedBase = earlier.base_commit;
     const inChain = chainKeys.has(earlier.key);
@@ -116,7 +117,7 @@ const walkBack = Effect.fnUntraced(function* (
       if (yield* contains(root, earlierBase, base)) base = earlierBase;
       continue;
     }
-    const contained = yield* contains(root, head, base);
+    const contained = yield* workContained(root, head, base, recordedCommit !== null);
     if (earlierBase === null) {
       if (contained || inChain) return unresolvedRecordedBase(earlier, recordedBase, root);
       continue;
@@ -127,6 +128,19 @@ const walkBack = Effect.fnUntraced(function* (
     base = earlierBase;
   }
   return startBase(base);
+});
+
+/** Whether an earlier attempt's work sits inside the current base. A recorded commit is where the
+ * attempt ended; a recorded branch only says where it is now, so a branch that grew past the base
+ * still counts, and so does a base that lies inside the tip. */
+const workContained = Effect.fnUntraced(function* (
+  root: string,
+  head: string,
+  base: string,
+  endsAtCommit: boolean,
+) {
+  if (yield* contains(root, head, base)) return true;
+  return !endsAtCommit && (yield* contains(root, base, head));
 });
 
 /** What an attempt recorded as its head, and what lies ahead of it. */
