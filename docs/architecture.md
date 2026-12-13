@@ -56,8 +56,8 @@ branch, commits and `pr_url` the user recorded. The stage list defaults to `bran
 the `ui` task's evidence themes (`ui.themes`, default light and dark) and enables the
 `t3code://threads/<environment>/<thread>` thread href (on by default). That file's `ui.review`
 block decides who accepts a `ui` task's interface change: `paths` are globs matched in order
-against the changed paths of the accepted attempt's diff (`base_commit` to its last commit or
-branch), a `!` glob removing what an earlier one matched
+against the changed paths of the accepted attempt's diff (the base `nf review decide` uses for the
+task's whole change, to its last commit or branch), a `!` glob removing what an earlier one matched
 (`packages/core/src/domain/ui-change.ts`); the defaults are `["**"]`, `maxChangedLines: 150`,
 `maxChangedFiles: 6`, and `newScreens`/`themeOrTokens: human`. A new screen (an added `.tsx`,
 `.jsx`, `.vue` or `.svelte` file whose path or name has a route, page, screen, tab, dialog or modal

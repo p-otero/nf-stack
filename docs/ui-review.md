@@ -68,9 +68,10 @@ and a refusal from the gate stays next to the buttons. A snapshot cannot write a
 
 ## When a UI change needs the user
 
-NF measures the change from the accepted attempt's commits: the `git diff --numstat` from its
-`base_commit` to its last recorded commit (or its branch), limited to the UI paths of
-[`ui.review`](configuration.md#ui). It classifies the change as `small` or `large`:
+NF measures the change from the accepted attempt's commits: the `git diff --numstat` from the base
+[`nf review decide`](review-gate.md#which-commits-it-compares) uses for the task's whole change to its
+last recorded commit (or its branch), limited to the UI paths of [`ui.review`](configuration.md#ui). It
+classifies the change as `small` or `large`:
 
 - `small`: within `maxChangedLines` and `maxChangedFiles`, with no new screen and no theme or token
   change. The coordinator accepts it without `--approved-by-user`, after checking the screenshots.
@@ -83,7 +84,9 @@ The size is recorded as a `ui_change` event. It shows as `ui change: small (42 l
 
 Without `ui.review`, every `ui` task needs the user. A size NF cannot measure (no git, no recorded
 base commit or commit, a diff git refuses) counts as large, so a missing measurement never accepts a
-change silently. The board's Approve and Reject stay available for both sizes.
+change silently. So does a change whose last recorded commit lies behind the attempt's branch tip or
+another commit it recorded: the measurement names both commits instead of passing a stale range as
+small. The board's Approve and `nf task accept --approved-by-user` stay the way a person approves it.
 
 ## Design tasks
 

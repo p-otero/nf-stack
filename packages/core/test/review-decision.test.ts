@@ -85,6 +85,47 @@ const GATE: ReviewGate = {
 
 const AUTH_GATE: ReviewGate = { default: "never", always_when: { paths: ["auth/**"] } };
 
+/**
+ * A first attempt that changed auth and failed, then a second one at its head. `baseAtHead` starts
+ * the second at the commit the first recorded, the way a coordinator records the head it saw;
+ * `repairOf` links it as a repair.
+ */
+async function authRepair(
+  f: Fixture,
+  options: { readonly baseAtHead: boolean; readonly repairOf: boolean },
+) {
+  git(f.root, ["init", "-q", "-b", "main"]);
+  const base = commit(f.root, BASE_FILES, "base");
+  const task = await addTask(f, { title: "Repaired auth change" });
+  const first = await startImpl(f, task.key, { baseCommit: base });
+  git(f.root, ["checkout", "-q", "-b", "feature/auth"]);
+  const firstHead = commit(f.root, { "auth/login.ts": numbered(4) }, "auth change");
+  await f.store.updateAttempt(f.projectId, first.key, {
+    branch: "feature/auth",
+    addCommits: [firstHead],
+  });
+  await f.store.finishAttempt(f.projectId, first.key, { status: "failed", outcome: "no" });
+  git(f.root, ["checkout", "-q", "main"]);
+  const repair = await startImpl(f, task.key, {
+    ...(options.baseAtHead ? { baseCommit: firstHead } : {}),
+    ...(options.repairOf ? { repairOf: first.key } : {}),
+  });
+  git(f.root, ["checkout", "-q", "feature/auth"]);
+  const repairHead = commit(f.root, { "docs/repair.md": "repair notes\n" }, "repair");
+  await f.store.updateAttempt(f.projectId, repair.key, {
+    branch: "feature/auth",
+    addCommits: [repairHead],
+  });
+  await f.store.finishAttempt(f.projectId, repair.key, { status: "succeeded", outcome: "ok" });
+  return {
+    taskKey: task.key,
+    base,
+    firstHead,
+    repairHead,
+    attempts: await f.store.listAttempts(f.projectId, task.key),
+  };
+}
+
 describe("nf review decide", () => {
   test("counts no lockfiles, build output, generated paths or ignored paths", async () => {
     const f = await fixture();
@@ -378,7 +419,7 @@ describe("nf review decide", () => {
     expect(decision.head).toBe(firstHead);
   });
 
-  test("a succeeded repair sets the default base and head", async () => {
+  test("a succeeded repair continues from the base of the attempt it continued", async () => {
     const f = await fixture();
     git(f.root, ["init", "-q", "-b", "main"]);
     const base = commit(f.root, BASE_FILES, "base");
@@ -396,8 +437,86 @@ describe("nf review decide", () => {
     const attempts = await f.store.listAttempts(f.projectId, task.key);
 
     const decision = await f.run(decideReview({ task, attempts, root: f.root, gate: GATE }));
-    expect(decision.base).toBe(repairBase);
+    expect(decision.base).toBe(base);
     expect(decision.head).toBe(repairHead);
+  });
+
+  test("a repair based at the previous attempt's head reviews the same change as one without a base", async () => {
+    const atHead = await fixture();
+    const recorded = await authRepair(atHead, { baseAtHead: true, repairOf: true });
+    const inherited = await fixture();
+    const withoutBase = await authRepair(inherited, { baseAtHead: false, repairOf: true });
+
+    const atRecordedHead = await atHead.run(
+      decideReview({
+        task: await atHead.store.getTask(atHead.projectId, recorded.taskKey),
+        attempts: recorded.attempts,
+        root: atHead.root,
+        gate: AUTH_GATE,
+      }),
+    );
+    const atInheritedBase = await inherited.run(
+      decideReview({
+        task: await inherited.store.getTask(inherited.projectId, withoutBase.taskKey),
+        attempts: withoutBase.attempts,
+        root: inherited.root,
+        gate: AUTH_GATE,
+      }),
+    );
+
+    expect(atRecordedHead).toMatchObject({
+      review: true,
+      rule: "always_when.paths",
+      reason: "changed path auth/login.ts",
+      base: recorded.base,
+      head: recorded.repairHead,
+    });
+    expect(atInheritedBase).toMatchObject({
+      review: true,
+      rule: "always_when.paths",
+      base: withoutBase.base,
+      head: withoutBase.repairHead,
+    });
+    expect(atInheritedBase.diff_lines).toBe(atRecordedHead.diff_lines);
+  });
+
+  test("a second attempt started at the previous attempt's head reviews that change too", async () => {
+    const f = await fixture();
+    const repaired = await authRepair(f, { baseAtHead: true, repairOf: false });
+    const decision = await f.run(
+      decideReview({
+        task: await f.store.getTask(f.projectId, repaired.taskKey),
+        attempts: repaired.attempts,
+        root: f.root,
+        gate: AUTH_GATE,
+      }),
+    );
+    expect(decision).toMatchObject({
+      review: true,
+      rule: "always_when.paths",
+      reason: "changed path auth/login.ts",
+      base: repaired.base,
+      head: repaired.repairHead,
+    });
+  });
+
+  test("the repaired task cannot start an integration until a review reports in", async () => {
+    const f = await fixture();
+    const repaired = await authRepair(f, { baseAtHead: true, repairOf: true });
+    const task = await f.store.getTask(f.projectId, repaired.taskKey);
+    const decision = await f.run(
+      decideReview({ task, attempts: repaired.attempts, root: f.root, gate: AUTH_GATE }),
+    );
+    expect(decision.review).toBe(true);
+
+    const failure = await startImpl(f, repaired.taskKey, {
+      kind: "integration",
+      branch: "main",
+    }).then(
+      () => null,
+      (error: unknown) => error as Error,
+    );
+    expect(failure?.message).toContain("no succeeded review attempt");
   });
 
   test("a reuse repair without its own base takes the range it continues", async () => {
@@ -565,6 +684,177 @@ describe("nf review decide", () => {
       );
     expect(failure?.message).toContain(vanished);
     expect(failure?.message).toContain("pass --head");
+  });
+
+  test("a recorded commit behind the branch tip asks for --head, naming both commits", async () => {
+    const f = await fixture();
+    git(f.root, ["init", "-q", "-b", "main"]);
+    const base = commit(f.root, BASE_FILES, "base");
+    const task = await addTask(f, { title: "Moved branch" });
+    const impl = await startImpl(f, task.key, { baseCommit: base });
+    git(f.root, ["checkout", "-q", "-b", "feature/moved"]);
+    const older = commit(f.root, { "docs/older.md": "older\n" }, "older change");
+    await f.store.updateAttempt(f.projectId, impl.key, {
+      branch: "feature/moved",
+      addCommits: [older],
+    });
+    const newer = commit(f.root, { "auth/login.ts": "login\n" }, "auth change");
+    const attempts = await f.store.listAttempts(f.projectId, task.key);
+
+    const failure = await f
+      .run(decideReview({ task, attempts, root: f.root, gate: AUTH_GATE }))
+      .then(
+        () => null,
+        (error: unknown) => error as Error,
+      );
+    expect(failure?.message).toContain(older);
+    expect(failure?.message).toContain(newer);
+    expect(failure?.message).toContain("feature/moved");
+    expect(failure?.message).toContain("pass --head");
+
+    const explicit = await f.run(
+      decideReview({ task, attempts, root: f.root, gate: AUTH_GATE, head: newer }),
+    );
+    expect(explicit).toMatchObject({ review: true, base, head: newer });
+  });
+
+  test("a recorded commit behind another commit it recorded asks for --head", async () => {
+    const f = await fixture();
+    git(f.root, ["init", "-q", "-b", "main"]);
+    const base = commit(f.root, BASE_FILES, "base");
+    const task = await addTask(f, { title: "Commits newest first" });
+    const impl = await startImpl(f, task.key, { baseCommit: base });
+    const older = commit(f.root, { "docs/older.md": "older\n" }, "older change");
+    const newer = commit(f.root, { "auth/login.ts": "login\n" }, "auth change");
+    await f.store.updateAttempt(f.projectId, impl.key, { addCommits: [newer, older] });
+    const attempts = await f.store.listAttempts(f.projectId, task.key);
+
+    const failure = await f
+      .run(decideReview({ task, attempts, root: f.root, gate: AUTH_GATE }))
+      .then(
+        () => null,
+        (error: unknown) => error as Error,
+      );
+    expect(failure?.message).toContain(older);
+    expect(failure?.message).toContain(newer);
+    expect(failure?.message).toContain("pass --head");
+  });
+
+  test("a recorded branch that is gone or does not contain the commit still answers", async () => {
+    const f = await fixture();
+    git(f.root, ["init", "-q", "-b", "main"]);
+    const base = commit(f.root, BASE_FILES, "base");
+    const task = await addTask(f, { title: "Rebased branch" });
+    const impl = await startImpl(f, task.key, { baseCommit: base });
+    git(f.root, ["checkout", "-q", "-b", "feature/one"]);
+    const head = commit(f.root, { "auth/login.ts": "login\n" }, "auth change");
+    git(f.root, ["checkout", "-q", "-b", "feature/rebased", base]);
+    commit(f.root, { "docs/rebased.md": "rebased\n" }, "rebased change");
+    await f.store.updateAttempt(f.projectId, impl.key, {
+      branch: "feature/rebased",
+      addCommits: [head],
+    });
+    const attempts = await f.store.listAttempts(f.projectId, task.key);
+
+    const rebased = await f.run(decideReview({ task, attempts, root: f.root, gate: AUTH_GATE }));
+    expect(rebased).toMatchObject({ review: true, base, head });
+
+    git(f.root, ["checkout", "-q", "main"]);
+    git(f.root, ["branch", "-q", "-D", "feature/rebased"]);
+    const gone = await f.run(decideReview({ task, attempts, root: f.root, gate: AUTH_GATE }));
+    expect(gone).toMatchObject({ review: true, base, head });
+  });
+
+  test("a repair rebased onto a newer main is not charged with what main gained", async () => {
+    const f = await fixture();
+    git(f.root, ["init", "-q", "-b", "main"]);
+    const base = commit(f.root, BASE_FILES, "base");
+    const task = await addTask(f, { title: "Rebased repair" });
+    const first = await startImpl(f, task.key, { baseCommit: base });
+    git(f.root, ["checkout", "-q", "-b", "feature/first"]);
+    const firstHead = commit(f.root, { "auth/login.ts": "login one\n" }, "first auth change");
+    await f.store.updateAttempt(f.projectId, first.key, {
+      branch: "feature/first",
+      addCommits: [firstHead],
+    });
+    await f.store.finishAttempt(f.projectId, first.key, { status: "failed", outcome: "no" });
+    git(f.root, ["checkout", "-q", "main"]);
+    const gained = commit(f.root, { "src/main-gain.ts": numbered(60) }, "main gain");
+
+    const repair = await startImpl(f, task.key, { baseCommit: gained, repairOf: first.key });
+    git(f.root, ["checkout", "-q", "-b", "feature/replayed", gained]);
+    const repairHead = commit(f.root, { "auth/login.ts": "login replayed\n" }, "replay");
+    await f.store.updateAttempt(f.projectId, repair.key, {
+      branch: "feature/replayed",
+      addCommits: [repairHead],
+    });
+    await f.store.finishAttempt(f.projectId, repair.key, { status: "succeeded", outcome: "ok" });
+    const attempts = await f.store.listAttempts(f.projectId, task.key);
+
+    const decision = await f.run(decideReview({ task, attempts, root: f.root, gate: AUTH_GATE }));
+    const explicit = await f.run(
+      decideReview({
+        task,
+        attempts,
+        root: f.root,
+        gate: AUTH_GATE,
+        base: gained,
+        head: repairHead,
+      }),
+    );
+    expect(decision).toEqual(explicit);
+    expect(decision).toMatchObject({ base: gained, head: repairHead, review: true });
+
+    const mainGainOnly = await f.run(
+      decideReview({
+        task,
+        attempts,
+        root: f.root,
+        gate: { default: "never", always_when: { paths: ["src/main-gain.ts"] } },
+      }),
+    );
+    expect(mainGainOnly).toMatchObject({ review: false, base: gained, head: repairHead });
+  });
+
+  test("a fresh attempt restarted on a newer main is not charged with what main gained", async () => {
+    const f = await fixture();
+    git(f.root, ["init", "-q", "-b", "main"]);
+    const base = commit(f.root, BASE_FILES, "base");
+    const task = await addTask(f, { title: "Fresh takeover" });
+    const first = await startImpl(f, task.key, { baseCommit: base });
+    git(f.root, ["checkout", "-q", "-b", "feature/first"]);
+    const firstHead = commit(f.root, { "auth/login.ts": "login one\n" }, "first auth change");
+    await f.store.updateAttempt(f.projectId, first.key, {
+      branch: "feature/first",
+      addCommits: [firstHead],
+    });
+    await f.store.finishAttempt(f.projectId, first.key, { status: "failed", outcome: "no" });
+    git(f.root, ["checkout", "-q", "main"]);
+    const gained = commit(f.root, { "src/main-gain.ts": numbered(60) }, "main gain");
+
+    const second = await startImpl(f, task.key, { baseCommit: gained });
+    git(f.root, ["checkout", "-q", "-b", "feature/second", gained]);
+    const secondHead = commit(f.root, { "src/app.ts": numbered(4) }, "second change");
+    await f.store.updateAttempt(f.projectId, second.key, {
+      branch: "feature/second",
+      addCommits: [secondHead],
+    });
+    await f.store.finishAttempt(f.projectId, second.key, { status: "succeeded", outcome: "ok" });
+    const attempts = await f.store.listAttempts(f.projectId, task.key);
+
+    const decision = await f.run(decideReview({ task, attempts, root: f.root, gate: GATE }));
+    const explicit = await f.run(
+      decideReview({
+        task,
+        attempts,
+        root: f.root,
+        gate: GATE,
+        base: gained,
+        head: secondHead,
+      }),
+    );
+    expect(decision).toEqual(explicit);
+    expect(decision).toMatchObject({ base: gained, head: secondHead });
   });
 
   test("an explicit --base keeps the attempt's recorded commit as head", async () => {

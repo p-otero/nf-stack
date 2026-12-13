@@ -17,12 +17,28 @@ Without a `review_gate`, every task is reviewed.
 
 ## Which commits it compares
 
-The base is the base commit of the latest succeeded implementation or repair attempt, inherited from
-the attempt it continues. The head is, in order:
+The base starts at the base commit of the latest succeeded implementation or repair attempt,
+inherited from the attempt it continues, and walks back over the task's earlier implementation and
+repair attempts, with or without `--repair-of` and whatever their status. When the current base
+contains an earlier attempt's head (its last recorded commit, else its branch tip) and that attempt's
+own base is a strict ancestor of the current base, the walk continues from that own base, so a repair
+started at the previous attempt's head still reviews everything the task delivered. An earlier
+attempt whose work the current base does not contain — a takeover that cherry-picks, a rebase onto a
+newer main — leaves the base alone, so a commit main gained in between is never charged to the task.
+A succeeded integration stops the walk: the work before it is already integrated. An attempt in the
+continuation chain that recorded neither a commit nor a branch hands back its base when that base is
+an ancestor of the current one: seeing too much is safer than too little. An explicit `--base` wins.
+
+The head is, in order:
 
 1. that attempt's last recorded commit;
 2. its own branch tip or its worktree's `HEAD`;
 3. the branch or worktree of the attempt it continues.
+
+A recorded commit that is strictly behind the branch tip the attempt recorded, or behind another
+commit it recorded, fails asking for `--head` and names both commits: the branch may carry someone
+else's work. A branch that no longer exists, or one that does not contain the commit (rebased, or
+deleted after a squash merge), is no refusal. An explicit `--head` wins.
 
 When none of them answers, or a recorded one cannot be found, the command fails and asks for `--head`
 (or `--base` when the attempt recorded no base). It never guesses from the checkout's current commit.

@@ -93,6 +93,7 @@ const HEAD_FILES = {
 interface Project {
   nf: ReturnType<typeof runner>;
   home: string;
+  root: string;
   base: string;
   head: string;
 }
@@ -149,7 +150,7 @@ function project(
   git(root, ["checkout", "-q", "-b", "feature/gated"]);
   const head = commit(root, headFiles, "gated change");
   expect(nf(["attempt", "update", "T-001-A1", "--worktree", root]).code).toBe(0);
-  return { nf, home, base, head };
+  return { nf, home, root, base, head };
 }
 
 const DECISION_KEYS = [
@@ -384,6 +385,84 @@ describe("nf review decide", () => {
     expect(text).toContain("SKIP-FIRST-PASS");
     expect(text).toContain("default");
     expect(text).toContain("one decision per task");
+  });
+
+  test("a repair started at the previous attempt's head still needs a review", () => {
+    const gate = `review_gate:
+  default: never
+  always_when:
+    paths: ["auth/**"]
+`;
+    const { nf, root, base, head } = project(
+      gate,
+      { "src/app.ts": "base\n" },
+      { "auth/login.ts": "login\n" },
+    );
+    for (const item of ["1", "2"])
+      expect(
+        nf([
+          "task",
+          "check",
+          "T-001",
+          "--item",
+          item,
+          "--result",
+          "pass",
+          "--evidence",
+          item === "1" ? "cmd: bun test" : "the service started by hand",
+        ]).code,
+      ).toBe(0);
+    expect(nf(["attempt", "finish", "T-001-A1", "--status", "succeeded"]).code).toBe(0);
+    expect(nf(["task", "reject", "T-001", "--comment", "the login needs a heading"]).code).toBe(0);
+
+    const started = nf([
+      "attempt",
+      "start",
+      "T-001",
+      "--kind",
+      "implementation",
+      "--mechanism",
+      "delegate_task",
+      "--provider",
+      "pi",
+      "--model",
+      "gpt-x",
+      "--repair-of",
+      "T-001-A1",
+      "--base-commit",
+      head,
+    ]);
+    expect(started.code).toBe(0);
+    const repairHead = commit(root, { "docs/repair.md": "repair\n" }, "repair");
+    expect(nf(["attempt", "update", "T-001-A2", "--add-commit", repairHead]).code).toBe(0);
+    expect(nf(["attempt", "finish", "T-001-A2", "--status", "succeeded"]).code).toBe(0);
+
+    const decision = nf(["review", "decide", "T-001", "--json"]);
+    expect(decision.code).toBe(0);
+    expect(decision.json()).toMatchObject({
+      review: true,
+      rule: "always_when.paths",
+      reason: "changed path auth/login.ts",
+      base,
+      head: repairHead,
+    });
+    const integration = nf([
+      "attempt",
+      "start",
+      "T-001",
+      "--kind",
+      "integration",
+      "--mechanism",
+      "delegate_task",
+      "--provider",
+      "pi",
+      "--model",
+      "gpt-x",
+      "--branch",
+      "main",
+    ]);
+    expect(integration.code).toBe(1);
+    expect(integration.err).toContain("no succeeded review attempt");
   });
 
   test("help documents the command", () => {
