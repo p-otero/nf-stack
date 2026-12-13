@@ -1556,7 +1556,7 @@ describe("closing a task runs the accept checks", () => {
       expect(refused.err).toContain(
         "cannot be accepted from review; children not done: T-002 (todo)",
       );
-      expect(refused.err).toContain("'nf task depend T-002 --on T-001 --kind needs'");
+      expect(refused.err).not.toContain("nf task depend");
       expect((await nf(["task", "show", app.key, "--json"])).json().status).toBe("review");
 
       const closed = await nf([
@@ -1580,6 +1580,87 @@ describe("closing a task runs the accept checks", () => {
         note: "the child moved to the next round",
       });
       expect(events.at(-1)).toMatchObject({ kind: "status", to_status: "done" });
+    },
+    STEP_TIMEOUT_MS,
+  );
+
+  test(
+    "a design task is not closed by changing its kind in the same call",
+    async () => {
+      const design = (
+        await nf([
+          "task",
+          "add",
+          "--title",
+          "Kind design",
+          "--goal",
+          "g",
+          "--acceptance",
+          "it works",
+          "--kind",
+          "design",
+          "--json",
+        ])
+      ).json();
+      await reviewTask(design.key);
+
+      const refused = await nf([
+        "task",
+        "set",
+        design.key,
+        "--kind",
+        "implementation",
+        "--status",
+        "done",
+      ]);
+      expect(refused.code).toBe(1);
+      expect(refused.err).toContain("is a design task");
+      expect((await nf(["task", "show", design.key, "--json"])).json()).toMatchObject({
+        status: "review",
+        kind: "design",
+      });
+
+      const renamed = await nf(["task", "set", design.key, "--kind", "implementation", "--json"]);
+      expect(renamed.code).toBe(0);
+      expect(renamed.json()).toMatchObject({ status: "review", kind: "implementation" });
+      const closed = await nf(["task", "set", design.key, "--status", "done", "--json"]);
+      expect(closed.code).toBe(0);
+      expect(closed.json().status).toBe("done");
+    },
+    STEP_TIMEOUT_MS,
+  );
+
+  test(
+    "a ui task is not closed by clearing its ui flag in the same call",
+    async () => {
+      const ui = (
+        await nf([
+          "task",
+          "add",
+          "--title",
+          "Ui flag",
+          "--goal",
+          "g",
+          "--acceptance",
+          "it works",
+          "--ui",
+          "--json",
+        ])
+      ).json();
+      await reviewTask(ui.key);
+
+      const refused = await nf(["task", "set", ui.key, "--no-ui", "--status", "done"]);
+      expect(refused.code).toBe(1);
+      expect(refused.err).toContain("is a UI task");
+      expect(refused.err).toContain("a screenshot per project theme");
+      expect((await nf(["task", "show", ui.key, "--json"])).json()).toMatchObject({
+        status: "review",
+        ui: true,
+      });
+
+      const cleared = await nf(["task", "set", ui.key, "--no-ui", "--json"]);
+      expect(cleared.code).toBe(0);
+      expect(cleared.json()).toMatchObject({ status: "review", ui: false });
     },
     STEP_TIMEOUT_MS,
   );

@@ -37,8 +37,8 @@ message like this:
 children not done: T-003 (todo)
 ```
 
-Here `T-003` only needed `T-002`. The refusal itself names the repair, which turns the edge back
-into a needs edge:
+Here `T-003` only needed `T-002`. The refusal itself names the repair for a child that carries the two
+`parent` edges 0.4.0 wrote, which turns the extra one back into a needs edge:
 
 ```sh
 nf task depend T-003 --on T-002 --kind needs

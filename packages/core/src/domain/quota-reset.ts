@@ -40,7 +40,20 @@ const MAX_RESET_AHEAD_MS = 35 * 86_400_000;
 /** zai reports the reset in UTC+8 unless it states a zone, e.g. code 1308's "will reset at". */
 const ZAI_OFFSET_MINUTES = 8 * 60;
 const ZAI_RESET =
-  /(?:limit\s+will\s+reset|limit\s+resets?|resets?|reset)\s*(?:at|on)?\s*(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?\s*(Z(?![A-Za-z])|UTC|GMT|[+-]\d{2}:?\d{2})?/gi;
+  /(?:limit\s+will\s+reset|limit\s+resets?|resets?|reset)\s*(?:at|on)?\s*(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?\s*(Z(?![A-Za-z])|(?:UTC|GMT)?[+-]\d{1,2}(?::?\d{2})?|UTC|GMT)?/gi;
+
+/** The offset a stated zone carries: `Z`, `UTC`, `GMT`, `UTC+8`, `GMT-05:00` or a bare `+0800`. */
+const ZONE_OFFSET = /^(?:UTC|GMT)?([+-])(\d{1,2})(?::?(\d{2}))?$/i;
+
+function zoneOffsetMinutes(zone: string): number | null {
+  if (/^(?:Z|UTC|GMT)$/i.test(zone)) return 0;
+  const match = ZONE_OFFSET.exec(zone);
+  if (match === null) return null;
+  const hours = Number(match[2]);
+  const minutes = Number(match[3] ?? 0);
+  if (hours > 14 || minutes > 59) return null;
+  return (match[1] === "-" ? -1 : 1) * (hours * 60 + minutes);
+}
 
 function utcMsFromParts(
   year: number,
@@ -68,12 +81,8 @@ function zaiInstant(match: RegExpExecArray): number | null {
   const localMs = utcMsFromParts(year, month, day, hour, minute, second);
   if (localMs === null) return null;
   const zone = match[7];
-  if (zone === undefined) return localMs - ZAI_OFFSET_MINUTES * 60_000;
-  if (/^(?:utc|gmt)$/i.test(zone)) return localMs;
-  const offset = zone.toUpperCase() === "Z" ? "Z" : zone.replace(/^([+-]\d{2})(\d{2})$/, "$1:$2");
-  const wall = `${match[1]}-${match[2]}-${match[3]}T${match[4]}:${match[5]}:${match[6] ?? "00"}`;
-  const ms = Date.parse(`${wall}${offset}`);
-  return Number.isNaN(ms) ? null : ms;
+  const offsetMinutes = zone === undefined ? ZAI_OFFSET_MINUTES : zoneOffsetMinutes(zone);
+  return offsetMinutes === null ? null : localMs - offsetMinutes * 60_000;
 }
 
 /** Every zai instant a message states; which of them counts is the caller's choice. */

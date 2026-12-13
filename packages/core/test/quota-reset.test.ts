@@ -210,3 +210,52 @@ describe("bounded and zone-aware resets", () => {
     });
   }
 });
+
+interface StatedZoneCase {
+  name: string;
+  zone: string;
+  expected: string | null;
+}
+
+/** The instant a zai message states at 12:18:02 on 2026-12-10, as UTC. */
+const STATED_ZONE_CASES: readonly StatedZoneCase[] = [
+  { name: "UTC+8", zone: "UTC+8", expected: "2026-12-10T04:18:02.000Z" },
+  { name: "UTC+08", zone: "UTC+08", expected: "2026-12-10T04:18:02.000Z" },
+  { name: "UTC+08:00", zone: "UTC+08:00", expected: "2026-12-10T04:18:02.000Z" },
+  { name: "GMT+0800", zone: "GMT+0800", expected: "2026-12-10T04:18:02.000Z" },
+  { name: "a bare +0800", zone: "+0800", expected: "2026-12-10T04:18:02.000Z" },
+  { name: "a bare +08:00", zone: "+08:00", expected: "2026-12-10T04:18:02.000Z" },
+  { name: "UTC-5", zone: "UTC-5", expected: "2026-12-10T17:18:02.000Z" },
+  { name: "GMT-0530", zone: "GMT-0530", expected: "2026-12-10T17:48:02.000Z" },
+  { name: "UTC", zone: "UTC", expected: "2026-12-10T12:18:02.000Z" },
+  { name: "GMT", zone: "GMT", expected: "2026-12-10T12:18:02.000Z" },
+  { name: "Z", zone: "Z", expected: "2026-12-10T12:18:02.000Z" },
+  { name: "no zone, which stays UTC+8", zone: "", expected: "2026-12-10T04:18:02.000Z" },
+  {
+    name: "UTC + 8, whose number is not an offset",
+    zone: "UTC + 8",
+    expected: "2026-12-10T12:18:02.000Z",
+  },
+  { name: "an impossible offset", zone: "UTC+99", expected: null },
+];
+
+describe("a stated zone keeps its offset", () => {
+  for (const zoneCase of STATED_ZONE_CASES) {
+    test(zoneCase.name, () => {
+      const detail = `Your 5-hour usage limit will reset at 2026-12-10 12:18:02${zoneCase.zone === "" ? "" : ` ${zoneCase.zone}`}`;
+      expect(
+        parseQuotaReset({ providerInstanceId: "pi", model: "zai/glm-5.3", detail, now: NOW }),
+      ).toEqual(
+        zoneCase.expected === null ? null : { reset_at: zoneCase.expected, provider: "zai" },
+      );
+    });
+  }
+
+  test("a date that follows the instant is not an offset", () => {
+    const detail =
+      "Your 5-hour usage limit will reset at 2026-12-10 12:18:02, from 2026-12-10 12:00:00";
+    expect(
+      parseQuotaReset({ providerInstanceId: "pi", model: "zai/glm-5.3", detail, now: NOW }),
+    ).toEqual({ reset_at: "2026-12-10T04:18:02.000Z", provider: "zai" });
+  });
+});

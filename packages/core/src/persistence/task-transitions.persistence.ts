@@ -53,6 +53,16 @@ export const taskTransitionStore = (
 ) => {
   const { sql, machine: _machine, now } = ctx;
   const { findTaskRow, getTask, event, touch } = tasks;
+
+  /** The edges that point at a task, each with how many `parent` edges its child carries. */
+  const dependentsOf = Effect.fnUntraced(function* (taskId: string) {
+    return (yield* sql`SELECT t.key, t.status, d.kind,
+        (SELECT COUNT(*) FROM task_deps p WHERE p.task_id = t.id AND p.kind = 'parent') AS parent_edges
+        FROM task_deps d JOIN tasks t ON t.id = d.task_id
+        WHERE d.depends_on_task_id = ${taskId} ORDER BY t.seq`).map((child) =>
+      decodeChildTask(child),
+    );
+  });
   const deriveFirstPass = Effect.fnUntraced(function* (taskId: string) {
     const impl = (yield* sql`SELECT status FROM attempts
         WHERE task_id = ${taskId} AND kind = 'implementation' ORDER BY seq`).map((row) =>
@@ -120,21 +130,19 @@ export const taskTransitionStore = (
 
   /**
    * The refusals every path to `done` shares with `task accept`: a person approves a design task,
-   * its children are closed and a `ui` task carries its evidence. Returns the override note a
-   * children bypass records.
+   * its children are closed and a `ui` task carries its evidence. A call that changes the kind or
+   * the `ui` flag is checked against both, so neither can slip past a check. Returns the override
+   * note a children bypass records.
    */
   const requireAcceptChecks = Effect.fnUntraced(function* (row: TaskRow, opts: TransitionOptions) {
-    if (row.kind === TASK_KIND.DESIGN && opts.personApproved !== true) {
+    const design = row.kind === TASK_KIND.DESIGN || opts.previousKind === TASK_KIND.DESIGN;
+    if (design && opts.personApproved !== true) {
       return yield* fail(
         "design_needs_approval",
         `${row.key} is a design task; a person accepts it: use Approve on the board or 'nf task accept ${row.key} --approved-by-user'`,
       );
     }
-    const dependents = (yield* sql`SELECT t.key, t.status, d.kind FROM task_deps d
-        JOIN tasks t ON t.id = d.task_id
-        WHERE d.depends_on_task_id = ${row.id} ORDER BY t.seq`).map((child) =>
-      decodeChildTask(child),
-    );
+    const dependents = yield* dependentsOf(row.id);
     const childrenOpen = unfinishedChildren(childrenGatingAccept(row.status, dependents));
     let childrenNote: string | null = null;
     if (childrenOpen.length > 0) {
@@ -146,7 +154,7 @@ export const taskTransitionStore = (
       }
       childrenNote = reason;
     }
-    if (row.ui === 1) {
+    if (row.ui === 1 || opts.previousUi === true) {
       yield* requireUiEvidence(row, {
         approvedByUser: opts.approvedByUser === true,
         approvalRequired: opts.uiChange == null || opts.uiChange.size === UI_CHANGE_SIZE.LARGE,
@@ -316,11 +324,7 @@ export const taskTransitionStore = (
     } = {},
   ) {
     const row = yield* findTaskRow(projectId, ref);
-    const dependents = (yield* sql`SELECT t.key, t.status, d.kind FROM task_deps d
-        JOIN tasks t ON t.id = d.task_id
-        WHERE d.depends_on_task_id = ${row.id} ORDER BY t.seq`).map((child) =>
-      decodeChildTask(child),
-    );
+    const dependents = yield* dependentsOf(row.id);
     const closeFromParent = dependents.length > 0 && PARENT_ACCEPT_FROM.includes(row.status);
     return yield* transition(projectId, ref, TASK_STATUS.DONE, {
       reason: opts.reason ?? null,

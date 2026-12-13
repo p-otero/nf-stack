@@ -234,6 +234,7 @@ const ChildTaskRow = Schema.Struct({
   key: Schema.String,
   status: TaskStatus,
   kind: DependencyKind,
+  parent_edges: Schema.Finite,
 });
 export const decodeChildTask = Schema.decodeUnknownSync(ChildTaskRow);
 

@@ -28,6 +28,8 @@ export interface ChildTaskRef {
   readonly key: string;
   readonly status: TaskStatus;
   readonly kind: DependencyKind;
+  /** How many `parent` edges the child carries, which tells a mis-stored needs edge apart. */
+  readonly parent_edges: number;
 }
 
 /**
@@ -47,17 +49,18 @@ export function childrenGatingAccept(
 
 /**
  * The `children_incomplete` refusal. 0.4.0 stored both edges of `task add --parent X --depends-on Y`
- * as `parent`, so a mis-stored needs edge blocks an accept from review; each unfinished child whose
- * edge is `parent` names the command that turns it back into `needs`.
+ * as `parent`, so a mis-stored needs edge blocks an accept from review; a child that carries more
+ * than one `parent` edge is that mistake and names the command that turns the extra edge into
+ * `needs`. A real child of a single parent is left alone.
  */
 export function childrenRefusal(
   row: { readonly key: string; readonly status: TaskStatus },
   children: readonly ChildTaskRef[],
 ): string {
   const listed = children.map((child) => `${child.key} (${child.status})`).join(", ");
-  const repairs = children
-    .filter((child) => child.kind === DEPENDENCY_KIND.PARENT)
-    .map((child) => `nf task depend ${child.key} --on ${row.key} --kind needs`);
+  const repairs = [
+    ...new Set(children.filter((child) => child.parent_edges > 1).map((child) => child.key)),
+  ].map((key) => `nf task depend ${key} --on ${row.key} --kind needs`);
   const hint =
     repairs.length === 0
       ? ""

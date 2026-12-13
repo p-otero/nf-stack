@@ -77,7 +77,8 @@ count those.
   screenshots ([UI review and design tasks](ui-review.md)).
 
 `--override --reason "..."` bypasses open children and records it. It does not bypass the design
-and UI checks.
+and UI checks. A close is checked as the task was and as it now is, so `--kind` or `--ui`/`--no-ui` in
+the same call cannot skip a check: change the kind or the flag in a separate call.
 
 ## Dependencies
 

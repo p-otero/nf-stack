@@ -139,8 +139,9 @@ A failed attempt on quota blocks its route by itself: `nf attempt finish --statu
 NF reads the reset time from the provider's message and normalises it to UTC:
 
 - zai's code 1308 states UTC+8 and is recognised on any route it arrives through.
-- An instant spelled with `Z`, `UTC`, `GMT` or an offset is used as written. A word that merely starts
-  with `z` is not a zone.
+- An instant spelled with `Z`, `UTC`, `GMT` or an offset is used as written. `UTC` and `GMT` carry an
+  offset when the message states one: `UTC+8`, `UTC+08:00`, `GMT+0800` and negative ones all stand for
+  the instant they name. A word that merely starts with `z` is not a zone.
 - OpenAI and Codex give an ISO instant or a "try again in …".
 - When a message names several dates, the earliest one still ahead wins.
 

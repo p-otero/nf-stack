@@ -14,6 +14,9 @@ What changed for people who use `nf`, newest first. How to update is in
 - **If your scripts run `nf attempt start` without `--provider` and `--model`:** it now takes both from
   your policy, and fails when the policy gives none. Pass both, or `--profile`. Passing only one of the
   two also fails.
+- **If you continue an attempt that recorded no model with `--context-mode reuse`:** pass `--provider`
+  and `--model` too. A reuse start inherits the route of the attempt it continues, and 0.4.0 let you
+  continue one that recorded none; it now fails naming both.
 - **If your scripts run `nf task set --status done`:** it now runs the same checks as `nf task accept`. A
   design task, or a large interface change, closes only with `nf task accept --approved-by-user`.
 - **If `nf review decide` asks for `--head` or `--base`:** pass it. It no longer guesses from the
@@ -34,6 +37,11 @@ What changed for people who use `nf`, newest first. How to update is in
 - A cancelled child no longer keeps its parent open once another child is done. Accepting from review now
   checks the task's children. (NF-116)
 - Closing a task always runs the same checks, whichever command closes it. (NF-122)
+- The skills for 0.5.0 tell agents that a cancelled child counts as closed once a sibling is done, that
+  `--override --reason` closes a task with open children, and that `nf task depend --kind` changes a
+  link; that a start needs a route; and that workers record their own commits, branch and worktree.
+  (NF-124)
+- An attempt records the profile its route came from, and `nf stats --by profile` groups by it. (NF-127)
 - `nf-review` runs the checks that cover the change instead of the whole test suite. (NF-114)
 
 ### Fixed
