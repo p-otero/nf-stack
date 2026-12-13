@@ -53,6 +53,16 @@ export const taskTransitionStore = (
 ) => {
   const { sql, machine: _machine, now } = ctx;
   const { findTaskRow, getTask, event, touch } = tasks;
+
+  /** The edges that point at a task, each with how many `parent` edges its child carries. */
+  const dependentsOf = Effect.fnUntraced(function* (taskId: string) {
+    return (yield* sql`SELECT t.key, t.status, d.kind,
+        (SELECT COUNT(*) FROM task_deps p WHERE p.task_id = t.id AND p.kind = 'parent') AS parent_edges
+        FROM task_deps d JOIN tasks t ON t.id = d.task_id
+        WHERE d.depends_on_task_id = ${taskId} ORDER BY t.seq`).map((child) =>
+      decodeChildTask(child),
+    );
+  });
   const deriveFirstPass = Effect.fnUntraced(function* (taskId: string) {
     const impl = (yield* sql`SELECT status FROM attempts
         WHERE task_id = ${taskId} AND kind = 'implementation' ORDER BY seq`).map((row) =>
@@ -132,11 +142,7 @@ export const taskTransitionStore = (
         `${row.key} is a design task; a person accepts it: use Approve on the board or 'nf task accept ${row.key} --approved-by-user'`,
       );
     }
-    const dependents = (yield* sql`SELECT t.key, t.status, d.kind FROM task_deps d
-        JOIN tasks t ON t.id = d.task_id
-        WHERE d.depends_on_task_id = ${row.id} ORDER BY t.seq`).map((child) =>
-      decodeChildTask(child),
-    );
+    const dependents = yield* dependentsOf(row.id);
     const childrenOpen = unfinishedChildren(childrenGatingAccept(row.status, dependents));
     let childrenNote: string | null = null;
     if (childrenOpen.length > 0) {
@@ -318,11 +324,7 @@ export const taskTransitionStore = (
     } = {},
   ) {
     const row = yield* findTaskRow(projectId, ref);
-    const dependents = (yield* sql`SELECT t.key, t.status, d.kind FROM task_deps d
-        JOIN tasks t ON t.id = d.task_id
-        WHERE d.depends_on_task_id = ${row.id} ORDER BY t.seq`).map((child) =>
-      decodeChildTask(child),
-    );
+    const dependents = yield* dependentsOf(row.id);
     const closeFromParent = dependents.length > 0 && PARENT_ACCEPT_FROM.includes(row.status);
     return yield* transition(projectId, ref, TASK_STATUS.DONE, {
       reason: opts.reason ?? null,

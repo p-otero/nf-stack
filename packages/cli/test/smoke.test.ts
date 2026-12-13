@@ -1556,7 +1556,7 @@ describe("closing a task runs the accept checks", () => {
       expect(refused.err).toContain(
         "cannot be accepted from review; children not done: T-002 (todo)",
       );
-      expect(refused.err).toContain("'nf task depend T-002 --on T-001 --kind needs'");
+      expect(refused.err).not.toContain("nf task depend");
       expect((await nf(["task", "show", app.key, "--json"])).json().status).toBe("review");
 
       const closed = await nf([

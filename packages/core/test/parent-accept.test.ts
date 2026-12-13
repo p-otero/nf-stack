@@ -237,6 +237,19 @@ describe("every path to done runs the accept checks", () => {
     ]);
   });
 
+  test("a real parent child is named without a repair command", async () => {
+    const f = await fixture();
+    const app = await addTask(f, { title: "App" });
+    const child = await addTask(f, { title: "Child", parent: app.key });
+    await passAll(f, app.key);
+    await inReview(f, app.key);
+
+    const refused = await rejectionError(f.store.acceptTask(f.projectId, app.key));
+    expect(refused.code).toBe("children_incomplete");
+    expect(refused.message).toContain(`children not done: ${child.key} (todo)`);
+    expect(refused.message).not.toContain("nf task depend");
+  });
+
   test("setStatus done refuses open children and audits a --override --reason bypass", async () => {
     const f = await fixture();
     const app = await addTask(f, { title: "App" });
