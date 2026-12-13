@@ -1,12 +1,13 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { REVIEW_DECISION_EVENT, decideReview } from "../src/index.ts";
 import type { ReviewDecision, ReviewGate } from "../src/index.ts";
-import { addTask, cleanupAll, fixture, startImpl, tempDir } from "./helpers.ts";
+import { addTask, cleanupAll, fixture, rejection, startImpl, tempDir } from "./helpers.ts";
 import type { Fixture } from "./helpers.ts";
 
+setDefaultTimeout(60_000);
 afterEach(cleanupAll);
 
 const GIT_IDENTITY = {
@@ -193,6 +194,47 @@ async function branchTakeover(f: Fixture, options: { readonly deleted: boolean }
     attempts: await f.store.listAttempts(f.projectId, task.key),
   };
 }
+
+/** An implementation on `feature/gated`, reviewed and merged by a succeeded integration; main then
+ * gains another task's auth change. */
+async function integratedChange(f: Fixture) {
+  git(f.root, ["init", "-q", "-b", "main"]);
+  const base = commit(f.root, BASE_FILES, "base");
+  const task = await addTask(f, { title: "Repaired integration" });
+  const impl = await startImpl(f, task.key, { baseCommit: base });
+  git(f.root, ["checkout", "-q", "-b", "feature/gated"]);
+  const implHead = commit(f.root, HEAD_FILES, "gated change");
+  git(f.root, ["checkout", "-q", "main"]);
+  await f.store.updateAttempt(f.projectId, impl.key, {
+    branch: "feature/gated",
+    addCommits: [implHead],
+  });
+  await f.store.finishAttempt(f.projectId, impl.key, { status: "succeeded", outcome: "ok" });
+  const review = await startImpl(f, task.key, { kind: "review", baseCommit: implHead });
+  await f.store.finishAttempt(f.projectId, review.key, { status: "succeeded" });
+  const integration = await startImpl(f, task.key, {
+    kind: "integration",
+    baseCommit: base,
+    branch: "main",
+  });
+  git(f.root, ["merge", "-q", "--no-ff", "feature/gated", "-m", "integrate"]);
+  const integrated = git(f.root, ["rev-parse", "HEAD"]);
+  await f.store.updateAttempt(f.projectId, integration.key, { addCommits: [integrated] });
+  await f.store.finishAttempt(f.projectId, integration.key, { status: "succeeded" });
+  commit(f.root, { "auth/later.ts": "later\n" }, "another task");
+  return { taskKey: task.key, impl, integration, integrated };
+}
+
+const decideAuth = async (f: Fixture, taskKey: string, head?: string) =>
+  f.run(
+    decideReview({
+      task: await f.store.getTask(f.projectId, taskKey),
+      attempts: await f.store.listAttempts(f.projectId, taskKey),
+      root: f.root,
+      gate: AUTH_GATE,
+      head,
+    }),
+  );
 
 describe("nf review decide", () => {
   test("counts no lockfiles, build output, generated paths or ignored paths", async () => {
@@ -1433,46 +1475,72 @@ describe("nf review decide", () => {
     expect(failure?.message).toContain("pass --base");
   });
 
-  test("a repair that continues an integration takes its commit, not the moved target branch", async () => {
+  test("a repair of an integration that recorded nothing asks for --head", async () => {
     const f = await fixture();
-    git(f.root, ["init", "-q", "-b", "main"]);
-    const base = commit(f.root, BASE_FILES, "base");
-    const task = await addTask(f, { title: "Repaired integration" });
-    const impl = await startImpl(f, task.key, { baseCommit: base });
-    git(f.root, ["checkout", "-q", "-b", "feature/gated"]);
-    const implHead = commit(f.root, HEAD_FILES, "gated change");
-    git(f.root, ["checkout", "-q", "main"]);
-    await f.store.updateAttempt(f.projectId, impl.key, {
-      branch: "feature/gated",
-      addCommits: [implHead],
-    });
-    await f.store.finishAttempt(f.projectId, impl.key, { status: "succeeded", outcome: "ok" });
-    const review = await startImpl(f, task.key, { kind: "review", baseCommit: implHead });
-    await f.store.finishAttempt(f.projectId, review.key, { status: "succeeded" });
-    git(f.root, ["merge", "-q", "--no-ff", "feature/gated", "-m", "integrate"]);
-    const integrated = git(f.root, ["rev-parse", "HEAD"]);
-    const integration = await startImpl(f, task.key, {
-      kind: "integration",
-      baseCommit: implHead,
-      branch: "main",
-    });
-    await f.store.updateAttempt(f.projectId, integration.key, { addCommits: [integrated] });
-    await f.store.finishAttempt(f.projectId, integration.key, { status: "succeeded" });
-    commit(f.root, { "src/later.ts": "later\n" }, "another task");
-
-    const repair = await startImpl(f, task.key, { repairOf: integration.key });
+    const { taskKey, integration, integrated } = await integratedChange(f);
+    const repair = await startImpl(f, taskKey, { repairOf: integration.key });
     await f.store.finishAttempt(f.projectId, repair.key, { status: "succeeded", outcome: "ok" });
 
-    const attempts = await f.store.listAttempts(f.projectId, task.key);
-    const decision = await f.run(
-      decideReview({
-        task: await f.store.getTask(f.projectId, task.key),
-        attempts,
-        root: f.root,
-        gate: GATE,
-      }),
+    const asking = await rejection(decideAuth(f, taskKey));
+    expect(asking.message).toContain(repair.key);
+    expect(asking.message).toContain("pass --head");
+    expect(await decideAuth(f, taskKey, "main")).toMatchObject({
+      review: true,
+      base: integrated,
+      head: "main",
+    });
+  });
+
+  test("a repair of an integration is measured from that integration's commit", async () => {
+    const f = await fixture();
+    const { taskKey, integration, integrated } = await integratedChange(f);
+    const repair = await startImpl(f, taskKey, { repairOf: integration.key });
+    git(f.root, ["checkout", "-q", "-b", "feature/repair", integrated]);
+    const head = commit(f.root, { "src/repair.ts": "repair\n" }, "repair");
+    await f.store.updateAttempt(f.projectId, repair.key, { addCommits: [head] });
+    await f.store.finishAttempt(f.projectId, repair.key, { status: "succeeded", outcome: "ok" });
+
+    expect(await decideAuth(f, taskKey)).toMatchObject({
+      review: false,
+      diff_lines: 1,
+      base: integrated,
+      head,
+    });
+  });
+
+  test("a repair after an integration that recorded nothing does not decide on the old branch", async () => {
+    const f = await fixture();
+    const { taskKey, impl, integrated } = await integratedChange(f);
+    const repair = await startImpl(f, taskKey, { repairOf: impl.key, baseCommit: integrated });
+    await f.store.finishAttempt(f.projectId, repair.key, { status: "succeeded", outcome: "ok" });
+
+    const asking = await rejection(decideAuth(f, taskKey));
+    expect(asking.message).toContain(repair.key);
+    expect(asking.message).toContain("pass --head");
+
+    git(f.root, ["checkout", "-q", "feature/gated"]);
+    const moved = commit(f.root, { "auth/repair.ts": "repair\n" }, "repair on the same branch");
+    expect(await decideAuth(f, taskKey)).toMatchObject({ review: true, head: moved });
+  });
+
+  test("a repair does not inherit a base from before an integration", async () => {
+    const f = await fixture();
+    const { taskKey, impl } = await integratedChange(f);
+    const repair = await startImpl(f, taskKey, { repairOf: impl.key });
+    const repaired = commit(f.root, { "src/repair.ts": "repair\n" }, "repair");
+    await f.store.updateAttempt(f.projectId, repair.key, { addCommits: [repaired] });
+    await f.store.finishAttempt(f.projectId, repair.key, { status: "succeeded", outcome: "ok" });
+    expect((await rejection(decideAuth(f, taskKey))).message).toContain(
+      `${repair.key} has no base commit; pass --base`,
     );
-    expect(decision.head).toBe(integrated);
+
+    const next = await startImpl(f, taskKey, { baseCommit: repaired });
+    const head = commit(f.root, { "src/next.ts": "next\n" }, "next");
+    await f.store.updateAttempt(f.projectId, next.key, { addCommits: [head] });
+    await f.store.finishAttempt(f.projectId, next.key, { status: "succeeded", outcome: "ok" });
+    const asking = await rejection(decideAuth(f, taskKey));
+    expect(asking.message).toContain(`${repair.key} recorded ${repaired} but no base`);
+    expect(asking.message).toContain("pass --base");
   });
 
   test("a succeeded integration stops the walk, so a repair is reviewed from its own base", async () => {

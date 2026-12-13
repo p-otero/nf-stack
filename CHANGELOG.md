@@ -3,6 +3,30 @@
 What changed for people who use `nf`, newest first. How to update is in
 [Upgrading](docs/upgrading.md). The data in `~/.nf` migrates by itself, after a backup.
 
+## 0.5.1 (unreleased)
+
+### Changed
+
+- A `review_decision` that skips the review stops counting when a later attempt starts or another commit
+  is recorded. `nf attempt start --kind integration` then asks for `nf review decide` again. (NF-131)
+- `nf task set` cannot drop an acceptance item that doesn't pass and close the task in the same call. Edit
+  the list in a separate call. (NF-131)
+- `nf task add`, `nf task depend` and `nf import` refuse a link that leaves tasks waiting on each other
+  through a parent and its children, and name the tasks. If your store already has such a loop, it still
+  opens, and `nf task accept` on the parent says how to get out. (NF-131)
+- `nf review decide` asks for `--head` when the repair of an integration recorded nothing, and for
+  `--base` when a repair after an integration recorded no base. (NF-131)
+
+### Fixed
+
+- An attempt that failed, recorded nothing or ran in parallel before an integration no longer hides a
+  screen the user has not approved. Neither does an integration that failed after recording the commit
+  it landed. (NF-131)
+- After a reopen, only a close that checked the interface counts as an earlier approval. (NF-131)
+- When NF cannot measure an interface change, `nf task show` and the refusal of `nf task accept` say why
+  a person has to approve it. A small change no longer needs one because of a cancelled attempt, a rebase
+  or a deleted branch before its integration. (NF-131)
+
 ## 0.5.0 (2026-12-13)
 
 ### What you must do

@@ -262,6 +262,60 @@ describe("task set brief fields", () => {
     expect((await eventsOf(p)).events.at(-1)?.kind).toBe("reopen");
   });
 
+  test("a call that closes the task cannot drop acceptance that is not passing", async () => {
+    const p = await project();
+    await addBrief(p);
+    await p.nf(["task", "check", "T-001", "--item", "1", "--result", "pass", "--evidence", "ran"]);
+    await p.nf(["task", "check", "T-001", "--item", "2", "--result", "fail"]);
+    await p.nf(["task", "set", "T-001", "--status", "working"]);
+    await p.nf(["task", "set", "T-001", "--status", "review"]);
+    const before = await briefOf(p);
+
+    const closing = ["task", "set", "T-001", "--status", "done"];
+    for (const edit of [
+      ["--remove-acceptance", "2"],
+      ["--acceptance", "first item"],
+    ]) {
+      const refused = await p.nf([...closing, ...edit]);
+      expect(refused.code).toBe(1);
+      expect(refused.err).toContain("this call drops acceptance that is not passing: #2 fail");
+      expect(refused.err).toContain("edit the list in a separate call");
+      expect(await briefOf(p)).toEqual(before);
+    }
+
+    await p.nf(["task", "check", "T-001", "--item", "2", "--result", "unverified"]);
+    const unverified = await p.nf([...closing, "--remove-acceptance", "2"]);
+    expect(unverified.code).toBe(1);
+    expect(unverified.err).toContain("#2 unverified");
+
+    expect((await p.nf(["task", "set", "T-001", "--remove-acceptance", "2"])).code).toBe(0);
+    expect((await p.nf(closing)).code).toBe(0);
+    expect((await briefOf(p)).status).toBe("done");
+  });
+
+  test("a call that closes the task can drop acceptance that passes", async () => {
+    const p = await project();
+    await addBrief(p);
+    for (const item of ["1", "2"])
+      await p.nf(["task", "check", "T-001", "--item", item, "--result", "pass"]);
+    await p.nf(["task", "set", "T-001", "--status", "working"]);
+    await p.nf(["task", "set", "T-001", "--status", "review"]);
+    const closed = await p.nf([
+      "task",
+      "set",
+      "T-001",
+      "--remove-acceptance",
+      "2",
+      "--status",
+      "done",
+    ]);
+    expect(closed.code).toBe(0);
+    expect(await briefOf(p)).toMatchObject({
+      status: "done",
+      acceptance: [{ text: "first item" }],
+    });
+  });
+
   test("a cancelled task reopens with an explicit target in the same call", async () => {
     const p = await project();
     await addBrief(p);

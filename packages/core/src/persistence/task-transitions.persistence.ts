@@ -1,5 +1,6 @@
 import * as Effect from "effect/Effect";
 import {
+  ACCEPTANCE_RESULT,
   ACCEPTANCE_RESULTS,
   ACTOR_ROLE,
   ATTACHMENT_KIND,
@@ -38,6 +39,7 @@ import {
   type StoreContext,
   type TaskRow,
 } from "./store-rows.ts";
+import { findWaitLoop } from "./task-waits.persistence.ts";
 import type { TaskStoreFamily } from "./tasks.persistence.ts";
 import type { TransitionOptions } from "./tasks.persistence.ts";
 
@@ -114,7 +116,7 @@ export const taskTransitionStore = (
       }
     }
     if (gate.approvalRequired && !gate.approvedByUser) {
-      const verdict = gate.uiChange === null ? "" : ` (UI change: ${gate.uiChange})`;
+      const verdict = ` (UI change: ${gate.uiChange ?? "not sized; NF sizes it for a task already marked ui in a project with ui.review"})`;
       missing.push(
         `a person's approval${verdict}: use Approve on the board or 'nf task accept ${row.key} --approved-by-user'`,
       );
@@ -146,8 +148,10 @@ export const taskTransitionStore = (
     const childrenOpen = unfinishedChildren(childrenGatingAccept(row.status, dependents));
     let childrenNote: string | null = null;
     if (childrenOpen.length > 0) {
-      const refusal = childrenRefusal(row, childrenOpen);
-      if (opts.override !== true) return yield* fail("children_incomplete", refusal);
+      if (opts.override !== true) {
+        const loop = yield* findWaitLoop(sql, row);
+        return yield* fail("children_incomplete", childrenRefusal(row, childrenOpen, loop));
+      }
       const reason = optText(opts.reason);
       if (reason === null) {
         return yield* fail("invalid_value", `${row.key}: --override needs a reason`);
@@ -240,6 +244,17 @@ export const taskTransitionStore = (
         return yield* fail(
           "acceptance_incomplete",
           `${key}: cannot be done; acceptance not passing: ${list}`,
+        );
+      }
+      const dropped = (opts.previousAcceptance ?? []).filter(
+        (item) => item.result !== ACCEPTANCE_RESULT.PASS,
+      );
+      if (dropped.length > 0) {
+        return yield* fail(
+          "acceptance_incomplete",
+          `${key}: cannot be done; this call drops acceptance that is not passing: ${dropped
+            .map((item) => `#${String(item.position)} ${item.result}`)
+            .join(", ")}; edit the list in a separate call`,
         );
       }
       for (const item of approved) {

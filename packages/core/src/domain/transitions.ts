@@ -47,6 +47,34 @@ export function childrenGatingAccept(
   return parents.length > 0 ? parents : dependents;
 }
 
+/** One link of a loop: `waiter` cannot finish before `on` does. */
+export interface TaskWait {
+  readonly waiter: string;
+  readonly on: string;
+  /** `needs`: `waiter` needs `on`; `parent`: `on` is a child of `waiter`. */
+  readonly kind: DependencyKind;
+}
+
+/** `T-001 waits on its child T-002, T-002 needs T-003, T-003 needs T-001`. */
+export const waitLoopText = (loop: readonly TaskWait[]): string =>
+  loop
+    .map((wait) =>
+      wait.kind === DEPENDENCY_KIND.PARENT
+        ? `${wait.waiter} waits on its child ${wait.on}`
+        : `${wait.waiter} needs ${wait.on}`,
+    )
+    .join(", ");
+
+/** What a refusal adds about a loop: the tasks in it, and how to leave it. */
+const waitLoopHint = (parent: string, loop: readonly TaskWait[]): string => {
+  const needs = loop.findLast((wait) => wait.kind === DEPENDENCY_KIND.NEEDS);
+  const relink =
+    needs === undefined
+      ? ""
+      : `make one of those links a parent link, such as 'nf task depend ${needs.waiter} --on ${needs.on} --kind parent', or `;
+  return `; these tasks wait on each other, so none can finish: ${waitLoopText(loop)}; ${relink}accept it anyway with 'nf task accept ${parent} --override --reason <text>'`;
+};
+
 /**
  * The `children_incomplete` refusal. 0.4.0 stored both edges of `task add --parent X --depends-on Y`
  * as `parent`, so a mis-stored needs edge blocks an accept from review; a child that carries more
@@ -56,6 +84,7 @@ export function childrenGatingAccept(
 export function childrenRefusal(
   row: { readonly key: string; readonly status: TaskStatus },
   children: readonly ChildTaskRef[],
+  loop: readonly TaskWait[] | null = null,
 ): string {
   const listed = children.map((child) => `${child.key} (${child.status})`).join(", ");
   const repairs = [
@@ -65,7 +94,7 @@ export function childrenRefusal(
     repairs.length === 0
       ? ""
       : `; if that extra parent edge was meant as --depends-on and 0.4.0 stored it as parent, repair it with ${repairs.map((command) => `'${command}'`).join(", ")}`;
-  return `${row.key}: cannot be accepted from ${row.status}; children not done: ${listed}${hint}`;
+  return `${row.key}: cannot be accepted from ${row.status}; children not done: ${listed}${hint}${loop === null ? "" : waitLoopHint(row.key, loop)}`;
 }
 
 /**

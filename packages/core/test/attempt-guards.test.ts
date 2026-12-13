@@ -24,7 +24,7 @@ async function rejects(fn: () => Promise<unknown>, code: string, match?: RegExp)
   throw new Error(`expected NfError(${code}), nothing thrown`);
 }
 
-async function decide(f: Fixture, taskKey: string, review: boolean): Promise<void> {
+async function decide(f: Fixture, taskKey: string, review: boolean, head?: string): Promise<void> {
   const task = await f.store.getTask(f.projectId, taskKey);
   const decision = {
     review,
@@ -32,10 +32,31 @@ async function decide(f: Fixture, taskKey: string, review: boolean): Promise<voi
     reason: review ? "default always" : "default never",
     diff_lines: 0,
     touched_note_paths: [],
+    ...(head === undefined ? {} : { head }),
   };
   await f.store.event(task.id, "review_decision", "coordinator", {
     note: JSON.stringify(decision),
   });
+}
+
+const HEAD = "a".repeat(40);
+const NEWER = "b".repeat(40);
+
+const startIntegration = (f: Fixture, taskKey: string) =>
+  startImpl(f, taskKey, { kind: "integration", branch: "main" });
+
+/** A succeeded implementation, or repair, that recorded `commit`. */
+async function implemented(
+  f: Fixture,
+  taskKey: string,
+  commit: string | null,
+  repairOf?: string,
+): Promise<string> {
+  const attempt = await startImpl(f, taskKey, { repairOf });
+  if (commit !== null)
+    await f.store.updateAttempt(f.projectId, attempt.key, { addCommits: [commit] });
+  await f.store.finishAttempt(f.projectId, attempt.key, { status: "succeeded" });
+  return attempt.key;
 }
 
 async function closeDone(f: Fixture, taskKey: string): Promise<void> {
@@ -83,6 +104,86 @@ describe("integration requires review", () => {
       "review_required",
       /review it first/,
     );
+  });
+
+  test("a skip stops counting once a later attempt starts, until review decide runs again", async () => {
+    const f = await fixture();
+    const t = await addTask(f);
+    const first = await implemented(f, t.key, HEAD);
+    await decide(f, t.key, false, HEAD);
+    const repair = await implemented(f, t.key, NEWER, first);
+    await rejects(
+      () => startIntegration(f, t.key),
+      "review_required",
+      new RegExp(`${repair} started.*run 'nf review decide ${t.key}' again`),
+    );
+    await decide(f, t.key, false, NEWER);
+    expect((await startIntegration(f, t.key)).kind).toBe("integration");
+  });
+
+  test("a skip stops counting once the attempt records another commit", async () => {
+    const f = await fixture();
+    const t = await addTask(f);
+    const first = await implemented(f, t.key, HEAD);
+    await decide(f, t.key, false, HEAD);
+    await f.store.updateAttempt(f.projectId, first, { addCommits: [NEWER] });
+    await rejects(
+      () => startIntegration(f, t.key),
+      "review_required",
+      new RegExp(`${first} recorded a commit.*run 'nf review decide ${t.key}' again`),
+    );
+  });
+
+  test("a skip stops counting when another commit is recorded before the decided one", async () => {
+    for (const updates of [[[NEWER, HEAD]], [[NEWER], [HEAD]]]) {
+      const f = await fixture();
+      const t = await addTask(f);
+      const first = await implemented(f, t.key, null);
+      await decide(f, t.key, false, HEAD);
+      for (const addCommits of updates)
+        await f.store.updateAttempt(f.projectId, first, { addCommits });
+      await rejects(
+        () => startIntegration(f, t.key),
+        "review_required",
+        new RegExp(`${first} recorded a commit.*run 'nf review decide ${t.key}' again`),
+      );
+    }
+  });
+
+  test("a commit recorded before the decision does not void the skip", async () => {
+    const f = await fixture();
+    const t = await addTask(f);
+    const first = await implemented(f, t.key, NEWER);
+    await decide(f, t.key, false, HEAD);
+    await f.store.updateAttempt(f.projectId, first, { addCommits: [HEAD], branch: "feature/one" });
+    expect((await startIntegration(f, t.key)).kind).toBe("integration");
+  });
+
+  test("bookkeeping that leaves the covered commit as it was keeps the skip", async () => {
+    const f = await fixture();
+    const t = await addTask(f);
+    const first = await implemented(f, t.key, null);
+    await decide(f, t.key, false, HEAD);
+    await f.store.updateAttempt(f.projectId, first, {
+      addCommits: [HEAD.slice(0, 8)],
+      thread_id: "thread-1",
+      branch: "feature/one",
+    });
+    const research = await startImpl(f, t.key, { kind: "research" });
+    await f.store.finishAttempt(f.projectId, research.key, { status: "succeeded" });
+    const failed = await startIntegration(f, t.key);
+    await f.store.updateAttempt(f.projectId, failed.key, { addCommits: [NEWER] });
+    await f.store.finishAttempt(f.projectId, failed.key, { status: "failed" });
+    expect((await startIntegration(f, t.key)).kind).toBe("integration");
+  });
+
+  test("a succeeded review still opens the integration after a repair", async () => {
+    const f = await fixture();
+    const t = await addTask(f);
+    const first = await implemented(f, t.key, HEAD);
+    await reviewed(f, t.key);
+    await implemented(f, t.key, NEWER, first);
+    expect((await startIntegration(f, t.key)).kind).toBe("integration");
   });
 
   test("a malformed review_decision note never counts as a skipping decision", async () => {

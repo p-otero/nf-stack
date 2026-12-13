@@ -31,13 +31,15 @@ usage: nf <command> [options]      add --json for machine output
                                 task, and a ui change the user must approve, close with
                                 'nf task accept --approved-by-user'; --override --reason
                                 bypasses open children and records it; --kind or --ui/--no-ui in
-                                the same call does not skip those checks, so change it in a
-                                separate call
+                                the same call does not skip those checks, and neither does
+                                dropping an acceptance item that does not pass, so change it
+                                in a separate call
   task approve NF-001           task accept NF-001 [--approved-by-user] [--override --reason]
                                 (a task with dependents — a parent — closes from todo or
                                 working once all of them are done; a cancelled child counts as
                                 closed once one child is done; review checks parent children
-                                only; --override --reason accepts anyway and records an override
+                                only; a refusal names the loop when tasks wait on each other;
+                                --override --reason accepts anyway and records an override
                                 event; a UI task needs one screenshot per project theme on its
                                 accepted attempt; a large UI change also needs the user's
                                 approval, a small one does not — see ui.review; a design task is
@@ -48,7 +50,9 @@ usage: nf <command> [options]      add --json for machine output
   task depend NF-001 --on NF-002 [--kind needs|parent] [--parent]
                                 add an edge, or change the kind of an existing one (recorded
                                 as a task event); --parent is --kind parent; without --kind or
-                                --parent a new edge is needs and an existing one keeps its kind
+                                --parent a new edge is needs and an existing one keeps its kind;
+                                an edge that leaves tasks waiting on each other is refused
+                                naming them (a parent waits on its children)
   attempt start NF-001 --kind --mechanism [--provider --model --options JSON --profile
            --strategy direct|plan|cheap|review|auto (default: the task's)
            --coordinator-model (default: the model of the coordinator's closest turn)
@@ -70,7 +74,9 @@ usage: nf <command> [options]      add --json for machine output
                                kind the policy never reuses; the policy's limits cap live
                                writers, reviews and routes per project; an integration needs
                                --branch, holds it alone and waits for a succeeded review
-                               attempt or a review_decision that skips one; any attempt waits
+                               attempt or a review_decision that skips one, which stops
+                               counting once a later attempt starts or another commit is
+                               recorded; any attempt waits
                                while a blocking dependency is neither done nor integrated on its target branch; parent edges never block; --override --reason
                                bypasses a refusal and records an override event
   attempt update NF-001-A1 [--status --thread-id --thread-link --t3-task-id --executed-model
@@ -153,11 +159,13 @@ usage: nf <command> [options]      add --json for machine output
                                apply the policy's review_gate to the task, its acceptance
                                evidence and its diff (base: the latest succeeded implementation
                                or repair attempt's base, inherited from the attempt it continues
-                               and walked back over the earlier attempts whose work it contains;
+                               since the last succeeded integration and walked back over the
+                               earlier attempts whose work it contains;
                                head: that attempt's last recorded commit, its branch tip or its
                                worktree's HEAD, else the branch or worktree of the attempt it
-                               continues, and a recorded commit behind the branch tip or
-                               another commit it recorded fails asking for --head), print
+                               continues when the base does not contain it, and a recorded
+                               commit behind the branch tip or another commit it recorded
+                               fails asking for --head), print
                                {review, rule, reason, diff_lines, base, head,
                                module_collisions, touched_note_paths} and record a
                                review_decision task event; always_when.lockfile_changed fires

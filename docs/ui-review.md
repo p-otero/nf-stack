@@ -71,10 +71,20 @@ and a refusal from the gate stays next to the buttons. A snapshot cannot write a
 NF measures the change in each stretch of work the task delivered: the `git diff --numstat` from the
 base [`nf review decide`](review-gate.md#which-commits-it-compares) uses for that stretch to its last
 recorded commit (or its branch), limited to the UI paths of [`ui.review`](configuration.md#ui). An
-integration stops the review range, but it does not approve a screen, so the stretch before each
-earlier succeeded integration is measured too and the most demanding one decides. Measuring each
-stretch on its own keeps the commits main gained in between out, and work a done close already
-accepted is not measured again after a reopen. It classifies each stretch as `small` or `large`:
+integration stops the review range, but it does not approve a screen, so each earlier integration that
+succeeded or recorded a commit is measured too, from its own base to its own last commit, and the most
+demanding stretch decides. Measuring each one on its own keeps the commits main gained in between out,
+and an attempt that failed, recorded nothing or ran in parallel does not hide what an integration took
+in.
+
+An integration can fail after its work reached the target, so record its commits even then. One that
+failed and recorded none is not measured: its branch is the shared target, which does not say whether
+it landed anything.
+
+After a reopen, NF does not measure again what an earlier close approved. Only a done close that
+checked the interface counts: one that closed the task before it was marked `ui` approved no screen.
+
+NF classifies each stretch as `small` or `large`:
 
 - `small`: within `maxChangedLines` and `maxChangedFiles`, with no new screen and no theme or token
   change. The coordinator accepts it without `--approved-by-user`, after checking the screenshots.
@@ -89,7 +99,11 @@ Without `ui.review`, every `ui` task needs the user. A stretch NF cannot measure
 base commit or commit, a diff git refuses) counts as large, so a missing measurement never accepts a
 change silently. So does a change whose last recorded commit lies behind the attempt's branch tip or
 another commit it recorded: the measurement names both commits instead of passing a stale range as
-small. The board's Approve and `nf task accept --approved-by-user` stay the way a person approves it.
+small.
+`nf task show`, the board and the refusal of `nf task accept` name the attempt and what is missing.
+Record the base commit and the commits of every integration and repair, so that a small change stays
+with the coordinator. The board's Approve and `nf task accept --approved-by-user` stay the way a
+person approves it.
 
 ## Design tasks
 

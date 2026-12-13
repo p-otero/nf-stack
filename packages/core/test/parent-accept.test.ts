@@ -308,7 +308,7 @@ describe("every path to done runs the accept checks", () => {
       () => f.store.setStatus(f.projectId, ui.key, "done"),
       "ui_not_approved",
       new RegExp(
-        `acceptance is missing an attempt with a screenshot per project theme \\(light, dark\\); a person's approval: use Approve on the board or 'nf task accept ${ui.key} --approved-by-user'`,
+        `acceptance is missing an attempt with a screenshot per project theme \\(light, dark\\); a person's approval \\(UI change: not sized;.*ui\\.review\\): use Approve on the board or 'nf task accept ${ui.key} --approved-by-user'`,
       ),
     );
     expect((await f.store.getTask(f.projectId, ui.key)).status).toBe("review");
@@ -352,7 +352,7 @@ describe("every path to done runs the accept checks", () => {
         }),
       "ui_not_approved",
       new RegExp(
-        `acceptance is missing an attempt with a screenshot per project theme \\(light, dark\\); a person's approval: use Approve on the board or 'nf task accept ${ui.key} --approved-by-user'`,
+        `acceptance is missing an attempt with a screenshot per project theme \\(light, dark\\); a person's approval \\(UI change: not sized;.*ui\\.review\\): use Approve on the board or 'nf task accept ${ui.key} --approved-by-user'`,
       ),
     );
     const task = await f.store.getTask(f.projectId, ui.key);

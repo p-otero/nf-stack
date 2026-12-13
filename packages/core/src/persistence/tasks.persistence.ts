@@ -97,6 +97,8 @@ export interface TransitionOptions {
    */
   previousKind?: TaskKind | undefined;
   previousUi?: boolean | undefined;
+  /** The acceptance list before the caller's own edits: a close does not drop a check that fails. */
+  previousAcceptance?: readonly AcceptanceItem[] | undefined;
 }
 
 export const taskStore = (ctx: StoreContext, projects: Pick<ProjectStore, "getProject">) => {

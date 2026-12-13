@@ -1,6 +1,7 @@
 import * as Effect from "effect/Effect";
 import { ATTEMPT_KIND, ATTEMPT_STATUS, CONTEXT_MODE } from "@nf/contracts";
-import type { Attempt, AttemptKind } from "@nf/contracts";
+import type { Attempt } from "@nf/contracts";
+import { deliversTaskChange } from "../domain/task-change.ts";
 import { gitTextOrNull } from "../git/git-read.ts";
 
 /** The commit a ref names; null when git cannot resolve it. */
@@ -10,7 +11,11 @@ export const resolveCommit = Effect.fnUntraced(function* (root: string, ref: str
 });
 
 /** True when `ancestor` is `descendant` or lies in its history; false when git cannot tell. */
-const contains = Effect.fnUntraced(function* (root: string, ancestor: string, descendant: string) {
+export const contains = Effect.fnUntraced(function* (
+  root: string,
+  ancestor: string,
+  descendant: string,
+) {
   if (ancestor === descendant) return true;
   const mergeBase = yield* gitTextOrNull(root, ["merge-base", ancestor, descendant]);
   return mergeBase === ancestor;
@@ -46,15 +51,28 @@ export const attemptChain = (
   }
 };
 
-const NON_WRITING_ATTEMPT_KINDS: ReadonlySet<AttemptKind> = new Set([
-  ATTEMPT_KIND.REVIEW,
-  ATTEMPT_KIND.INTEGRATION,
-]);
+const succeededIntegration = (attempt: Attempt): boolean =>
+  attempt.kind === ATTEMPT_KIND.INTEGRATION && attempt.status === ATTEMPT_STATUS.SUCCEEDED;
 
-/** Implementations and their repairs deliver the task's change; reviews and integrations never do. */
-export const deliversTaskChange = (attempt: Attempt): boolean =>
-  attempt.kind === ATTEMPT_KIND.IMPLEMENTATION ||
-  (attempt.repair_of !== null && !NON_WRITING_ATTEMPT_KINDS.has(attempt.kind));
+/** The earlier attempts since the last succeeded integration, which comes first when there is one:
+ * the work before it is already integrated. */
+const currentStretch = (attempt: Attempt, attempts: readonly Attempt[]): readonly Attempt[] => {
+  const earlier = earlierAttempts(attempt, attempts);
+  return earlier.slice(Math.max(earlier.findLastIndex(succeededIntegration), 0));
+};
+
+/** The attempt's own base, else the one it inherits from the attempts it continued in its stretch.
+ * A repair of the integration itself starts where that integration ended. */
+const startingBase = (attempt: Attempt, attempts: readonly Attempt[]): string | null => {
+  if (attempt.base_commit !== null) return attempt.base_commit;
+  const stretch = currentStretch(attempt, attempts);
+  for (const continued of attemptChain(attempt, attempts).slice(1)) {
+    if (!stretch.includes(continued)) return null;
+    if (succeededIntegration(continued)) return continued.commits.at(-1) ?? null;
+    if (continued.base_commit !== null) return continued.base_commit;
+  }
+  return null;
+};
 
 /** The base the subject's change starts from, resolved, or why it cannot be known. */
 export type ChangeBase =
@@ -78,20 +96,13 @@ export const taskChangeBase = Effect.fn("ChangeRange.base")(function* (
   attempt: Attempt,
   attempts: readonly Attempt[],
 ) {
-  const chain = attemptChain(attempt, attempts);
-  const inherited = chain.find((candidate) => candidate.base_commit !== null)?.base_commit ?? null;
-  if (inherited === null) return noBase();
-  const resolvedBase = yield* resolveCommit(root, inherited);
+  const start = startingBase(attempt, attempts);
+  if (start === null) return noBase();
+  const resolvedBase = yield* resolveCommit(root, start);
   // The caller's diff still names the recorded ref, as before this walk existed.
-  if (resolvedBase === null) return startBase(inherited);
-  const chainKeys = new Set(chain.map((candidate) => candidate.key));
-  return yield* walkBack(root, attempt, attempts, resolvedBase, chainKeys);
+  if (resolvedBase === null) return startBase(start);
+  return yield* walkBack(root, attempt, attempts, resolvedBase);
 });
-
-/** The base an attempt inherits from the attempts it continued, when it recorded none. */
-const inheritedBase = (attempt: Attempt, attempts: readonly Attempt[]): string | null =>
-  attemptChain(attempt, attempts).find((candidate) => candidate.base_commit !== null)
-    ?.base_commit ?? null;
 
 /** The earliest base the subject's change covers; an attempt whose work the base does not contain,
  * that wrote nothing, or that a succeeded integration already integrated leaves it alone. */
@@ -100,12 +111,10 @@ const walkBack = Effect.fnUntraced(function* (
   subject: Attempt,
   attempts: readonly Attempt[],
   start: string,
-  chainKeys: ReadonlySet<string>,
 ) {
+  const chainKeys = new Set(attemptChain(subject, attempts).map((attempt) => attempt.key));
   let base = start;
-  for (const earlier of earlierAttempts(subject, attempts).toReversed()) {
-    if (earlier.kind === ATTEMPT_KIND.INTEGRATION && earlier.status === ATTEMPT_STATUS.SUCCEEDED)
-      break;
+  for (const earlier of currentStretch(subject, attempts).toReversed()) {
     if (!deliversTaskChange(earlier)) continue;
     const recordedCommit = earlier.commits.at(-1) ?? null;
     const recordedHead = recordedCommit ?? earlier.branch;
@@ -122,7 +131,7 @@ const walkBack = Effect.fnUntraced(function* (
       continue;
     }
     const contained = yield* workContained(root, head, base, recordedCommit !== null);
-    const baseRef = recordedBase ?? inheritedBase(earlier, attempts);
+    const baseRef = startingBase(earlier, attempts);
     if (baseRef === null) {
       // Its commits sit inside the base the subject starts from, so the walk cannot tell how much
       // of the task's change they cover: asking for --base is safer than passing them as small.
@@ -158,31 +167,24 @@ const workContained = Effect.fnUntraced(function* (
   return !endsAtCommit && (yield* contains(root, base, head));
 });
 
-const succeededIntegration = (attempt: Attempt): boolean =>
-  attempt.kind === ATTEMPT_KIND.INTEGRATION && attempt.status === ATTEMPT_STATUS.SUCCEEDED;
+/** An integration that may have changed its target. One that failed after recording a commit may have
+ * landed it; one that failed and recorded none only names the shared branch, which says nothing. */
+const landedIntegration = (attempt: Attempt): boolean =>
+  succeededIntegration(attempt) ||
+  (attempt.kind === ATTEMPT_KIND.INTEGRATION && attempt.commits.length > 0);
 
 /**
- * The attempts whose change a UI approval covers, newest first: the attempt itself, then, before
- * each earlier succeeded integration, the newest attempt that delivered change. An integration
- * stops the review range because its work was reviewed; it does not approve a screen.
+ * The attempts whose change a UI approval covers, newest first: the attempt itself, then every
+ * earlier integration that may have landed. A succeeded integration stops the review range because
+ * its work was reviewed; it does not approve a screen, and its own range holds whatever it took in.
  */
 export const changeStretches = (
   attempt: Attempt,
   attempts: readonly Attempt[],
-): readonly Attempt[] => {
-  const stretches: Attempt[] = [attempt];
-  let end = attempts.findIndex((other) => other.key === attempt.key);
-  while (end > 0) {
-    const integration = attempts.slice(0, end).findLast(succeededIntegration);
-    if (integration === undefined) break;
-    const boundary = attempts.findIndex((other) => other.key === integration.key);
-    const writer = attempts.slice(0, boundary).findLast(deliversTaskChange);
-    if (writer === undefined) break;
-    stretches.push(writer);
-    end = attempts.findIndex((other) => other.key === writer.key);
-  }
-  return stretches;
-};
+): readonly Attempt[] => [
+  attempt,
+  ...earlierAttempts(attempt, attempts).filter(landedIntegration).toReversed(),
+];
 
 /** What an attempt recorded as its head, and what lies ahead of it. */
 export type RecordedHead =
@@ -198,22 +200,18 @@ const unresolved = (detail: string): RecordedHead => ({ kind: "unresolved", deta
 const noHead = (): RecordedHead => ({ kind: "none" });
 
 /**
- * The attempt's last recorded commit, else its branch tip, and — when `ahead` — whether the branch
- * tip or another commit it recorded is strictly ahead of that commit. No answer when it recorded
- * neither. An earlier stretch of a UI approval passes `ahead: false`: its branch may legitimately
- * have grown with the repair that follows, which is not someone else's work.
+ * The attempt's last recorded commit, else its branch tip, and whether the branch tip or another
+ * commit it recorded is strictly ahead of that commit. No answer when it recorded neither.
  */
 export const recordedHeadOf = Effect.fn("ChangeRange.head")(function* (
   root: string,
   attempt: Attempt,
-  options: { readonly ahead?: boolean } = {},
 ) {
   const last = attempt.commits.at(-1);
   if (last !== undefined) {
     const sha = yield* resolveCommit(root, last);
     if (sha === null)
       return unresolved(`cannot resolve commit ${last} recorded by ${attempt.key} in ${root}`);
-    if (options.ahead === false) return resolved(sha);
     const ahead = yield* commitAheadOf(root, attempt, last, sha);
     return ahead === null ? resolved(sha) : stale(ahead);
   }

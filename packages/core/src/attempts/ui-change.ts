@@ -1,6 +1,7 @@
 import * as Effect from "effect/Effect";
 import { TASK_STATUS, UI_CHANGE_SIZE, WRITING_KINDS } from "@nf/contracts";
 import type { Attempt, TaskEvent } from "@nf/contracts";
+import { isLiveAttemptStatus } from "../domain/transitions.ts";
 import { UI_CHANGE_EVENT, classifyUiChange, unmeasuredUiChange } from "../domain/ui-change.ts";
 import type { UiChange, UiReviewPolicy } from "../domain/ui-change.ts";
 import { changedFiles } from "../system/git.ts";
@@ -10,86 +11,48 @@ import { changeStretches, recordedHeadOf, taskChangeBase } from "./change-range.
 export const acceptedAttempt = (attempts: readonly Attempt[]): Attempt | undefined =>
   attempts.findLast((attempt) => WRITING_KINDS.includes(attempt.kind)) ?? attempts.at(-1);
 
-/** The last time a done close accepted the task: the work before it already passed the checks. */
-const lastAcceptance = (events: readonly TaskEvent[]): string | null =>
-  events.findLast((event) => event.to_status === TASK_STATUS.DONE)?.created_at ?? null;
+/** The last done close that checked the task's UI change. One that closed the task before it was
+ * marked `ui` recorded no verdict, so it approved no screen. */
+const lastApproval = (events: readonly TaskEvent[]): TaskEvent | undefined =>
+  events.findLast(
+    (event) => event.kind === UI_CHANGE_EVENT && event.to_status === TASK_STATUS.DONE,
+  );
 
-/** The attempts a fresh acceptance measures. A reopened task is not asked again for what the last
- * close accepted, so an attempt that ended before it leaves no stretch behind. */
-const measuredAttempts = (
+const startedSince = (attempts: readonly Attempt[], approval: TaskEvent): readonly Attempt[] =>
+  attempts.filter((attempt) => attempt.started_at >= approval.created_at);
+
+/** One stretch of the task's change, from the shared range's base to its own head. A stretch that
+ * cannot be measured is a change a person approves, and says why. */
+const measureStretch = Effect.fnUntraced(function* (
+  root: string,
+  subject: Attempt,
   attempts: readonly Attempt[],
-  events: readonly TaskEvent[],
-): readonly Attempt[] => {
-  const closedAt = lastAcceptance(events);
-  return closedAt === null
-    ? attempts
-    : attempts.filter((attempt) => attempt.started_at >= closedAt);
-};
-
-type StretchMeasure =
-  | { readonly kind: "change"; readonly change: UiChange }
-  /** A ref git cannot place or resolve: a person approves it, wherever the stretch sits. */
-  | { readonly kind: "large"; readonly detail: string }
-  /** Nothing recorded to measure from or to, or a diff git refuses. */
-  | { readonly kind: "missing"; readonly detail: string };
-
-const measured = (change: UiChange): StretchMeasure => ({ kind: "change", change });
-const needsApproval = (detail: string): StretchMeasure => ({ kind: "large", detail });
-const missing = (detail: string): StretchMeasure => ({ kind: "missing", detail });
-
-/** One stretch of the task's change, from the shared range's base to its own head. */
-const measureStretch = Effect.fnUntraced(function* (input: {
-  readonly root: string;
-  readonly subject: Attempt;
-  readonly attempts: readonly Attempt[];
-  readonly review: UiReviewPolicy;
-  readonly ahead: boolean;
-}) {
-  const base = yield* taskChangeBase(input.root, input.subject, input.attempts);
-  if (base.kind === "unresolved") return needsApproval(base.detail);
+  review: UiReviewPolicy,
+) {
+  const base = yield* taskChangeBase(root, subject, attempts);
+  if (base.kind === "unresolved") return unmeasuredUiChange(base.detail);
   if (base.kind === "none")
-    return missing(`${input.subject.key}: no base commit to measure its change from`);
-  const head = yield* recordedHeadOf(input.root, input.subject, { ahead: input.ahead });
-  if (head.kind === "stale" || head.kind === "unresolved") return needsApproval(head.detail);
+    return unmeasuredUiChange(`${subject.key}: no base commit to measure its change from`);
+  const head = yield* recordedHeadOf(root, subject);
   if (head.kind === "none")
-    return missing(`${input.subject.key}: no commit or branch to measure its change to`);
-  const files = yield* changedFiles(input.root, base.sha, head.sha);
-  if (files === null)
-    return missing(`${input.subject.key}: git cannot diff ${base.sha}..${head.sha}`);
-  return measured(classifyUiChange(files, input.review));
+    return unmeasuredUiChange(`${subject.key}: no commit or branch to measure its change to`);
+  if (head.kind !== "resolved") return unmeasuredUiChange(head.detail);
+  const files = yield* changedFiles(root, base.sha, head.sha);
+  return files === null
+    ? unmeasuredUiChange(`${subject.key}: git cannot diff ${base.sha}..${head.sha}`)
+    : classifyUiChange(files, review);
 });
 
-/** The most demanding stretch wins: one large stretch makes the whole change large. */
-const mostDemanding = (measures: readonly (UiChange | null)[]): UiChange | null => {
-  let best: UiChange | null = null;
-  let largest: UiChange | null = null;
-  let unmeasured = false;
-  for (const change of measures) {
-    if (change === null) {
-      unmeasured = true;
-      continue;
-    }
-    if (change.size === UI_CHANGE_SIZE.LARGE) {
-      largest ??= change;
-      continue;
-    }
-    if (
-      largest === null &&
-      (best === null ||
-        change.lines > best.lines ||
-        (change.lines === best.lines && change.files > best.files))
-    )
-      best = change;
-  }
-  if (largest !== null) return largest;
-  return unmeasured ? null : best;
-};
+/** The newest large stretch, else the small one with the most lines, then files. */
+const mostDemanding = (changes: readonly UiChange[]): UiChange | null =>
+  changes.find((change) => change.size === UI_CHANGE_SIZE.LARGE) ??
+  changes.toSorted((a, b) => b.lines - a.lines || b.files - a.files)[0] ??
+  null;
 
 /**
- * The accepted attempt's change over `ui.review.paths`, and that of every earlier stretch whose
- * integration did not approve it, judged together. Null without a review policy, an attempt or a
- * ref git can diff. A recorded commit behind its branch tip, an earlier attempt's base NF cannot
- * resolve, and a stretch NF cannot measure are changes a person approves, never small ones.
+ * The accepted attempt's change over `ui.review.paths`, and that of every earlier integration since
+ * the last approval, judged together. Null without a review policy or an attempt: NF then has
+ * nothing to size, and a person approves the task.
  */
 export const uiChangeOf = Effect.fn("UiChange.of")(function* (input: {
   readonly root: string;
@@ -97,51 +60,38 @@ export const uiChangeOf = Effect.fn("UiChange.of")(function* (input: {
   readonly review: UiReviewPolicy | null;
   readonly events: readonly TaskEvent[];
 }) {
-  if (input.review === null) return null;
-  const review = input.review;
+  const { root, review } = input;
   const attempt = acceptedAttempt(input.attempts);
-  if (attempt === undefined) return null;
-  const attempts = measuredAttempts(input.attempts, input.events);
-  const stretches = changeStretches(attempt, attempts);
-  const measures = yield* Effect.forEach(
-    stretches,
-    (subject, index) =>
-      measureStretch({ root: input.root, subject, attempts, review, ahead: index === 0 }).pipe(
-        Effect.map((measure) => {
-          if (measure.kind === "change") return measure.change;
-          return measure.kind === "large" || index > 0 ? unmeasuredUiChange(measure.detail) : null;
-        }),
-      ),
-    { concurrency: 1 },
+  if (review === null || attempt === undefined) return null;
+  const approval = lastApproval(input.events);
+  const attempts = approval === undefined ? input.attempts : startedSince(input.attempts, approval);
+  const changes = yield* Effect.forEach(changeStretches(attempt, attempts), (subject) =>
+    measureStretch(root, subject, attempts, review),
   );
-  return mostDemanding(measures);
+  return mostDemanding(changes);
 });
 
-/** New writing work after the last done close: the recorded verdict describes older work. */
-const hasNewWork = (attempts: readonly Attempt[], events: readonly TaskEvent[]): boolean => {
-  const closedAt = lastAcceptance(events);
-  return (
-    closedAt !== null &&
-    attempts.some(
-      (attempt) => WRITING_KINDS.includes(attempt.kind) && attempt.started_at >= closedAt,
-    )
-  );
-};
+/** A running attempt that recorded no commit or branch yet has no change to size. */
+const nothingRecordedYet = (attempt: Attempt | undefined): boolean =>
+  attempt !== undefined &&
+  isLiveAttemptStatus(attempt.status) &&
+  attempt.commits.length === 0 &&
+  attempt.branch === null;
 
-/** The recorded verdict of an acceptance, which outranks a fresh diff. */
-export const recordedUiChange = (events: readonly TaskEvent[]): string | null =>
-  events.findLast((event) => event.kind === UI_CHANGE_EVENT)?.note ?? null;
-
-/** What `nf task show` and the board say about a `ui` task: its last acceptance while it still
- * describes the work, else its size. */
+/** What `nf task show` and the board say about a `ui` task: its last approval while no writing
+ * attempt started since, else the size of its change. */
 export const taskUiChange = Effect.fn("UiChange.task")(function* (input: {
   readonly root: string;
   readonly attempts: readonly Attempt[];
   readonly review: UiReviewPolicy | null;
   readonly events: readonly TaskEvent[];
 }) {
-  const recorded = recordedUiChange(input.events);
-  if (recorded !== null && !hasNewWork(input.attempts, input.events)) return recorded;
+  const approval = lastApproval(input.events);
+  if (approval !== undefined) {
+    const since = startedSince(input.attempts, approval);
+    if (!since.some((attempt) => WRITING_KINDS.includes(attempt.kind))) return approval.note;
+  }
+  if (nothingRecordedYet(acceptedAttempt(input.attempts))) return null;
   const change = yield* uiChangeOf(input);
   return change?.text ?? null;
 });
