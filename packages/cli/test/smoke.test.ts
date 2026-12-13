@@ -1585,6 +1585,87 @@ describe("closing a task runs the accept checks", () => {
   );
 
   test(
+    "a design task is not closed by changing its kind in the same call",
+    async () => {
+      const design = (
+        await nf([
+          "task",
+          "add",
+          "--title",
+          "Kind design",
+          "--goal",
+          "g",
+          "--acceptance",
+          "it works",
+          "--kind",
+          "design",
+          "--json",
+        ])
+      ).json();
+      await reviewTask(design.key);
+
+      const refused = await nf([
+        "task",
+        "set",
+        design.key,
+        "--kind",
+        "implementation",
+        "--status",
+        "done",
+      ]);
+      expect(refused.code).toBe(1);
+      expect(refused.err).toContain("is a design task");
+      expect((await nf(["task", "show", design.key, "--json"])).json()).toMatchObject({
+        status: "review",
+        kind: "design",
+      });
+
+      const renamed = await nf(["task", "set", design.key, "--kind", "implementation", "--json"]);
+      expect(renamed.code).toBe(0);
+      expect(renamed.json()).toMatchObject({ status: "review", kind: "implementation" });
+      const closed = await nf(["task", "set", design.key, "--status", "done", "--json"]);
+      expect(closed.code).toBe(0);
+      expect(closed.json().status).toBe("done");
+    },
+    STEP_TIMEOUT_MS,
+  );
+
+  test(
+    "a ui task is not closed by clearing its ui flag in the same call",
+    async () => {
+      const ui = (
+        await nf([
+          "task",
+          "add",
+          "--title",
+          "Ui flag",
+          "--goal",
+          "g",
+          "--acceptance",
+          "it works",
+          "--ui",
+          "--json",
+        ])
+      ).json();
+      await reviewTask(ui.key);
+
+      const refused = await nf(["task", "set", ui.key, "--no-ui", "--status", "done"]);
+      expect(refused.code).toBe(1);
+      expect(refused.err).toContain("is a UI task");
+      expect(refused.err).toContain("a screenshot per project theme");
+      expect((await nf(["task", "show", ui.key, "--json"])).json()).toMatchObject({
+        status: "review",
+        ui: true,
+      });
+
+      const cleared = await nf(["task", "set", ui.key, "--no-ui", "--json"]);
+      expect(cleared.code).toBe(0);
+      expect(cleared.json()).toMatchObject({ status: "review", ui: false });
+    },
+    STEP_TIMEOUT_MS,
+  );
+
+  test(
     "task depend without --kind or --parent leaves an existing edge's kind alone",
     async () => {
       const parent = (await addTask("Depend parent", "--json")).json();

@@ -298,6 +298,29 @@ describe("every path to done runs the accept checks", () => {
     expect((await f.store.getTask(f.projectId, ui.key)).status).toBe("review");
   });
 
+  test("a close is checked as the kind and ui flag the task had before the same call's edit", async () => {
+    const f = await fixture();
+    const wasDesign = await addTask(f, { title: "Was design" });
+    await passAll(f, wasDesign.key);
+    await inReview(f, wasDesign.key);
+    await rejects(
+      () => f.store.setStatus(f.projectId, wasDesign.key, "done", { previousKind: "design" }),
+      "design_needs_approval",
+      /is a design task/,
+    );
+    expect((await f.store.getTask(f.projectId, wasDesign.key)).status).toBe("review");
+
+    const wasUi = await addTask(f, { title: "Was ui" });
+    await passAll(f, wasUi.key);
+    await inReview(f, wasUi.key);
+    await rejects(
+      () => f.store.setStatus(f.projectId, wasUi.key, "done", { previousUi: true }),
+      "ui_not_approved",
+      /is a UI task/,
+    );
+    expect((await f.store.getTask(f.projectId, wasUi.key)).status).toBe("review");
+  });
+
   test("overriding open children still runs the ui evidence check", async () => {
     const f = await fixture();
     const ui = await addTask(f, { title: "Ui parent", ui: true });

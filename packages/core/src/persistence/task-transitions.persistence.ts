@@ -120,11 +120,13 @@ export const taskTransitionStore = (
 
   /**
    * The refusals every path to `done` shares with `task accept`: a person approves a design task,
-   * its children are closed and a `ui` task carries its evidence. Returns the override note a
-   * children bypass records.
+   * its children are closed and a `ui` task carries its evidence. A call that changes the kind or
+   * the `ui` flag is checked against both, so neither can slip past a check. Returns the override
+   * note a children bypass records.
    */
   const requireAcceptChecks = Effect.fnUntraced(function* (row: TaskRow, opts: TransitionOptions) {
-    if (row.kind === TASK_KIND.DESIGN && opts.personApproved !== true) {
+    const design = row.kind === TASK_KIND.DESIGN || opts.previousKind === TASK_KIND.DESIGN;
+    if (design && opts.personApproved !== true) {
       return yield* fail(
         "design_needs_approval",
         `${row.key} is a design task; a person accepts it: use Approve on the board or 'nf task accept ${row.key} --approved-by-user'`,
@@ -146,7 +148,7 @@ export const taskTransitionStore = (
       }
       childrenNote = reason;
     }
-    if (row.ui === 1) {
+    if (row.ui === 1 || opts.previousUi === true) {
       yield* requireUiEvidence(row, {
         approvedByUser: opts.approvedByUser === true,
         approvalRequired: opts.uiChange == null || opts.uiChange.size === UI_CHANGE_SIZE.LARGE,

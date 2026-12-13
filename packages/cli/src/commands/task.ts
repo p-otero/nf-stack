@@ -233,6 +233,8 @@ const set = Effect.fn("cli.task.set")(function* (argv: string[]) {
           reason: a.str("reason"),
           actor,
           reopen,
+          previousKind: before.kind,
+          previousUi: before.ui,
           ...(override === undefined ? {} : { override: true }),
           ...(closing === undefined ? {} : { themes: closing.themes }),
           uiChange: closing?.uiChange ?? null,

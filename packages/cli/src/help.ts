@@ -30,7 +30,9 @@ usage: nf <command> [options]      add --json for machine output
                                 the accept checks (children, design, UI evidence): a design
                                 task, and a ui change the user must approve, close with
                                 'nf task accept --approved-by-user'; --override --reason
-                                bypasses open children and records it
+                                bypasses open children and records it; --kind or --ui/--no-ui in
+                                the same call does not skip those checks, so change it in a
+                                separate call
   task approve NF-001           task accept NF-001 [--approved-by-user] [--override --reason]
                                 (a task with dependents — a parent — closes from todo or
                                 working once all of them are done; a cancelled child counts as

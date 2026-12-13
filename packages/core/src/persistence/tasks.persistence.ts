@@ -14,6 +14,7 @@ import type {
   StatusSummary,
   Task,
   TaskEvent,
+  TaskKind,
   TaskStatus,
 } from "@nf/contracts";
 import { ulid } from "../domain/ids.ts";
@@ -90,6 +91,12 @@ export interface TransitionOptions {
   approvedByUser?: boolean | undefined;
   /** Themes the UI evidence must cover when closing a `ui` task; the project config's `ui.themes`. */
   themes?: readonly AttachmentTheme[] | undefined;
+  /**
+   * The task's kind and `ui` flag before the caller's own edits, so a close is checked against both
+   * the task as it was and the task it becomes.
+   */
+  previousKind?: TaskKind | undefined;
+  previousUi?: boolean | undefined;
 }
 
 export const taskStore = (ctx: StoreContext, projects: Pick<ProjectStore, "getProject">) => {
