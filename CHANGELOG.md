@@ -3,7 +3,7 @@
 What changed for people who use `nf`, newest first. How to update is in
 [Upgrading](docs/upgrading.md). The data in `~/.nf` migrates by itself, after a backup.
 
-## 0.5.0 (unreleased)
+## 0.5.0 (2026-12-13)
 
 ### What you must do
 
