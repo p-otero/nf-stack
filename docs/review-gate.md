@@ -20,17 +20,20 @@ Without a `review_gate`, every task is reviewed.
 The base starts at the base commit of the latest succeeded implementation or repair attempt,
 inherited from the attempt it continues, and walks back over the task's earlier implementation and
 repair attempts, with or without `--repair-of` and whatever their status. An earlier attempt's head
-is its last recorded commit, else its branch tip. When the current base contains that head, or the
-branch tip it recorded contains the current base, and that attempt's own base is a strict ancestor of
-the current base, the walk continues from that own base, so a repair started at the previous
-attempt's head still reviews everything the task delivered. A branch tip says where the branch is now,
-not where the attempt ended, so a shared branch that was rebased onto a newer main can put commits
-main gained inside the range: the safe side. A takeover whose work the current base does not contain —
-one that cherry-picks, or starts from a newer main the old branch's tip does not contain — leaves the
-base alone, so the commits main gained in between stay out of the range. A succeeded integration stops
-the walk: the work before it is already integrated. An attempt in the continuation chain that recorded
-neither a commit nor a branch hands back its base when that base is an ancestor of the current one:
-seeing too much is safer than too little. An explicit `--base` wins.
+is its last recorded commit, else its branch tip. When the current base contains that head — or, when
+the attempt recorded no commit, its branch tip contains the current base — and that attempt's own base
+is a strict ancestor of the current base, the walk continues from that own base, so a repair started
+at the previous attempt's head still reviews everything the task delivered. An attempt whose head is
+its own base wrote nothing, so it never widens the range. One that recorded a commit but no base, and
+whose work the current base contains, leaves the range unmeasurable unless it continues an attempt
+whose base answers for it: the command then fails asking for `--base`. A branch tip says where the
+branch is now, not where the attempt ended, so a shared branch that was rebased onto a newer main can
+put commits main gained inside the range: the safe side. A takeover whose work the current base does
+not contain — one that cherry-picks, or starts from a newer main the old branch's tip does not
+contain — leaves the base alone, so the commits main gained in between stay out of the range. A
+succeeded integration stops the walk: the work before it is already integrated. An attempt in the
+continuation chain that recorded neither a commit nor a branch hands back its base when that base is
+an ancestor of the current one: seeing too much is safer than too little. An explicit `--base` wins.
 
 The head is, in order:
 

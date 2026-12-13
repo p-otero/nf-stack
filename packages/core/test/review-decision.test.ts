@@ -1366,4 +1366,155 @@ describe("nf review decide", () => {
       module_collisions: [],
     });
   });
+
+  test("an attempt that wrote nothing does not widen the base", async () => {
+    const f = await fixture();
+    git(f.root, ["init", "-q", "-b", "main"]);
+    const base = commit(f.root, BASE_FILES, "base");
+    git(f.root, ["branch", "feature/empty"]);
+    const task = await addTask(f, { title: "Empty attempt" });
+    const empty = await startImpl(f, task.key, { baseCommit: base });
+    await f.store.updateAttempt(f.projectId, empty.key, { branch: "feature/empty" });
+    await f.store.finishAttempt(f.projectId, empty.key, { status: "failed", outcome: "no" });
+    const gained = commit(f.root, { "src/other.ts": "other task\n" }, "other task");
+
+    const second = await startImpl(f, task.key, { baseCommit: gained });
+    const head = commit(f.root, { "src/app.ts": numbered(3) }, "second change");
+    await f.store.updateAttempt(f.projectId, second.key, { addCommits: [head] });
+    await f.store.finishAttempt(f.projectId, second.key, { status: "succeeded", outcome: "ok" });
+
+    const attempts = await f.store.listAttempts(f.projectId, task.key);
+    const decision = await f.run(
+      decideReview({
+        task: await f.store.getTask(f.projectId, task.key),
+        attempts,
+        root: f.root,
+        gate: GATE,
+      }),
+    );
+    expect(decision).toMatchObject({ base: gained, head });
+  });
+
+  test("an earlier attempt with commits but no base asks for --base", async () => {
+    const f = await fixture();
+    git(f.root, ["init", "-q", "-b", "main"]);
+    commit(f.root, BASE_FILES, "base");
+    const task = await addTask(f, { title: "Unbased change" });
+    const first = await startImpl(f, task.key);
+    git(f.root, ["checkout", "-q", "-b", "feature/first"]);
+    const firstHead = commit(f.root, { "src/screen.tsx": numbered(5) }, "screen");
+    git(f.root, ["checkout", "-q", "main"]);
+    await f.store.updateAttempt(f.projectId, first.key, {
+      branch: "feature/first",
+      addCommits: [firstHead],
+    });
+    await f.store.finishAttempt(f.projectId, first.key, { status: "succeeded", outcome: "ok" });
+    const second = await startImpl(f, task.key, { baseCommit: firstHead });
+    const secondHead = commit(f.root, { "src/app.ts": numbered(4) }, "second change");
+    await f.store.updateAttempt(f.projectId, second.key, { addCommits: [secondHead] });
+    await f.store.finishAttempt(f.projectId, second.key, { status: "succeeded", outcome: "ok" });
+
+    const attempts = await f.store.listAttempts(f.projectId, task.key);
+    const failure = await f
+      .run(
+        decideReview({
+          task: await f.store.getTask(f.projectId, task.key),
+          attempts,
+          root: f.root,
+          gate: GATE,
+        }),
+      )
+      .then(
+        () => null,
+        (error: unknown) => error as Error,
+      );
+    expect(failure?.message).toContain(first.key);
+    expect(failure?.message).toContain("but no base");
+    expect(failure?.message).toContain("pass --base");
+  });
+
+  test("a repair that continues an integration takes its commit, not the moved target branch", async () => {
+    const f = await fixture();
+    git(f.root, ["init", "-q", "-b", "main"]);
+    const base = commit(f.root, BASE_FILES, "base");
+    const task = await addTask(f, { title: "Repaired integration" });
+    const impl = await startImpl(f, task.key, { baseCommit: base });
+    git(f.root, ["checkout", "-q", "-b", "feature/gated"]);
+    const implHead = commit(f.root, HEAD_FILES, "gated change");
+    git(f.root, ["checkout", "-q", "main"]);
+    await f.store.updateAttempt(f.projectId, impl.key, {
+      branch: "feature/gated",
+      addCommits: [implHead],
+    });
+    await f.store.finishAttempt(f.projectId, impl.key, { status: "succeeded", outcome: "ok" });
+    const review = await startImpl(f, task.key, { kind: "review", baseCommit: implHead });
+    await f.store.finishAttempt(f.projectId, review.key, { status: "succeeded" });
+    git(f.root, ["merge", "-q", "--no-ff", "feature/gated", "-m", "integrate"]);
+    const integrated = git(f.root, ["rev-parse", "HEAD"]);
+    const integration = await startImpl(f, task.key, {
+      kind: "integration",
+      baseCommit: implHead,
+      branch: "main",
+    });
+    await f.store.updateAttempt(f.projectId, integration.key, { addCommits: [integrated] });
+    await f.store.finishAttempt(f.projectId, integration.key, { status: "succeeded" });
+    commit(f.root, { "src/later.ts": "later\n" }, "another task");
+
+    const repair = await startImpl(f, task.key, { repairOf: integration.key });
+    await f.store.finishAttempt(f.projectId, repair.key, { status: "succeeded", outcome: "ok" });
+
+    const attempts = await f.store.listAttempts(f.projectId, task.key);
+    const decision = await f.run(
+      decideReview({
+        task: await f.store.getTask(f.projectId, task.key),
+        attempts,
+        root: f.root,
+        gate: GATE,
+      }),
+    );
+    expect(decision.head).toBe(integrated);
+  });
+
+  test("a succeeded integration stops the walk, so a repair is reviewed from its own base", async () => {
+    const f = await fixture();
+    git(f.root, ["init", "-q", "-b", "main"]);
+    const base = commit(f.root, BASE_FILES, "base");
+    const task = await addTask(f, { title: "Integrated and repaired" });
+    const first = await startImpl(f, task.key, { baseCommit: base });
+    git(f.root, ["checkout", "-q", "-b", "feature/gated"]);
+    const firstHead = commit(f.root, HEAD_FILES, "gated change");
+    git(f.root, ["checkout", "-q", "main"]);
+    await f.store.updateAttempt(f.projectId, first.key, {
+      branch: "feature/gated",
+      addCommits: [firstHead],
+    });
+    await f.store.finishAttempt(f.projectId, first.key, { status: "succeeded", outcome: "ok" });
+    const review = await startImpl(f, task.key, { kind: "review", baseCommit: firstHead });
+    await f.store.finishAttempt(f.projectId, review.key, { status: "succeeded" });
+    git(f.root, ["merge", "-q", "--no-ff", "feature/gated", "-m", "integrate"]);
+    const integrated = git(f.root, ["rev-parse", "HEAD"]);
+    const integration = await startImpl(f, task.key, {
+      kind: "integration",
+      baseCommit: firstHead,
+      branch: "main",
+    });
+    await f.store.updateAttempt(f.projectId, integration.key, { addCommits: [integrated] });
+    await f.store.finishAttempt(f.projectId, integration.key, { status: "succeeded" });
+
+    const repair = await startImpl(f, task.key, { baseCommit: firstHead, repairOf: first.key });
+    const repairHead = commit(f.root, { "src/later.ts": "repaired\n" }, "repair");
+    await f.store.updateAttempt(f.projectId, repair.key, { addCommits: [repairHead] });
+    await f.store.finishAttempt(f.projectId, repair.key, { status: "succeeded", outcome: "ok" });
+
+    const attempts = await f.store.listAttempts(f.projectId, task.key);
+    const decision = await f.run(
+      decideReview({
+        task: await f.store.getTask(f.projectId, task.key),
+        attempts,
+        root: f.root,
+        gate: GATE,
+      }),
+    );
+    expect(decision).toMatchObject({ base: firstHead, head: repairHead });
+  });
 });

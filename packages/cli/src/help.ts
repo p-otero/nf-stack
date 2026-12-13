@@ -151,9 +151,9 @@ usage: nf <command> [options]      add --json for machine output
                                is required for a profile that needs the user's approval)
   review decide NF-001 [--base <sha>] [--head <sha>]
                                apply the policy's review_gate to the task, its acceptance
-                               evidence and its diff (base: the newest implementation or repair
-                               attempt's base, inherited from the attempt it continues and
-                               walked back over the earlier attempts whose work it contains;
+                               evidence and its diff (base: the latest succeeded implementation
+                               or repair attempt's base, inherited from the attempt it continues
+                               and walked back over the earlier attempts whose work it contains;
                                head: that attempt's last recorded commit, its branch tip or its
                                worktree's HEAD, else the branch or worktree of the attempt it
                                continues, and a recorded commit behind the branch tip or
