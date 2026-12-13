@@ -13,12 +13,22 @@ event. `nf attempt start --kind integration` then needs either a succeeded revie
 decision that skips the review. `nf stats --by review` groups the recorded decisions by the rule
 that made them.
 
+A decision that skips the review covers the work as it was. It stops counting when the task starts
+another implementation or repair attempt, or when one of them records a commit other than the one
+the decision compared. `nf attempt start --kind integration` then refuses, names that attempt and asks
+for `nf review decide` again. Recording the same commit, a thread, a branch or a worktree keeps the
+decision, and so does a research, review or integration attempt. NF sees what the attempts record: a
+commit nobody recorded does not change a decision. A succeeded review attempt keeps counting after a
+repair.
+
 Without a `review_gate`, every task is reviewed.
 
 ## Which commits it compares
 
-The base starts at the base commit of the latest succeeded implementation or repair attempt,
-inherited from the attempt it continues, and walks back over the task's earlier implementation and
+The base starts at the base commit of the latest succeeded implementation or repair attempt. Without
+one, it is inherited from the attempt it continues, never from before a succeeded integration: a
+repair of that integration starts at the integration's last commit, and any other repair fails asking
+for `--base`. From there the base walks back over the task's earlier implementation and
 repair attempts, with or without `--repair-of` and whatever their status. An earlier attempt's head
 is its last recorded commit, else its branch tip. When the current base contains that head — or, when
 the attempt recorded no commit, its branch tip contains the current base — and that attempt's own base
@@ -39,7 +49,9 @@ The head is, in order:
 
 1. that attempt's last recorded commit;
 2. its own branch tip or its worktree's `HEAD`;
-3. the branch or worktree of the attempt it continues.
+3. the branch or worktree of the attempt it continues, when the base does not contain it yet. One the
+   base contains is work from before this attempt, and an integration's target branch grows with every
+   other task, so a repair of an integration has to record its own commit, branch or worktree.
 
 A recorded commit that is strictly behind the branch tip the attempt recorded, or behind another
 commit it recorded, fails asking for `--head` and names both commits: the branch may carry someone

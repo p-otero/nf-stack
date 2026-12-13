@@ -19,13 +19,14 @@ import {
   touchedNotePaths,
   type ManifestChange,
 } from "../domain/review-gate.ts";
+import { deliversTaskChange } from "../domain/task-change.ts";
 import { generatedPaths } from "../git/git-attributes.ts";
 import { gitTextOrNull } from "../git/git-read.ts";
 import { TaskStore } from "../persistence/task-store.persistence.ts";
 import { changedFiles, treePaths } from "../system/git.ts";
 import {
   attemptChain,
-  deliversTaskChange,
+  contains,
   recordedHeadOf,
   resolveCommit,
   taskChangeBase,
@@ -103,25 +104,16 @@ const worktreeHead = Effect.fnUntraced(function* (worktree: string) {
   return head;
 });
 
-/** The branch or worktree of the attempt it continued, else null. An integration records the
- * shared target branch, which keeps growing with every other task, so its own commit answers first. */
+/** The branch or worktree of the attempt it continued, else null. A continued integration answers
+ * nothing: its commit is work already integrated, and the target branch it records grows with every
+ * other task, so neither says where the repair ended. */
 const continuedHead = Effect.fnUntraced(function* (
   root: string,
   attempt: Attempt,
   attempts: readonly Attempt[],
 ) {
   for (const candidate of attemptChain(attempt, attempts).slice(1)) {
-    const integrationCommit =
-      candidate.kind === ATTEMPT_KIND.INTEGRATION ? (candidate.commits.at(-1) ?? null) : null;
-    if (integrationCommit !== null) {
-      const head = yield* resolveCommit(root, integrationCommit);
-      if (head === null) {
-        return yield* askForHead(
-          `cannot resolve commit ${integrationCommit} recorded by ${candidate.key} in ${root}`,
-        );
-      }
-      return head;
-    }
+    if (candidate.kind === ATTEMPT_KIND.INTEGRATION) return null;
     if (candidate.branch !== null) {
       const head = yield* resolveCommit(root, candidate.branch);
       if (head === null) {
@@ -137,12 +129,12 @@ const continuedHead = Effect.fnUntraced(function* (
 });
 
 /** The commit the gate diffs: only the attempt's own records or the branch or worktree it
- * continued on, so neither another attempt's commit nor the checkout's HEAD answers for it. */
+ * continued on, so neither another attempt's commit nor the checkout's HEAD answers for it. A
+ * continued head the base already contains holds none of the attempt's work. */
 const headOf = Effect.fnUntraced(function* (
-  root: string,
-  given: string | undefined,
+  { root, head: given, attempts }: ReviewDecisionInput,
   attempt: Attempt | null,
-  attempts: readonly Attempt[],
+  base: string,
 ) {
   if (given !== undefined) return given;
   if (attempt === null) return yield* askForHead("no implementation or repair attempt to review");
@@ -153,7 +145,7 @@ const headOf = Effect.fnUntraced(function* (
   }
   if (attempt.worktree !== null) return yield* worktreeHead(attempt.worktree);
   const continued = yield* continuedHead(root, attempt, attempts);
-  if (continued !== null) return continued;
+  if (continued !== null && !(yield* contains(root, continued, base))) return continued;
   return yield* askForHead(`${attempt.key} has no commit, branch or worktree to review`);
 });
 
@@ -241,7 +233,7 @@ const gateDiff = Effect.fnUntraced(function* (input: ReviewDecisionInput, gate: 
           : `${attempt.key} has no base commit; pass --base`,
     });
   }
-  const head = yield* headOf(input.root, input.head, attempt, input.attempts);
+  const head = yield* headOf(input, attempt, base);
   const files = yield* changedFiles(input.root, base, head);
   if (files === null) {
     return yield* new NfError({

@@ -13,6 +13,7 @@ import {
 } from "@nf/contracts";
 import type { AttemptKind, AttemptLimit, PolicyLimits } from "@nf/contracts";
 import { REVIEW_DECISION_EVENT } from "../domain/review-gate.ts";
+import { deliversTaskChange } from "../domain/task-change.ts";
 import type { StoreContext } from "./store-rows.ts";
 
 /** What one guard sees of the start it may refuse; project-wide counts are the policy's scope. */
@@ -57,7 +58,23 @@ interface DependencyRow {
   status: string;
 }
 
-const ReviewGateNote = Schema.Struct({ review: Schema.Boolean });
+interface DecisionRow extends NoteRow {
+  id: string;
+}
+
+interface LaterWorkRow {
+  key: string;
+  kind: AttemptKind;
+  repair_of: string | null;
+  started: number;
+  recorded: number;
+  head: string | null;
+}
+
+const ReviewGateNote = Schema.Struct({
+  review: Schema.Boolean,
+  head: Schema.optionalKey(Schema.NullOr(Schema.String)),
+});
 const decodeReviewGateNote = Schema.decodeUnknownOption(Schema.fromJsonString(ReviewGateNote));
 
 const OVERRIDE_HINT = "use --override --reason <text> to bypass";
@@ -186,21 +203,59 @@ const integrationLock: AttemptGuard = (sql, request) => {
   );
 };
 
-const reviewSkipped = (
+/** The same commit, which either side may have recorded abbreviated. */
+const sameCommit = (a: string, b: string): boolean => a.startsWith(b) || b.startsWith(a);
+
+/** The first attempt that started, or recorded a commit other than the decided head, after the
+ * decision: the skip did not cover that work. */
+const workAfter = (
   sql: StoreContext["sql"],
   taskId: string,
-): Effect.Effect<boolean, SqlError> =>
+  decision: { readonly id: string; readonly head: string | null },
+): Effect.Effect<string | null, SqlError> =>
   Effect.map(
-    sql<NoteRow>`SELECT note FROM task_events
-      WHERE task_id = ${taskId} AND kind = ${REVIEW_DECISION_EVENT}
-      ORDER BY id DESC LIMIT 1`,
+    sql<LaterWorkRow>`SELECT a.key, a.kind, a.repair_of,
+        SUM(CASE WHEN e.kind = 'attempt_started' THEN 1 ELSE 0 END) AS started,
+        SUM(CASE WHEN e.kind = 'attempt_updated' AND e.note LIKE '%: %commit%'
+          THEN 1 ELSE 0 END) AS recorded,
+        (SELECT c.sha FROM attempt_commits c WHERE c.attempt_id = a.id
+          ORDER BY c.position DESC LIMIT 1) AS head
+      FROM attempts a JOIN task_events e ON e.attempt_id = a.id
+      WHERE a.task_id = ${taskId} AND e.id > ${decision.id}
+      GROUP BY a.id ORDER BY a.seq`,
     (rows) => {
-      const note = rows[0]?.note ?? null;
-      if (note === null) return false;
-      const decision = decodeReviewGateNote(note);
-      return Option.isSome(decision) && !decision.value.review;
+      for (const row of rows) {
+        if (!deliversTaskChange(row)) continue;
+        if (row.started > 0) return `${row.key} started`;
+        const covered =
+          row.head !== null && decision.head !== null && sameCommit(row.head, decision.head);
+        if (row.recorded > 0 && !covered) return `${row.key} recorded a commit`;
+      }
+      return null;
     },
   );
+
+/** Why the task's newest review_decision does not let an integration start; null when it does. */
+const unskippedReview = Effect.fnUntraced(function* (
+  sql: StoreContext["sql"],
+  request: AttemptGuardRequest,
+) {
+  const missing = `${request.taskKey} has no succeeded review attempt and no review_decision that skips one; review it first`;
+  const rows = yield* sql<DecisionRow>`SELECT id, note FROM task_events
+    WHERE task_id = ${request.taskId} AND kind = ${REVIEW_DECISION_EVENT}
+    ORDER BY id DESC LIMIT 1`;
+  const row = rows[0];
+  if (row === undefined || row.note === null) return missing;
+  const decision = decodeReviewGateNote(row.note);
+  if (Option.isNone(decision) || decision.value.review) return missing;
+  const later = yield* workAfter(sql, request.taskId, {
+    id: row.id,
+    head: decision.value.head ?? null,
+  });
+  return later === null
+    ? null
+    : `${request.taskKey} changed after the review_decision that skips its review (${later}); run 'nf review decide ${request.taskKey}' again`;
+});
 
 const reviewRequired: AttemptGuard = (sql, request) => {
   if (request.kind !== ATTEMPT_KIND.INTEGRATION) return Effect.succeed(null);
@@ -210,12 +265,15 @@ const reviewRequired: AttemptGuard = (sql, request) => {
     LIMIT 1`;
   return Effect.flatMap(succeeded, (rows): Effect.Effect<AttemptRefusal | null, SqlError> => {
     if (rows.length > 0) return Effect.succeed(null);
-    const refusal: AttemptRefusal = {
-      limit: ATTEMPT_LIMIT.REVIEW,
-      code: "review_required",
-      message: `${request.taskKey} has no succeeded review attempt and no review_decision that skips one; review it first, or ${OVERRIDE_HINT}`,
-    };
-    return Effect.map(reviewSkipped(sql, request.taskId), (skipped) => (skipped ? null : refusal));
+    return Effect.map(unskippedReview(sql, request), (why) =>
+      why === null
+        ? null
+        : {
+            limit: ATTEMPT_LIMIT.REVIEW,
+            code: "review_required",
+            message: `${why}, or ${OVERRIDE_HINT}`,
+          },
+    );
   });
 };
 

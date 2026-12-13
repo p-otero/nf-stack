@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -17,6 +17,7 @@ import {
 import type {
   Attempt,
   ChangedFile,
+  StartAttemptInput,
   Task,
   TaskEvent,
   UiChange,
@@ -34,6 +35,7 @@ import {
 } from "./helpers.ts";
 import type { Fixture } from "./helpers.ts";
 
+setDefaultTimeout(60_000);
 afterEach(cleanupAll);
 
 const AT = "2026-01-01T12:00:00.000Z";
@@ -241,6 +243,101 @@ const changeOf = (
   events: readonly TaskEvent[] = [],
 ) => f.run(uiChangeOf({ root: f.root, attempts, review: reviewPolicy, events }));
 
+const currentChange = async (f: Fixture, taskKey: string) =>
+  changeOf(
+    f,
+    await f.store.listAttempts(f.projectId, taskKey),
+    await review(f),
+    await f.store.listEvents(f.projectId, taskKey),
+  );
+
+/** What `nf task show` and the board say. */
+const shownChange = async (f: Fixture, taskKey: string) =>
+  f.run(
+    taskUiChange({
+      root: f.root,
+      attempts: await f.store.listAttempts(f.projectId, taskKey),
+      review: await review(f),
+      events: await f.store.listEvents(f.projectId, taskKey),
+    }),
+  );
+
+/** Accept as the coordinator does: with the measured change and no person. */
+const acceptAlone = async (f: Fixture, taskKey: string) =>
+  f.store.acceptTask(f.projectId, taskKey, {
+    themes: ["light", "dark"],
+    uiChange: await currentChange(f, taskKey),
+  });
+
+const APP = "packages/board/src/App.tsx";
+const DIALOG = "packages/board/src/components/confirm-dialog.tsx";
+const NEW_DIALOG = `large (new screen ${DIALOG})`;
+
+/** A `ui` task with its acceptance passed, in a repository whose `main` has a 10-line screen. */
+async function uiTask(f: Fixture, ui = true): Promise<{ key: string; base: string }> {
+  writeConfig(f, CONFIG);
+  git(f.root, ["init", "-q", "-b", "main"]);
+  const base = commit(f.root, { [APP]: numbered(10) }, "base");
+  const task = await addTask(f, { ui });
+  await passAll(f, task.key);
+  return { key: task.key, base };
+}
+
+/** A succeeded attempt that committed `files` on `branch`, created from `main` when new. */
+async function implemented(
+  f: Fixture,
+  taskKey: string,
+  branch: string,
+  files: Readonly<Record<string, string>>,
+  start: Partial<StartAttemptInput>,
+): Promise<Attempt> {
+  const attempt = await startImpl(f, taskKey, start);
+  const head = commitOn(f, branch, files, `change on ${branch}`);
+  const recorded = await f.store.updateAttempt(f.projectId, attempt.key, {
+    branch,
+    addCommits: [head],
+  });
+  await f.store.finishAttempt(f.projectId, attempt.key, { status: "succeeded" });
+  return recorded;
+}
+
+/** A succeeded integration that merged `branch` into `main`, with its screenshots. */
+async function integrateBranch(
+  f: Fixture,
+  taskKey: string,
+  branch: string,
+  over: { readonly recorded: boolean } = { recorded: true },
+): Promise<Attempt> {
+  await reviewed(f, taskKey);
+  const base = git(f.root, ["rev-parse", "main"]);
+  const attempt = await startImpl(f, taskKey, {
+    kind: "integration",
+    branch: "main",
+    ...(over.recorded ? { baseCommit: base } : {}),
+  });
+  git(f.root, ["merge", "-q", "--no-ff", branch, "-m", `integrate ${branch}`]);
+  if (over.recorded) {
+    const merge = git(f.root, ["rev-parse", "main"]);
+    await f.store.updateAttempt(f.projectId, attempt.key, { addCommits: [merge] });
+  }
+  await f.store.finishAttempt(f.projectId, attempt.key, { status: "succeeded" });
+  await attachScreenshots(f, attempt.key);
+  return attempt;
+}
+
+/** The user asks for a fix after an integration: a one-line repair, integrated as well. */
+async function repairedAndIntegrated(f: Fixture, taskKey: string, repairOf: string) {
+  await f.store.rejectReview(f.projectId, taskKey, "the spacing is off");
+  await implemented(
+    f,
+    taskKey,
+    "feature/repair",
+    { "packages/board/src/spacing.ts": numbered(1) },
+    { baseCommit: git(f.root, ["rev-parse", "main"]), repairOf },
+  );
+  return integrateBranch(f, taskKey, "feature/repair");
+}
+
 describe("classifying a UI change", () => {
   test("lines and files over the UI paths decide small or large", () => {
     const small = classifyUiChange(
@@ -418,17 +515,17 @@ const smallBranch = (f: Fixture) =>
     { "packages/board/src/App.tsx": numbered(30), "README.md": "readme\n\nmore\n" },
   );
 
-describe("accepting a UI change", () => {
-  const CONFIG = [
-    "ui:",
-    "  themes: [light, dark]",
-    "  review:",
-    "    paths: ['packages/board/src/**']",
-    "    maxChangedLines: 100",
-    "    maxChangedFiles: 4",
-    "",
-  ].join("\n");
+const CONFIG = [
+  "ui:",
+  "  themes: [light, dark]",
+  "  review:",
+  "    paths: ['packages/board/src/**']",
+  "    maxChangedLines: 100",
+  "    maxChangedFiles: 4",
+  "",
+].join("\n");
 
+describe("accepting a UI change", () => {
   test("a small change accepts without the user and records its size", async () => {
     const f = await fixture();
     writeConfig(f, CONFIG);
@@ -729,22 +826,24 @@ describe("accepting a UI change", () => {
       await rejectionMessage(
         f.store.acceptTask(f.projectId, task.key, { themes: ["light", "dark"] }),
       ),
-    ).toMatch(/--approved-by-user/);
+    ).toMatch(/UI change: not sized; .*ui\.review.*--approved-by-user/);
   });
 
-  test("a change NF cannot measure still needs the user", async () => {
+  test("a change NF cannot measure needs the user and says why", async () => {
     const f = await fixture();
     writeConfig(f, CONFIG);
     const task = await addTask(f, { ui: true });
     const attempt = await startImpl(f, task.key);
+    expect(await shownChange(f, task.key)).toBeNull();
     await attachScreenshots(f, attempt.key);
     await inReview(f, task.key, attempt.key);
-    expect(await changeOf(f, [attempt], await review(f))).toBeNull();
-    expect(
-      await rejectionMessage(
-        f.store.acceptTask(f.projectId, task.key, { themes: ["light", "dark"] }),
-      ),
-    ).toMatch(/--approved-by-user/);
+
+    const why = "large (T-001-A1: no base commit to measure its change from)";
+    expect((await currentChange(f, task.key))?.text).toBe(why);
+    expect(await shownChange(f, task.key)).toBe(why);
+    expect(await rejectionMessage(acceptAlone(f, task.key))).toContain(
+      `a person's approval (UI change: ${why})`,
+    );
   });
 
   test("the reported text prefers the recorded verdict over a fresh diff", async () => {
@@ -1102,5 +1201,180 @@ describe("accepting a UI change", () => {
       uiChange: change,
     });
     expect(done.status).toBe("done");
+  });
+});
+
+describe("a UI change over several integrations", () => {
+  test("an attempt that wrote nothing before the integration does not hide its screen", async () => {
+    const f = await fixture();
+    const { key, base } = await uiTask(f);
+    const screen = await implemented(
+      f,
+      key,
+      "feature/ui",
+      { [DIALOG]: numbered(20) },
+      { baseCommit: base },
+    );
+    const failed = await startImpl(f, key, { baseCommit: base });
+    await f.store.finishAttempt(f.projectId, failed.key, { status: "failed" });
+    await integrateBranch(f, key, "feature/ui");
+    await repairedAndIntegrated(f, key, screen.key);
+
+    expect((await currentChange(f, key))?.text).toBe(NEW_DIALOG);
+    expect(await shownChange(f, key)).toBe(NEW_DIALOG);
+    expect(await rejectionMessage(acceptAlone(f, key))).toContain(`(UI change: ${NEW_DIALOG})`);
+  });
+
+  test("a parallel attempt before the integration does not hide its screen", async () => {
+    const f = await fixture();
+    const { key, base } = await uiTask(f);
+    const screen = await implemented(
+      f,
+      key,
+      "feature/ui",
+      { [DIALOG]: numbered(20) },
+      { baseCommit: base },
+    );
+    await implemented(
+      f,
+      key,
+      "feature/parallel",
+      { "packages/board/src/label.ts": numbered(1) },
+      { baseCommit: base },
+    );
+    await integrateBranch(f, key, "feature/ui");
+    await repairedAndIntegrated(f, key, screen.key);
+
+    expect((await currentChange(f, key))?.text).toBe(NEW_DIALOG);
+    expect(await rejectionMessage(acceptAlone(f, key))).toContain(`(UI change: ${NEW_DIALOG})`);
+  });
+
+  test("an earlier integration that recorded nothing needs the user and says which one", async () => {
+    const f = await fixture();
+    const { key, base } = await uiTask(f);
+    const screen = await implemented(
+      f,
+      key,
+      "feature/ui",
+      { [DIALOG]: numbered(20) },
+      { baseCommit: base },
+    );
+    const blank = await integrateBranch(f, key, "feature/ui", { recorded: false });
+    await repairedAndIntegrated(f, key, screen.key);
+
+    const why = `large (${blank.key}: no base commit to measure its change from)`;
+    expect(await shownChange(f, key)).toBe(why);
+    expect(await rejectionMessage(acceptAlone(f, key))).toContain(`(UI change: ${why})`);
+  });
+
+  const SIX_LINES = "small (6 lines, 1 file)";
+
+  test("a cancelled attempt that recorded nothing leaves a small change to the coordinator", async () => {
+    const f = await fixture();
+    const { key, base } = await uiTask(f);
+    const small = await implemented(
+      f,
+      key,
+      "feature/ui",
+      { [APP]: numbered(16) },
+      { baseCommit: base },
+    );
+    const cancelled = await startImpl(f, key);
+    await f.store.finishAttempt(f.projectId, cancelled.key, { status: "cancelled" });
+    await integrateBranch(f, key, "feature/ui");
+    await repairedAndIntegrated(f, key, small.key);
+
+    expect(await shownChange(f, key)).toBe(SIX_LINES);
+    expect((await acceptAlone(f, key)).task.status).toBe("done");
+  });
+
+  test("a small change rebased onto another task's screen with its old base stays small", async () => {
+    const f = await fixture();
+    const { key, base } = await uiTask(f);
+    commit(f.root, { "packages/board/src/pages/Other.tsx": numbered(5) }, "another task");
+    const small = await implemented(
+      f,
+      key,
+      "feature/ui",
+      { [APP]: numbered(16) },
+      { baseCommit: base },
+    );
+    await integrateBranch(f, key, "feature/ui");
+    await repairedAndIntegrated(f, key, small.key);
+
+    expect(await shownChange(f, key)).toBe(SIX_LINES);
+    expect((await acceptAlone(f, key)).task.status).toBe("done");
+  });
+
+  test("a branch deleted after its integration leaves a small change small", async () => {
+    const f = await fixture();
+    const { key, base } = await uiTask(f);
+    const small = await startImpl(f, key, { baseCommit: base });
+    commitOn(f, "feature/ui", { [APP]: numbered(16) }, "six lines");
+    await f.store.updateAttempt(f.projectId, small.key, { branch: "feature/ui" });
+    await f.store.finishAttempt(f.projectId, small.key, { status: "succeeded" });
+    await integrateBranch(f, key, "feature/ui");
+    git(f.root, ["branch", "-q", "-D", "feature/ui"]);
+    await repairedAndIntegrated(f, key, small.key);
+
+    expect(await shownChange(f, key)).toBe(SIX_LINES);
+    expect((await acceptAlone(f, key)).task.status).toBe("done");
+  });
+});
+
+describe("a UI change after a reopen", () => {
+  test("a close that checked no UI does not approve the screen it left", async () => {
+    const f = await fixture();
+    const { key, base } = await uiTask(f, false);
+    const screen = await implemented(
+      f,
+      key,
+      "feature/ui",
+      { [DIALOG]: numbered(20) },
+      { baseCommit: base },
+    );
+    await integrateBranch(f, key, "feature/ui");
+    await f.store.acceptTask(f.projectId, key);
+    await f.store.setStatus(f.projectId, key, "todo", { reopen: true });
+    await f.store.updateTask(f.projectId, key, { ui: true });
+    await passAll(f, key);
+    await implemented(
+      f,
+      key,
+      "feature/repair",
+      { "packages/board/src/spacing.ts": numbered(1) },
+      { baseCommit: git(f.root, ["rev-parse", "main"]), repairOf: screen.key },
+    );
+    await integrateBranch(f, key, "feature/repair");
+
+    expect(await shownChange(f, key)).toBe(NEW_DIALOG);
+    expect(await rejectionMessage(acceptAlone(f, key))).toContain(`(UI change: ${NEW_DIALOG})`);
+  });
+
+  test("a repair without a base after an approval says why it needs the user", async () => {
+    const f = await fixture();
+    const { key, base } = await uiTask(f);
+    const small = await implemented(
+      f,
+      key,
+      "feature/ui",
+      { [APP]: numbered(16) },
+      { baseCommit: base },
+    );
+    await integrateBranch(f, key, "feature/ui");
+    expect((await acceptAlone(f, key)).task.status).toBe("done");
+    await f.store.setStatus(f.projectId, key, "todo", { reopen: true });
+    const repair = await implemented(
+      f,
+      key,
+      "feature/repair",
+      { [APP]: numbered(17) },
+      { repairOf: small.key },
+    );
+    await attachScreenshots(f, repair.key);
+
+    const why = `large (${repair.key}: no base commit to measure its change from)`;
+    expect(await shownChange(f, key)).toBe(why);
+    expect(await rejectionMessage(acceptAlone(f, key))).toContain(`(UI change: ${why})`);
   });
 });

@@ -25,7 +25,7 @@ nf attempt show OR-001-A1 --reports
   ([Policy](policy.md#limits)).
 - An integration without `--branch`, or while another integration holds that branch.
 - An integration without a succeeded review attempt or a [review decision](review-gate.md) that
-  skips it.
+  skips it. A skip stops counting once a later attempt or commit changes the work it covered.
 - No route (next section).
 
 `--override --reason "..."` starts anyway and records an override event.

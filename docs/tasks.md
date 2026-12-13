@@ -78,7 +78,9 @@ count those.
 
 `--override --reason "..."` bypasses open children and records it. It does not bypass the design
 and UI checks. A close is checked as the task was and as it now is, so `--kind` or `--ui`/`--no-ui` in
-the same call cannot skip a check: change the kind or the flag in a separate call.
+the same call cannot skip a check: change the kind or the flag in a separate call. Acceptance works
+the same way: a call that closes the task cannot drop a criterion that does not pass, with
+`--remove-acceptance` or with a new `--acceptance` list. Edit the list in a separate call.
 
 ## Dependencies
 
