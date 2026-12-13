@@ -14,12 +14,12 @@ decision that skips the review. `nf stats --by review` groups the recorded decis
 that made them.
 
 A decision that skips the review covers the work as it was. It stops counting when the task starts
-another implementation or repair attempt, or when one of them records a commit other than the one
-the decision compared. `nf attempt start --kind integration` then refuses, names that attempt and asks
-for `nf review decide` again. Recording the same commit, a thread, a branch or a worktree keeps the
-decision, and so does a research, review or integration attempt. NF sees what the attempts record: a
-commit nobody recorded does not change a decision. A succeeded review attempt keeps counting after a
-repair.
+another implementation or repair attempt, or when one of them records any commit other than the one
+the decision compared, also together with it. `nf attempt start --kind integration` then refuses,
+names that attempt and asks for `nf review decide` again. Recording the same commit, a thread, a
+branch or a worktree keeps the decision, and so does a research, review or integration attempt. NF
+sees what the attempts record: a commit nobody recorded does not change a decision. A succeeded review
+attempt keeps counting after a repair.
 
 Without a `review_gate`, every task is reviewed.
 

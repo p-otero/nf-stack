@@ -134,6 +134,31 @@ describe("integration requires review", () => {
     );
   });
 
+  test("a skip stops counting when another commit is recorded before the decided one", async () => {
+    for (const updates of [[[NEWER, HEAD]], [[NEWER], [HEAD]]]) {
+      const f = await fixture();
+      const t = await addTask(f);
+      const first = await implemented(f, t.key, null);
+      await decide(f, t.key, false, HEAD);
+      for (const addCommits of updates)
+        await f.store.updateAttempt(f.projectId, first, { addCommits });
+      await rejects(
+        () => startIntegration(f, t.key),
+        "review_required",
+        new RegExp(`${first} recorded a commit.*run 'nf review decide ${t.key}' again`),
+      );
+    }
+  });
+
+  test("a commit recorded before the decision does not void the skip", async () => {
+    const f = await fixture();
+    const t = await addTask(f);
+    const first = await implemented(f, t.key, NEWER);
+    await decide(f, t.key, false, HEAD);
+    await f.store.updateAttempt(f.projectId, first, { addCommits: [HEAD], branch: "feature/one" });
+    expect((await startIntegration(f, t.key)).kind).toBe("integration");
+  });
+
   test("bookkeeping that leaves the covered commit as it was keeps the skip", async () => {
     const f = await fixture();
     const t = await addTask(f);

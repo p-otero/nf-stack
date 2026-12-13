@@ -167,17 +167,23 @@ const workContained = Effect.fnUntraced(function* (
   return !endsAtCommit && (yield* contains(root, base, head));
 });
 
+/** An integration that may have changed its target. One that failed after recording a commit may have
+ * landed it; one that failed and recorded none only names the shared branch, which says nothing. */
+const landedIntegration = (attempt: Attempt): boolean =>
+  succeededIntegration(attempt) ||
+  (attempt.kind === ATTEMPT_KIND.INTEGRATION && attempt.commits.length > 0);
+
 /**
  * The attempts whose change a UI approval covers, newest first: the attempt itself, then every
- * earlier succeeded integration. An integration stops the review range because its work was
- * reviewed; it does not approve a screen, and its own range holds whatever it took in.
+ * earlier integration that may have landed. A succeeded integration stops the review range because
+ * its work was reviewed; it does not approve a screen, and its own range holds whatever it took in.
  */
 export const changeStretches = (
   attempt: Attempt,
   attempts: readonly Attempt[],
 ): readonly Attempt[] => [
   attempt,
-  ...earlierAttempts(attempt, attempts).filter(succeededIntegration).toReversed(),
+  ...earlierAttempts(attempt, attempts).filter(landedIntegration).toReversed(),
 ];
 
 /** What an attempt recorded as its head, and what lies ahead of it. */

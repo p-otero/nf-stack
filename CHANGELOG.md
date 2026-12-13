@@ -20,7 +20,8 @@ What changed for people who use `nf`, newest first. How to update is in
 ### Fixed
 
 - An attempt that failed, recorded nothing or ran in parallel before an integration no longer hides a
-  screen the user has not approved. (NF-131)
+  screen the user has not approved. Neither does an integration that failed after recording the commit
+  it landed. (NF-131)
 - After a reopen, only a close that checked the interface counts as an earlier approval. (NF-131)
 - When NF cannot measure an interface change, `nf task show` and the refusal of `nf task accept` say why
   a person has to approve it. A small change no longer needs one because of a cancelled attempt, a rebase

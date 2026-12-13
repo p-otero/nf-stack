@@ -1267,7 +1267,59 @@ describe("a UI change over several integrations", () => {
     expect(await rejectionMessage(acceptAlone(f, key))).toContain(`(UI change: ${why})`);
   });
 
+  for (const land of ["squash", "cherry-pick"] as const) {
+    test(`a screen a failed integration landed with a ${land} still needs the user after a retry`, async () => {
+      const f = await fixture();
+      const { key, base } = await uiTask(f);
+      await implemented(f, key, "feature/ui", { [DIALOG]: numbered(20) }, { baseCommit: base });
+      await reviewed(f, key);
+      const failed = await startImpl(f, key, {
+        kind: "integration",
+        baseCommit: base,
+        branch: "main",
+      });
+      if (land === "squash") {
+        git(f.root, ["merge", "-q", "--squash", "feature/ui"]);
+        git(f.root, ["commit", "-q", "-m", "squash the screen"]);
+      } else git(f.root, ["cherry-pick", "-x", "feature/ui"]);
+      const landed = git(f.root, ["rev-parse", "main"]);
+      await f.store.updateAttempt(f.projectId, failed.key, { addCommits: [landed] });
+      await f.store.finishAttempt(f.projectId, failed.key, { status: "failed" });
+
+      const retry = await startImpl(f, key, {
+        kind: "integration",
+        baseCommit: landed,
+        branch: "main",
+      });
+      const fixed = commit(f.root, { [APP]: numbered(12) }, "fix the build");
+      await f.store.updateAttempt(f.projectId, retry.key, { addCommits: [fixed] });
+      await f.store.finishAttempt(f.projectId, retry.key, { status: "succeeded" });
+      await attachScreenshots(f, retry.key);
+
+      expect(await shownChange(f, key)).toBe(NEW_DIALOG);
+      expect(await rejectionMessage(acceptAlone(f, key))).toContain(`(UI change: ${NEW_DIALOG})`);
+    });
+  }
+
   const SIX_LINES = "small (6 lines, 1 file)";
+
+  test("a failed integration that recorded no commit does not ask for the user", async () => {
+    const f = await fixture();
+    const { key, base } = await uiTask(f);
+    await implemented(f, key, "feature/ui", { [APP]: numbered(16) }, { baseCommit: base });
+    await reviewed(f, key);
+    const failed = await startImpl(f, key, {
+      kind: "integration",
+      baseCommit: base,
+      branch: "main",
+    });
+    await f.store.finishAttempt(f.projectId, failed.key, { status: "failed" });
+    commit(f.root, { "packages/board/src/pages/Other.tsx": numbered(5) }, "another task");
+    await integrateBranch(f, key, "feature/ui");
+
+    expect(await shownChange(f, key)).toBe(SIX_LINES);
+    expect((await acceptAlone(f, key)).task.status).toBe("done");
+  });
 
   test("a cancelled attempt that recorded nothing leaves a small change to the coordinator", async () => {
     const f = await fixture();

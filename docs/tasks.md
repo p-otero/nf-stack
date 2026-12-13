@@ -106,9 +106,10 @@ other, and name them. A task waits on what it needs, and a parent waits on its c
 child C and C needs D, then D cannot need P. A closed task holds nobody, and neither does a needed task
 that is already integrated.
 
-A store from an earlier version can already hold such a loop. It opens as usual, and `nf task accept` on
-the parent names the loop and the two ways out: make one of its needs links a parent link with
-`nf task depend <task> --on <other> --kind parent`, or accept the parent with `--override --reason`.
+A store from an earlier version can already hold such a loop, and reopening a closed task can wake one
+up. The store opens as usual, and `nf task accept` on the parent names the loop and the two ways out:
+make one of its needs links a parent link with `nf task depend <task> --on <other> --kind parent`, or
+accept the parent with `--override --reason`.
 
 ## Store
 

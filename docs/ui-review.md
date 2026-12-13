@@ -71,10 +71,15 @@ and a refusal from the gate stays next to the buttons. A snapshot cannot write a
 NF measures the change in each stretch of work the task delivered: the `git diff --numstat` from the
 base [`nf review decide`](review-gate.md#which-commits-it-compares) uses for that stretch to its last
 recorded commit (or its branch), limited to the UI paths of [`ui.review`](configuration.md#ui). An
-integration stops the review range, but it does not approve a screen, so each earlier succeeded
-integration is measured too, from its own base to its own last commit, and the most demanding stretch
-decides. Measuring each one on its own keeps the commits main gained in between out, and an attempt
-that failed, recorded nothing or ran in parallel does not hide what an integration took in.
+integration stops the review range, but it does not approve a screen, so each earlier integration that
+succeeded or recorded a commit is measured too, from its own base to its own last commit, and the most
+demanding stretch decides. Measuring each one on its own keeps the commits main gained in between out,
+and an attempt that failed, recorded nothing or ran in parallel does not hide what an integration took
+in.
+
+An integration can fail after its work reached the target, so record its commits even then. One that
+failed and recorded none is not measured: its branch is the shared target, which does not say whether
+it landed anything.
 
 After a reopen, NF does not measure again what an earlier close approved. Only a done close that
 checked the interface counts: one that closed the task before it was marked `ui` approved no screen.

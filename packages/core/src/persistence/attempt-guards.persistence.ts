@@ -62,13 +62,12 @@ interface DecisionRow extends NoteRow {
   id: string;
 }
 
-interface LaterWorkRow {
+interface LaterWorkRow extends NoteRow {
+  id: string;
   key: string;
   kind: AttemptKind;
   repair_of: string | null;
-  started: number;
-  recorded: number;
-  head: string | null;
+  event: string;
 }
 
 const ReviewGateNote = Schema.Struct({
@@ -206,34 +205,36 @@ const integrationLock: AttemptGuard = (sql, request) => {
 /** The same commit, which either side may have recorded abbreviated. */
 const sameCommit = (a: string, b: string): boolean => a.startsWith(b) || b.startsWith(a);
 
+/** How many commits an `attempt_updated` note says it added: each stored commit adds one `commit`. */
+const commitsAdded = (note: string | null): number =>
+  (note ?? "").split(/: |, /).filter((change) => change === "commit").length;
+
 /** The first attempt that started, or recorded a commit other than the decided head, after the
- * decision: the skip did not cover that work. */
-const workAfter = (
+ * decision: the skip did not cover that work. Commits are only ever appended, so the ones added
+ * since are the last of the attempt. */
+const workAfter = Effect.fnUntraced(function* (
   sql: StoreContext["sql"],
   taskId: string,
   decision: { readonly id: string; readonly head: string | null },
-): Effect.Effect<string | null, SqlError> =>
-  Effect.map(
-    sql<LaterWorkRow>`SELECT a.key, a.kind, a.repair_of,
-        SUM(CASE WHEN e.kind = 'attempt_started' THEN 1 ELSE 0 END) AS started,
-        SUM(CASE WHEN e.kind = 'attempt_updated' AND e.note LIKE '%: %commit%'
-          THEN 1 ELSE 0 END) AS recorded,
-        (SELECT c.sha FROM attempt_commits c WHERE c.attempt_id = a.id
-          ORDER BY c.position DESC LIMIT 1) AS head
-      FROM attempts a JOIN task_events e ON e.attempt_id = a.id
-      WHERE a.task_id = ${taskId} AND e.id > ${decision.id}
-      GROUP BY a.id ORDER BY a.seq`,
-    (rows) => {
-      for (const row of rows) {
-        if (!deliversTaskChange(row)) continue;
-        if (row.started > 0) return `${row.key} started`;
-        const covered =
-          row.head !== null && decision.head !== null && sameCommit(row.head, decision.head);
-        if (row.recorded > 0 && !covered) return `${row.key} recorded a commit`;
-      }
-      return null;
-    },
-  );
+) {
+  const later = yield* sql<LaterWorkRow>`SELECT a.id, a.key, a.kind, a.repair_of,
+      e.kind AS event, e.note
+    FROM task_events e JOIN attempts a ON a.id = e.attempt_id
+    WHERE a.task_id = ${taskId} AND e.id > ${decision.id}
+      AND e.kind IN ('attempt_started', 'attempt_updated')
+    ORDER BY e.id`;
+  const added = new Map<string, number>();
+  for (const row of later.filter(deliversTaskChange)) {
+    if (row.event === "attempt_started") return `${row.key} started`;
+    const count = (added.get(row.id) ?? 0) + commitsAdded(row.note);
+    added.set(row.id, count);
+    const commits = yield* sql<{ sha: string }>`SELECT sha FROM attempt_commits
+      WHERE attempt_id = ${row.id} ORDER BY position DESC LIMIT ${count}`;
+    if (commits.some(({ sha }) => decision.head === null || !sameCommit(sha, decision.head)))
+      return `${row.key} recorded a commit`;
+  }
+  return null;
+});
 
 /** Why the task's newest review_decision does not let an integration start; null when it does. */
 const unskippedReview = Effect.fnUntraced(function* (
