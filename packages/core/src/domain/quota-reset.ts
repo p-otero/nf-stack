@@ -40,10 +40,10 @@ const MAX_RESET_AHEAD_MS = 35 * 86_400_000;
 /** zai reports the reset in UTC+8 unless it states a zone, e.g. code 1308's "will reset at". */
 const ZAI_OFFSET_MINUTES = 8 * 60;
 const ZAI_RESET =
-  /(?:limit\s+will\s+reset|limit\s+resets?|resets?|reset)\s*(?:at|on)?\s*(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?\s*(Z(?![A-Za-z])|(?:UTC|GMT)?[+-]\d{1,2}(?::?\d{2})?|UTC|GMT)?/gi;
+  /(?:limit\s+will\s+reset|limit\s+resets?|resets?|reset)\s*(?:at|on)?\s*(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?\s*(Z(?![A-Za-z])|(?:UTC|GMT)?\s*[+-]\d{1,2}(?::?\d{2})?|UTC|GMT)?/gi;
 
-/** The offset a stated zone carries: `Z`, `UTC`, `GMT`, `UTC+8`, `GMT-05:00` or a bare `+0800`. */
-const ZONE_OFFSET = /^(?:UTC|GMT)?([+-])(\d{1,2})(?::?(\d{2}))?$/i;
+/** The offset a stated zone carries: `Z`, `UTC`, `GMT`, `UTC +8`, `GMT-05:00` or a bare `+0800`. */
+const ZONE_OFFSET = /^(?:UTC|GMT)?\s*([+-])(\d{1,2})(?::?(\d{2}))?$/i;
 
 function zoneOffsetMinutes(zone: string): number | null {
   if (/^(?:Z|UTC|GMT)$/i.test(zone)) return 0;

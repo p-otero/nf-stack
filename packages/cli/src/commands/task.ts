@@ -271,6 +271,7 @@ const closingUi = Effect.fn("cli.task.closingUi")(function* (
         root: project.root_path,
         attempts: yield* store.listAttempts(project.id, key),
         review: config.uiReview,
+        events: yield* store.listEvents(project.id, key),
       })
     : null;
   return { themes: config.themes, uiChange };

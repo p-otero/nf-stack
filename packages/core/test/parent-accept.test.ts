@@ -224,6 +224,9 @@ describe("every path to done runs the accept checks", () => {
     expect(refused.code).toBe("children_incomplete");
     expect(refused.message).toContain(`children not done: ${child.key} (todo)`);
     expect(refused.message).toContain(
+      "if that extra parent edge was meant as --depends-on and 0.4.0 stored it as parent",
+    );
+    expect(refused.message).toContain(
       `repair it with 'nf task depend ${child.key} --on ${dependency.key} --kind needs'`,
     );
     expect((await f.store.getTask(f.projectId, dependency.key)).status).toBe("review");

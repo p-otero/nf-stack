@@ -144,6 +144,48 @@ function attachThemes(
   }
 }
 
+/** Start one attempt on T-001 with an explicit route; returns its key. */
+function startAttempt(home: string, cwd: string, kind: string, extra: string[] = []): string {
+  const started = run(home, cwd, [
+    "attempt",
+    "start",
+    "T-001",
+    "--kind",
+    kind,
+    "--mechanism",
+    "direct",
+    "--provider",
+    "pi",
+    "--model",
+    "gpt-x",
+    ...extra,
+  ]);
+  expect(started.code).toBe(0);
+  return started.out.trim().split(/\s+/)[0] ?? "";
+}
+
+/** The one light screenshot the project declares, on `attempt`. */
+function attachLight(home: string, cwd: string, attempt: string): void {
+  writeFileSync(join(cwd, "light.png"), PNG);
+  nf(home, cwd, [
+    "attempt",
+    "attach",
+    attempt,
+    "--file",
+    "light.png",
+    "--kind",
+    "screenshot",
+    "--theme",
+    "light",
+    "--name",
+    "screen",
+  ]);
+}
+
+function rejectReview(home: string, cwd: string): void {
+  nf(home, cwd, ["task", "reject", "T-001", "--comment", "the heading is missing"]);
+}
+
 describe("nf ui tasks", () => {
   test("--ui and --no-ui show in json, task list and task show", () => {
     const { home, cwd } = project();
@@ -685,5 +727,124 @@ describe("task set --status done runs the accept checks", () => {
     expect(nf(home, cwd, ["task", "accept", "T-001", "--approved-by-user"])).toContain(
       "T-001  done",
     );
+  });
+});
+
+describe("a ui approval survives an integration", () => {
+  const CONFIG = [
+    "ui:",
+    "  themes: [light]",
+    "  review:",
+    "    paths: ['packages/board/src/**']",
+    "    maxChangedLines: 100",
+    "",
+  ].join("\n");
+
+  test("a screen integrated before a repair still needs the user, and a reopen does not", () => {
+    const { home, cwd } = project();
+    writeConfig(home, CONFIG);
+    const base = commit(cwd, "packages/board/src/App.tsx", numbered(10));
+    const trunk = git(cwd, ["rev-parse", "--abbrev-ref", "HEAD"]);
+    nf(home, cwd, [
+      "task",
+      "add",
+      "--title",
+      "A screen",
+      "--goal",
+      "it renders",
+      "--acceptance",
+      "it renders",
+      "--ui",
+    ]);
+    nf(home, cwd, ["task", "check", "T-001", "--item", "1", "--result", "pass"]);
+
+    git(cwd, ["checkout", "-q", "-b", "feature/ui"]);
+    const screen = commit(cwd, "packages/board/src/components/confirm-dialog.tsx", numbered(20));
+    git(cwd, ["checkout", "-q", trunk]);
+    const first = startAttempt(home, cwd, "implementation", ["--base-commit", base]);
+    nf(home, cwd, ["attempt", "update", first, "--branch", "feature/ui", "--add-commit", screen]);
+    nf(home, cwd, ["attempt", "finish", first, "--status", "succeeded"]);
+    const review = startAttempt(home, cwd, "review", ["--base-commit", screen]);
+    nf(home, cwd, ["attempt", "finish", review, "--status", "succeeded"]);
+    git(cwd, ["merge", "-q", "--no-ff", "feature/ui", "-m", "integrate the screen"]);
+    const merged = git(cwd, ["rev-parse", "HEAD"]);
+    const integration = startAttempt(home, cwd, "integration", [
+      "--branch",
+      trunk,
+      "--base-commit",
+      base,
+    ]);
+    nf(home, cwd, ["attempt", "update", integration, "--add-commit", merged]);
+    nf(home, cwd, ["attempt", "finish", integration, "--status", "succeeded"]);
+    attachLight(home, cwd, integration);
+
+    const firstDenied = run(home, cwd, ["task", "accept", "T-001"]);
+    expect(firstDenied.code).toBe(1);
+    expect(firstDenied.err).toContain(
+      "a person's approval (UI change: large (new screen packages/board/src/components/confirm-dialog.tsx))",
+    );
+
+    rejectReview(home, cwd);
+    git(cwd, ["checkout", "-q", "feature/ui"]);
+    const repaired = commit(cwd, "packages/board/src/App.tsx", numbered(11));
+    git(cwd, ["checkout", "-q", trunk]);
+    const repair = startAttempt(home, cwd, "implementation", [
+      "--repair-of",
+      first,
+      "--base-commit",
+      screen,
+    ]);
+    nf(home, cwd, [
+      "attempt",
+      "update",
+      repair,
+      "--branch",
+      "feature/ui",
+      "--add-commit",
+      repaired,
+    ]);
+    nf(home, cwd, ["attempt", "finish", repair, "--status", "succeeded"]);
+    git(cwd, ["merge", "-q", "--no-ff", "feature/ui", "-m", "integrate the repair"]);
+    const mergedRepair = git(cwd, ["rev-parse", "HEAD"]);
+    const second = startAttempt(home, cwd, "integration", [
+      "--branch",
+      trunk,
+      "--base-commit",
+      merged,
+    ]);
+    nf(home, cwd, ["attempt", "update", second, "--add-commit", mergedRepair]);
+    nf(home, cwd, ["attempt", "finish", second, "--status", "succeeded"]);
+    attachLight(home, cwd, second);
+
+    const reason = "large (new screen packages/board/src/components/confirm-dialog.tsx)";
+    expect(nf(home, cwd, ["task", "show", "T-001"])).toContain(`ui change: ${reason}`);
+    for (const command of [
+      ["task", "accept", "T-001"],
+      ["task", "set", "T-001", "--status", "done"],
+    ] as const) {
+      const denied = run(home, cwd, [...command]);
+      expect(denied.code).toBe(1);
+      expect(denied.err).toContain(`UI change: ${reason}`);
+    }
+    expect(nf(home, cwd, ["task", "accept", "T-001", "--approved-by-user"])).toContain(
+      "T-001  done",
+    );
+
+    nf(home, cwd, ["task", "set", "T-001", "--status", "todo", "--reopen"]);
+    git(cwd, ["checkout", "-q", "feature/ui"]);
+    const reopened = commit(cwd, "packages/board/src/App.tsx", numbered(12));
+    git(cwd, ["checkout", "-q", trunk]);
+    const again = startAttempt(home, cwd, "implementation", [
+      "--repair-of",
+      first,
+      "--base-commit",
+      repaired,
+    ]);
+    nf(home, cwd, ["attempt", "update", again, "--branch", "feature/ui", "--add-commit", reopened]);
+    nf(home, cwd, ["attempt", "finish", again, "--status", "succeeded"]);
+    attachLight(home, cwd, again);
+
+    expect(nf(home, cwd, ["task", "show", "T-001"])).toContain("ui change: small");
+    expect(nf(home, cwd, ["task", "set", "T-001", "--status", "done"])).toContain("T-001  done");
   });
 });

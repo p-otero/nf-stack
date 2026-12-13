@@ -64,7 +64,7 @@ export function childrenRefusal(
   const hint =
     repairs.length === 0
       ? ""
-      : `; if 0.4.0 stored a needs edge as parent, repair it with ${repairs.map((command) => `'${command}'`).join(", ")}`;
+      : `; if that extra parent edge was meant as --depends-on and 0.4.0 stored it as parent, repair it with ${repairs.map((command) => `'${command}'`).join(", ")}`;
   return `${row.key}: cannot be accepted from ${row.status}; children not done: ${listed}${hint}`;
 }
 

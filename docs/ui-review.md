@@ -68,10 +68,13 @@ and a refusal from the gate stays next to the buttons. A snapshot cannot write a
 
 ## When a UI change needs the user
 
-NF measures the change from the accepted attempt's commits: the `git diff --numstat` from the base
-[`nf review decide`](review-gate.md#which-commits-it-compares) uses for the task's whole change to its
-last recorded commit (or its branch), limited to the UI paths of [`ui.review`](configuration.md#ui). It
-classifies the change as `small` or `large`:
+NF measures the change in each stretch of work the task delivered: the `git diff --numstat` from the
+base [`nf review decide`](review-gate.md#which-commits-it-compares) uses for that stretch to its last
+recorded commit (or its branch), limited to the UI paths of [`ui.review`](configuration.md#ui). An
+integration stops the review range, but it does not approve a screen, so the stretch before each
+earlier succeeded integration is measured too and the most demanding one decides. Measuring each
+stretch on its own keeps the commits main gained in between out, and work a done close already
+accepted is not measured again after a reopen. It classifies each stretch as `small` or `large`:
 
 - `small`: within `maxChangedLines` and `maxChangedFiles`, with no new screen and no theme or token
   change. The coordinator accepts it without `--approved-by-user`, after checking the screenshots.
@@ -82,7 +85,7 @@ classifies the change as `small` or `large`:
 The size is recorded as a `ui_change` event. It shows as `ui change: small (42 lines, 2 files)` in
 `nf task show`, as `ui_change` in `--json`, and as the detail's `UI change:` line on the board.
 
-Without `ui.review`, every `ui` task needs the user. A size NF cannot measure (no git, no recorded
+Without `ui.review`, every `ui` task needs the user. A stretch NF cannot measure (no git, no recorded
 base commit or commit, a diff git refuses) counts as large, so a missing measurement never accepts a
 change silently. So does a change whose last recorded commit lies behind the attempt's branch tip or
 another commit it recorded: the measurement names both commits instead of passing a stale range as

@@ -226,6 +226,21 @@ const STATED_ZONE_CASES: readonly StatedZoneCase[] = [
   { name: "a bare +0800", zone: "+0800", expected: "2026-12-10T04:18:02.000Z" },
   { name: "a bare +08:00", zone: "+08:00", expected: "2026-12-10T04:18:02.000Z" },
   { name: "UTC-5", zone: "UTC-5", expected: "2026-12-10T17:18:02.000Z" },
+  {
+    name: "UTC +8, with a space before the sign",
+    zone: "UTC +8",
+    expected: "2026-12-10T04:18:02.000Z",
+  },
+  {
+    name: "UTC -5, with a space before the sign",
+    zone: "UTC -5",
+    expected: "2026-12-10T17:18:02.000Z",
+  },
+  {
+    name: "GMT +0530, with a space before the sign",
+    zone: "GMT +0530",
+    expected: "2026-12-10T06:48:02.000Z",
+  },
   { name: "GMT-0530", zone: "GMT-0530", expected: "2026-12-10T17:48:02.000Z" },
   { name: "UTC", zone: "UTC", expected: "2026-12-10T12:18:02.000Z" },
   { name: "GMT", zone: "GMT", expected: "2026-12-10T12:18:02.000Z" },

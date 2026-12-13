@@ -47,7 +47,8 @@ What changed for people who use `nf`, newest first. How to update is in
 ### Fixed
 
 - `nf review decide` and the UI approval see the whole change a task's attempts delivered, so a repair
-  cannot skip a review and a stale recorded commit cannot pass as small. (NF-128)
+  cannot skip a review, an integration cannot hide a screen the user has not approved, and a stale
+  recorded commit cannot pass as small. (NF-128, NF-130)
 - `nf task add --parent X --depends-on Y` stores one link of each kind. (NF-111)
 - `nf review decide` compares the right commits when an attempt continued another one, and never uses an
   unrelated commit. (NF-113, NF-120)

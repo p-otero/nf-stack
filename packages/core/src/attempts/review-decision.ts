@@ -1,5 +1,5 @@
 import * as Effect from "effect/Effect";
-import { ACTOR_ROLE, ATTEMPT_STATUS, NfError } from "@nf/contracts";
+import { ACTOR_ROLE, ATTEMPT_KIND, ATTEMPT_STATUS, NfError } from "@nf/contracts";
 import type {
   ActorRole,
   Attempt,
@@ -103,13 +103,25 @@ const worktreeHead = Effect.fnUntraced(function* (worktree: string) {
   return head;
 });
 
-/** The branch or worktree of the attempt it continued, else null. */
+/** The branch or worktree of the attempt it continued, else null. An integration records the
+ * shared target branch, which keeps growing with every other task, so its own commit answers first. */
 const continuedHead = Effect.fnUntraced(function* (
   root: string,
   attempt: Attempt,
   attempts: readonly Attempt[],
 ) {
   for (const candidate of attemptChain(attempt, attempts).slice(1)) {
+    const integrationCommit =
+      candidate.kind === ATTEMPT_KIND.INTEGRATION ? (candidate.commits.at(-1) ?? null) : null;
+    if (integrationCommit !== null) {
+      const head = yield* resolveCommit(root, integrationCommit);
+      if (head === null) {
+        return yield* askForHead(
+          `cannot resolve commit ${integrationCommit} recorded by ${candidate.key} in ${root}`,
+        );
+      }
+      return head;
+    }
     if (candidate.branch !== null) {
       const head = yield* resolveCommit(root, candidate.branch);
       if (head === null) {

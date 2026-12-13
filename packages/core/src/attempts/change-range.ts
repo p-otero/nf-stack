@@ -88,8 +88,13 @@ export const taskChangeBase = Effect.fn("ChangeRange.base")(function* (
   return yield* walkBack(root, attempt, attempts, resolvedBase, chainKeys);
 });
 
-/** The earliest base the subject's change covers; an attempt whose work the base does not contain
- * or that a succeeded integration already integrated leaves it alone. */
+/** The base an attempt inherits from the attempts it continued, when it recorded none. */
+const inheritedBase = (attempt: Attempt, attempts: readonly Attempt[]): string | null =>
+  attemptChain(attempt, attempts).find((candidate) => candidate.base_commit !== null)
+    ?.base_commit ?? null;
+
+/** The earliest base the subject's change covers; an attempt whose work the base does not contain,
+ * that wrote nothing, or that a succeeded integration already integrated leaves it alone. */
 const walkBack = Effect.fnUntraced(function* (
   root: string,
   subject: Attempt,
@@ -107,21 +112,31 @@ const walkBack = Effect.fnUntraced(function* (
     const head = recordedHead === null ? null : yield* resolveCommit(root, recordedHead);
     const recordedBase = earlier.base_commit;
     const inChain = chainKeys.has(earlier.key);
-    if (recordedBase === null) continue;
-    const earlierBase = yield* resolveCommit(root, recordedBase);
     if (head === null) {
       // A continued attempt without a record still started earlier than the base the subject took
       // from it; seeing too much of the task's change is safer than too little.
-      if (!inChain) continue;
+      if (!inChain || recordedBase === null) continue;
+      const earlierBase = yield* resolveCommit(root, recordedBase);
       if (earlierBase === null) return unresolvedRecordedBase(earlier, recordedBase, root);
       if (yield* contains(root, earlierBase, base)) base = earlierBase;
       continue;
     }
     const contained = yield* workContained(root, head, base, recordedCommit !== null);
+    const baseRef = recordedBase ?? inheritedBase(earlier, attempts);
+    if (baseRef === null) {
+      // Its commits sit inside the base the subject starts from, so the walk cannot tell how much
+      // of the task's change they cover: asking for --base is safer than passing them as small.
+      if (recordedCommit === null || !contained) continue;
+      return unresolvedBase(`${earlier.key} recorded ${recordedCommit} but no base`);
+    }
+    const earlierBase = yield* resolveCommit(root, baseRef);
     if (earlierBase === null) {
-      if (contained || inChain) return unresolvedRecordedBase(earlier, recordedBase, root);
+      if (contained || inChain) return unresolvedRecordedBase(earlier, baseRef, root);
       continue;
     }
+    // A head that is its own base wrote nothing; walking to it would pull in what the branch or
+    // the base gained in between, such as another task's commits on a newer main.
+    if (head === earlierBase) continue;
     if (earlierBase === base) continue;
     if (!(yield* contains(root, earlierBase, base))) continue;
     if (!contained) continue;
@@ -143,6 +158,32 @@ const workContained = Effect.fnUntraced(function* (
   return !endsAtCommit && (yield* contains(root, base, head));
 });
 
+const succeededIntegration = (attempt: Attempt): boolean =>
+  attempt.kind === ATTEMPT_KIND.INTEGRATION && attempt.status === ATTEMPT_STATUS.SUCCEEDED;
+
+/**
+ * The attempts whose change a UI approval covers, newest first: the attempt itself, then, before
+ * each earlier succeeded integration, the newest attempt that delivered change. An integration
+ * stops the review range because its work was reviewed; it does not approve a screen.
+ */
+export const changeStretches = (
+  attempt: Attempt,
+  attempts: readonly Attempt[],
+): readonly Attempt[] => {
+  const stretches: Attempt[] = [attempt];
+  let end = attempts.findIndex((other) => other.key === attempt.key);
+  while (end > 0) {
+    const integration = attempts.slice(0, end).findLast(succeededIntegration);
+    if (integration === undefined) break;
+    const boundary = attempts.findIndex((other) => other.key === integration.key);
+    const writer = attempts.slice(0, boundary).findLast(deliversTaskChange);
+    if (writer === undefined) break;
+    stretches.push(writer);
+    end = attempts.findIndex((other) => other.key === writer.key);
+  }
+  return stretches;
+};
+
 /** What an attempt recorded as its head, and what lies ahead of it. */
 export type RecordedHead =
   | { readonly kind: "resolved"; readonly sha: string }
@@ -157,18 +198,22 @@ const unresolved = (detail: string): RecordedHead => ({ kind: "unresolved", deta
 const noHead = (): RecordedHead => ({ kind: "none" });
 
 /**
- * The attempt's last recorded commit, else its branch tip, and whether the branch tip or another
- * commit it recorded is strictly ahead of that commit. No answer when it recorded neither.
+ * The attempt's last recorded commit, else its branch tip, and — when `ahead` — whether the branch
+ * tip or another commit it recorded is strictly ahead of that commit. No answer when it recorded
+ * neither. An earlier stretch of a UI approval passes `ahead: false`: its branch may legitimately
+ * have grown with the repair that follows, which is not someone else's work.
  */
 export const recordedHeadOf = Effect.fn("ChangeRange.head")(function* (
   root: string,
   attempt: Attempt,
+  options: { readonly ahead?: boolean } = {},
 ) {
   const last = attempt.commits.at(-1);
   if (last !== undefined) {
     const sha = yield* resolveCommit(root, last);
     if (sha === null)
       return unresolved(`cannot resolve commit ${last} recorded by ${attempt.key} in ${root}`);
+    if (options.ahead === false) return resolved(sha);
     const ahead = yield* commitAheadOf(root, attempt, last, sha);
     return ahead === null ? resolved(sha) : stale(ahead);
   }
@@ -182,14 +227,16 @@ export const recordedHeadOf = Effect.fn("ChangeRange.head")(function* (
 });
 
 /** A commit strictly ahead of `sha` that the attempt also names, or null. A branch that is gone or
- * does not contain the commit (rebased, or deleted after a squash merge) is no answer. */
+ * does not contain the commit (rebased, or deleted after a squash merge) is no answer. An
+ * integration records the shared target branch, which grows with every other task, so only its own
+ * commits say where it ended. */
 const commitAheadOf = Effect.fnUntraced(function* (
   root: string,
   attempt: Attempt,
   last: string,
   sha: string,
 ) {
-  if (attempt.branch !== null) {
+  if (attempt.branch !== null && attempt.kind !== ATTEMPT_KIND.INTEGRATION) {
     const tip = yield* resolveCommit(root, attempt.branch);
     if (tip !== null && tip !== sha && (yield* contains(root, sha, tip)))
       return `${attempt.key} recorded ${last} but its branch ${attempt.branch} is at ${tip}`;
