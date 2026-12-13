@@ -88,16 +88,21 @@ const AUTH_GATE: ReviewGate = { default: "never", always_when: { paths: ["auth/*
 /**
  * A first attempt that changed auth and failed, then a second one at its head. `baseAtHead` starts
  * the second at the commit the first recorded, the way a coordinator records the head it saw;
- * `repairOf` links it as a repair.
+ * `repairOf` links it as a repair; `abbreviate` records the bases as a coordinator often types them.
  */
 async function authRepair(
   f: Fixture,
-  options: { readonly baseAtHead: boolean; readonly repairOf: boolean },
+  options: {
+    readonly baseAtHead: boolean;
+    readonly repairOf: boolean;
+    readonly abbreviate?: boolean;
+  },
 ) {
+  const recorded = (sha: string): string => (options.abbreviate === true ? sha.slice(0, 7) : sha);
   git(f.root, ["init", "-q", "-b", "main"]);
   const base = commit(f.root, BASE_FILES, "base");
   const task = await addTask(f, { title: "Repaired auth change" });
-  const first = await startImpl(f, task.key, { baseCommit: base });
+  const first = await startImpl(f, task.key, { baseCommit: recorded(base) });
   git(f.root, ["checkout", "-q", "-b", "feature/auth"]);
   const firstHead = commit(f.root, { "auth/login.ts": numbered(4) }, "auth change");
   await f.store.updateAttempt(f.projectId, first.key, {
@@ -107,7 +112,7 @@ async function authRepair(
   await f.store.finishAttempt(f.projectId, first.key, { status: "failed", outcome: "no" });
   git(f.root, ["checkout", "-q", "main"]);
   const repair = await startImpl(f, task.key, {
-    ...(options.baseAtHead ? { baseCommit: firstHead } : {}),
+    ...(options.baseAtHead ? { baseCommit: recorded(firstHead) } : {}),
     ...(options.repairOf ? { repairOf: first.key } : {}),
   });
   git(f.root, ["checkout", "-q", "feature/auth"]);
@@ -500,6 +505,53 @@ describe("nf review decide", () => {
     });
   });
 
+  test("a short recorded base still reviews the attempt it continues", async () => {
+    const f = await fixture();
+    const repaired = await authRepair(f, {
+      baseAtHead: true,
+      repairOf: true,
+      abbreviate: true,
+    });
+    const decision = await f.run(
+      decideReview({
+        task: await f.store.getTask(f.projectId, repaired.taskKey),
+        attempts: repaired.attempts,
+        root: f.root,
+        gate: AUTH_GATE,
+      }),
+    );
+    expect(decision).toMatchObject({
+      review: true,
+      rule: "always_when.paths",
+      reason: "changed path auth/login.ts",
+      base: repaired.base,
+      head: repaired.repairHead,
+    });
+  });
+
+  test("a second attempt with short recorded bases still reviews the previous change", async () => {
+    const f = await fixture();
+    const repaired = await authRepair(f, {
+      baseAtHead: true,
+      repairOf: false,
+      abbreviate: true,
+    });
+    const decision = await f.run(
+      decideReview({
+        task: await f.store.getTask(f.projectId, repaired.taskKey),
+        attempts: repaired.attempts,
+        root: f.root,
+        gate: AUTH_GATE,
+      }),
+    );
+    expect(decision).toMatchObject({
+      review: true,
+      rule: "always_when.paths",
+      base: repaired.base,
+      head: repaired.repairHead,
+    });
+  });
+
   test("the repaired task cannot start an integration until a review reports in", async () => {
     const f = await fixture();
     const repaired = await authRepair(f, { baseAtHead: true, repairOf: true });
@@ -763,6 +815,99 @@ describe("nf review decide", () => {
     git(f.root, ["branch", "-q", "-D", "feature/rebased"]);
     const gone = await f.run(decideReview({ task, attempts, root: f.root, gate: AUTH_GATE }));
     expect(gone).toMatchObject({ review: true, base, head });
+  });
+
+  test("a short recorded base resolves, and a commit behind the branch tip still asks for --head", async () => {
+    const f = await fixture();
+    git(f.root, ["init", "-q", "-b", "main"]);
+    const base = commit(f.root, BASE_FILES, "base");
+    const task = await addTask(f, { title: "Short moved branch" });
+    const impl = await startImpl(f, task.key, { baseCommit: base.slice(0, 7) });
+    git(f.root, ["checkout", "-q", "-b", "feature/moved"]);
+    const older = commit(f.root, { "docs/older.md": "older\n" }, "older change");
+    await f.store.updateAttempt(f.projectId, impl.key, {
+      branch: "feature/moved",
+      addCommits: [older.slice(0, 7)],
+    });
+    const newer = commit(f.root, { "auth/login.ts": "login\n" }, "auth change");
+    const attempts = await f.store.listAttempts(f.projectId, task.key);
+
+    const failure = await f
+      .run(decideReview({ task, attempts, root: f.root, gate: AUTH_GATE }))
+      .then(
+        () => null,
+        (error: unknown) => error as Error,
+      );
+    expect(failure?.message).toContain(older.slice(0, 7));
+    expect(failure?.message).toContain(newer);
+    expect(failure?.message).toContain("pass --head");
+
+    const explicit = await f.run(
+      decideReview({ task, attempts, root: f.root, gate: AUTH_GATE, head: newer }),
+    );
+    expect(explicit).toMatchObject({ review: true, base, head: newer });
+  });
+
+  test("an earlier attempt whose recorded base does not resolve asks for --base", async () => {
+    const f = await fixture();
+    git(f.root, ["init", "-q", "-b", "main"]);
+    commit(f.root, BASE_FILES, "base");
+    const task = await addTask(f, { title: "Vanished earlier base" });
+    const vanished = "deadbeef".repeat(5);
+    const first = await startImpl(f, task.key, { baseCommit: vanished });
+    git(f.root, ["checkout", "-q", "-b", "feature/first"]);
+    const firstHead = commit(f.root, { "auth/login.ts": "login\n" }, "auth change");
+    await f.store.updateAttempt(f.projectId, first.key, {
+      branch: "feature/first",
+      addCommits: [firstHead],
+    });
+    await f.store.finishAttempt(f.projectId, first.key, { status: "failed", outcome: "no" });
+    const repair = await startImpl(f, task.key, {
+      baseCommit: firstHead,
+      repairOf: first.key,
+    });
+    const repairHead = commit(f.root, { "docs/repair.md": "repair\n" }, "repair");
+    await f.store.updateAttempt(f.projectId, repair.key, { addCommits: [repairHead] });
+    await f.store.finishAttempt(f.projectId, repair.key, { status: "succeeded", outcome: "ok" });
+    const attempts = await f.store.listAttempts(f.projectId, task.key);
+
+    const failure = await f
+      .run(decideReview({ task, attempts, root: f.root, gate: AUTH_GATE }))
+      .then(
+        () => null,
+        (error: unknown) => error as Error,
+      );
+    expect(failure?.message).toContain(first.key);
+    expect(failure?.message).toContain(vanished);
+    expect(failure?.message).toContain("pass --base");
+  });
+
+  test("a continued attempt whose recorded base does not resolve asks for --base", async () => {
+    const f = await fixture();
+    git(f.root, ["init", "-q", "-b", "main"]);
+    const base = commit(f.root, BASE_FILES, "base");
+    const task = await addTask(f, { title: "Vanished inherited base" });
+    const vanished = "deadbeef".repeat(5);
+    const first = await startImpl(f, task.key, { baseCommit: vanished });
+    await f.store.finishAttempt(f.projectId, first.key, { status: "failed", outcome: "no" });
+    const repair = await startImpl(f, task.key, {
+      baseCommit: base,
+      repairOf: first.key,
+    });
+    const repairHead = commit(f.root, { "docs/repair.md": "repair\n" }, "repair");
+    await f.store.updateAttempt(f.projectId, repair.key, { addCommits: [repairHead] });
+    await f.store.finishAttempt(f.projectId, repair.key, { status: "succeeded", outcome: "ok" });
+    const attempts = await f.store.listAttempts(f.projectId, task.key);
+
+    const failure = await f
+      .run(decideReview({ task, attempts, root: f.root, gate: AUTH_GATE }))
+      .then(
+        () => null,
+        (error: unknown) => error as Error,
+      );
+    expect(failure?.message).toContain(first.key);
+    expect(failure?.message).toContain(vanished);
+    expect(failure?.message).toContain("pass --base");
   });
 
   test("a repair rebased onto a newer main is not charged with what main gained", async () => {

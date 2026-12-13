@@ -56,8 +56,23 @@ export const deliversTaskChange = (attempt: Attempt): boolean =>
   attempt.kind === ATTEMPT_KIND.IMPLEMENTATION ||
   (attempt.repair_of !== null && !NON_WRITING_ATTEMPT_KINDS.has(attempt.kind));
 
+/** The base the subject's change starts from, resolved, or why it cannot be known. */
+export type ChangeBase =
+  | { readonly kind: "base"; readonly sha: string }
+  | { readonly kind: "none" }
+  /** An earlier attempt's recorded base does not resolve, so the walk cannot tell what it covers. */
+  | { readonly kind: "unresolved"; readonly detail: string };
+
+const startBase = (sha: string): ChangeBase => ({ kind: "base", sha });
+const noBase = (): ChangeBase => ({ kind: "none" });
+const unresolvedBase = (detail: string): ChangeBase => ({ kind: "unresolved", detail });
+
+const unresolvedRecordedBase = (attempt: Attempt, base: string, root: string): ChangeBase =>
+  unresolvedBase(`${attempt.key} recorded base ${base}, which git cannot resolve in ${root}`);
+
 /** The commit the subject starts its change from: its own or inherited base, then the base of an
- * earlier attempt whose work the current base contains. An explicit base skips this. */
+ * earlier attempt whose work the current base contains, every recorded commit resolved first. An
+ * explicit base skips this. */
 export const taskChangeBase = Effect.fn("ChangeRange.base")(function* (
   root: string,
   attempt: Attempt,
@@ -65,9 +80,12 @@ export const taskChangeBase = Effect.fn("ChangeRange.base")(function* (
 ) {
   const chain = attemptChain(attempt, attempts);
   const inherited = chain.find((candidate) => candidate.base_commit !== null)?.base_commit ?? null;
-  if (inherited === null) return null;
+  if (inherited === null) return noBase();
+  const resolvedBase = yield* resolveCommit(root, inherited);
+  // The caller's diff still names the recorded ref, as before this walk existed.
+  if (resolvedBase === null) return startBase(inherited);
   const chainKeys = new Set(chain.map((candidate) => candidate.key));
-  return yield* walkBack(root, attempt, attempts, inherited, chainKeys);
+  return yield* walkBack(root, attempt, attempts, resolvedBase, chainKeys);
 });
 
 /** The earliest base the subject's change covers; an attempt whose work the base does not contain
@@ -84,22 +102,31 @@ const walkBack = Effect.fnUntraced(function* (
     if (earlier.kind === ATTEMPT_KIND.INTEGRATION && earlier.status === ATTEMPT_STATUS.SUCCEEDED)
       break;
     if (!deliversTaskChange(earlier)) continue;
-    const recorded = earlier.commits.at(-1) ?? earlier.branch;
-    const head = recorded === null ? null : yield* resolveCommit(root, recorded);
+    const recordedHead = earlier.commits.at(-1) ?? earlier.branch;
+    const head = recordedHead === null ? null : yield* resolveCommit(root, recordedHead);
+    const recordedBase = earlier.base_commit;
+    const inChain = chainKeys.has(earlier.key);
+    if (recordedBase === null) continue;
+    const earlierBase = yield* resolveCommit(root, recordedBase);
     if (head === null) {
       // A continued attempt without a record still started earlier than the base the subject took
       // from it; seeing too much of the task's change is safer than too little.
-      if (!chainKeys.has(earlier.key) || earlier.base_commit === null) continue;
-      if (yield* contains(root, earlier.base_commit, base)) base = earlier.base_commit;
+      if (!inChain) continue;
+      if (earlierBase === null) return unresolvedRecordedBase(earlier, recordedBase, root);
+      if (yield* contains(root, earlierBase, base)) base = earlierBase;
       continue;
     }
-    if (earlier.base_commit === null) continue;
-    if (earlier.base_commit === base) continue;
-    if (!(yield* contains(root, earlier.base_commit, base))) continue;
-    if (!(yield* contains(root, head, base))) continue;
-    base = earlier.base_commit;
+    const contained = yield* contains(root, head, base);
+    if (earlierBase === null) {
+      if (contained || inChain) return unresolvedRecordedBase(earlier, recordedBase, root);
+      continue;
+    }
+    if (earlierBase === base) continue;
+    if (!(yield* contains(root, earlierBase, base))) continue;
+    if (!contained) continue;
+    base = earlierBase;
   }
-  return base;
+  return startBase(base);
 });
 
 /** What an attempt recorded as its head, and what lies ahead of it. */
@@ -154,7 +181,6 @@ const commitAheadOf = Effect.fnUntraced(function* (
       return `${attempt.key} recorded ${last} but its branch ${attempt.branch} is at ${tip}`;
   }
   for (const commit of attempt.commits) {
-    if (commit === last) continue;
     const other = yield* resolveCommit(root, commit);
     if (other !== null && other !== sha && (yield* contains(root, sha, other)))
       return `${attempt.key} recorded ${last} but also ${commit}, which is ahead of it`;

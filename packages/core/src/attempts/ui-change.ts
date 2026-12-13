@@ -13,8 +13,8 @@ export const acceptedAttempt = (attempts: readonly Attempt[]): Attempt | undefin
 /**
  * The accepted attempt's change over `ui.review.paths`: the base the shared range starts from to
  * its last recorded commit, or to its branch. Null without a review policy, an attempt or a ref git
- * can diff. A recorded commit behind its branch tip is a change a person approves, never a small
- * one.
+ * can diff. A recorded commit behind its branch tip, or an earlier attempt's base NF cannot resolve,
+ * is a change a person approves, never a small one.
  */
 export const uiChangeOf = Effect.fn("UiChange.of")(function* (input: {
   readonly root: string;
@@ -25,11 +25,12 @@ export const uiChangeOf = Effect.fn("UiChange.of")(function* (input: {
   const attempt = acceptedAttempt(input.attempts);
   if (attempt === undefined) return null;
   const base = yield* taskChangeBase(input.root, attempt, input.attempts);
-  if (base === null) return null;
+  if (base.kind === "unresolved") return unmeasuredUiChange(base.detail);
+  if (base.kind !== "base") return null;
   const head = yield* recordedHeadOf(input.root, attempt);
   if (head.kind === "stale") return unmeasuredUiChange(head.detail);
   if (head.kind !== "resolved") return null;
-  const files = yield* changedFiles(input.root, base, head.sha);
+  const files = yield* changedFiles(input.root, base.sha, head.sha);
   return files === null ? null : classifyUiChange(files, input.review);
 });
 

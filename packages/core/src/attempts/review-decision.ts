@@ -86,6 +86,15 @@ const askForHead = (detail: string) =>
     message: `${detail}; pass --head`,
   });
 
+/** The default base, or the refusal that names what stops it. */
+const defaultBase = Effect.fnUntraced(function* (input: ReviewDecisionInput, attempt: Attempt) {
+  const base = yield* taskChangeBase(input.root, attempt, input.attempts);
+  if (base.kind === "unresolved") {
+    return yield* new NfError({ code: "invalid_value", message: `${base.detail}; pass --base` });
+  }
+  return base.kind === "base" ? base.sha : null;
+});
+
 const worktreeHead = Effect.fnUntraced(function* (worktree: string) {
   const head = yield* resolveCommit(worktree, "HEAD");
   if (head === null) {
@@ -210,9 +219,7 @@ const manifestChanges = Effect.fnUntraced(function* (
 
 const gateDiff = Effect.fnUntraced(function* (input: ReviewDecisionInput, gate: ReviewGate) {
   const attempt = defaultAttempt(input.attempts);
-  const base =
-    input.base ??
-    (attempt === null ? null : yield* taskChangeBase(input.root, attempt, input.attempts));
+  const base = input.base ?? (attempt === null ? null : yield* defaultBase(input, attempt));
   if (base === null) {
     return yield* new NfError({
       code: "invalid_value",
