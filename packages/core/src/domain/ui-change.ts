@@ -117,3 +117,14 @@ export function classifyUiChange(files: readonly ChangedFile[], policy: UiReview
     size === UI_CHANGE_SIZE.SMALL ? `${size} (${counts})` : `${size} (${reasons.join("; ")})`;
   return { size, lines, files: ui.length, reasons, text };
 }
+
+/** A change NF could not measure: large, since a missing measurement never accepts it silently. */
+export function unmeasuredUiChange(reason: string): UiChange {
+  return {
+    size: UI_CHANGE_SIZE.LARGE,
+    lines: 0,
+    files: 0,
+    reasons: [reason],
+    text: `${UI_CHANGE_SIZE.LARGE} (${reason})`,
+  };
+}

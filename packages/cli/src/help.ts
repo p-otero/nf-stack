@@ -151,12 +151,14 @@ usage: nf <command> [options]      add --json for machine output
                                is required for a profile that needs the user's approval)
   review decide NF-001 [--base <sha>] [--head <sha>]
                                apply the policy's review_gate to the task, its acceptance
-                               evidence and its diff (base: the base commit of the latest
-                               succeeded implementation or repair attempt, inherited from the
-                               attempt it continues; head: that attempt's last recorded commit,
-                               its branch tip or its worktree's HEAD, else the branch or
-                               worktree of the attempt it continues, or it fails asking for
-                               --head), print {review, rule, reason, diff_lines, base, head,
+                               evidence and its diff (base: the newest implementation or repair
+                               attempt's base, inherited from the attempt it continues and
+                               walked back over the earlier attempts whose work it contains;
+                               head: that attempt's last recorded commit, its branch tip or its
+                               worktree's HEAD, else the branch or worktree of the attempt it
+                               continues, and a recorded commit behind the branch tip or
+                               another commit it recorded fails asking for --head), print
+                               {review, rule, reason, diff_lines, base, head,
                                module_collisions, touched_note_paths} and record a
                                review_decision task event; always_when.lockfile_changed fires
                                for a lockfile that existed at the base, created_too for one the
