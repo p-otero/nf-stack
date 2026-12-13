@@ -9,6 +9,8 @@ import {
   one,
   type StoreContext,
 } from "./store-rows.ts";
+import { waitLoopText } from "../domain/transitions.ts";
+import { loopClosedBy } from "./task-waits.persistence.ts";
 import type { TaskStoreFamily } from "./tasks.persistence.ts";
 
 export const loadTaskDependencies = Effect.fnUntraced(function* (
@@ -52,6 +54,22 @@ export const findDependencyKind = Effect.fnUntraced(function* (
   return row === undefined ? undefined : decodeDependencyKind(row.kind);
 });
 
+/** A parent waits for its children and a task for what it needs, so a loop that mixes both stops
+ * every task in it. Run after the write: the caller's transaction takes the edge back. */
+const refuseWaitLoop = Effect.fnUntraced(function* (
+  sql: StoreContext["sql"],
+  task: { readonly id: string; readonly key: string },
+  dependsOn: { readonly id: string; readonly key: string },
+  kind: DependencyKind,
+) {
+  const loop = yield* loopClosedBy(sql, task, dependsOn, kind);
+  if (loop === null) return yield* Effect.void;
+  return yield* fail(
+    "cycle",
+    `${kind} link ${task.key} -> ${dependsOn.key} would close a loop where no task can finish: ${waitLoopText(loop)}`,
+  );
+});
+
 export const insertDependency = Effect.fn("TaskStore.insertDependency")(function* (
   sql: StoreContext["sql"],
   taskId: string,
@@ -72,7 +90,12 @@ export const insertDependency = Effect.fn("TaskStore.insertDependency")(function
     depends_on_task_id: dependsOnId,
     kind,
   })}`;
-  return yield* Effect.void;
+  return yield* refuseWaitLoop(
+    sql,
+    { id: taskId, key: taskKey },
+    { id: dependsOnId, key: depKey },
+    kind,
+  );
 });
 
 /**
@@ -106,6 +129,7 @@ export const taskDependencyStore = (
     } else {
       yield* sql`UPDATE task_deps SET kind = ${target}
         WHERE task_id = ${task.id} AND depends_on_task_id = ${dep.id}`;
+      yield* refuseWaitLoop(sql, task, dep, target);
       yield* event(task.id, "dependency", actor, {
         note: `${dep.key} ${current} -> ${target}`,
       });

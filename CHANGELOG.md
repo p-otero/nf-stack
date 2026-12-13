@@ -11,6 +11,9 @@ What changed for people who use `nf`, newest first. How to update is in
   is recorded. `nf attempt start --kind integration` then asks for `nf review decide` again. (NF-131)
 - `nf task set` cannot drop an acceptance item that doesn't pass and close the task in the same call. Edit
   the list in a separate call. (NF-131)
+- `nf task add`, `nf task depend` and `nf import` refuse a link that leaves tasks waiting on each other
+  through a parent and its children, and name the tasks. If your store already has such a loop, it still
+  opens, and `nf task accept` on the parent says how to get out. (NF-131)
 - `nf review decide` asks for `--head` when the repair of an integration recorded nothing, and for
   `--base` when a repair after an integration recorded no base. (NF-131)
 

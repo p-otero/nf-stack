@@ -101,9 +101,14 @@ nf task depend OR-003 --on OR-001 --kind parent
 `nf task depend` adds an edge or changes the kind of an existing one. A new edge without `--kind` is
 a needs edge, and an existing one keeps its kind.
 
-Known limitation: nf refuses an edge that would close a circle of dependencies, but it does not count
-that a parent waits for its children. If P has child C, C needs D and D needs P, the loop is not
-detected, and closing P needs `--override --reason`.
+`nf task add`, `nf task depend` and `nf import` refuse an edge that would leave tasks waiting on each
+other, and name them. A task waits on what it needs, and a parent waits on its children: if P has
+child C and C needs D, then D cannot need P. A closed task holds nobody, and neither does a needed task
+that is already integrated.
+
+A store from an earlier version can already hold such a loop. It opens as usual, and `nf task accept` on
+the parent names the loop and the two ways out: make one of its needs links a parent link with
+`nf task depend <task> --on <other> --kind parent`, or accept the parent with `--override --reason`.
 
 ## Store
 

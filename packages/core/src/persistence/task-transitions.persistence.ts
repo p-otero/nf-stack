@@ -39,6 +39,7 @@ import {
   type StoreContext,
   type TaskRow,
 } from "./store-rows.ts";
+import { findWaitLoop } from "./task-waits.persistence.ts";
 import type { TaskStoreFamily } from "./tasks.persistence.ts";
 import type { TransitionOptions } from "./tasks.persistence.ts";
 
@@ -147,8 +148,10 @@ export const taskTransitionStore = (
     const childrenOpen = unfinishedChildren(childrenGatingAccept(row.status, dependents));
     let childrenNote: string | null = null;
     if (childrenOpen.length > 0) {
-      const refusal = childrenRefusal(row, childrenOpen);
-      if (opts.override !== true) return yield* fail("children_incomplete", refusal);
+      if (opts.override !== true) {
+        const loop = yield* findWaitLoop(sql, row);
+        return yield* fail("children_incomplete", childrenRefusal(row, childrenOpen, loop));
+      }
       const reason = optText(opts.reason);
       if (reason === null) {
         return yield* fail("invalid_value", `${row.key}: --override needs a reason`);

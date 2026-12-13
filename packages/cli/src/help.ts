@@ -38,7 +38,8 @@ usage: nf <command> [options]      add --json for machine output
                                 (a task with dependents — a parent — closes from todo or
                                 working once all of them are done; a cancelled child counts as
                                 closed once one child is done; review checks parent children
-                                only; --override --reason accepts anyway and records an override
+                                only; a refusal names the loop when tasks wait on each other;
+                                --override --reason accepts anyway and records an override
                                 event; a UI task needs one screenshot per project theme on its
                                 accepted attempt; a large UI change also needs the user's
                                 approval, a small one does not — see ui.review; a design task is
@@ -49,7 +50,9 @@ usage: nf <command> [options]      add --json for machine output
   task depend NF-001 --on NF-002 [--kind needs|parent] [--parent]
                                 add an edge, or change the kind of an existing one (recorded
                                 as a task event); --parent is --kind parent; without --kind or
-                                --parent a new edge is needs and an existing one keeps its kind
+                                --parent a new edge is needs and an existing one keeps its kind;
+                                an edge that leaves tasks waiting on each other is refused
+                                naming them (a parent waits on its children)
   attempt start NF-001 --kind --mechanism [--provider --model --options JSON --profile
            --strategy direct|plan|cheap|review|auto (default: the task's)
            --coordinator-model (default: the model of the coordinator's closest turn)
