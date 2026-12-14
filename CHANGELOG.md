@@ -42,13 +42,16 @@ merged, `nf task accept`.
   opens, and `nf task accept` on the parent says how to get out. (NF-131)
 - `nf review decide` asks for `--head` when the repair of an integration recorded nothing, and for
   `--base` when a repair after an integration recorded no base. (NF-131)
-- The board runs on Eskais UI 0.4.0. Its dialogs get a close button and one that fills the window, menus
-  and cards mark the keyboard's position with a soft fill, and the board prints. (NF-135)
+- The board runs on Eskais UI 0.4.2. The task dialog can fill the window, menus and cards mark the
+  keyboard's position with a soft fill, and the board prints. (NF-135)
 - The help no longer lists `attempt update --diff-location`, `attempt update --add-check`, or
   `--design-ref` and `--source` on tasks. The options and the stored fields keep working. (NF-134)
 
 ### Fixed
 
+- The board's reject dialog says why it could not send a task back: the comment is missing, or the
+  server's reason. It only showed a red border. (NF-135)
+- A diff line, a chart or a table row with the keyboard's focus shows its outline on the board. (NF-135)
 - An attempt that failed, recorded nothing or ran in parallel before an integration no longer hides a
   screen the user has not approved. Neither does an integration that failed after recording the commit
   it landed. (NF-131)

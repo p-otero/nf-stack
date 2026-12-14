@@ -63,4 +63,6 @@ Ambiguous text, and invalid text a looser parser would still read a number from,
 - A field with controls under it can add `scroll-mb-*`: the bar scrolls that much more into view.
 - Give its buttons 44px on touch: `pointer-coarse:h-(--control-height-touch)`.
 
+`NumberInput` rounds to its `step` when the field is left, and the step is 1 when not given: 12.34 becomes 12. `snap={false}` keeps the number as it was typed, pasted or set by an agent, for amounts, weights and measures; `step` then only says how far the arrows and buttons move, and `min` and `max` still apply. The App SDK's forms, lines and filters already do it.
+
 `NumberInputUnit` inside a `NumberInputGroup` shows a unit (kg, km) after the number and describes the field with it.

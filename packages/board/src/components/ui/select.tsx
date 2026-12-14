@@ -24,7 +24,7 @@ import { fieldSurfaceClassName, floatingLabelControls } from "@/components/ui/fi
 import { assumeType } from "@/lib/narrow"
 import { cnState } from "@/lib/utils"
 
-const triggerClassName = `${fieldSurfaceClassName} flex w-full min-w-0 cursor-pointer items-center justify-between gap-inline rounded-control px-control-x text-start text-entry outline-none focus-visible:ring-2 focus-visible:ring-ring [&>svg]:size-4 [&>svg]:shrink-0 [&>svg]:text-muted-foreground`
+const triggerClassName = `${fieldSurfaceClassName} flex w-full min-w-0 cursor-pointer items-center justify-between gap-inline rounded-control px-control-x text-start text-entry outline-none focus-visible:ring-1 focus-visible:ring-ring [&>svg]:size-4 [&>svg]:shrink-0 [&>svg]:text-muted-foreground`
 
 const selectTriggerVariants = cva(triggerClassName, {
   variants: { size: { default: "h-field-control", sm: "h-control-sm" } },

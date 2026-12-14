@@ -40,7 +40,7 @@ const passwordManagerOptOut = {
   "data-form-type": "other",
 }
 
-const sensitiveRootClassName = `${fieldSurfaceClassName} flex h-field-control w-full min-w-0 items-center gap-inline rounded-control ps-control-x text-entry has-aria-invalid:border-destructive has-[input:focus-visible]:ring-2 has-[input:focus-visible]:ring-ring`
+const sensitiveRootClassName = `${fieldSurfaceClassName} flex h-field-control w-full min-w-0 items-center gap-inline rounded-control ps-control-x text-entry has-aria-invalid:border-destructive has-[input:focus-visible]:ring-1 has-[input:focus-visible]:ring-ring`
 
 type AttributeValue = string | number | boolean | undefined
 
@@ -164,7 +164,7 @@ function Input({ className, sensitive = false, revealable, labels, sensitiveCont
   return (
     <InputPrimitive
       className={cnState(
-        `${fieldSurfaceClassName} h-field-control w-full rounded-control min-w-0 px-control-x text-entry outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring in-data-[slot=input-group]:h-auto in-data-[slot=input-group]:border-0 in-data-[slot=input-group]:bg-transparent in-data-[slot=input-group]:px-0 in-data-[slot=input-group]:shadow-none in-data-[slot=input-group]:focus-visible:ring-0`,
+        `${fieldSurfaceClassName} h-field-control w-full rounded-control min-w-0 px-control-x text-entry outline-none placeholder:text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring in-data-[slot=input-group]:h-auto in-data-[slot=input-group]:border-0 in-data-[slot=input-group]:bg-transparent in-data-[slot=input-group]:px-0 in-data-[slot=input-group]:shadow-none in-data-[slot=input-group]:focus-visible:ring-0`,
         className,
       )}
       {...props}
@@ -176,7 +176,7 @@ function InputGroup({ className, ...props }: ComponentProps<typeof InputGroupPri
   return (
     <InputGroupPrimitive
       className={cnState(
-        `${fieldSurfaceClassName} flex h-field-control rounded-control w-full items-center gap-inline px-control-x text-entry has-[input:focus-visible]:ring-2 has-[input:focus-visible]:ring-ring has-aria-invalid:border-destructive [&>svg]:size-4 [&>svg]:shrink-0 [&>svg]:text-muted-foreground`,
+        `${fieldSurfaceClassName} flex h-field-control rounded-control w-full items-center gap-inline px-control-x text-entry has-[input:focus-visible]:ring-1 has-[input:focus-visible]:ring-ring has-aria-invalid:border-destructive [&>svg]:size-4 [&>svg]:shrink-0 [&>svg]:text-muted-foreground`,
         className,
       )}
       {...props}

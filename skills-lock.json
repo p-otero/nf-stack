@@ -3,24 +3,24 @@
   "skills": {
     "eskais-mockup": {
       "source": "p-otero/eskais-ui",
-      "ref": "v0.4.0",
+      "ref": "v0.4.2",
       "sourceType": "github",
       "skillPath": "packages/mockup/skills/eskais-mockup/SKILL.md",
       "computedHash": "bfa41040366ace812d0e65172682942c0aa2a67ee608c336059356a8769b113a"
     },
     "eskais-perf": {
       "source": "p-otero/eskais-ui",
-      "ref": "v0.4.0",
+      "ref": "v0.4.2",
       "sourceType": "github",
       "skillPath": "skills/eskais-perf/SKILL.md",
       "computedHash": "01c169099d5b5e7375d12baaa9cfe17f967f2ffdcdbb728d0a02b430b7747446"
     },
     "eskais-ui": {
       "source": "p-otero/eskais-ui",
-      "ref": "v0.4.0",
+      "ref": "v0.4.2",
       "sourceType": "github",
       "skillPath": "skills/eskais-ui/SKILL.md",
-      "computedHash": "45fc1cefd0f751d86b1f4b9a7fb4ba58a7f7479d26ab0057b9f206a27f93b2ce"
+      "computedHash": "5a3d4029de48c8de378753d518b709629ebaaf58fd9586ed6fa969666afb7693"
     },
     "ui-sdk": {
       "source": "./packages/board/node_modules/@ui-sdk/core/skills/ui-sdk",

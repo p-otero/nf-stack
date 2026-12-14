@@ -9,7 +9,9 @@ interface UseNowOptions {
   intervalMs?: number
 }
 
-function useNow({ now, intervalMs = 30_000 }: UseNowOptions = {}) {
+const defaultIntervalMs = 30_000
+
+function useNow({ now, intervalMs = defaultIntervalMs }: UseNowOptions = {}) {
   const fixed = now === undefined ? undefined : toTime(now)
   const [tick, setTick] = useState(() => fixed ?? Date.now())
 
@@ -47,5 +49,5 @@ function useNow({ now, intervalMs = 30_000 }: UseNowOptions = {}) {
   return fixed ?? tick
 }
 
-export { useNow }
+export { defaultIntervalMs, useNow }
 export type { UseNowOptions }

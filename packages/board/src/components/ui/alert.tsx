@@ -20,13 +20,20 @@ const alertVariants = cva(
         destructive: "border-destructive-border [&>svg]:text-destructive [&_[data-slot=alert-title]]:text-destructive",
         violet: "border-violet-border [&>svg]:text-violet [&_[data-slot=alert-title]]:text-violet",
       },
+      size: {
+        default: "",
+        // oxlint-disable-next-line shadcn/no-arbitrary-values -- clears the absolute size-4 icon plus an 8px gap
+        sm: "px-inset-item py-inset-item has-[>svg]:ps-[calc(var(--item-padding-x)+1.5rem)] [&>svg]:start-(--item-padding-x) [&>svg]:top-(--item-padding-y)",
+      },
     },
-    defaultVariants: { tone: "info" },
+    defaultVariants: { tone: "info", size: "default" },
   },
 )
 
 type AlertProps = PartProps<"div"> & {
   tone?: AlertTone
+  /** `sm` for one line inside another surface, like a card or a form. */
+  size?: "default" | "sm"
   /** A trailing control, like a Button. It sits beside the text, and below it when the alert is narrower than 28rem. */
   action?: ReactNode
   /**
@@ -41,7 +48,7 @@ function liveRole(tone: AlertTone, live?: boolean) {
   return tone === "warning" || tone === "destructive" ? "alert" : "status"
 }
 
-function Alert({ className, tone, action, live, render, children, ...props }: AlertProps) {
+function Alert({ className, tone, size, action, live, render, children, ...props }: AlertProps) {
   const resolvedTone = tone ?? "info"
   return renderElement(
     "div",
@@ -49,7 +56,7 @@ function Alert({ className, tone, action, live, render, children, ...props }: Al
       "data-slot": "alert",
       "data-tone": resolvedTone,
       role: liveRole(resolvedTone, live),
-      className: cn(alertVariants({ tone }), className),
+      className: cn(alertVariants({ tone, size }), className),
       ...props,
       children: (
         <>
