@@ -23,6 +23,7 @@ import {
 import type { BoardPageData, LocationCache, PriceFile, SyncReport, SyncScheduler } from "@nf/core";
 import { parse, portValue } from "../args.ts";
 import { boardTemplate } from "../board-page.ts";
+import { COMMAND_SPECS } from "../command-specs.ts";
 import { Cli } from "../context.ts";
 import { loadCachedPrices } from "../prices.ts";
 import { version } from "../version.ts";
@@ -354,7 +355,7 @@ const waitForStop = (server: Server) =>
 
 export const serve = Effect.fn("cli.serve")(function* (argv: string[]) {
   const cli = yield* Cli;
-  const a = yield* parse(argv, { port: { type: "string" } });
+  const a = yield* parse(argv, COMMAND_SPECS.serve);
   const port = yield* portValue(a.str("port"), DEFAULT_BOARD_PORT, 0);
   const token = randomBytes(32).toString("base64url");
   const page = renderBoardSource(yield* boardTemplate, {

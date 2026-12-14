@@ -12,22 +12,12 @@ import {
 import type { BriefEdit, Project, Task, TaskPatch } from "@nf/core";
 import { UsageError, parse } from "../args.ts";
 import type { Args } from "../args.ts";
-import { Cli } from "../context.ts";
+import { COMMAND_SPECS } from "../command-specs.ts";
+import { Cli, groupCommand } from "../context.ts";
 import { taskDetail, taskLine } from "../format.ts";
+import { taskSummary } from "../task-summary.ts";
 import { deliver } from "./task-deliver.ts";
 import { depend } from "./task-depend.ts";
-
-const FIELD_FLAGS = {
-  profile: { type: "string" },
-  "analysis-mode": { type: "string" },
-  strategy: { type: "string" },
-  kind: { type: "string" },
-  ui: { type: "boolean" },
-  "no-ui": { type: "boolean" },
-  authorization: { type: "string" },
-  source: { type: "string" },
-  "design-ref": { type: "string" },
-} as const;
 
 const uiFlag = (a: Args): Effect.Effect<boolean | undefined, UsageError> =>
   a.bool("ui") && a.bool("no-ui")
@@ -57,20 +47,7 @@ const acceptancePositions = (values: readonly string[]): Effect.Effect<number[],
 
 const add = Effect.fn("cli.task.add")(function* (argv: string[]) {
   const cli = yield* Cli;
-  const a = yield* parse(
-    argv,
-    {
-      title: { type: "string" },
-      goal: { type: "string" },
-      acceptance: { type: "string", multiple: true },
-      "depends-on": { type: "string", multiple: true },
-      parent: { type: "string" },
-      status: { type: "string" },
-      ...FIELD_FLAGS,
-      "decision-needed": { type: "string" },
-    },
-    0,
-  );
+  const a = yield* parse(argv, COMMAND_SPECS["task add"], 0);
   const project = yield* cli.project;
   const acceptance = a.strs("acceptance");
   const created = yield* (yield* cli.store).addTask(project.id, {
@@ -97,11 +74,7 @@ const add = Effect.fn("cli.task.add")(function* (argv: string[]) {
 
 const list = Effect.fn("cli.task.list")(function* (argv: string[]) {
   const cli = yield* Cli;
-  const a = yield* parse(
-    argv,
-    { status: { type: "string" }, "all-projects": { type: "boolean" } },
-    0,
-  );
+  const a = yield* parse(argv, COMMAND_SPECS["task list"], 0);
   const status = a.str("status")
     ? yield* oneOf("status", a.str("status"), TASK_STATUSES)
     : undefined;
@@ -111,25 +84,23 @@ const list = Effect.fn("cli.task.list")(function* (argv: string[]) {
     projectId: all ? undefined : (yield* cli.project).id,
     status,
   });
-  if (all) {
-    const names = new Map((yield* store.listProjects()).map((p) => [p.id, p.name]));
-    yield* cli.emit(
-      tasks.map((t) => ({ ...t, project: names.get(t.project_id) ?? t.project_id })),
-      () =>
-        tasks.length === 0
-          ? "no tasks"
-          : tasks.map((t) => taskLine(t, `${names.get(t.project_id)}/`)).join("\n"),
-    );
-    return;
-  }
-  yield* cli.emit(tasks, () =>
-    tasks.length === 0 ? "no tasks" : tasks.map((t) => taskLine(t)).join("\n"),
+  const names = all ? new Map((yield* store.listProjects()).map((p) => [p.id, p.name])) : null;
+  const nameOf = (t: Task) => names?.get(t.project_id) ?? t.project_id;
+  const full = a.bool("full");
+  const rows = tasks.map((t) => {
+    if (full) return names === null ? t : { ...t, project: nameOf(t) };
+    return taskSummary(t, names === null ? undefined : nameOf(t));
+  });
+  yield* cli.emit(rows, () =>
+    tasks.length === 0
+      ? "no tasks"
+      : tasks.map((t) => taskLine(t, names === null ? "" : `${nameOf(t)}/`)).join("\n"),
   );
 });
 
 const show = Effect.fn("cli.task.show")(function* (argv: string[]) {
   const cli = yield* Cli;
-  const a = yield* parse(argv, { events: { type: "boolean" } });
+  const a = yield* parse(argv, COMMAND_SPECS["task show"]);
   const project = yield* cli.project;
   const store = yield* cli.store;
   const key = yield* a.pos(0, "task");
@@ -159,29 +130,14 @@ const show = Effect.fn("cli.task.show")(function* (argv: string[]) {
 
 const next = Effect.fn("cli.task.next")(function* (argv: string[]) {
   const cli = yield* Cli;
-  yield* parse(argv, {}, 0);
+  yield* parse(argv, COMMAND_SPECS["task next"], 0);
   const first = (yield* (yield* cli.store).readyTasks((yield* cli.project).id))[0] ?? null;
   yield* cli.emit(first, () => (first ? taskLine(first) : "no ready tasks"));
 });
 
 const set = Effect.fn("cli.task.set")(function* (argv: string[]) {
   const cli = yield* Cli;
-  const a = yield* parse(argv, {
-    status: { type: "string" },
-    reason: { type: "string" },
-    override: { type: "boolean" },
-    reopen: { type: "boolean" },
-    blocker: { type: "string" },
-    "decision-needed": { type: "string" },
-    evidence: { type: "string" },
-    "superseded-by": { type: "string" },
-    title: { type: "string" },
-    goal: { type: "string" },
-    acceptance: { type: "string", multiple: true },
-    "add-acceptance": { type: "string", multiple: true },
-    "remove-acceptance": { type: "string", multiple: true },
-    ...FIELD_FLAGS,
-  });
+  const a = yield* parse(argv, COMMAND_SPECS["task set"]);
   const project = yield* cli.project;
   const store = yield* cli.store;
   const key = yield* a.pos(0, "task");
@@ -284,12 +240,10 @@ const transition = Effect.fn("cli.task.transition")(function* (
   kind: "approve" | "accept",
 ) {
   const cli = yield* Cli;
-  const a = yield* parse(argv, {
-    reason: { type: "string" },
-    evidence: { type: "string" },
-    "approved-by-user": { type: "boolean" },
-    ...(kind === "accept" ? { override: { type: "boolean" } } : {}),
-  });
+  const a = yield* parse(
+    argv,
+    kind === "accept" ? COMMAND_SPECS["task accept"] : COMMAND_SPECS["task approve"],
+  );
   const project = yield* cli.project;
   const store = yield* cli.store;
   const key = yield* a.pos(0, "task");
@@ -322,7 +276,7 @@ const transition = Effect.fn("cli.task.transition")(function* (
 
 const reject = Effect.fn("cli.task.reject")(function* (argv: string[]) {
   const cli = yield* Cli;
-  const a = yield* parse(argv, { comment: { type: "string" } });
+  const a = yield* parse(argv, COMMAND_SPECS["task reject"]);
   const project = yield* cli.project;
   const store = yield* cli.store;
   const key = yield* a.pos(0, "task");
@@ -334,7 +288,7 @@ const reject = Effect.fn("cli.task.reject")(function* (argv: string[]) {
 
 const intervene = Effect.fn("cli.task.intervene")(function* (argv: string[]) {
   const cli = yield* Cli;
-  const a = yield* parse(argv, { note: { type: "string" } });
+  const a = yield* parse(argv, COMMAND_SPECS["task intervene"]);
   const project = yield* cli.project;
   const t = yield* (yield* cli.store).intervene(
     project.id,
@@ -347,11 +301,7 @@ const intervene = Effect.fn("cli.task.intervene")(function* (argv: string[]) {
 
 const check = Effect.fn("cli.task.check")(function* (argv: string[]) {
   const cli = yield* Cli;
-  const a = yield* parse(argv, {
-    item: { type: "string" },
-    result: { type: "string" },
-    evidence: { type: "string" },
-  });
+  const a = yield* parse(argv, COMMAND_SPECS["task check"]);
   const item = yield* a.int("item");
   if (item === undefined) return yield* new UsageError({ message: "missing --item" });
   const project = yield* cli.project;
@@ -367,36 +317,19 @@ const check = Effect.fn("cli.task.check")(function* (argv: string[]) {
   return yield* cli.emit(t, () => `${t.key} #${item} ${it?.result ?? ""}`);
 });
 
-export const task = Effect.fn("cli.task")(function* (argv: string[]) {
-  const [sub, ...rest] = argv;
-  switch (sub) {
-    case "add":
-      return yield* add(rest);
-    case "list":
-      return yield* list(rest);
-    case "show":
-      return yield* show(rest);
-    case "next":
-      return yield* next(rest);
-    case "set":
-      return yield* set(rest);
-    case "approve":
-      return yield* transition(rest, "approve");
-    case "accept":
-      return yield* transition(rest, "accept");
-    case "reject":
-      return yield* reject(rest);
-    case "intervene":
-      return yield* intervene(rest);
-    case "check":
-      return yield* check(rest);
-    case "depend":
-      return yield* depend(rest);
-    case "deliver":
-      return yield* deliver(rest);
-    default:
-      return yield* new UsageError({
-        message: `unknown task command '${sub ?? ""}' (add|list|show|next|set|approve|accept|reject|intervene|check|depend|deliver)`,
-      });
-  }
-});
+export const TASK_COMMANDS = {
+  add,
+  list,
+  show,
+  next,
+  set,
+  approve: (argv: string[]) => transition(argv, "approve"),
+  accept: (argv: string[]) => transition(argv, "accept"),
+  reject,
+  intervene,
+  check,
+  depend,
+  deliver,
+};
+
+export const task = groupCommand("task", TASK_COMMANDS);

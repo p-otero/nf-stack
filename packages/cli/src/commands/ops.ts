@@ -4,15 +4,16 @@ import { join, resolve } from "node:path";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { NfError, backupKeep, backupStore, importTasksJson, linkSkills } from "@nf/core";
-import { UsageError, parse } from "../args.ts";
-import { Cli } from "../context.ts";
+import { parse } from "../args.ts";
+import { COMMAND_SPECS } from "../command-specs.ts";
+import { Cli, groupCommand } from "../context.ts";
 import { linkResultText } from "../format.ts";
 
 const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
 
 export const importCmd = Effect.fn("cli.import")(function* (argv: string[]) {
   const cli = yield* Cli;
-  const a = yield* parse(argv, {});
+  const a = yield* parse(argv, COMMAND_SPECS.import);
   const project = yield* cli.project;
   const given = a.positionals[0];
   const file = given ? resolve(cli.cwd, given) : join(project.root_path, ".nf", "tasks.json");
@@ -38,25 +39,14 @@ export const importCmd = Effect.fn("cli.import")(function* (argv: string[]) {
 
 export const backup = Effect.fn("cli.backup")(function* (argv: string[]) {
   const cli = yield* Cli;
-  yield* parse(argv, {}, 0);
+  yield* parse(argv, COMMAND_SPECS.backup, 0);
   const file = yield* cli.withStore(backupStore(cli.home, { keep: backupKeep(cli.env) }));
   yield* cli.emit({ file }, () => file);
 });
 
-export const skills = Effect.fn("cli.skills")(function* (argv: string[]) {
+const link = Effect.fn("cli.skills.link")(function* (argv: string[]) {
   const cli = yield* Cli;
-  const [sub, ...rest] = argv;
-  if (sub !== "link")
-    return yield* new UsageError({ message: `unknown skills command '${sub ?? ""}' (link)` });
-  const a = yield* parse(
-    rest,
-    {
-      "dry-run": { type: "boolean" },
-      force: { type: "boolean" },
-      home: { type: "string" },
-    },
-    0,
-  );
+  const a = yield* parse(argv, COMMAND_SPECS["skills link"], 0);
   const results = yield* Effect.sync(() =>
     linkSkills({
       home: a.str("home") ?? homedir(),
@@ -66,3 +56,7 @@ export const skills = Effect.fn("cli.skills")(function* (argv: string[]) {
   );
   return yield* cli.emit(results, () => results.map(linkResultText).join("\n"));
 });
+
+export const SKILLS_COMMANDS = { link };
+
+export const skills = groupCommand("skills", SKILLS_COMMANDS);

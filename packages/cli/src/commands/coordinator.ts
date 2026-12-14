@@ -1,7 +1,8 @@
 import * as Effect from "effect/Effect";
 import { registerCoordinatorThread } from "@nf/core";
 import { UsageError, parse } from "../args.ts";
-import { Cli } from "../context.ts";
+import { COMMAND_SPECS } from "../command-specs.ts";
+import { Cli, groupCommand } from "../context.ts";
 
 const register = Effect.fn("cli.coordinator.register")(function* (argv: string[]) {
   const cli = yield* Cli;
@@ -11,7 +12,7 @@ const register = Effect.fn("cli.coordinator.register")(function* (argv: string[]
     const next = argv[i + 1];
     return !(arg === "--project" && (next === undefined || next.startsWith("--")));
   });
-  const a = yield* parse(cleaned, { thread: { type: "string" } }, 0);
+  const a = yield* parse(cleaned, COMMAND_SPECS["coordinator register"], 0);
   const project = yield* cli.project;
   const thread = a.str("thread") ?? project.coordinator_thread_id;
   if (thread === null) {
@@ -27,10 +28,6 @@ const register = Effect.fn("cli.coordinator.register")(function* (argv: string[]
   );
 });
 
-export const coordinator = Effect.fn("cli.coordinator")(function* (argv: string[]) {
-  const [sub, ...rest] = argv;
-  if (sub === "register") return yield* register(rest);
-  return yield* new UsageError({
-    message: `unknown coordinator command '${sub ?? ""}' (register)`,
-  });
-});
+export const COORDINATOR_COMMANDS = { register };
+
+export const coordinator = groupCommand("coordinator", COORDINATOR_COMMANDS);

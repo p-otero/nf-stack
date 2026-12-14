@@ -18,7 +18,8 @@ import {
   routeKey,
 } from "@nf/core";
 import { ExitStatus, UsageError, parse } from "../args.ts";
-import { Cli } from "../context.ts";
+import { COMMAND_SPECS } from "../command-specs.ts";
+import { Cli, groupCommand } from "../context.ts";
 import { loadCliPrices } from "../prices.ts";
 import {
   policyApplyText,
@@ -36,7 +37,7 @@ const TEMPLATE = join(defaultSkillsDir(), "nf-meta", "references", "policy.examp
 
 const show = Effect.fn("cli.policy.show")(function* (argv: string[]) {
   const cli = yield* Cli;
-  const a = yield* parse(argv, { profile: { type: "string" } });
+  const a = yield* parse(argv, COMMAND_SPECS["policy show"]);
   const { file, created } = yield* ensurePolicyFile(cli.home, TEMPLATE);
   const policy = yield* loadPolicy(cli.home);
   const profile = a.str("profile");
@@ -81,7 +82,7 @@ const readCatalog = Effect.fn("cli.policy.readCatalog")(function* (file: string 
 
 const check = Effect.fn("cli.policy.check")(function* (argv: string[]) {
   const cli = yield* Cli;
-  const a = yield* parse(argv, { file: { type: "string" }, env: { type: "string" } }, 0);
+  const a = yield* parse(argv, COMMAND_SPECS["policy check"], 0);
   const { text, source } = yield* readCatalog(a.str("file"));
   const store = yield* cli.store;
   const result = yield* cli.withStore(
@@ -99,16 +100,7 @@ const check = Effect.fn("cli.policy.check")(function* (argv: string[]) {
 
 const propose = Effect.fn("cli.policy.propose")(function* (argv: string[]) {
   const cli = yield* Cli;
-  const a = yield* parse(
-    argv,
-    {
-      file: { type: "string" },
-      env: { type: "string" },
-      reorder: { type: "boolean" },
-      init: { type: "boolean" },
-    },
-    0,
-  );
+  const a = yield* parse(argv, COMMAND_SPECS["policy propose"], 0);
   const { text, source } = yield* readCatalog(a.str("file"));
   const store = yield* cli.store;
   const prices = yield* loadCliPrices(cli.home, cli.env);
@@ -148,7 +140,7 @@ const propose = Effect.fn("cli.policy.propose")(function* (argv: string[]) {
 
 const applyProposal = Effect.fn("cli.policy.apply")(function* (argv: string[]) {
   const cli = yield* Cli;
-  const a = yield* parse(argv, { file: { type: "string" } }, 0);
+  const a = yield* parse(argv, COMMAND_SPECS["policy apply"], 0);
   const file = a.str("file") ?? proposalFile(cli.home);
   const text = yield* Effect.try({
     try: () => readFileSync(file, "utf8"),
@@ -170,7 +162,7 @@ const applyProposal = Effect.fn("cli.policy.apply")(function* (argv: string[]) {
 
 const status = Effect.fn("cli.policy.status")(function* (argv: string[]) {
   const cli = yield* Cli;
-  yield* parse(argv, {}, 0);
+  yield* parse(argv, COMMAND_SPECS["policy status"], 0);
   const result = yield* cli.withStore(policyStatus({ home: cli.home, now: new Date() }));
   yield* cli.emit(result, () => policyStatusText(result));
   return yield* result.state === "ok" ? Effect.void : new ExitStatus({ code: 3 });
@@ -178,15 +170,7 @@ const status = Effect.fn("cli.policy.status")(function* (argv: string[]) {
 
 const resolve = Effect.fn("cli.policy.resolve")(function* (argv: string[]) {
   const cli = yield* Cli;
-  const a = yield* parse(
-    argv,
-    {
-      env: { type: "string" },
-      exclude: { type: "string", multiple: true },
-      approved: { type: "boolean" },
-    },
-    1,
-  );
+  const a = yield* parse(argv, COMMAND_SPECS["policy resolve"], 1);
   const profile = yield* a.pos(0, "profile");
   const exclude = a.strs("exclude");
   for (const ref of exclude)
@@ -215,24 +199,6 @@ const resolve = Effect.fn("cli.policy.resolve")(function* (argv: string[]) {
   });
 });
 
-export const policy = Effect.fn("cli.policy")(function* (argv: string[]) {
-  const [sub, ...rest] = argv;
-  switch (sub) {
-    case "show":
-      return yield* show(rest);
-    case "check":
-      return yield* check(rest);
-    case "propose":
-      return yield* propose(rest);
-    case "apply":
-      return yield* applyProposal(rest);
-    case "status":
-      return yield* status(rest);
-    case "resolve":
-      return yield* resolve(rest);
-    default:
-      return yield* new UsageError({
-        message: `unknown policy command '${sub ?? ""}' (show|check|propose|apply|status|resolve)`,
-      });
-  }
-});
+export const POLICY_COMMANDS = { show, check, propose, apply: applyProposal, status, resolve };
+
+export const policy = groupCommand("policy", POLICY_COMMANDS);

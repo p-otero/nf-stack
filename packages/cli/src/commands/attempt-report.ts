@@ -3,6 +3,7 @@ import * as Effect from "effect/Effect";
 import { DEFAULT_PROJECT_CONFIG, loadProjectConfig, reportAttempt, t3StatePath } from "@nf/core";
 import type { EvidenceProposal } from "@nf/core";
 import { UsageError, parse } from "../args.ts";
+import { COMMAND_SPECS } from "../command-specs.ts";
 import { Cli } from "../context.ts";
 
 const PROPOSAL = /^\s*#?(\d+)\s*=\s*(\S[\s\S]*?)\s*$/;
@@ -32,11 +33,7 @@ const proposalsOf = Effect.fn("cli.attempt.proposals")(function* (values: readon
  */
 export const report = Effect.fn("cli.attempt.report")(function* (argv: string[]) {
   const cli = yield* Cli;
-  const a = yield* parse(argv, {
-    kind: { type: "string" },
-    file: { type: "string" },
-    check: { type: "string", multiple: true },
-  });
+  const a = yield* parse(argv, COMMAND_SPECS["attempt report"]);
   const key = yield* a.pos(0, "attempt");
   const kind = yield* a.need("kind");
   const proposals = yield* proposalsOf(a.strs("check"));

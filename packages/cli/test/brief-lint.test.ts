@@ -216,6 +216,6 @@ describe("nf brief lint", () => {
 
   test("nf help documents the command", async () => {
     const run = nf(tmp("nf-brief-lint-home-"), tmp("nf-brief-lint-cwd-"));
-    expect((await run(["help"])).out).toContain("brief lint");
+    expect((await run(["help", "brief", "lint"])).out).toContain("nf brief lint - ");
   });
 });

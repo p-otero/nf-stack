@@ -20,7 +20,8 @@ Start with the [README](../README.md) for what NF is and a first task.
 - [Configuration](configuration.md): every file and environment variable NF reads.
 - [Changelog](../CHANGELOG.md): what changed in each version.
 
-`nf help` prints the full list of commands and options.
+`nf help` lists the commands; `nf help <command> [subcommand]` or `nf <command> --help` explains
+one command, and `nf help --all` prints every option.
 
 ## Working on NF
 

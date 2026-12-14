@@ -3,8 +3,9 @@ import { resolve } from "node:path";
 import * as Effect from "effect/Effect";
 import { BRIEF_LINT_EVENT, NfError, lintBrief } from "@nf/core";
 import type { ActorRole } from "@nf/core";
-import { ExitStatus, UsageError, parse } from "../args.ts";
-import { Cli } from "../context.ts";
+import { ExitStatus, parse } from "../args.ts";
+import { COMMAND_SPECS } from "../command-specs.ts";
+import { Cli, groupCommand } from "../context.ts";
 import { briefLintNote, briefLintText } from "../format.ts";
 
 const readBrief = (cwd: string, path: string) =>
@@ -30,7 +31,7 @@ const recordLint = Effect.fn("cli.brief.recordLint")(function* (
 
 const lint = Effect.fn("cli.brief.lint")(function* (argv: string[]) {
   const cli = yield* Cli;
-  const a = yield* parse(argv, { source: { type: "string" }, attempt: { type: "string" } }, 1);
+  const a = yield* parse(argv, COMMAND_SPECS["brief lint"], 1);
   const sourcePath = yield* a.need("source");
   const workerPath = yield* a.pos(0, "worker brief");
   const result = lintBrief(
@@ -59,14 +60,6 @@ const lint = Effect.fn("cli.brief.lint")(function* (argv: string[]) {
   return yield* Effect.void;
 });
 
-export const brief = Effect.fn("cli.brief")(function* (argv: string[]) {
-  const [sub, ...rest] = argv;
-  switch (sub) {
-    case "lint":
-      return yield* lint(rest);
-    default:
-      return yield* new UsageError({
-        message: `unknown brief command '${sub ?? ""}' (lint)`,
-      });
-  }
-});
+export const BRIEF_COMMANDS = { lint };
+
+export const brief = groupCommand("brief", BRIEF_COMMANDS);

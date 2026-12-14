@@ -18,7 +18,8 @@ import {
 } from "@nf/core";
 import type { AttemptAttachment, AttemptPatch } from "@nf/core";
 import { UsageError, parse } from "../args.ts";
-import { Cli } from "../context.ts";
+import { COMMAND_SPECS } from "../command-specs.ts";
+import { Cli, groupCommand } from "../context.ts";
 import { attachmentLine, attemptDetail, livenessText, uiEvidenceHint } from "../format.ts";
 import { dispatchTimeoutMinutes, machinePolicy } from "../policy-read.ts";
 import { loadCachedPrices } from "../prices.ts";
@@ -48,25 +49,7 @@ const REPAIR_CHOICES = ["kind", "mechanism", "context-mode", "source-thread"] as
 
 const start = Effect.fn("cli.attempt.start")(function* (argv: string[]) {
   const cli = yield* Cli;
-  const a = yield* parse(argv, {
-    kind: { type: "string" },
-    mechanism: { type: "string" },
-    provider: { type: "string" },
-    model: { type: "string" },
-    options: { type: "string" },
-    profile: { type: "string" },
-    strategy: { type: "string" },
-    "coordinator-model": { type: "string" },
-    reason: { type: "string" },
-    "context-mode": { type: "string" },
-    "source-thread": { type: "string" },
-    "repair-of": { type: "string" },
-    branch: { type: "string" },
-    override: { type: "boolean" },
-    "client-request-id": { type: "string" },
-    "base-commit": { type: "string" },
-    "environment-id": { type: "string" },
-  }).pipe(
+  const a = yield* parse(argv, COMMAND_SPECS["attempt start"]).pipe(
     // node's parseArgs names the option in its own wording; only that prefix is this option's
     // error, so a misspelled `--repair-off` stays an unknown option.
     Effect.catchIf(
@@ -176,21 +159,7 @@ const start = Effect.fn("cli.attempt.start")(function* (argv: string[]) {
 
 const update = Effect.fn("cli.attempt.update")(function* (argv: string[]) {
   const cli = yield* Cli;
-  const a = yield* parse(argv, {
-    status: { type: "string" },
-    "thread-id": { type: "string" },
-    "thread-link": { type: "string" },
-    "t3-task-id": { type: "string" },
-    "environment-id": { type: "string" },
-    "executed-model": { type: "string" },
-    worktree: { type: "string" },
-    branch: { type: "string" },
-    pr: { type: "string" },
-    "diff-location": { type: "string" },
-    "add-fallback": { type: "string", multiple: true },
-    "add-commit": { type: "string", multiple: true },
-    "add-check": { type: "string", multiple: true },
-  });
+  const a = yield* parse(argv, COMMAND_SPECS["attempt update"]);
   const patch: AttemptPatch = { actor: yield* a.actor("coordinator") };
   const project = yield* cli.project;
   if (a.has("status")) patch.status = a.str("status");
@@ -230,17 +199,7 @@ const update = Effect.fn("cli.attempt.update")(function* (argv: string[]) {
 
 const finish = Effect.fn("cli.attempt.finish")(function* (argv: string[]) {
   const cli = yield* Cli;
-  const a = yield* parse(argv, {
-    status: { type: "string" },
-    outcome: { type: "string" },
-    "failure-class": { type: "string" },
-    "failure-detail": { type: "string" },
-    "retry-at": { type: "string" },
-    "last-verified": { type: "string" },
-    remaining: { type: "string" },
-    override: { type: "boolean" },
-    reason: { type: "string" },
-  });
+  const a = yield* parse(argv, COMMAND_SPECS["attempt finish"]);
   const store = yield* cli.store;
   const project = yield* cli.project;
   const override = yield* a.overrideReason();
@@ -276,11 +235,7 @@ const finish = Effect.fn("cli.attempt.finish")(function* (argv: string[]) {
  */
 const reconcile = Effect.fn("cli.attempt.reconcile")(function* (argv: string[]) {
   const cli = yield* Cli;
-  const a = yield* parse(
-    argv,
-    { "stall-minutes": { type: "string" }, apply: { type: "boolean" } },
-    0,
-  );
+  const a = yield* parse(argv, COMMAND_SPECS["attempt reconcile"], 0);
   const stallMinutes = yield* a.int("stall-minutes");
   if (stallMinutes === 0) {
     return yield* new UsageError({ message: "--stall-minutes must be positive" });
@@ -299,7 +254,7 @@ const reconcile = Effect.fn("cli.attempt.reconcile")(function* (argv: string[]) 
 
 const show = Effect.fn("cli.attempt.show")(function* (argv: string[]) {
   const cli = yield* Cli;
-  const a = yield* parse(argv, { reports: { type: "boolean" }, attachments: { type: "boolean" } });
+  const a = yield* parse(argv, COMMAND_SPECS["attempt show"]);
   const key = yield* a.pos(0, "attempt");
   const store = yield* cli.store;
   const project = yield* cli.project;
@@ -320,12 +275,7 @@ const show = Effect.fn("cli.attempt.show")(function* (argv: string[]) {
 
 const attach = Effect.fn("cli.attempt.attach")(function* (argv: string[]) {
   const cli = yield* Cli;
-  const a = yield* parse(argv, {
-    file: { type: "string" },
-    kind: { type: "string" },
-    theme: { type: "string" },
-    name: { type: "string" },
-  });
+  const a = yield* parse(argv, COMMAND_SPECS["attempt attach"]);
   const project = yield* cli.project;
   const file = resolve(cli.cwd, yield* a.need("file"));
   const attachment: AttemptAttachment = yield* cli.withStore(
@@ -343,13 +293,7 @@ const attach = Effect.fn("cli.attempt.attach")(function* (argv: string[]) {
 
 const detach = Effect.fn("cli.attempt.detach")(function* (argv: string[]) {
   const cli = yield* Cli;
-  const a = yield* parse(
-    argv,
-    {
-      "delete-file": { type: "boolean" },
-    },
-    2,
-  );
+  const a = yield* parse(argv, COMMAND_SPECS["attempt detach"], 2);
   const project = yield* cli.project;
   const removed: readonly AttemptAttachment[] = yield* cli.withStore(
     detachArtifact(project.id, yield* a.pos(0, "attempt"), {
@@ -364,28 +308,15 @@ const detach = Effect.fn("cli.attempt.detach")(function* (argv: string[]) {
   );
 });
 
-export const attempt = Effect.fn("cli.attempt")(function* (argv: string[]) {
-  const [sub, ...rest] = argv;
-  switch (sub) {
-    case "start":
-      return yield* start(rest);
-    case "update":
-      return yield* update(rest);
-    case "finish":
-      return yield* finish(rest);
-    case "report":
-      return yield* report(rest);
-    case "reconcile":
-      return yield* reconcile(rest);
-    case "attach":
-      return yield* attach(rest);
-    case "detach":
-      return yield* detach(rest);
-    case "show":
-      return yield* show(rest);
-    default:
-      return yield* new UsageError({
-        message: `unknown attempt command '${sub ?? ""}' (start|update|finish|report|reconcile|attach|detach|show)`,
-      });
-  }
-});
+export const ATTEMPT_COMMANDS = {
+  start,
+  update,
+  finish,
+  report,
+  reconcile,
+  attach,
+  detach,
+  show,
+};
+
+export const attempt = groupCommand("attempt", ATTEMPT_COMMANDS);

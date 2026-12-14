@@ -1,0 +1,78 @@
+import type { HelpEntry } from "./model.ts";
+
+export const SYSTEM_HELP: readonly HelpEntry[] = [
+  {
+    path: "board",
+    summary: "write a snapshot of this project's board",
+    usage: "nf board [--out <path>] [--json-only]",
+    flags: [
+      ["--out <path>", "where to write the snapshot"],
+      ["--json-only", "write the board's task view as JSON instead of HTML"],
+    ],
+    notes: [
+      "A self-contained HTML snapshot (default $NF_HOME/boards/<project>-<UTC timestamp>.html).",
+    ],
+  },
+  {
+    path: "serve",
+    summary: "serve the live board of every project",
+    usage: "nf serve [--port <port>]",
+    flags: [["--port <port>", "port on 127.0.0.1 (default 4646); 0 picks a free one"]],
+    notes: [
+      "Read-only, with review actions and telemetry sync. It reuses an nf serve already on that port when it reads the same NF_HOME, and refuses one that reads another.",
+    ],
+  },
+  {
+    path: "t3",
+    summary: "T3 Code integration",
+    usage: "nf t3 <subcommand> [options]",
+  },
+  {
+    path: "t3 init",
+    summary: "add the Board script to this project's t3.json",
+    usage: "nf t3 init [--port <port>]",
+    flags: [["--port <port>", "the port the script's nf serve uses (default 4646)"]],
+    notes: [
+      "The script runs nf serve and carries its preview URL, so T3 Code can import it; idempotent.",
+    ],
+  },
+  {
+    path: "backup",
+    summary: "snapshot the store",
+    usage: "nf backup",
+    notes: ["Snapshots to $NF_HOME/backups/ and keeps the newest NF_BACKUP_KEEP (default 10)."],
+  },
+  {
+    path: "skills",
+    summary: "link the packaged agent skills",
+    usage: "nf skills <subcommand> [options]",
+  },
+  {
+    path: "skills link",
+    summary: "link skills/nf-* into the agent skill directories",
+    usage: "nf skills link [--dry-run] [--force] [--home <dir>]",
+    flags: [
+      ["--dry-run", "print what would change"],
+      ["--force", "replace targets it would skip"],
+      ["--home <dir>", "link into this home directory instead of yours"],
+    ],
+    notes: ["Links into ~/.agents and ~/.claude."],
+  },
+  {
+    path: "setup",
+    summary: "check the install end to end",
+    usage: "nf setup",
+    notes: [
+      "Checks Node and git, links the packaged skills/nf-* and proves that nf --version, status, policy status and a temporary serve answer; idempotent, and everything 'bun run setup' proves after its build.",
+    ],
+  },
+  {
+    path: "help",
+    summary: "this index; explain one command or print everything",
+    usage: "nf help [command] [subcommand] [--all]",
+    flags: [["--all", "print every command with its flags and notes"]],
+    notes: [
+      "nf help prints the index, nf help task explains a command and nf help --all prints everything; nf <command> --help does the same.",
+    ],
+  },
+];

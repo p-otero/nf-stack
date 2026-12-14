@@ -4,20 +4,13 @@ import * as Effect from "effect/Effect";
 import { isUsageSource, priceSourceText, syncUsage, t3StatePath } from "@nf/core";
 import type { SyncResult, UsageSource } from "@nf/core";
 import { UsageError, parse } from "../args.ts";
+import { COMMAND_SPECS } from "../command-specs.ts";
 import { Cli } from "../context.ts";
 import { loadCliPrices } from "../prices.ts";
 
 export const sync = Effect.fn("cli.sync")(function* (argv: string[]) {
   const cli = yield* Cli;
-  const a = yield* parse(
-    argv,
-    {
-      source: { type: "string" },
-      "dry-run": { type: "boolean" },
-      "coordinator-thread": { type: "string", multiple: true },
-    },
-    0,
-  );
+  const a = yield* parse(argv, COMMAND_SPECS.sync, 0);
   const requested = a.str("source") ?? "all";
   if (requested !== "all" && !isUsageSource(requested)) {
     return yield* new UsageError({ message: `invalid --source '${requested}' (t3|pi|all)` });

@@ -1,8 +1,9 @@
 import * as Effect from "effect/Effect";
 import { NfError, attemptLiveness, gitInfo, policyFile, t3StatePath } from "@nf/core";
 import type { AttemptLivenessView, StatusSummary } from "@nf/core";
-import { parse, UsageError } from "../args.ts";
-import { Cli } from "../context.ts";
+import { parse } from "../args.ts";
+import { COMMAND_SPECS } from "../command-specs.ts";
+import { Cli, groupCommand } from "../context.ts";
 import { statusText } from "../format.ts";
 import { dispatchTimeoutMinutes } from "../policy-read.ts";
 
@@ -19,17 +20,7 @@ const withVerdict = (
 
 export const init = Effect.fn("cli.init")(function* (argv: string[]) {
   const cli = yield* Cli;
-  const a = yield* parse(
-    argv,
-    {
-      name: { type: "string" },
-      prefix: { type: "string" },
-      "coordinator-environment-id": { type: "string" },
-      "coordinator-thread-id": { type: "string" },
-      "coordinator-thread-link": { type: "string" },
-    },
-    0,
-  );
+  const a = yield* parse(argv, COMMAND_SPECS.init, 0);
   const git = yield* Effect.sync(() => gitInfo(cli.cwd));
   if (!git) {
     return yield* new NfError({
@@ -57,23 +48,19 @@ export const init = Effect.fn("cli.init")(function* (argv: string[]) {
 
 const set = Effect.fn("cli.project.set")(function* (argv: string[]) {
   const cli = yield* Cli;
-  const a = yield* parse(argv, { prefix: { type: "string" } }, 0);
+  const a = yield* parse(argv, COMMAND_SPECS["project set"], 0);
   const store = yield* cli.store;
   const project = yield* store.setProjectPrefix((yield* cli.project).id, yield* a.need("prefix"));
   return yield* cli.emit(project, () => `${project.name}  prefix ${project.prefix}`);
 });
 
-export const projectCommand = Effect.fn("cli.project")(function* (argv: string[]) {
-  const [sub, ...rest] = argv;
-  if (sub === "set") return yield* set(rest);
-  return yield* new UsageError({
-    message: `unknown project command '${sub ?? ""}' (set)`,
-  });
-});
+export const PROJECT_COMMANDS = { set };
+
+export const projectCommand = groupCommand("project", PROJECT_COMMANDS);
 
 export const status = Effect.fn("cli.status")(function* (argv: string[]) {
   const cli = yield* Cli;
-  yield* parse(argv, {}, 0);
+  yield* parse(argv, COMMAND_SPECS.status, 0);
   const project = yield* cli.project;
   const summary = yield* (yield* cli.store).summary(project.id);
   const report = yield* cli.withStore(

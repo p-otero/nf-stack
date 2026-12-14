@@ -89,6 +89,7 @@ const briefOf = async (p: Project) =>
     title: string;
     goal: string;
     status: string;
+    decision_needed: string | null;
     acceptance: { position: number; text: string; result: string; evidence: string | null }[];
   };
 
@@ -128,7 +129,7 @@ describe("task set brief fields", () => {
 
     expect((await p.nf(["task", "set", "T-001", "--title", "  "])).code).toBe(1);
     expect((await p.nf(["task", "set", "T-001"])).code).toBe(2);
-    expect((await p.nf(["help"])).out).toContain("--add-acceptance");
+    expect((await p.nf(["help", "task", "set"])).out).toContain("--add-acceptance");
   });
 
   test("acceptance edits reset changed and new items and keep unchanged results", async () => {
@@ -369,5 +370,146 @@ describe("task set brief fields", () => {
         { text: "third item", result: "unverified" },
       ],
     });
+  });
+});
+
+describe("task list json", () => {
+  test("--json prints a summary per task and --full the whole record", async () => {
+    const p = await project();
+    await addBrief(p);
+    await p.nf([
+      "task",
+      "add",
+      "--title",
+      "Child",
+      "--goal",
+      "g",
+      "--acceptance",
+      "a",
+      "--parent",
+      "T-001",
+    ]);
+    await p.nf([
+      "task",
+      "add",
+      "--title",
+      "Waiter",
+      "--goal",
+      "g",
+      "--acceptance",
+      "a",
+      "--depends-on",
+      "T-001",
+    ]);
+    await p.nf(["task", "add", "--title", "Second app", "--goal", "g", "--acceptance", "a"]);
+    await p.nf(["task", "depend", "T-002", "--on", "T-004", "--kind", "parent"]);
+    await p.nf(["task", "check", "T-001", "--item", "1", "--result", "pass"]);
+
+    const summary = (await p.nf(["task", "list", "--json"])).json() as Record<string, unknown>[];
+    const own = summary.find((row) => row["key"] === "T-001");
+    expect(Object.keys(own ?? {}).toSorted()).toEqual([
+      "acceptance",
+      "key",
+      "kind",
+      "needs",
+      "parents",
+      "profile",
+      "status",
+      "strategy",
+      "title",
+      "ui",
+      "updated_at",
+    ]);
+    expect(own?.["acceptance"]).toEqual({ total: 2, pass: 1 });
+    const child = summary.find((row) => row["key"] === "T-002");
+    expect((child?.["parents"] as string[] | undefined)?.toSorted()).toEqual(["T-001", "T-004"]);
+    const waiter = summary.find((row) => row["key"] === "T-003");
+    expect(waiter?.["needs"]).toEqual(["T-001"]);
+
+    const full = (await p.nf(["task", "list", "--json", "--full"])).json() as Record<
+      string,
+      unknown
+    >[];
+    expect(full[0]).toHaveProperty("goal");
+    expect(full[0]).toHaveProperty("acceptance");
+
+    const allFull = (
+      await p.nf(["task", "list", "--json", "--full", "--all-projects"])
+    ).json() as Record<string, unknown>[];
+    expect(allFull[0]).toHaveProperty("project");
+    const allSummary = (await p.nf(["task", "list", "--json", "--all-projects"])).json() as Record<
+      string,
+      unknown
+    >[];
+    expect(allSummary[0]).toHaveProperty("project");
+    expect(allSummary[0]).not.toHaveProperty("goal");
+    expect((await p.nf(["task", "list"])).out).toContain("T-001  todo");
+
+    await p.nf([
+      "task",
+      "add",
+      "--title",
+      "Carried fields",
+      "--goal",
+      "g",
+      "--acceptance",
+      "a",
+      "--source",
+      "legacy",
+      "--design-ref",
+      "docs/invented.md",
+    ]);
+    const shown = (await p.nf(["task", "show", "T-005", "--json"])).json() as Record<
+      string,
+      unknown
+    >;
+    expect(shown["source"]).toBe("legacy");
+    expect(shown["design_ref"]).toBe("docs/invented.md");
+  });
+});
+
+describe("task decisions", () => {
+  test("task approve still accepts --approved-by-user", async () => {
+    const p = await project();
+    await p.nf([
+      "task",
+      "add",
+      "--title",
+      "Proposed",
+      "--goal",
+      "g",
+      "--acceptance",
+      "a",
+      "--status",
+      "proposed",
+    ]);
+    const approved = await p.nf(["task", "approve", "T-001", "--approved-by-user", "--json"]);
+    expect(approved.code).toBe(0);
+    expect((approved.json() as { status: string }).status).toBe("todo");
+  });
+
+  test("reject writes the repair comment and task next skips the task", async () => {
+    const p = await project();
+    await p.nf(["task", "add", "--title", "Reviewed", "--goal", "g", "--acceptance", "a"]);
+    await p.nf(["task", "check", "T-001", "--item", "1", "--result", "pass"]);
+    await p.nf(["task", "set", "T-001", "--status", "working"]);
+    await p.nf(["task", "set", "T-001", "--status", "review"]);
+    const rejected = await p.nf(["task", "reject", "T-001", "--comment", "redo the empty state"]);
+    expect(rejected.code).toBe(0);
+    expect((await briefOf(p)).decision_needed).toBe("redo the empty state");
+
+    await p.nf([
+      "task",
+      "add",
+      "--title",
+      "Waiting on a decision",
+      "--goal",
+      "g",
+      "--acceptance",
+      "a",
+      "--decision-needed",
+      "pick a schema",
+    ]);
+    expect((await p.nf(["task", "next"])).out.trim()).toBe("no ready tasks");
   });
 });

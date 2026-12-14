@@ -250,6 +250,7 @@ const commands = [
   ["status", "--project", "demo", "--json"],
   ["task", "list", "--project", "demo"],
   ["task", "list", "--project", "demo", "--json"],
+  ["task", "list", "--project", "demo", "--json", "--full"],
   ["task", "list", "--all-projects"],
   ["task", "show", "T-001", "--project", "demo"],
   ["task", "show", "T-002", "--project", "demo", "--json"],

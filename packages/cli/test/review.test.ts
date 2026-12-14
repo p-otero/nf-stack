@@ -467,9 +467,9 @@ describe("nf review decide", () => {
 
   test("help documents the command", () => {
     const nf = runner(tmp("nf-review-home-"), tmp("nf-review-cwd-"));
-    const help = nf(["help"]);
+    const help = nf(["help", "review", "decide"]);
     expect(help.code).toBe(0);
     expect(help.out).toContain("review decide NF-001 [--base <sha>] [--head <sha>]");
-    expect(help.out).toContain("--by review");
+    expect(nf(["help", "stats"]).out).toContain("--by review");
   });
 });

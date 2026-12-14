@@ -15,22 +15,13 @@ import {
 } from "@nf/core";
 import type { RouteBlock } from "@nf/core";
 import { UsageError, parse } from "../args.ts";
-import { Cli } from "../context.ts";
+import { COMMAND_SPECS } from "../command-specs.ts";
+import { Cli, groupCommand } from "../context.ts";
 import { routeBlockLine, routeBlockText, routeProbeText } from "../format.ts";
 
 const block = Effect.fn("cli.route.block")(function* (argv: string[]) {
   const cli = yield* Cli;
-  const a = yield* parse(
-    argv,
-    {
-      provider: { type: "string" },
-      model: { type: "string" },
-      reason: { type: "string" },
-      "reset-at": { type: "string" },
-      evidence: { type: "string" },
-    },
-    0,
-  );
+  const a = yield* parse(argv, COMMAND_SPECS["route block"], 0);
   const provider = yield* a.need("provider");
   const model = yield* a.need("model");
   const reason = yield* oneOf("block reason", a.str("reason"), ROUTE_BLOCK_REASONS);
@@ -61,11 +52,7 @@ const block = Effect.fn("cli.route.block")(function* (argv: string[]) {
 
 const unblock = Effect.fn("cli.route.unblock")(function* (argv: string[]) {
   const cli = yield* Cli;
-  const a = yield* parse(
-    argv,
-    { provider: { type: "string" }, model: { type: "string" }, all: { type: "boolean" } },
-    0,
-  );
+  const a = yield* parse(argv, COMMAND_SPECS["route unblock"], 0);
   const all = a.bool("all");
   const provider = a.str("provider");
   const model = a.str("model");
@@ -86,7 +73,7 @@ const unblock = Effect.fn("cli.route.unblock")(function* (argv: string[]) {
 
 const list = Effect.fn("cli.route.list")(function* (argv: string[]) {
   const cli = yield* Cli;
-  yield* parse(argv, {}, 0);
+  yield* parse(argv, COMMAND_SPECS["route list"], 0);
   const now = new Date().toISOString();
   const blocks = yield* cli.withStore(listActiveRouteBlocks(now));
   const nowMs = Date.parse(now);
@@ -98,11 +85,7 @@ const list = Effect.fn("cli.route.list")(function* (argv: string[]) {
 
 const probeResult = Effect.fn("cli.route.probeResult")(function* (argv: string[]) {
   const cli = yield* Cli;
-  const a = yield* parse(
-    argv,
-    { provider: { type: "string" }, model: { type: "string" }, note: { type: "string" } },
-    1,
-  );
+  const a = yield* parse(argv, COMMAND_SPECS["route probe-result"], 1);
   const provider = yield* a.need("provider");
   const model = yield* a.need("model");
   const answer = yield* a.pos(0, "ok|fail");
@@ -122,20 +105,6 @@ const probeResult = Effect.fn("cli.route.probeResult")(function* (argv: string[]
   return yield* cli.emit(report, () => routeProbeText(report));
 });
 
-export const route = Effect.fn("cli.route")(function* (argv: string[]) {
-  const [sub, ...rest] = argv;
-  switch (sub) {
-    case "block":
-      return yield* block(rest);
-    case "unblock":
-      return yield* unblock(rest);
-    case "list":
-      return yield* list(rest);
-    case "probe-result":
-      return yield* probeResult(rest);
-    default:
-      return yield* new UsageError({
-        message: `unknown route command '${sub ?? ""}' (block|unblock|list|probe-result)`,
-      });
-  }
-});
+export const ROUTE_COMMANDS = { block, unblock, list, "probe-result": probeResult };
+
+export const route = groupCommand("route", ROUTE_COMMANDS);
