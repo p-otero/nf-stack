@@ -3,29 +3,29 @@
   "skills": {
     "eskais-mockup": {
       "source": "p-otero/eskais-ui",
-      "ref": "v0.2.19",
+      "ref": "v0.4.0",
       "sourceType": "github",
       "skillPath": "packages/mockup/skills/eskais-mockup/SKILL.md",
-      "computedHash": "38783246ff09fa3cf1fbc77b5b202d0ecfe40d2e92a3b4432d78dc0ea694e158"
+      "computedHash": "bfa41040366ace812d0e65172682942c0aa2a67ee608c336059356a8769b113a"
     },
     "eskais-perf": {
       "source": "p-otero/eskais-ui",
-      "ref": "v0.2.19",
+      "ref": "v0.4.0",
       "sourceType": "github",
       "skillPath": "skills/eskais-perf/SKILL.md",
-      "computedHash": "9e1e2c6d4d7055144eacb7bbe57b99a37ade92f143c951eacbeccb35334fdc6e"
+      "computedHash": "01c169099d5b5e7375d12baaa9cfe17f967f2ffdcdbb728d0a02b430b7747446"
     },
     "eskais-ui": {
       "source": "p-otero/eskais-ui",
-      "ref": "v0.2.19",
+      "ref": "v0.4.0",
       "sourceType": "github",
       "skillPath": "skills/eskais-ui/SKILL.md",
-      "computedHash": "d7b56a2b0d026cb89b72f61ae4e9402eb66867f78da756a14b1e298c7aa9d936"
+      "computedHash": "45fc1cefd0f751d86b1f4b9a7fb4ba58a7f7479d26ab0057b9f206a27f93b2ce"
     },
     "ui-sdk": {
       "source": "./packages/board/node_modules/@ui-sdk/core/skills/ui-sdk",
       "sourceType": "local",
-      "computedHash": "9a60caf01da3d47beedf627bf1505d922dccc93b04f294c6aa64edf01c46b3ba"
+      "computedHash": "5538091cb01d665527d95b848318c7653bce8dcbda85875660f8fe1286ca4c27"
     }
   }
 }

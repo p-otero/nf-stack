@@ -16,7 +16,7 @@ Part of the `eskais-ui` skill.
         avatar={m.from === "assistant" ? <AgentAvatar … /> : undefined}
         time={m.at}
         now={now}
-        streaming={m.streaming}
+        status={m.streaming ? "streaming" : undefined}
       >
         {m.text}
       </ConversationMessage>
