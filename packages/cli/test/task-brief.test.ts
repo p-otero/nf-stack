@@ -89,6 +89,7 @@ const briefOf = async (p: Project) =>
     title: string;
     goal: string;
     status: string;
+    decision_needed: string | null;
     acceptance: { position: number; text: string; result: string; evidence: string | null }[];
   };
 
@@ -462,5 +463,51 @@ describe("task list json", () => {
     >;
     expect(shown["source"]).toBe("legacy");
     expect(shown["design_ref"]).toBe("docs/invented.md");
+  });
+});
+
+describe("task decisions", () => {
+  test("task approve still accepts --approved-by-user", async () => {
+    const p = await project();
+    await p.nf([
+      "task",
+      "add",
+      "--title",
+      "Proposed",
+      "--goal",
+      "g",
+      "--acceptance",
+      "a",
+      "--status",
+      "proposed",
+    ]);
+    const approved = await p.nf(["task", "approve", "T-001", "--approved-by-user", "--json"]);
+    expect(approved.code).toBe(0);
+    expect((approved.json() as { status: string }).status).toBe("todo");
+  });
+
+  test("reject writes the repair comment and task next skips the task", async () => {
+    const p = await project();
+    await p.nf(["task", "add", "--title", "Reviewed", "--goal", "g", "--acceptance", "a"]);
+    await p.nf(["task", "check", "T-001", "--item", "1", "--result", "pass"]);
+    await p.nf(["task", "set", "T-001", "--status", "working"]);
+    await p.nf(["task", "set", "T-001", "--status", "review"]);
+    const rejected = await p.nf(["task", "reject", "T-001", "--comment", "redo the empty state"]);
+    expect(rejected.code).toBe(0);
+    expect((await briefOf(p)).decision_needed).toBe("redo the empty state");
+
+    await p.nf([
+      "task",
+      "add",
+      "--title",
+      "Waiting on a decision",
+      "--goal",
+      "g",
+      "--acceptance",
+      "a",
+      "--decision-needed",
+      "pick a schema",
+    ]);
+    expect((await p.nf(["task", "next"])).out.trim()).toBe("no ready tasks");
   });
 });

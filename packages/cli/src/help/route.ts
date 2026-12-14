@@ -1,4 +1,5 @@
 import type { HelpEntry } from "./model.ts";
+import { ROUTE_BLOCK_REASON_VALUES, ROUTE_PROBE_RESULT_VALUES } from "./values.ts";
 
 export const ROUTE_HELP: readonly HelpEntry[] = [
   {
@@ -13,7 +14,7 @@ export const ROUTE_HELP: readonly HelpEntry[] = [
     flags: [
       ["--provider <provider>", "route provider"],
       ["--model <model>", "route model"],
-      ["--reason <reason>", "quota|auth|availability|other"],
+      ["--reason <reason>", ROUTE_BLOCK_REASON_VALUES],
       ["--reset-at <iso>", "when the route may be used again"],
       ["--evidence <text>", "what showed the block"],
     ],
@@ -24,7 +25,7 @@ export const ROUTE_HELP: readonly HelpEntry[] = [
   {
     path: "route probe-result",
     summary: "record a probe of a quota-blocked route",
-    usage: "nf route probe-result --provider <provider> --model <model> ok|fail [--note <text>]",
+    usage: `nf route probe-result --provider <provider> --model <model> ${ROUTE_PROBE_RESULT_VALUES} [--note <text>]`,
     flags: [
       ["--provider <provider>", "route provider"],
       ["--model <model>", "route model"],

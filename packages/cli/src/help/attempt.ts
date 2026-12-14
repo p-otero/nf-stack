@@ -1,4 +1,13 @@
 import type { HelpEntry } from "./model.ts";
+import {
+  ATTEMPT_KIND_VALUES,
+  CONTEXT_MODE_VALUES,
+  FAILURE_CLASS_VALUES,
+  FINAL_ATTEMPT_STATUS_VALUES,
+  LIVE_ATTEMPT_STATUS_VALUES,
+  MECHANISM_VALUES,
+  STRATEGY_VALUES,
+} from "./values.ts";
 
 export const ATTEMPT_HELP: readonly HelpEntry[] = [
   {
@@ -11,16 +20,16 @@ export const ATTEMPT_HELP: readonly HelpEntry[] = [
     summary: "record an attempt and the route it runs on",
     usage: "nf attempt start NF-001 --kind <kind> --mechanism <mechanism> [options]",
     flags: [
-      ["--kind <kind>", "what the attempt does, e.g. implementation or review"],
-      ["--mechanism <mechanism>", "how the work reaches the thread"],
+      ["--kind <kind>", `what the attempt does: ${ATTEMPT_KIND_VALUES}`],
+      ["--mechanism <mechanism>", `how the work reaches the thread: ${MECHANISM_VALUES}`],
       ["--provider <provider>", "route provider; with --model it skips route resolution"],
       ["--model <model>", "route model"],
       ["--options <json>", "provider options recorded with the route"],
       ["--profile <profile>", "routing profile to resolve when no route is given"],
-      ["--strategy <strategy>", "direct|plan|cheap|review|auto (default: the task's)"],
+      ["--strategy <strategy>", `${STRATEGY_VALUES} (default: the task's)`],
       ["--coordinator-model <model>", "default: the model of the coordinator's closest turn"],
       ["--reason <text>", "why this attempt"],
-      ["--context-mode <mode>", "fresh|fork|reuse|compact"],
+      ["--context-mode <mode>", CONTEXT_MODE_VALUES],
       ["--source-thread <id>", "the previous attempt's thread"],
       ["--repair-of <attempt>", "the attempt key this one repairs, e.g. NF-001-A1"],
       ["--client-request-id <id>", "idempotency key the coordinator passes on"],
@@ -43,7 +52,10 @@ export const ATTEMPT_HELP: readonly HelpEntry[] = [
     summary: "record the thread, commits, branch or pull request of an attempt",
     usage: "nf attempt update NF-001-A1 [options]",
     flags: [
-      ["--status <status>", "move a live attempt; refused with illegal_transition once finished"],
+      [
+        "--status <status>",
+        `${LIVE_ATTEMPT_STATUS_VALUES}; refused with illegal_transition once finished`,
+      ],
       ["--thread-id <id>", "the T3 thread running it"],
       ["--thread-link <link>", "link to that thread"],
       ["--t3-task-id <id>", "the task id T3 returned"],
@@ -65,9 +77,9 @@ export const ATTEMPT_HELP: readonly HelpEntry[] = [
     summary: "end an attempt with its outcome",
     usage: "nf attempt finish NF-001-A1 --status <status> [options]",
     flags: [
-      ["--status <status>", "succeeded|failed|cancelled|superseded"],
+      ["--status <status>", FINAL_ATTEMPT_STATUS_VALUES],
       ["--outcome <text>", "what it produced"],
-      ["--failure-class <class>", "how it failed"],
+      ["--failure-class <class>", `how it failed: ${FAILURE_CLASS_VALUES}; quota blocks its route`],
       ["--failure-detail <text>", "the provider's message, e.g. its 429 body"],
       ["--retry-at <iso>", "when another try may start"],
       ["--last-verified <text>", "the last state a check confirmed"],

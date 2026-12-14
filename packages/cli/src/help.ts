@@ -45,8 +45,37 @@ const childrenOf = (entry: HelpEntry): readonly HelpEntry[] =>
 
 export const helpAll = (): string => HELP;
 
-/** The page for the longest documented prefix of `words`, e.g. `["task", "set", "NF-001"]`. */
-export const helpText = (words: readonly string[]): string | undefined => {
-  const entry = byPath.get(words.slice(0, 2).join(" ")) ?? byPath.get(words[0] ?? "");
-  return entry === undefined ? undefined : renderPage({ entry, children: childrenOf(entry) });
+export interface UnknownSubcommand {
+  readonly command: string;
+  readonly name: string;
+  readonly valid: readonly string[];
+}
+
+export type HelpResolution =
+  { readonly page: string } | { readonly unknownSubcommand: UnknownSubcommand };
+
+const lastName = (entry: HelpEntry): string => entry.path.split(" ").at(-1) ?? entry.path;
+
+/** What `nf help` or `--help` asks for: a page, an unknown subcommand, or no such command. */
+export const resolveHelp = (words: readonly string[]): HelpResolution | undefined => {
+  const command = byPath.get(words[0] ?? "");
+  if (command === undefined) return undefined;
+  const next = words[1];
+  if (next !== undefined && !next.startsWith("-")) {
+    const subcommand = byPath.get(`${command.path} ${next}`);
+    if (subcommand !== undefined) {
+      return { page: renderPage({ entry: subcommand, children: childrenOf(subcommand) }) };
+    }
+    const children = childrenOf(command);
+    if (children.length > 0) {
+      return {
+        unknownSubcommand: {
+          command: command.path,
+          name: next,
+          valid: children.map(lastName),
+        },
+      };
+    }
+  }
+  return { page: renderPage({ entry: command, children: childrenOf(command) }) };
 };

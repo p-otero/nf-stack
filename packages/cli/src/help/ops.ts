@@ -1,4 +1,5 @@
 import type { HelpEntry } from "./model.ts";
+import { STATS_GROUP_VALUES, SYNC_SOURCE_VALUES } from "./values.ts";
 
 export const OPS_HELP: readonly HelpEntry[] = [
   {
@@ -31,7 +32,7 @@ export const OPS_HELP: readonly HelpEntry[] = [
     summary: "ingest per-turn token usage from T3 Code and Pi",
     usage: "nf sync [--source t3|pi|all] [--dry-run] [--coordinator-thread <id>]",
     flags: [
-      ["--source <source>", "t3|pi|all"],
+      ["--source <source>", SYNC_SOURCE_VALUES],
       ["--dry-run", "read and report, write nothing"],
       ["--coordinator-thread <id>", "count that thread's turns as coordination; repeatable"],
     ],
@@ -42,7 +43,7 @@ export const OPS_HELP: readonly HelpEntry[] = [
     summary: "token usage, cost and time per task, model or profile",
     usage: "nf stats [--by <group>] [--profile-breakdown] [--all-projects]",
     flags: [
-      ["--by <group>", "task|attempt|model|profile|month|strategy|context|coordinator|review"],
+      ["--by <group>", STATS_GROUP_VALUES],
       ["--profile-breakdown", "with --by coordinator, one sub-row per profile"],
       ["--all-projects", "every project in the store"],
     ],

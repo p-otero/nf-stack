@@ -1,4 +1,14 @@
 import type { HelpEntry } from "./model.ts";
+import {
+  ANALYSIS_MODE_VALUES,
+  NEW_TASK_STATUS_VALUES,
+  STRATEGY_VALUES,
+  TASK_KIND_VALUES,
+  TASK_STATUS_VALUES,
+} from "./values.ts";
+
+const DECISION_NEEDED =
+  "what the task still needs before work resumes: nf task reject writes the user's repair comment here, and nf task next skips a todo task that has one";
 
 export const TASK_HELP: readonly HelpEntry[] = [
   {
@@ -16,14 +26,14 @@ export const TASK_HELP: readonly HelpEntry[] = [
       ["--acceptance <text>", "an observable check; repeat for each item"],
       ["--depends-on <key>", "a needs edge: the task waits for that one; repeatable"],
       ["--parent <key>", "link a subtask to its app; never blocks"],
-      ["--status <status>", "proposed|todo (default: todo)"],
+      ["--status <status>", `${NEW_TASK_STATUS_VALUES} (default: todo)`],
       ["--profile <profile>", "routing profile the attempts inherit"],
-      ["--analysis-mode <mode>", "review|autonomous"],
-      ["--strategy <strategy>", "direct|plan|cheap|review|auto"],
-      ["--kind <kind>", "implementation|design; a design task is accepted by a person"],
+      ["--analysis-mode <mode>", ANALYSIS_MODE_VALUES],
+      ["--strategy <strategy>", STRATEGY_VALUES],
+      ["--kind <kind>", `${TASK_KIND_VALUES}; a design task is accepted by a person`],
       ["--ui, --no-ui", "whether the task changes the interface"],
       ["--authorization <text>", "allowed work and exclusions"],
-      ["--decision-needed <text>", "the open decision this task settles"],
+      ["--decision-needed <text>", DECISION_NEEDED],
     ],
   },
   {
@@ -31,7 +41,7 @@ export const TASK_HELP: readonly HelpEntry[] = [
     summary: "list tasks of this project or of every project",
     usage: "nf task list [--status <status>] [--all-projects] [--full]",
     flags: [
-      ["--status <status>", "proposed|todo|working|review|blocked|done|cancelled"],
+      ["--status <status>", TASK_STATUS_VALUES],
       ["--all-projects", "every project in the store, with its name"],
       ["--full", "--json prints the whole task record instead of the summary"],
     ],
@@ -56,12 +66,12 @@ export const TASK_HELP: readonly HelpEntry[] = [
     summary: "change a task's status, brief or fields",
     usage: "nf task set NF-001 [options]",
     flags: [
-      ["--status <status>", "proposed|todo|working|review|blocked|done|cancelled"],
+      ["--status <status>", TASK_STATUS_VALUES],
       ["--reason <text>", "recorded with the change"],
       ["--override", "with --reason, record a bypass of a refusal"],
       ["--reopen", "allow changing a done or cancelled task"],
       ["--blocker <json>", "describe the blocker; an empty value clears it"],
-      ["--decision-needed <text>", "the open decision this task settles"],
+      ["--decision-needed <text>", DECISION_NEEDED],
       ["--evidence <text>", "exact checks and their results"],
       ["--superseded-by <key>", "the task that replaces this one; an empty value clears it"],
       ["--title <title>", "a new title"],
@@ -70,9 +80,9 @@ export const TASK_HELP: readonly HelpEntry[] = [
       ["--add-acceptance <text>", "append an acceptance item; repeatable"],
       ["--remove-acceptance <n>", "drop acceptance item n; repeatable"],
       ["--profile <profile>", "routing profile"],
-      ["--analysis-mode <mode>", "review|autonomous"],
-      ["--strategy <strategy>", "direct|plan|cheap|review|auto"],
-      ["--kind <kind>", "implementation|design"],
+      ["--analysis-mode <mode>", ANALYSIS_MODE_VALUES],
+      ["--strategy <strategy>", STRATEGY_VALUES],
+      ["--kind <kind>", TASK_KIND_VALUES],
       ["--ui, --no-ui", "whether the task changes the interface"],
       ["--authorization <text>", "allowed work and exclusions"],
     ],

@@ -1,9 +1,33 @@
 import { describe, expect, test } from "bun:test";
+import {
+  ACCEPTANCE_RESULTS,
+  ACTOR_ROLES,
+  ANALYSIS_MODES,
+  ATTACHMENT_KINDS,
+  ATTACHMENT_THEMES,
+  ATTEMPT_FAILURE,
+  ATTEMPT_KINDS,
+  CONTEXT_MODES,
+  DEPENDENCY_KINDS,
+  FINAL_ATTEMPT_STATUSES,
+  LIVE_ATTEMPT_STATUSES,
+  MECHANISMS,
+  REPORT_KINDS,
+  ROUTE_BLOCK_REASONS,
+  ROUTE_PROBE_RESULTS,
+  STATS_GROUPS,
+  STRATEGIES,
+  TASK_KINDS,
+  TASK_STATUS,
+  TASK_STATUSES,
+  USAGE_SOURCES,
+} from "@nf/core";
 import { COMMON } from "../src/args.ts";
 import type { Spec } from "../src/args.ts";
+import { TASK_COMMANDS } from "../src/commands/task.ts";
 import { COMMAND_SPECS, HIDDEN_FLAGS } from "../src/command-specs.ts";
 import { dispatchedPaths } from "../src/dispatch.ts";
-import { HELP, HELP_COMMANDS, HELP_ENTRIES, helpText } from "../src/help.ts";
+import { HELP, HELP_COMMANDS, HELP_ENTRIES, resolveHelp } from "../src/help.ts";
 import { main } from "../src/main.ts";
 
 const SPECS: Record<string, Spec> = COMMAND_SPECS;
@@ -12,9 +36,23 @@ const flagsIn = (text: string): Set<string> =>
   new Set([...text.matchAll(/--([a-z][a-z0-9-]*)/g)].map((match) => match[1] ?? ""));
 
 const page = (path: string): string => {
-  const text = helpText(path.split(" "));
-  if (text === undefined) throw new Error(`no help for '${path}'`);
-  return text;
+  const resolved = resolveHelp(path.split(" "));
+  if (resolved === undefined || !("page" in resolved)) throw new Error(`no help for '${path}'`);
+  return resolved.page;
+};
+
+/** One flag row of a page, with its wrapped continuation lines. */
+const flagRow = (text: string, flag: string): string => {
+  const lines = text.split("\n");
+  const start = lines.findIndex((line) => line.startsWith(`  ${flag} `));
+  if (start < 0) throw new Error(`no ${flag} row`);
+  const row = [lines[start] ?? ""];
+  for (const line of lines.slice(start + 1)) {
+    if (!line.startsWith("  ") || line.trim().length === 0) break;
+    if (line.trimStart().startsWith("--")) break;
+    row.push(line);
+  }
+  return row.join(" ");
 };
 
 const run = async (args: string[]): Promise<{ code: number; out: string; err: string }> => {
@@ -78,6 +116,53 @@ describe("help per command", () => {
   test("HELP carries every page and each command path", () => {
     for (const command of HELP_COMMANDS) expect(HELP).toContain(`nf ${command}`);
   });
+
+  test("flags with a fixed set of values list every value from the contracts", () => {
+    const row = (path: string, flag: string) => flagRow(page(path), flag);
+    expect(row("task add", "--status")).toContain(
+      [TASK_STATUS.PROPOSED, TASK_STATUS.TODO].join("|"),
+    );
+    expect(row("task add", "--analysis-mode")).toContain(ANALYSIS_MODES.join("|"));
+    expect(row("task add", "--strategy")).toContain(STRATEGIES.join("|"));
+    expect(row("task add", "--kind")).toContain(TASK_KINDS.join("|"));
+    expect(row("task list", "--status")).toContain(TASK_STATUSES.join("|"));
+    expect(row("task set", "--status")).toContain(TASK_STATUSES.join("|"));
+    expect(row("task set", "--analysis-mode")).toContain(ANALYSIS_MODES.join("|"));
+    expect(row("task set", "--strategy")).toContain(STRATEGIES.join("|"));
+    expect(row("task set", "--kind")).toContain(TASK_KINDS.join("|"));
+    expect(row("task check", "--result")).toContain(ACCEPTANCE_RESULTS.join("|"));
+    expect(row("task depend", "--kind")).toContain(DEPENDENCY_KINDS.join("|"));
+    expect(row("attempt start", "--kind")).toContain(ATTEMPT_KINDS.join("|"));
+    expect(row("attempt start", "--mechanism")).toContain(MECHANISMS.join("|"));
+    expect(row("attempt start", "--strategy")).toContain(STRATEGIES.join("|"));
+    expect(row("attempt start", "--context-mode")).toContain(CONTEXT_MODES.join("|"));
+    expect(row("attempt update", "--status")).toContain(LIVE_ATTEMPT_STATUSES.join("|"));
+    expect(row("attempt finish", "--status")).toContain(FINAL_ATTEMPT_STATUSES.join("|"));
+    expect(row("attempt finish", "--failure-class")).toContain(
+      Object.values(ATTEMPT_FAILURE).join("|"),
+    );
+    expect(row("attempt report", "--kind")).toContain(REPORT_KINDS.join("|"));
+    expect(row("attempt attach", "--kind")).toContain(ATTACHMENT_KINDS.join("|"));
+    expect(row("attempt attach", "--theme")).toContain(ATTACHMENT_THEMES.join("|"));
+    expect(row("sync", "--source")).toContain([...USAGE_SOURCES, "all"].join("|"));
+    expect(row("stats", "--by")).toContain(STATS_GROUPS.join("|"));
+    expect(row("route block", "--reason")).toContain(ROUTE_BLOCK_REASONS.join("|"));
+    expect(page("route probe-result")).toContain(ROUTE_PROBE_RESULTS.join("|"));
+    expect(page("status")).toContain(`--actor ${ACTOR_ROLES.join("|")}`);
+  });
+
+  test("--decision-needed says what reject writes there and what next skips", () => {
+    for (const path of ["task add", "task set"]) {
+      const row = flagRow(page(path), "--decision-needed");
+      expect(row).toContain("nf task reject");
+      expect(row).toContain("nf task next skips");
+    }
+  });
+
+  test("task approve hides the --approved-by-user it still accepts", () => {
+    expect(page("task approve")).not.toContain("--approved-by-user");
+    expect(Object.hasOwn(SPECS["task approve"] ?? {}, "approved-by-user")).toBe(true);
+  });
 });
 
 describe("help commands", () => {
@@ -112,5 +197,31 @@ describe("help commands", () => {
     expect(unknown.code).toBe(2);
     expect(unknown.err).toBe("nf: unknown command 'frobnicate' (see 'nf help')\n");
     expect((await run(["frobnicate", "--help"])).code).toBe(2);
+  });
+
+  test("help for an unknown subcommand names it and lists the valid ones", async () => {
+    const valid = Object.keys(TASK_COMMANDS).join("|");
+    const expected = `nf: unknown task subcommand 'foo' (${valid}) (see 'nf help')\n`;
+    expect(await run(["task", "foo", "--help"])).toEqual({ code: 2, out: "", err: expected });
+    expect(await run(["help", "task", "foo"])).toEqual({ code: 2, out: "", err: expected });
+    expect((await run(["task", "set", "NF-001", "--help"])).out).toBe(`${page("task set")}\n`);
+  });
+
+  test("inherited object properties are not commands", async () => {
+    const args = [
+      ["constructor"],
+      ["toString"],
+      ["__proto__"],
+      ["task", "constructor"],
+      ["task", "toString"],
+      ["task", "__proto__"],
+      ["help", "constructor"],
+      ["task", "constructor", "--help"],
+    ];
+    for (const argv of args) {
+      const result = await run(argv);
+      expect({ argv, code: result.code }).toEqual({ argv, code: 2 });
+      expect(result.err).toMatch(/^nf: unknown /);
+    }
   });
 });

@@ -1,0 +1,48 @@
+import {
+  ACCEPTANCE_RESULTS,
+  ACTOR_ROLES,
+  ANALYSIS_MODES,
+  ATTACHMENT_KINDS,
+  ATTACHMENT_THEMES,
+  ATTEMPT_FAILURE,
+  ATTEMPT_KINDS,
+  CONTEXT_MODES,
+  DEPENDENCY_KINDS,
+  FINAL_ATTEMPT_STATUSES,
+  LIVE_ATTEMPT_STATUSES,
+  MECHANISMS,
+  REPORT_KINDS,
+  ROUTE_BLOCK_REASONS,
+  ROUTE_PROBE_RESULTS,
+  STATS_GROUPS,
+  STRATEGIES,
+  TASK_KINDS,
+  TASK_STATUS,
+  TASK_STATUSES,
+  USAGE_SOURCES,
+} from "@nf/core";
+
+const values = (list: readonly string[]): string => list.join("|");
+
+export const ACTORS = values(ACTOR_ROLES);
+export const TASK_STATUS_VALUES = values(TASK_STATUSES);
+/** The store accepts only these two when a task is created. */
+export const NEW_TASK_STATUS_VALUES = values([TASK_STATUS.PROPOSED, TASK_STATUS.TODO]);
+export const TASK_KIND_VALUES = values(TASK_KINDS);
+export const ANALYSIS_MODE_VALUES = values(ANALYSIS_MODES);
+export const STRATEGY_VALUES = values(STRATEGIES);
+export const ACCEPTANCE_RESULT_VALUES = values(ACCEPTANCE_RESULTS);
+export const DEPENDENCY_KIND_VALUES = values(DEPENDENCY_KINDS);
+export const ATTEMPT_KIND_VALUES = values(ATTEMPT_KINDS);
+export const MECHANISM_VALUES = values(MECHANISMS);
+export const CONTEXT_MODE_VALUES = values(CONTEXT_MODES);
+export const LIVE_ATTEMPT_STATUS_VALUES = values(LIVE_ATTEMPT_STATUSES);
+export const FINAL_ATTEMPT_STATUS_VALUES = values(FINAL_ATTEMPT_STATUSES);
+export const FAILURE_CLASS_VALUES = values(Object.values(ATTEMPT_FAILURE));
+export const REPORT_KIND_VALUES = values(REPORT_KINDS);
+export const ATTACHMENT_KIND_VALUES = values(ATTACHMENT_KINDS);
+export const ATTACHMENT_THEME_VALUES = values(ATTACHMENT_THEMES);
+export const SYNC_SOURCE_VALUES = values([...USAGE_SOURCES, "all"]);
+export const STATS_GROUP_VALUES = values(STATS_GROUPS);
+export const ROUTE_BLOCK_REASON_VALUES = values(ROUTE_BLOCK_REASONS);
+export const ROUTE_PROBE_RESULT_VALUES = values(ROUTE_PROBE_RESULTS);

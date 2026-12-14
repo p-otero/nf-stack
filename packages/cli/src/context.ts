@@ -129,7 +129,8 @@ export type Runner = (argv: string[]) => Effect.Effect<unknown, CommandError, Cl
 export const groupCommand = (name: string, runners: Record<string, Runner>): Runner =>
   Effect.fn(`cli.${name}`)(function* (argv: string[]) {
     const [sub, ...rest] = argv;
-    const run = runners[sub ?? ""];
+    const key = sub ?? "";
+    const run = Object.hasOwn(runners, key) ? runners[key] : undefined;
     if (run === undefined) {
       return yield* new UsageError({
         message: `unknown ${name} command '${sub ?? ""}' (${Object.keys(runners).join("|")})`,

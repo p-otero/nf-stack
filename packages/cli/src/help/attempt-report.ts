@@ -1,4 +1,5 @@
 import type { HelpEntry } from "./model.ts";
+import { ATTACHMENT_KIND_VALUES, ATTACHMENT_THEME_VALUES, REPORT_KIND_VALUES } from "./values.ts";
 
 export const ATTEMPT_REPORT_HELP: readonly HelpEntry[] = [
   {
@@ -6,7 +7,7 @@ export const ATTEMPT_REPORT_HELP: readonly HelpEntry[] = [
     summary: "append a worker's checkpoint or result to an attempt",
     usage: "nf attempt report NF-001-A1 --kind checkpoint|result [--file <path>]",
     flags: [
-      ["--kind <kind>", "checkpoint|result"],
+      ["--kind <kind>", REPORT_KIND_VALUES],
       ["--file <path>", "read the body from this file instead of stdin"],
     ],
     notes: [
@@ -42,8 +43,8 @@ export const ATTEMPT_REPORT_HELP: readonly HelpEntry[] = [
     usage: "nf attempt attach NF-001-A1 --file <path> [options]",
     flags: [
       ["--file <path>", "the file to copy into $NF_HOME/artifacts"],
-      ["--kind <kind>", "screenshot|recording|file (default: file)"],
-      ["--theme <theme>", "light|dark; a screenshot needs one"],
+      ["--kind <kind>", `${ATTACHMENT_KIND_VALUES} (default: file)`],
+      ["--theme <theme>", `${ATTACHMENT_THEME_VALUES}; a screenshot needs one`],
       ["--name <screen>", "the screen the file shows"],
     ],
     notes: [

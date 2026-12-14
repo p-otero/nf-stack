@@ -63,6 +63,7 @@ export const COMMAND_SPECS = {
   "task approve": {
     reason: { type: "string" },
     evidence: { type: "string" },
+    "approved-by-user": { type: "boolean" },
   },
   "task accept": {
     reason: { type: "string" },
@@ -202,5 +203,6 @@ export type CommandPath = keyof typeof COMMAND_SPECS;
 export const HIDDEN_FLAGS: Readonly<Record<string, readonly string[]>> = {
   "attempt update": ["diff-location", "add-check"],
   "task add": ["design-ref", "source"],
+  "task approve": ["approved-by-user"],
   "task set": ["design-ref", "source"],
 };

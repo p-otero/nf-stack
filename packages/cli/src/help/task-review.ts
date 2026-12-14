@@ -1,4 +1,5 @@
 import type { HelpEntry } from "./model.ts";
+import { ACCEPTANCE_RESULT_VALUES, DEPENDENCY_KIND_VALUES } from "./values.ts";
 
 export const TASK_REVIEW_HELP: readonly HelpEntry[] = [
   {
@@ -45,7 +46,7 @@ export const TASK_REVIEW_HELP: readonly HelpEntry[] = [
     usage: "nf task check NF-001 --item <n> --result pass|fail|unverified [--evidence <text>]",
     flags: [
       ["--item <n>", "the acceptance item's number, from nf task show"],
-      ["--result <result>", "pass|fail|unverified"],
+      ["--result <result>", ACCEPTANCE_RESULT_VALUES],
       ["--evidence <text>", "start it with 'cmd: <command>' when a command verifies the item"],
     ],
     notes: ["nf review decide counts 'cmd:' evidence."],
@@ -56,7 +57,7 @@ export const TASK_REVIEW_HELP: readonly HelpEntry[] = [
     usage: "nf task depend NF-001 --on NF-002 [--kind needs|parent] [--parent]",
     flags: [
       ["--on <key>", "the task this one depends on"],
-      ["--kind <kind>", "needs|parent"],
+      ["--kind <kind>", DEPENDENCY_KIND_VALUES],
       ["--parent", "same as --kind parent"],
     ],
     notes: [

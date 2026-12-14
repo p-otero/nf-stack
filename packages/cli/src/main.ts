@@ -7,7 +7,7 @@ import { ExitStatus, UsageError } from "./args.ts";
 import * as Cli from "./context.ts";
 import type { Io } from "./context.ts";
 import { COMMANDS } from "./dispatch.ts";
-import { helpAll, helpIndex, helpText } from "./help.ts";
+import { helpAll, helpIndex, resolveHelp } from "./help.ts";
 import { version } from "./version.ts";
 
 async function readStdin(): Promise<string | null> {
@@ -34,9 +34,13 @@ const printHelp = (words: readonly string[], io: Io): number => {
     io.out(`${helpIndex()}\n`);
     return 0;
   }
-  const text = helpText(words);
-  if (text === undefined) return usageExit(io, `unknown command '${words.join(" ")}'`);
-  io.out(`${text}\n`);
+  const resolved = resolveHelp(words);
+  if (resolved === undefined) return usageExit(io, `unknown command '${words.join(" ")}'`);
+  if ("unknownSubcommand" in resolved) {
+    const { command, name, valid } = resolved.unknownSubcommand;
+    return usageExit(io, `unknown ${command} subcommand '${name}' (${valid.join("|")})`);
+  }
+  io.out(`${resolved.page}\n`);
   return 0;
 };
 
@@ -75,7 +79,7 @@ export async function main(
   if (rest.includes("--help") || rest.includes("-h")) {
     return printHelp([command, ...rest.filter((arg) => arg !== "--help" && arg !== "-h")], io);
   }
-  const entry = COMMANDS[command];
+  const entry = Object.hasOwn(COMMANDS, command) ? COMMANDS[command] : undefined;
   if (entry === undefined) return usageExit(io, `unknown command '${command}'`);
   const program = entry.run(rest).pipe(
     // The CLI entry point owns the per-invocation context.

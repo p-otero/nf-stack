@@ -1,3 +1,5 @@
+import { ACTORS } from "./values.ts";
+
 export interface HelpEntry {
   readonly path: string;
   readonly summary: string;
@@ -16,9 +18,7 @@ export interface HelpPage {
 const WIDTH = 100;
 const FLAG_COLUMN = 32;
 
-const GLOBAL_OPTIONS =
-  "global options: --json  --project <name|id|path>  " +
-  "--actor coordinator|worker|reviewer|user|system  --help";
+const GLOBAL_OPTIONS = `global options: --json  --project <name|id|path>  --actor ${ACTORS}  --help`;
 
 const shrink = (words: readonly string[], room: number): string[] => {
   const lines: string[] = [];
