@@ -3,6 +3,7 @@ export * from "./attempts/attach-artifact.ts";
 export * from "./attempts/attempt-liveness.ts";
 export * from "./attempts/deliver-task.ts";
 export * from "./attempts/detach-artifact.ts";
+export * from "./attempts/merged-main.ts";
 export * from "./attempts/repair-start.ts";
 export * from "./attempts/report-attempt.ts";
 export * from "./attempts/review-decision.ts";

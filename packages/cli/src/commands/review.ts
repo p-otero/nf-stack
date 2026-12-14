@@ -1,5 +1,14 @@
 import * as Effect from "effect/Effect";
-import { ACTOR_ROLE, decideReview, loadPolicy, reviewSubject, uncommittedWork } from "@nf/core";
+import {
+  ACTOR_ROLE,
+  DEFAULT_PROJECT_CONFIG,
+  decideReview,
+  loadPolicy,
+  loadProjectConfig,
+  mergedMain,
+  reviewSubject,
+  uncommittedWork,
+} from "@nf/core";
 import type { ActorRole } from "@nf/core";
 import { parse } from "../args.ts";
 import { COMMAND_SPECS } from "../command-specs.ts";
@@ -35,6 +44,19 @@ export const decideTask = Effect.fn("cli.review.decideTask")(function* (
   const decision = yield* cli.withStore(
     decideReview({ task, attempts, root: project.root_path, gate, ...options }),
   );
+  const { base = null, head = null } = decision;
+  if (options.base === undefined && base !== null && head !== null) {
+    const config = yield* loadProjectConfig(cli.home, project.prefix).pipe(
+      Effect.orElseSucceed(() => DEFAULT_PROJECT_CONFIG),
+    );
+    const range = { base, head };
+    const main = yield* mergedMain(project.root_path, range, attempts, config.defaultBranch);
+    const given = options.head === undefined ? "" : ` --head ${options.head}`;
+    if (main !== null)
+      cli.io.err(
+        `note: the branch contains main up to ${main}; to measure only its own change run 'nf review decide ${task.key} --base ${main}${given}'\n`,
+      );
+  }
   return { task, attempts, decision };
 });
 

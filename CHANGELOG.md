@@ -31,6 +31,8 @@ merged, `nf task accept`.
   wins. From a checkout that may not hold the attempt's whole work, such as the registered one on the
   default branch, it records nothing. Notes about what it could not record go to stderr. (NF-133)
 - `nf review decide` notes on stderr when the recorded worktree has uncommitted changes. (NF-133)
+- `nf review decide` and `nf task deliver` note on stderr when the branch merged a newer main, with the
+  `--base` that measures only its own change. (NF-140)
 - `nf attempt report` and `nf task deliver` bind a `delegate_task` attempt to the thread T3 created for it.
   (NF-133)
 - A `review_decision` that skips the review stops counting when a later attempt starts or another commit
