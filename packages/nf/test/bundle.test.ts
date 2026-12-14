@@ -1,6 +1,16 @@
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync } from "node:fs";
+import {
+  cpSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -140,6 +150,57 @@ describe("the built package", () => {
         child.once("exit", () => resume());
         setTimeout(resume, 5_000);
       });
+    }
+  });
+
+  test("an updated install replaces the board it left in the background", async () => {
+    const home = tmp("nf-package-update-");
+    const install = tmp("nf-package-install-");
+    for (const name of ["bin", "dist"]) {
+      cpSync(join(PACKAGE, name), join(install, name), { recursive: true });
+    }
+    const manifest = JSON.parse(readFileSync(join(PACKAGE, "package.json"), "utf8")) as object;
+    const setVersion = (version: string) =>
+      writeFileSync(join(install, "package.json"), JSON.stringify({ ...manifest, version }));
+    setVersion("0.0.1");
+    const nf = (bin: string, ...args: string[]) =>
+      spawnSync(NODE, [bin, "serve", ...args, "--json"], { encoding: "utf8", env: env(home) });
+    interface Running {
+      readonly pid: number;
+      readonly version: string;
+      readonly port: number;
+    }
+    const status = () => JSON.parse(nf(BIN, "status").stdout) as Running;
+    try {
+      const old = join(install, "bin", "nf.js");
+      expect(nf(old, "--background", "--port", "0").stderr).toBe("");
+      const first = status();
+      expect(first.version).toBe("0.0.1");
+
+      const moved = join(install, "dist-being-replaced");
+      renameSync(join(install, "dist"), moved);
+      await new Promise((resume) => setTimeout(resume, 25_000));
+      expect(status().pid).toBe(first.pid);
+      renameSync(moved, join(install, "dist"));
+
+      setVersion("0.0.2");
+      let second = status();
+      const deadline = Date.now() + 60_000;
+      while (second.version !== "0.0.2" && Date.now() < deadline) {
+        await new Promise((resume) => setTimeout(resume, 500));
+        second = status();
+      }
+      expect(second).toMatchObject({ version: "0.0.2", port: first.port });
+      expect(second.pid).not.toBe(first.pid);
+
+      expect(nf(BIN, "--background").stderr).toBe("");
+      const third = status();
+      expect(third).toMatchObject({ version: VERSION, port: first.port });
+
+      expect(nf(old, "--background").stderr).toBe("");
+      expect(status().pid).toBe(third.pid);
+    } finally {
+      expect(nf(BIN, "stop").status).toBe(0);
     }
   });
 });

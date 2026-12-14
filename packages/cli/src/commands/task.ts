@@ -16,6 +16,7 @@ import { COMMAND_SPECS } from "../command-specs.ts";
 import { Cli, groupCommand } from "../context.ts";
 import { taskDetail, taskLine } from "../format.ts";
 import { taskSummary } from "../task-summary.ts";
+import { keepsBoardOn } from "./serve-background.ts";
 import { deliver } from "./task-deliver.ts";
 import { depend } from "./task-depend.ts";
 
@@ -318,7 +319,7 @@ const check = Effect.fn("cli.task.check")(function* (argv: string[]) {
 });
 
 export const TASK_COMMANDS = {
-  add,
+  add: keepsBoardOn(add),
   list,
   show,
   next,
@@ -329,7 +330,7 @@ export const TASK_COMMANDS = {
   intervene,
   check,
   depend,
-  deliver,
+  deliver: keepsBoardOn(deliver),
 };
 
 export const task = groupCommand("task", TASK_COMMANDS);

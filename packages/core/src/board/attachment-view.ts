@@ -1,7 +1,6 @@
 import { existsSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import * as Effect from "effect/Effect";
-import sharp from "sharp";
 import { ATTACHMENT_KIND, ATTACHMENT_THEME, ATTACHMENT_VIEW_KIND } from "@nf/contracts";
 import type { Attempt, AttemptAttachment, AttachmentView } from "@nf/contracts";
 import { isScreenshotFile } from "../domain/attachment.ts";
@@ -43,6 +42,9 @@ const thumbnail = Effect.fnUntraced(function* (
   const bytes = yield* Effect.orElseSucceed(
     Effect.tryPromise({
       try: async (): Promise<Buffer> => {
+        // Loaded on use: an imported native binary stays locked on Windows, so a board running in the
+        // background would get in the way of `npm i -g`.
+        const { default: sharp } = await import("sharp");
         const image = sharp(attachment.path, { failOn: "none" }).rotate();
         const meta = await image.metadata();
         const width =

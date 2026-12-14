@@ -7,8 +7,9 @@ npm i -g @p.otero/nf-stack
 nf setup
 ```
 
-From a checkout, run `git pull` and `bun run setup`. Stop a running `nf serve` first and start it
-again afterwards, so the board runs the new version.
+From a checkout, run `git pull` and `bun run setup`. The board in the background
+[restarts on the new version](board.md#in-the-background) by itself. Stop an `nf serve` that runs in a
+terminal first and start it again afterwards.
 
 ## The store migrates itself
 

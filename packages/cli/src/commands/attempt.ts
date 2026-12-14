@@ -25,6 +25,7 @@ import { dispatchTimeoutMinutes, machinePolicy } from "../policy-read.ts";
 import { loadCachedPrices } from "../prices.ts";
 import { pullRequestUrl } from "../pull-request.ts";
 import { report } from "./attempt-report.ts";
+import { keepsBoardOn } from "./serve-background.ts";
 
 /** `--add-check` JSON: command and result are required text. */
 const CheckInput = Schema.Struct({
@@ -309,7 +310,7 @@ const detach = Effect.fn("cli.attempt.detach")(function* (argv: string[]) {
 });
 
 export const ATTEMPT_COMMANDS = {
-  start,
+  start: keepsBoardOn(start),
   update,
   finish,
   report,

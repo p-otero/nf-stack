@@ -1,4 +1,5 @@
 import * as Context from "effect/Context";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Scope from "effect/Scope";
@@ -67,12 +68,15 @@ const make = Effect.fn("Cli.make")(function* (options: {
   const { io, env, cwd, globals } = options;
   const home = nfHome(env);
   const scope = yield* Effect.acquireRelease(Scope.make(), (s, exit) => Scope.close(s, exit));
-  const services = yield* Effect.cached(
+  const [opened, reopen] = yield* Effect.cachedInvalidateWithTTL(
     Layer.buildWithScope(
       storeLayer(home, { backupKeep: backupKeep(env), notice: (text) => io.err(text) }),
       scope,
     ),
+    Duration.infinity,
   );
+  // A server outlives a lock on the store, so only an open that worked is kept.
+  const services = Effect.onError(opened, () => reopen);
   const withStore = <A, E>(effect: Effect.Effect<A, E, StoreServices>) =>
     Effect.flatMap(services, (context) => Effect.provide(effect, context));
   const store = withStore(Effect.service(TaskStore));

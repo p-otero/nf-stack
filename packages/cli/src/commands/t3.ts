@@ -3,7 +3,7 @@ import { BOARD_SCRIPT_NAME, initBoardScript } from "@nf/core";
 import { parse, portValue } from "../args.ts";
 import { COMMAND_SPECS } from "../command-specs.ts";
 import { Cli, groupCommand } from "../context.ts";
-import { DEFAULT_BOARD_PORT } from "./serve.ts";
+import { DEFAULT_BOARD_PORT } from "./serve-health.ts";
 
 const IMPORT_HINT =
   "Import it in T3 Code: project Actions settings -> Import scripts -> Import from t3.json " +

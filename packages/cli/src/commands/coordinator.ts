@@ -3,6 +3,7 @@ import { registerCoordinatorThread } from "@nf/core";
 import { UsageError, parse } from "../args.ts";
 import { COMMAND_SPECS } from "../command-specs.ts";
 import { Cli, groupCommand } from "../context.ts";
+import { keepsBoardOn } from "./serve-background.ts";
 
 const register = Effect.fn("cli.coordinator.register")(function* (argv: string[]) {
   const cli = yield* Cli;
@@ -28,6 +29,6 @@ const register = Effect.fn("cli.coordinator.register")(function* (argv: string[]
   );
 });
 
-export const COORDINATOR_COMMANDS = { register };
+export const COORDINATOR_COMMANDS = { register: keepsBoardOn(register) };
 
 export const coordinator = groupCommand("coordinator", COORDINATOR_COMMANDS);

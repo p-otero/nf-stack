@@ -164,8 +164,8 @@ export interface UsageSyncSchedulerOptions {
   readonly t3State: string;
   /** Root of Pi session JSONL files. */
   readonly piSessions: string;
-  /** The machine's price chain, already built. */
-  readonly prices: PriceFile;
+  /** The machine's price chain, read in every pass: a pass reprices what the store holds. */
+  readonly prices: Effect.Effect<PriceFile, NfError>;
   /** Milliseconds between passes; null turns the schedule off, the refresh still works. */
   readonly intervalMs: number | null;
   /** Work on every scheduled tick, such as the coordinator notice drain. */
@@ -183,12 +183,14 @@ export const usageSyncScheduler = Effect.fn("UsageSync.telemetryScheduler")(func
 ) {
   return yield* syncScheduler({
     sync: options.provideStore(
-      syncUsage({
-        t3State: options.t3State,
-        piSessions: options.piSessions,
-        prices: options.prices,
-        source: "all",
-      }),
+      Effect.flatMap(options.prices, (prices) =>
+        syncUsage({
+          t3State: options.t3State,
+          piSessions: options.piSessions,
+          prices,
+          source: "all",
+        }),
+      ),
     ),
     sourceAvailable: Effect.sync(
       () => existsSync(options.t3State) || existsSync(options.piSessions),

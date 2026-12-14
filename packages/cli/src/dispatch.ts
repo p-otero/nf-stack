@@ -8,6 +8,7 @@ import { init, projectCommand, PROJECT_COMMANDS, status } from "./commands/proje
 import { review, REVIEW_COMMANDS } from "./commands/review.ts";
 import { route, ROUTE_COMMANDS } from "./commands/route.ts";
 import { serve } from "./commands/serve.ts";
+import { SERVE_COMMANDS } from "./commands/serve-background.ts";
 import { setup } from "./commands/setup.ts";
 import { stats } from "./commands/stats.ts";
 import { sync } from "./commands/sync.ts";
@@ -32,7 +33,7 @@ export const COMMANDS: Record<string, DispatchedCommand> = {
   sync: { run: sync },
   stats: { run: stats },
   board: { run: board },
-  serve: { run: serve },
+  serve: { run: serve, subcommands: SERVE_COMMANDS },
   t3: { run: t3, subcommands: T3_COMMANDS },
   policy: { run: policy, subcommands: POLICY_COMMANDS },
   review: { run: review, subcommands: REVIEW_COMMANDS },

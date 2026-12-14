@@ -1,12 +1,10 @@
 import { createHash, randomBytes } from "node:crypto";
-import { readFileSync, realpathSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import { join, resolve, sep } from "node:path";
 import { homedir } from "node:os";
 import * as Effect from "effect/Effect";
-import * as Option from "effect/Option";
-import * as Schema from "effect/Schema";
 import {
   NfError,
   artifactMimeType,
@@ -20,15 +18,34 @@ import {
   t3StatePath,
   usageSyncScheduler,
 } from "@nf/core";
-import type { BoardPageData, LocationCache, PriceFile, SyncReport, SyncScheduler } from "@nf/core";
+import type { BoardPageData, LocationCache, SyncReport, SyncScheduler } from "@nf/core";
 import { parse, portValue } from "../args.ts";
 import { boardTemplate } from "../board-page.ts";
 import { COMMAND_SPECS } from "../command-specs.ts";
 import { Cli } from "../context.ts";
 import { loadCachedPrices } from "../prices.ts";
 import { version } from "../version.ts";
+import {
+  SERVE_COMMANDS,
+  afterBackgroundEnd,
+  backgroundEnd,
+  startInBackground,
+} from "./serve-background.ts";
+import { bind, bindInBackground } from "./serve-bind.ts";
 import { serveGit } from "./serve-git.ts";
+import {
+  DEFAULT_BOARD_PORT,
+  HEALTH_API,
+  HOST,
+  boardUrl,
+  homeMismatch,
+  ownHealth,
+  sameHome,
+} from "./serve-health.ts";
+import type { Health } from "./serve-health.ts";
 import { ifNoneMatch, json, notModified, send, sendJson } from "./serve-http.ts";
+import { BACKGROUND_SERVER_FLAG } from "./serve-launch.ts";
+import { endStart } from "./serve-state.ts";
 import { SYNC_PATH, serveSync } from "./serve-sync.ts";
 import {
   NOTICE_RETRY_PATH,
@@ -40,48 +57,24 @@ import {
 } from "./serve-write.ts";
 import type { TaskActionContext, WriteGuard } from "./serve-write.ts";
 
-const HOST = "127.0.0.1";
-export const DEFAULT_BOARD_PORT = 4646;
-const SERVER_APP = "nf";
 const BOARD_API = "/api/board";
 const TASKS_API = "/api/tasks";
-const HEALTH_API = "/api/health";
 const ARTIFACT_BASE = "/artifacts";
 const ARTIFACT_PATH = /^\/artifacts\/([A-Za-z0-9]+)$/;
 
-const Health = Schema.Struct({
-  app: Schema.String,
-  version: Schema.String,
-  nfHome: Schema.String,
-});
-type Health = typeof Health.Type;
-const decodeHealth = Schema.decodeUnknownOption(Health);
-
 interface ServeContext {
   readonly cli: Cli["Service"];
+  /** Read once: after an update the manifest on disk no longer describes this process. */
+  readonly health: Health;
   /** The live page: the prebuilt bundle pointed at this server's API. */
   readonly page: string;
   /** PR facts and git answers kept between polls, so only a cold board waits for them. */
   readonly locations: LocationCache;
-  /** Cached rates, read once: a board shows what the store holds and never refreshes them. */
-  readonly prices: PriceFile;
   /** The telemetry sync behind the board: its schedule, the refresh route and the tab's progress. */
   readonly scheduler: SyncScheduler;
   /** One send of a coordinator notice, through t3 on this machine. */
   readonly deliverNotice: TaskActionContext["deliverNotice"];
 }
-
-interface Bound {
-  readonly port: number;
-  /** The `nf serve` this port already answers with, when starting one was not needed. */
-  readonly running: Health | null;
-}
-
-const healthOf = (cli: Cli["Service"]): Health => ({
-  app: SERVER_APP,
-  version: version(),
-  nfHome: cli.home,
-});
 
 /**
  * What the ETag covers: the board's data. The render time is not data, so it is zeroed out: a
@@ -105,11 +98,6 @@ const dataEtag = (data: BoardPageData): string =>
     .update(json(etagPayload(data)))
     .digest("hex")}"`;
 
-const errnoCode = (error: unknown): string | undefined =>
-  typeof error === "object" && error !== null && "code" in error && typeof error.code === "string"
-    ? error.code
-    : undefined;
-
 const asNfError = (error: unknown): NfError =>
   isNfError(error) ? error : new NfError({ code: "serve_failed", message: errorText(error) });
 
@@ -122,59 +110,6 @@ const syncReport = (scheduler: SyncScheduler): Promise<SyncReport> =>
       return syncReportOf(running, last);
     }),
   );
-
-function listen(server: Server, port: number): Promise<number> {
-  return new Promise((resume, reject) => {
-    const onError = (error: NodeJS.ErrnoException) => {
-      server.off("listening", onListening);
-      reject(error);
-    };
-    const onListening = () => {
-      server.off("error", onError);
-      const address = server.address();
-      resume(typeof address === "object" && address !== null ? address.port : port);
-    };
-    server.once("error", onError);
-    server.once("listening", onListening);
-    server.listen(port, HOST);
-  });
-}
-
-/** The `nf serve` answering on this port, `null` when the holder is something else. */
-async function runningServer(port: number): Promise<Health | null> {
-  try {
-    const response = await fetch(`http://${HOST}:${port}${HEALTH_API}`, {
-      signal: AbortSignal.timeout(1500),
-    });
-    if (!response.ok) return null;
-    const body: unknown = await response.json();
-    const health = decodeHealth(body);
-    return Option.isSome(health) && health.value.app === SERVER_APP ? health.value : null;
-  } catch {
-    return null;
-  }
-}
-
-async function bind(server: Server, port: number): Promise<Bound> {
-  try {
-    return { port: await listen(server, port), running: null };
-  } catch (error) {
-    if (errnoCode(error) !== "EADDRINUSE") {
-      throw new NfError({
-        code: "port_unavailable",
-        message: `cannot listen on ${HOST}:${port}: ${errorText(error)}`,
-      });
-    }
-    const running = await runningServer(port);
-    if (running === null) {
-      throw new NfError({
-        code: "port_in_use",
-        message: `port ${port} is already in use by another process; pass --port <n> (nf serve defaults to ${DEFAULT_BOARD_PORT})`,
-      });
-    }
-    return { port, running };
-  }
-}
 
 async function serveBoard(
   context: ServeContext,
@@ -202,7 +137,7 @@ async function serveBoard(
         home: cli.home,
         t3State: t3StatePath(cli.env),
         artifactBase: ARTIFACT_BASE,
-        prices: context.prices,
+        prices: await Effect.runPromise(loadCachedPrices(cli.home, cli.env)),
         readPullRequest: context.locations.readPullRequest,
         gitProbe: context.locations.gitProbe,
         sync,
@@ -300,7 +235,7 @@ async function answer(
       "Cache-Control": "no-store",
     });
   }
-  if (url.pathname === HEALTH_API) return sendJson(res, 200, healthOf(context.cli));
+  if (url.pathname === HEALTH_API) return sendJson(res, 200, context.health);
   if (url.pathname === BOARD_API) {
     return serveBoard(context, req, res, url.searchParams.get("project"));
   }
@@ -321,14 +256,6 @@ async function answer(
   return sendJson(res, 404, { error: `'${url.pathname}' is not an nf serve route` });
 }
 
-const sameHome = (left: string, right: string): boolean => {
-  try {
-    return realpathSync(left) === realpathSync(right);
-  } catch {
-    return resolve(left) === resolve(right);
-  }
-};
-
 const failResponse = (res: ServerResponse, error: unknown): void => {
   if (res.headersSent) res.end();
   else sendJson(res, 500, { error: errorText(error) });
@@ -339,24 +266,34 @@ function refreshLocations(locations: LocationCache): void {
   void Effect.runPromise(locations.refresh).catch(() => undefined);
 }
 
-const waitForStop = (server: Server) =>
+const waitForSignal = Effect.callback<"signal">((resume) => {
+  const stop = () => resume(Effect.succeed("signal"));
+  process.once("SIGINT", stop);
+  process.once("SIGTERM", stop);
+  return Effect.sync(() => {
+    process.off("SIGINT", stop);
+    process.off("SIGTERM", stop);
+  });
+});
+
+const close = (server: Server) =>
   Effect.callback<void>((resume) => {
-    const stop = () => {
-      server.closeAllConnections();
-      server.close(() => resume(Effect.void));
-    };
-    process.once("SIGINT", stop);
-    process.once("SIGTERM", stop);
-    return Effect.sync(() => {
-      process.off("SIGINT", stop);
-      process.off("SIGTERM", stop);
-    });
+    server.closeAllConnections();
+    server.close(() => resume(Effect.void));
   });
 
 export const serve = Effect.fn("cli.serve")(function* (argv: string[]) {
   const cli = yield* Cli;
-  const a = yield* parse(argv, COMMAND_SPECS.serve);
+  const [first = "", ...rest] = argv;
+  if (first === "status" || first === "stop") return yield* SERVE_COMMANDS[first](rest);
+  const a = yield* parse(argv, COMMAND_SPECS.serve, 0);
   const port = yield* portValue(a.str("port"), DEFAULT_BOARD_PORT, 0);
+  if (a.bool("background")) {
+    return yield* startInBackground(a.has("port") ? port : null, a.bool("unless-stopped"));
+  }
+  const loaded = a.str(BACKGROUND_SERVER_FLAG);
+  const background = loaded !== undefined;
+  const health = ownHealth({ version: version(), nfHome: cli.home, background });
   const token = randomBytes(32).toString("base64url");
   const page = renderBoardSource(yield* boardTemplate, {
     kind: "live",
@@ -364,22 +301,21 @@ export const serve = Effect.fn("cli.serve")(function* (argv: string[]) {
     actions: TASKS_API,
     token,
   });
-  const prices = yield* loadCachedPrices(cli.home, cli.env);
   const machine = yield* loadMachineConfig(cli.home);
   const notices = noticeDelivery(cli);
   const scheduler = yield* usageSyncScheduler({
     t3State: t3StatePath(cli.env),
     piSessions: cli.env["NF_PI_SESSIONS"] ?? join(homedir(), ".pi", "agent", "sessions"),
-    prices,
+    prices: loadCachedPrices(cli.home, cli.env),
     intervalMs: machine.syncIntervalMs,
     tick: notices.drain,
     provideStore: cli.withStore,
   });
   const context: ServeContext = {
     cli,
+    health,
     page,
     locations: locationCache(),
-    prices,
     scheduler,
     deliverNotice: notices.deliverNotice,
   };
@@ -389,15 +325,16 @@ export const serve = Effect.fn("cli.serve")(function* (argv: string[]) {
       .catch((error: unknown) => failResponse(res, error))
       .then(() => refreshLocations(context.locations));
   });
-  const bound = yield* Effect.tryPromise({ try: () => bind(server, port), catch: asNfError });
+  const bound = yield* Effect.tryPromise({
+    try: () => (background ? bindInBackground(server, port, health) : bind(server, port)),
+    catch: asNfError,
+  });
+  if (background) endStart(cli.home);
   guard.port = bound.port;
-  const url = `http://localhost:${bound.port}/`;
+  const url = boardUrl(bound.port);
   if (bound.running !== null) {
     if (!sameHome(bound.running.nfHome, cli.home)) {
-      return yield* new NfError({
-        code: "nf_home_mismatch",
-        message: `nf serve is already running on port ${bound.port} with NF_HOME ${bound.running.nfHome}; one server serves one store, so use that one or pass another --port`,
-      });
+      return yield* homeMismatch(bound.port, bound.running.nfHome);
     }
     yield* cli.emit(
       { url, port: bound.port, reused: true },
@@ -409,10 +346,16 @@ export const serve = Effect.fn("cli.serve")(function* (argv: string[]) {
     { url, port: bound.port, reused: false },
     () => `nf serve: ${url} (live board with review actions and telemetry sync, ${HOST} only)`,
   );
-  return yield* Effect.scoped(
+  const ended = yield* Effect.scoped(
     Effect.gen(function* () {
       yield* scheduler.start;
-      return yield* waitForStop(server);
+      const reason = yield* background
+        ? Effect.raceFirst(waitForSignal, backgroundEnd(cli.home, loaded))
+        : waitForSignal;
+      yield* close(server);
+      return reason;
     }),
   );
+  if (background) yield* afterBackgroundEnd(ended, bound.port);
+  return yield* Effect.void;
 });
