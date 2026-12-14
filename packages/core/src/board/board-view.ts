@@ -401,7 +401,6 @@ export const boardViews = Effect.fn("Board.boardViews")(function* (
                 attempts: attempts[index] ?? [],
                 review: config.uiReview,
                 events,
-                defaultBranch: config.defaultBranch,
               });
             })
           : Effect.succeed(null),

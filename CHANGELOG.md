@@ -31,6 +31,8 @@ merged, `nf task accept`.
   wins. From a checkout that may not hold the attempt's whole work, such as the registered one on the
   default branch, it records nothing. Notes about what it could not record go to stderr. (NF-133)
 - `nf review decide` notes on stderr when the recorded worktree has uncommitted changes. (NF-133)
+- `nf review decide` and `nf task deliver` note on stderr when the branch merged a newer main, with the
+  `--base` that measures only its own change. (NF-140)
 - `nf attempt report` and `nf task deliver` bind a `delegate_task` attempt to the thread T3 created for it.
   (NF-133)
 - A `review_decision` that skips the review stops counting when a later attempt starts or another commit
@@ -51,9 +53,6 @@ merged, `nf task accept`.
   screen the user has not approved. Neither does an integration that failed after recording the commit
   it landed. (NF-131)
 - After a reopen, only a close that checked the interface counts as an earlier approval. (NF-131)
-- After a branch merges main, `nf review decide` and the size of an interface change measure only what the
-  task adds over that main, with any edit made inside the merge. When main may already hold part of the
-  task's work, the base stays as it was. [Details](docs/review-gate.md#after-merging-main). (NF-140)
 - When NF cannot measure an interface change, `nf task show` and the refusal of `nf task accept` say why
   a person has to approve it. A small change no longer needs one because of a cancelled attempt, a rebase
   or a deleted branch before its integration. (NF-131)

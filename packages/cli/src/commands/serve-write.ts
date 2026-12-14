@@ -203,7 +203,6 @@ async function serveTaskAction(
                 attempts: yield* live.listAttempts(task.project_id, task.key),
                 review: config.uiReview,
                 events: yield* live.listEvents(task.project_id, task.key),
-                defaultBranch: config.defaultBranch,
               })
             : null;
           return yield* acceptTaskOnBoard(task.project_id, task.key, {

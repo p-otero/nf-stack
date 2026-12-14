@@ -116,7 +116,6 @@ const show = Effect.fn("cli.task.show")(function* (argv: string[]) {
           attempts,
           review: config.uiReview,
           events: events ?? (yield* store.listEvents(project.id, key)),
-          defaultBranch: config.defaultBranch,
         });
   yield* cli.emit(
     {
@@ -231,7 +230,6 @@ const closingUi = Effect.fn("cli.task.closingUi")(function* (
         attempts: yield* store.listAttempts(project.id, key),
         review: config.uiReview,
         events: yield* store.listEvents(project.id, key),
-        defaultBranch: config.defaultBranch,
       })
     : null;
   return { themes: config.themes, uiChange };
