@@ -56,13 +56,14 @@ usage: nf <command> [options]      add --json for machine output
   task deliver NF-001 [--pr N|URL] [--pass 1,2|all] [--attempt NF-001-A1]
                                 hand the work over in one transaction: finish the live
                                 implementation attempt succeeded (or take the latest succeeded
-                                one), record its pull request, mark the --pass items with the
-                                evidence its reports proposed and move the task to review, then
-                                decide like 'nf review decide' and print the next command; an
-                                item without proposed evidence refuses the call and changes
-                                nothing; unverified items are listed and keep the task in
-                                working; when the decision cannot be computed the delivery
-                                stands and the 'nf review decide' to run is printed
+                                one), record its pull request, mark the --pass items (all: the
+                                unverified ones) with the evidence its reports proposed and
+                                move the task to review, then decide like 'nf review decide'
+                                and print the next command; an item without proposed evidence
+                                refuses the call and changes nothing; unverified items are
+                                listed and keep the task in working; when the decision cannot
+                                be computed the delivery stands and the 'nf review decide' to
+                                run is printed
   attempt start NF-001 --kind --mechanism [--provider --model --options JSON --profile
            --strategy direct|plan|cheap|review|auto (default: the task's)
            --coordinator-model (default: the model of the coordinator's closest turn)
@@ -114,8 +115,9 @@ usage: nf <command> [options]      add --json for machine output
   attempt report NF-001-A1 --kind checkpoint|result [--file f] [--check "1=cmd: bun test" ...]
                                (body on stdin; workers use this) from the project's checkout it
                                also records a writing attempt's worktree, branch (never an
-                               integration's) and commits since its base; explicit values win,
-                               and stderr notes what it could not record; --check proposes
+                               integration's) and commits since its base; explicit values win;
+                               from a checkout that may not hold all its work it records
+                               nothing, and stderr notes why; --check proposes
                                evidence for an acceptance item and never changes its result
   attempt reconcile [--apply] [--stall-minutes N]
                                judge every live attempt from T3's state: running, stalled,

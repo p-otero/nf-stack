@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import * as Effect from "effect/Effect";
-import { reportAttempt, t3StatePath } from "@nf/core";
+import { DEFAULT_PROJECT_CONFIG, loadProjectConfig, reportAttempt, t3StatePath } from "@nf/core";
 import type { EvidenceProposal } from "@nf/core";
 import { UsageError, parse } from "../args.ts";
 import { Cli } from "../context.ts";
@@ -55,12 +55,16 @@ export const report = Effect.fn("cli.attempt.report")(function* (argv: string[])
     body = stdin;
   }
   const project = yield* cli.project;
+  const config = yield* loadProjectConfig(cli.home, project.prefix).pipe(
+    Effect.orElseSucceed(() => DEFAULT_PROJECT_CONFIG),
+  );
   const { report: r, notes } = yield* cli.withStore(
     reportAttempt(project.id, key, {
       kind,
       body,
       cwd: cli.cwd,
       t3State: t3StatePath(cli.env),
+      defaultBranch: config.defaultBranch,
       proposals,
       actor: yield* a.actor("worker"),
     }),

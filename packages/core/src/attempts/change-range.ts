@@ -63,7 +63,7 @@ const currentStretch = (attempt: Attempt, attempts: readonly Attempt[]): readonl
 
 /** The attempt's own base, else the one it inherits from the attempts it continued in its stretch.
  * A repair of the integration itself starts where that integration ended. */
-const startingBase = (attempt: Attempt, attempts: readonly Attempt[]): string | null => {
+export const startingBase = (attempt: Attempt, attempts: readonly Attempt[]): string | null => {
   if (attempt.base_commit !== null) return attempt.base_commit;
   const stretch = currentStretch(attempt, attempts);
   for (const continued of attemptChain(attempt, attempts).slice(1)) {

@@ -1,10 +1,16 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { delegatedThreadId, run as t3Run, t3State, thread } from "../../core/test/t3-state.ts";
+import {
+  delegatedThreadId,
+  delegation,
+  run as t3Run,
+  t3State,
+  thread,
+} from "../../core/test/t3-state.ts";
 import { main } from "../src/main.ts";
 
 // `attempt report`, `task deliver` and the inherited repair, against temporary homes and real repos.
@@ -54,6 +60,9 @@ ${gate}`;
 
 const SKIP = "review_gate: { default: never }";
 const ALWAYS = "review_gate: { default: always }";
+/** Reviews a change over 20 lines and skips a smaller one, so a short range shows in the decision. */
+const BY_SIZE =
+  "review_gate: { default: never, always_when: { diff_lines_over: 20 }, never_when: { diff_lines_under: 20 } }";
 
 interface Lab {
   home: string;
@@ -227,26 +236,43 @@ describe("nf attempt report records where the work is", () => {
     await l.ok(START("implementation", "--base-commit", l.base));
     const own = commit(l.work, "lamp.txt", "on\n");
     await l.ok(REPORT("T-001-A1"), { cwd: l.work });
-    commit(l.root, "other.txt", "someone else\n");
-    const elsewhere = await l.ok(REPORT("T-001-A1"), { cwd: l.root });
-    expect(elsewhere.err).toContain("T-001-A1 records worktree");
-    expect(await l.attempt("T-001-A1")).toMatchObject({ branch: "feat/lamp", commits: [own] });
+    const other = linked(l, "feat/other");
+    commit(other, "other.txt", "someone else\n");
+    const elsewhere = await l.ok(REPORT("T-001-A1"), { cwd: other });
+    expect(elsewhere.err).toContain("T-001-A1 records branch feat/lamp, but");
+    expect(await l.attempt("T-001-A1")).toMatchObject({
+      worktree: slashes(l.work),
+      branch: "feat/lamp",
+      commits: [own],
+    });
+
+    await l.ok(["attempt", "update", "T-001-A1", "--worktree", slashes(l.work)]);
+    const explicit = await l.ok(REPORT("T-001-A1"), { cwd: other });
+    expect(explicit.err).toContain("T-001-A1 records worktree");
 
     await l.ok(["attempt", "finish", "T-001-A1", "--status", "failed"]);
     await l.ok(START("implementation", "--base-commit", l.base, "--branch", "feat/lamp"));
-    const onMain = await l.ok(REPORT("T-001-A2"), { cwd: l.root });
-    expect(onMain.err).toContain("records branch feat/lamp, but");
-    expect(await l.attempt("T-001-A2")).toMatchObject({ branch: "feat/lamp", commits: [] });
+    const wrongBranch = await l.ok(REPORT("T-001-A2"), { cwd: other });
+    expect(wrongBranch.err).toContain("records branch feat/lamp, but");
+    expect(await l.attempt("T-001-A2")).toMatchObject({
+      worktree: null,
+      branch: "feat/lamp",
+      commits: [],
+    });
   });
 
   test("a live attempt follows a rename of the branch a report recorded", async () => {
     const l = await lab();
     await l.ok(START("implementation", "--base-commit", l.base));
+    const first = commit(l.work, "lamp.txt", "dim\n");
     await l.ok(REPORT("T-001-A1"), { cwd: l.work });
     git(l.work, "branch", "-m", "feat/renamed");
     const head = commit(l.work, "lamp.txt", "on\n");
     await l.ok(REPORT("T-001-A1"), { cwd: l.work });
-    expect(await l.attempt("T-001-A1")).toMatchObject({ branch: "feat/renamed", commits: [head] });
+    expect(await l.attempt("T-001-A1")).toMatchObject({
+      branch: "feat/renamed",
+      commits: [first, head],
+    });
     await l.ok(["attempt", "finish", "T-001-A1", "--status", "failed"]);
     git(l.work, "checkout", "-q", "-b", "feat/next");
     await l.ok(REPORT("T-001-A1"), { cwd: l.work });
@@ -305,16 +331,14 @@ describe("nf attempt report records where the work is", () => {
     expect(away.err).toContain("is not a checkout of lamp");
     expect((await l.attempt("T-001-A1")).worktree).toBeNull();
 
-    writeFileSync(join(l.work, "draft.txt"), "unsaved\n", "utf8");
+    commit(l.work, "lamp.txt", "dim\n");
     const noBase = await l.ok(REPORT("T-001-A1"), { cwd: l.work });
-    expect(noBase.err).toContain("1 uncommitted change,");
     expect(noBase.err).toContain("T-001-A1 has no base commit");
     expect(await l.attempt("T-001-A1")).toMatchObject({ branch: "feat/lamp", commits: [] });
 
     await l.ok(["attempt", "finish", "T-001-A1", "--status", "failed"]);
     const unrelated = commit(l.root, "other.txt", "main moved\n");
     await l.ok(START("implementation", "--base-commit", unrelated));
-    commit(l.work, "lamp.txt", "on\n");
     const diverged = await l.ok(REPORT("T-001-A2"), { cwd: l.work });
     expect(diverged.err).toContain("is not an ancestor of HEAD");
     await l.ok(["attempt", "finish", "T-001-A2", "--status", "failed"]);
@@ -342,13 +366,13 @@ describe("proposed evidence", () => {
       {
         position: 2,
         command: "cmd: bun test on",
-        result: "pass",
+        result: "not_run",
         detail: "proposed for acceptance #1: it turns on",
       },
       {
         position: 3,
         command: "cmd: bun test off",
-        result: "pass",
+        result: "not_run",
         detail: "proposed for acceptance #2: it turns off",
       },
     ]);
@@ -391,6 +415,23 @@ describe("proposed evidence", () => {
   });
 });
 
+const LONG = "a line\n".repeat(100);
+
+/** Deliver the task and return its review decision, or the reason there is none. */
+async function decision(l: Lab): Promise<any> {
+  const { decision: made, decision_error: error } = (
+    await l.ok(["task", "deliver", "T-001", "--json"])
+  ).json();
+  return made ?? error;
+}
+
+/** Another linked worktree of the repo, on a new branch from `main`. */
+function linked(l: Lab, branch: string): string {
+  const path = join(tmp("nf-deliver-linked-"), "tree");
+  git(l.root, "worktree", "add", "-q", "-b", branch, path, "main");
+  return path;
+}
+
 /** An implementation that committed once and proposed evidence for both items. */
 async function reported(options: { gate?: string; remote?: string } = {}): Promise<Lab> {
   const l = await lab(options);
@@ -399,6 +440,176 @@ async function reported(options: { gate?: string; remote?: string } = {}): Promi
   await l.ok(REPORT("T-001-A1", ...BOTH), { cwd: l.work });
   return l;
 }
+
+describe("a report never hides work from the review", () => {
+  const NOTHING = { worktree: null, branch: null, commits: [] };
+
+  test("the registered checkout on the default branch records nothing, the right one later does", async () => {
+    const l = await lab({ gate: BY_SIZE });
+    await l.ok(START("implementation", "--base-commit", l.base));
+    const big = commit(l.work, "big.txt", LONG);
+    commit(l.root, "other.txt", "someone else\n");
+    const piped = await l.ok(REPORT("T-001-A1"), { cwd: l.root });
+    expect(piped.err).toContain("is the project's registered checkout, on main");
+    expect(await l.attempt("T-001-A1")).toMatchObject(NOTHING);
+    expect(await decision(l)).toContain("no commit, branch or worktree to review; pass --head");
+    await l.ok(REPORT("T-001-A1"), { cwd: l.work });
+    expect(await l.attempt("T-001-A1")).toMatchObject({ branch: "feat/lamp", commits: [big] });
+    expect(await decision(l)).toMatchObject({ review: true, diff_lines: 100 });
+  });
+
+  test("a configured default branch counts, and another branch or direct work there is recorded", async () => {
+    const l = await lab();
+    git(l.root, "checkout", "-q", "-b", "trunk");
+    await l.ok(START("implementation", "--base-commit", l.base));
+    mkdirSync(join(l.home, "projects"), { recursive: true });
+    const config = join(l.home, "projects", "T.yaml");
+    writeFileSync(config, "defaultBranch: trunk\n", "utf8");
+    const one = commit(l.root, "lamp.txt", "on\n");
+    expect((await l.ok(REPORT("T-001-A1"))).err).toContain("registered checkout, on trunk");
+    expect(await l.attempt("T-001-A1")).toMatchObject(NOTHING);
+    writeFileSync(config, "defaultBranch: [broken\n", "utf8");
+    await l.ok(REPORT("T-001-A1"));
+    expect(await l.attempt("T-001-A1")).toMatchObject({ branch: "trunk", commits: [one] });
+
+    await l.ok(["attempt", "finish", "T-001-A1", "--status", "failed"]);
+    git(l.root, "checkout", "-q", "main");
+    await l.ok([
+      "attempt",
+      "start",
+      "T-001",
+      "--kind",
+      "implementation",
+      "--mechanism",
+      "direct",
+      "--provider",
+      "pi",
+      "--model",
+      "small/model",
+      "--base-commit",
+      l.base,
+    ]);
+    const direct = commit(l.root, "switch.txt", "switch\n");
+    await l.ok(REPORT("T-001-A2"));
+    expect(await l.attempt("T-001-A2")).toMatchObject({ branch: "main", commits: [direct] });
+  });
+
+  test("uncommitted work at the base, or on what main gained, records nothing", async () => {
+    const l = await lab({ gate: BY_SIZE });
+    await l.ok(START("implementation", "--base-commit", l.base));
+    writeFileSync(join(l.work, "big.txt"), LONG, "utf8");
+    const atBase = await l.ok(REPORT("T-001-A1"), { cwd: l.work });
+    expect(atBase.err).toContain("is the base of T-001-A1 or older, with 1 uncommitted change;");
+    expect(await l.attempt("T-001-A1")).toMatchObject(NOTHING);
+    expect(await decision(l)).toContain("pass --head");
+
+    commit(l.root, "other.txt", "someone else\n");
+    git(l.work, "merge", "-q", "main");
+    const pulled = await l.ok(REPORT("T-001-A1"), { cwd: l.work });
+    expect(pulled.err).toContain("is already on main, so it may be anyone's work");
+    expect(await l.attempt("T-001-A1")).toMatchObject(NOTHING);
+
+    git(l.work, "add", "big.txt");
+    git(l.work, "commit", "-q", "-m", "big");
+    await l.ok(REPORT("T-001-A1"), { cwd: l.work });
+    expect(await decision(l)).toMatchObject({ review: true, diff_lines: 101 });
+  });
+
+  test("without a base, only a branch that holds all the work is recorded", async () => {
+    const l = await lab({ gate: BY_SIZE });
+    await l.ok(START("implementation"));
+    commit(l.work, "lamp.txt", "on\n");
+    writeFileSync(join(l.work, "big.txt"), LONG, "utf8");
+    const dirty = await l.ok(REPORT("T-001-A1"), { cwd: l.work });
+    expect(dirty.err).toContain("no commit or branch is known to hold all the work");
+    expect(await l.attempt("T-001-A1")).toMatchObject(NOTHING);
+    commit(l.work, "big.txt", LONG);
+    git(l.work, "checkout", "-q", "--detach");
+    await l.ok(REPORT("T-001-A1"), { cwd: l.work });
+    expect(await l.attempt("T-001-A1")).toMatchObject(NOTHING);
+    git(l.work, "checkout", "-q", "feat/lamp");
+    await l.ok(REPORT("T-001-A1"), { cwd: l.work });
+    expect(await l.attempt("T-001-A1")).toMatchObject({ branch: "feat/lamp", commits: [] });
+  });
+
+  test("deliver and review decide say what the recorded worktree has not committed", async () => {
+    const l = await lab({ gate: BY_SIZE });
+    await l.ok(START("implementation", "--base-commit", l.base));
+    commit(l.work, "lamp.txt", "on\n");
+    await l.ok(REPORT("T-001-A1"), { cwd: l.work });
+    expect((await l.ok(["task", "deliver", "T-001"])).err).not.toContain("uncommitted");
+    writeFileSync(join(l.work, "big.txt"), LONG, "utf8");
+    const note = `note: ${slashes(l.work)} has 1 uncommitted change, which no recorded commit holds\n`;
+    expect((await l.ok(["task", "deliver", "T-001"])).err).toContain(note);
+    expect((await l.ok(["review", "decide", "T-001"])).err).toBe(note);
+    const head = git(l.work, "rev-parse", "HEAD");
+    expect((await l.ok(["review", "decide", "T-001", "--head", head])).err).toBe("");
+  });
+
+  test("a late report under a finished attempt leaves the work to the later one", async () => {
+    const l = await lab({ gate: BY_SIZE });
+    await l.ok(START("implementation", "--base-commit", l.base));
+    const big = commit(l.work, "big.txt", LONG);
+    await l.ok(REPORT("T-001-A1"), { cwd: l.work });
+    await l.ok(["attempt", "finish", "T-001-A1", "--status", "failed"]);
+    await l.ok(START("implementation", "--repair-of", "T-001-A1", "--base-commit", big));
+    const fix = commit(l.work, "lamp.txt", "on\n");
+    const late = await l.ok(REPORT("T-001-A1", ...BOTH), { cwd: l.work });
+    expect(late.err).toContain("T-001-A2 started after T-001-A1 ended");
+    const before = await l.attempt("T-001-A1");
+    expect(before.commits).toEqual([big]);
+    expect(before.reports).toHaveLength(2);
+    expect(before.checks).toHaveLength(2);
+    await l.ok(REPORT("T-001-A2"), { cwd: l.work });
+    expect((await l.attempt("T-001-A2")).commits).toEqual([fix]);
+    expect(await decision(l)).toMatchObject({ review: true, diff_lines: 102 });
+  });
+
+  test("a later checkout replaces a reported worktree only when it continues its work", async () => {
+    const l = await lab();
+    await l.ok(START("implementation", "--base-commit", l.base));
+    const one = commit(l.work, "lamp.txt", "on\n");
+    await l.ok(REPORT("T-001-A1"), { cwd: l.work });
+    const next = linked(l, "feat/next");
+    const stray = commit(next, "other.txt", "someone else\n");
+    expect((await l.ok(REPORT("T-001-A1"), { cwd: next })).err).toContain("records branch");
+    expect((await l.attempt("T-001-A1")).commits).not.toContain(stray);
+    git(next, "reset", "-q", "--hard", "feat/lamp");
+    const two = commit(next, "switch.txt", "switch\n");
+    await l.ok(REPORT("T-001-A1"), { cwd: next });
+    expect(await l.attempt("T-001-A1")).toMatchObject({
+      worktree: slashes(next),
+      branch: "feat/next",
+      commits: [one, two],
+    });
+  });
+
+  test("another line of work never lands after a recorded commit; an amend does", async () => {
+    const l = await lab();
+    await l.ok(START("implementation", "--base-commit", l.base));
+    const own = commit(l.work, "big.txt", LONG);
+    await l.ok(["attempt", "update", "T-001-A1", "--add-commit", own]);
+    const other = linked(l, "feat/other");
+    commit(other, "other.txt", "someone else\n");
+    const stray = await l.ok(REPORT("T-001-A1"), { cwd: other });
+    expect(stray.err).toContain(`records commit ${own}, which HEAD`);
+    expect(await l.attempt("T-001-A1")).toMatchObject({ ...NOTHING, commits: [own] });
+
+    await l.ok(REPORT("T-001-A1"), { cwd: l.work });
+    git(l.work, "commit", "-q", "--amend", "-m", "amended");
+    const amended = git(l.work, "rev-parse", "HEAD");
+    await l.ok(REPORT("T-001-A1"), { cwd: l.work });
+    expect((await l.attempt("T-001-A1")).commits).toEqual([own, amended]);
+    git(l.work, "checkout", "-q", "-b", "feat/unrelated", "main");
+    commit(l.work, "other.txt", "another task\n");
+    const switched = await l.ok(REPORT("T-001-A1"), { cwd: l.work });
+    expect(switched.err).toContain("is on feat/unrelated");
+    expect(await l.attempt("T-001-A1")).toMatchObject({
+      branch: "feat/lamp",
+      commits: [own, amended],
+    });
+  });
+});
 
 describe("nf task deliver", () => {
   test("finishes, records the PR, confirms the evidence, moves to review and decides", async () => {
@@ -472,6 +683,28 @@ describe("nf task deliver", () => {
     expect(delivered.passed).toEqual([1]);
     expect(delivered.task.status).toBe("review");
     expect(delivered.task.acceptance[1].evidence).toBe("by hand");
+  });
+
+  test("all leaves a recorded result alone; its number changes it", async () => {
+    const l = await reported();
+    const check = (item: string, result: string, evidence: string) =>
+      l.ok(["task", "check", "T-001", "--item", item, "--result", result, "--evidence", evidence]);
+    await check("1", "fail", "the lamp stays off");
+    await check("2", "pass", "opened by hand");
+    const all = await l.ok(["task", "deliver", "T-001", "--pass", "all"]);
+    expect(all.out).toContain("failing: #1 it turns on");
+    expect(all.out).not.toContain("passed:");
+    const results = async () =>
+      (await l.task()).acceptance.map((item: any) => [item.result, item.evidence]);
+    expect(await results()).toEqual([
+      ["fail", "the lamp stays off"],
+      ["pass", "opened by hand"],
+    ]);
+    await l.ok(["task", "deliver", "T-001", "--pass", "1,2"]);
+    expect(await results()).toEqual([
+      ["pass", "cmd: bun test on"],
+      ["pass", "cmd: bun test off"],
+    ]);
   });
 
   test("a failing item asks for the repair", async () => {
@@ -698,6 +931,29 @@ describe("nf attempt start --repair-of with no other flag", () => {
     expect((await l.task()).attempts).toHaveLength(1);
   });
 
+  test("needs the repaired attempt's base, since its commits alone do not reach its work", async () => {
+    const l = await lab({ gate: BY_SIZE });
+    await l.ok(START("implementation"));
+    const big = commit(l.work, "big.txt", LONG);
+    await l.ok(REPORT("T-001-A1"), { cwd: l.work });
+    await l.ok(["attempt", "update", "T-001-A1", "--thread-id", "thread-lamp"]);
+    await l.ok(["attempt", "finish", "T-001-A1", "--status", "failed"]);
+    const repair = ["attempt", "start", "T-001", "--repair-of", "T-001-A1"];
+    const refusal = "T-001-A1 has no base commit, so a review could not reach its work";
+    expect((await l.nf(repair)).err).toContain(refusal);
+    await l.ok(["attempt", "update", "T-001-A1", "--add-commit", big]);
+    const committed = await l.nf(repair);
+    expect(committed.code).toBe(1);
+    expect(committed.err).toContain(refusal);
+    expect(committed.err).toContain("pass --base-commit <sha>");
+    expect((await l.task()).attempts).toHaveLength(1);
+
+    await l.ok([...repair, "--base-commit", l.base]);
+    commit(l.work, "lamp.txt", "on\n");
+    await l.ok(REPORT("T-001-A2", ...BOTH), { cwd: l.work });
+    expect((await decision(l)).diff_lines).toBe(102);
+  });
+
   test("asks for the base when the branch was rewritten after the attempt ended", async () => {
     const l = await finished();
     git(l.work, "commit", "-q", "--amend", "-m", "rewritten");
@@ -773,6 +1029,30 @@ describe("a delegated attempt binds its thread", () => {
       expect(delivered.err).toBe("");
       expect(await l.attempt("T-001-A1")).toMatchObject({ thread_id: CHILD, status: "succeeded" });
     }
+  });
+
+  test("never to a thread another attempt holds, even one whose brief names it", async () => {
+    const l = await lab();
+    await l.ok(["init", "--coordinator-thread-id", "thread-coordinator"]);
+    const state = t3State(tmp("nf-deliver-t3-"));
+    const reviewer = delegatedThreadId("review-by-hand");
+    thread(state.db, reviewer);
+    delegation(state.db, {
+      id: "sub-review",
+      parent: "thread-coordinator",
+      child: reviewer,
+      prompt: "Review the work of T-001-A1.",
+    });
+    state.db.close();
+    await l.ok(START("implementation", "--base-commit", l.base));
+    expect((await l.attempt("T-001-A1")).coordinator_thread_id).toBe("thread-coordinator");
+    await l.ok(["attempt", "finish", "T-001-A1", "--status", "succeeded"]);
+    await l.ok(START("review"));
+    await l.ok(["attempt", "update", "T-001-A2", "--thread-id", reviewer]);
+    await l.ok(["attempt", "finish", "T-001-A2", "--status", "succeeded"]);
+    const delivered = await l.ok(["task", "deliver", "T-001"], { t3: state.file });
+    expect(delivered.err).toContain("T3 names no thread for T-001-A1");
+    expect((await l.attempt("T-001-A1")).thread_id).toBeNull();
   });
 
   test("a recorded thread stays, and an unreadable T3 fails neither command", async () => {

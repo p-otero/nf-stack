@@ -11,6 +11,7 @@ import {
   proposedEvidence,
   reviewDecideRetry,
   t3StatePath,
+  uncommittedWork,
 } from "@nf/core";
 import type { DeliverTaskInput, DeliveredTask, ReviewDecision } from "@nf/core";
 import { UsageError, parse } from "../args.ts";
@@ -140,6 +141,10 @@ export const deliver = Effect.fn("cli.task.deliver")(function* (argv: string[]) 
     cli.io.err(
       `note: T3 names no thread for ${attempt.key}; record it with 'nf attempt update ${attempt.key} --thread-id <thread>'\n`,
     );
+  const store = yield* cli.store;
+  const attempts = yield* store.listAttempts(project.id, task.key);
+  const uncommitted = yield* uncommittedWork(attempt, attempts);
+  if (uncommitted !== null) cli.io.err(`note: ${uncommitted}\n`);
   yield* cli.emit(
     {
       task,

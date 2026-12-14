@@ -7,6 +7,7 @@ export * from "./attempts/repair-start.ts";
 export * from "./attempts/report-attempt.ts";
 export * from "./attempts/review-decision.ts";
 export * from "./attempts/ui-change.ts";
+export { uncommittedWork } from "./attempts/work-record.ts";
 export * from "./board/attachment-view.ts";
 export * from "./board/board-data.ts";
 export * from "./board/board-decision.ts";

@@ -16,7 +16,7 @@ import { TaskStore } from "../persistence/task-store.persistence.ts";
 import { delegatedThreadBinding } from "./attempt-liveness.ts";
 import { pendingBinding } from "./report-attempt.ts";
 
-/** `--pass all`: every item that does not pass yet, and any other with new proposed evidence. */
+/** `--pass all`: every unverified item; a recorded pass or fail changes only by its number. */
 export const PASS_ALL = "all";
 
 export interface DeliverTaskInput {
@@ -82,16 +82,9 @@ const chooseAttempt = Effect.fnUntraced(function* (
   return chosen;
 });
 
-const itemsToPass = Effect.fnUntraced(function* (
-  task: Task,
-  attempt: Attempt,
-  pass: DeliverTaskInput["pass"],
-) {
+const itemsToPass = Effect.fnUntraced(function* (task: Task, pass: DeliverTaskInput["pass"]) {
   if (pass === PASS_ALL)
-    return task.acceptance.filter(
-      (item) =>
-        item.result !== ACCEPTANCE_RESULT.PASS || proposedEvidence(attempt.checks, item) !== null,
-    );
+    return task.acceptance.filter((item) => item.result === ACCEPTANCE_RESULT.UNVERIFIED);
   return yield* Effect.forEach([...new Set(pass)], (position) =>
     Effect.gen(function* () {
       const item = task.acceptance.find((candidate) => candidate.position === position);
@@ -152,7 +145,7 @@ export const deliverTask = Effect.fn("Task.deliver")(function* (
     Effect.gen(function* () {
       const task = yield* store.getTask(projectId, taskRef);
       const attempt = yield* currentAttempt(task);
-      const items = yield* itemsToPass(task, attempt, input.pass);
+      const items = yield* itemsToPass(task, input.pass);
       const confirmed = yield* confirmedEvidence(task, attempt, items);
       yield* store.updateAttempt(projectId, attempt.key, {
         ...(attempt.key === before.key ? pendingBinding(attempt, binding) : {}),

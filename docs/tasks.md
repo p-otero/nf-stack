@@ -73,9 +73,10 @@ nf task accept OR-001
    [proposed](attempts.md#proposed-evidence);
 4. moves the task to `review`.
 
-`--pass all` covers every item that does not pass yet, plus any other with a new proposal. An item without
-proposed evidence makes the command fail, naming the item and the `nf task check` to run. After any
-refusal the store is as it was. An integration is not delivered: finish it with `nf attempt finish`.
+`--pass all` covers the unverified items. An item that already passed or failed changes only when you give
+its number. An item without proposed evidence makes the command fail, naming the item and the
+`nf task check` to run. After any refusal the store is as it was. An integration is not delivered: finish
+it with `nf attempt finish`.
 
 Items you leave out stay unverified and are listed. As with `nf attempt finish`, they keep the task in
 `working`; check them and deliver again.

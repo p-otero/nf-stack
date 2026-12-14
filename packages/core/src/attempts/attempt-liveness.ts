@@ -114,6 +114,8 @@ function bindChange(judged: JudgedAttempt): AttemptLivenessChange | null {
 const judgeAttempts = Effect.fnUntraced(function* (
   live: readonly Attempt[],
   options: AttemptLivenessOptions,
+  /** Threads that attempts outside `live` hold, which no dispatch here can be. */
+  heldThreads: readonly string[] = [],
 ) {
   const stallMinutes = options.stallMinutes ?? DEFAULT_STALL_MINUTES;
   const dispatchTimeoutMinutes = options.dispatchTimeoutMinutes ?? DEFAULT_DISPATCH_TIMEOUT_MINUTES;
@@ -158,7 +160,7 @@ const judgeAttempts = Effect.fnUntraced(function* (
         dispatches,
         delegations.threads,
         delegations.delegated,
-        threadIds,
+        new Set([...threadIds, ...heldThreads]),
       );
       const sent =
         sends.length === 0
@@ -284,7 +286,8 @@ const bindingOf = (judged: JudgedAttempt): ThreadBinding | null => {
 
 /**
  * The binding `attemptLiveness` would apply to one `delegate_task` attempt without a thread, finished
- * or not; null when it has one, T3 names none or T3 cannot be read. It reads, never writes.
+ * or not, unless another attempt already holds that thread; null when it has one, T3 names none or T3
+ * cannot be read. It reads, never writes.
  */
 export const delegatedThreadBinding = Effect.fn("AttemptLiveness.delegatedThreadBinding")(
   function* (projectId: string, attempt: Attempt, t3State: string) {
@@ -292,7 +295,11 @@ export const delegatedThreadBinding = Effect.fn("AttemptLiveness.delegatedThread
     const store = yield* TaskStore;
     const live = yield* store.liveAttempts(projectId);
     const candidates = live.some((other) => other.key === attempt.key) ? live : [...live, attempt];
-    const { judged } = yield* judgeAttempts(candidates, { t3State, bestEffort: true });
+    const { judged } = yield* judgeAttempts(
+      candidates,
+      { t3State, bestEffort: true },
+      yield* store.attemptThreads(projectId),
+    );
     const entry = judged.find((candidate) => candidate.attempt.key === attempt.key);
     return entry === undefined ? null : bindingOf(entry);
   },

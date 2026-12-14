@@ -7,13 +7,17 @@ export const attemptUpdateNote = (
   fromReport: boolean,
 ): string => `${attemptKey}${fromReport ? " report" : ""}: ${changed.join(", ")}`;
 
-/** Whether the attempt's current branch came from a report, so a later one may follow a rename. */
-export const branchCameFromReport = (events: readonly TaskEvent[], attemptId: string): boolean => {
+/** Whether a report recorded the attempt's current value, so a later report may replace it. */
+export const cameFromReport = (
+  events: readonly TaskEvent[],
+  attemptId: string,
+  field: "branch" | "worktree",
+): boolean => {
   const last = events.findLast(
     (event) =>
       event.kind === "attempt_updated" &&
       event.attempt_id === attemptId &&
-      (event.note ?? "").split(/: |, /).includes("branch"),
+      (event.note ?? "").split(/: |, /).includes(field),
   );
   return /^\S+ report: /.test(last?.note ?? "");
 };

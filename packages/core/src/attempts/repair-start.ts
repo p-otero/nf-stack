@@ -13,21 +13,35 @@ import type { ActorRole, Attempt, Task } from "@nf/contracts";
 import { formatAttemptKey } from "../domain/keys.ts";
 import { isLiveAttemptStatus } from "../domain/transitions.ts";
 import { TaskStore } from "../persistence/task-store.persistence.ts";
-import { contains, resolveCommit } from "./change-range.ts";
+import { contains, resolveCommit, startingBase } from "./change-range.ts";
 
-const unknownBase = (detail: string) =>
+const unknownBase = (detail: string, which = "") =>
   new NfError({
     code: "base_required",
-    message: `cannot tell where the repair starts: ${detail}; pass --base-commit <sha>`,
+    message: `cannot tell where the repair starts: ${detail}; pass --base-commit <sha>${which.length === 0 ? "" : ` ${which}`}`,
   });
 
 /**
  * The commit the repaired attempt ended at, so the repair's range holds its own work and the review
  * range walks back over the rest. Without such a record it is that attempt's own base, which covers
- * both. An integration's branch is its target, which grows with every other task.
+ * both. The walk needs that base: from its commits alone the range would stop short of its work. An
+ * integration's branch is its target, which grows with every other task.
  */
-const repairBase = Effect.fnUntraced(function* (root: string, source: Attempt) {
+const repairBase = Effect.fnUntraced(function* (
+  root: string,
+  source: Attempt,
+  attempts: readonly Attempt[],
+) {
   const { key } = source;
+  const start = startingBase(source, attempts);
+  if (start === null)
+    return yield* unknownBase(
+      `${key} has no base commit, so a review could not reach its work from where it ended`,
+      "with the commit that work started from",
+    );
+  const base = yield* resolveCommit(root, start);
+  if (base === null)
+    return yield* unknownBase(`git cannot resolve ${key}'s base ${start} in ${root}`);
   const branch = source.kind === ATTEMPT_KIND.INTEGRATION ? null : source.branch;
   const tip = branch === null ? null : yield* resolveCommit(root, branch);
   const last = source.commits.at(-1);
@@ -43,10 +57,7 @@ const repairBase = Effect.fnUntraced(function* (root: string, source: Attempt) {
   }
   if (tip !== null) return tip;
   const head = source.worktree === null ? null : yield* resolveCommit(source.worktree, "HEAD");
-  if (head !== null) return head;
-  const base = source.base_commit === null ? null : yield* resolveCommit(root, source.base_commit);
-  if (base !== null) return base;
-  return yield* unknownBase(`${key} records no commit, branch, worktree or base git can resolve`);
+  return head ?? base;
 });
 
 export interface RepairStartInput {
@@ -119,7 +130,9 @@ export const repairStart = Effect.fn("Attempts.repairStart")(function* (input: R
     branch: source.kind === ATTEMPT_KIND.INTEGRATION ? (source.branch ?? undefined) : undefined,
     baseCommit:
       input.baseCommit ??
-      (writes ? yield* repairBase(input.root, source) : (source.base_commit ?? undefined)),
+      (writes
+        ? yield* repairBase(input.root, source, attempts)
+        : (source.base_commit ?? undefined)),
     /** What a refused reuse adds, unless the thread is busy and a new one would not help. */
     refusalHint: threadIsLive ? null : newThread,
   };

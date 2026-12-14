@@ -72,7 +72,7 @@ const NO_DIFF: GateDiff = {
 
 /** The newest succeeded implementation or repair, else the newest: the range's subject, so one
  * without a base asks for --base instead of falling back to an older attempt. */
-const defaultAttempt = (attempts: readonly Attempt[]): Attempt | null => {
+export const reviewSubject = (attempts: readonly Attempt[]): Attempt | null => {
   const writers = attempts.filter(deliversTaskChange);
   return (
     writers.findLast((attempt) => attempt.status === ATTEMPT_STATUS.SUCCEEDED) ??
@@ -236,7 +236,7 @@ const manifestChanges = Effect.fnUntraced(function* (
 });
 
 const gateDiff = Effect.fnUntraced(function* (input: ReviewDecisionInput, gate: ReviewGate) {
-  const attempt = defaultAttempt(input.attempts);
+  const attempt = reviewSubject(input.attempts);
   const base = input.base ?? (attempt === null ? null : yield* defaultBase(input, attempt));
   if (base === null) {
     return yield* new NfError({

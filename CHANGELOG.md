@@ -23,7 +23,9 @@ merged, `nf task accept`.
 
 - `nf attempt report`, run in a checkout of the project, records the worktree, branch and commits of an
   implementation attempt, and the worktree and commits of an integration. What you recorded by hand
-  wins. Notes about what it could not record go to stderr. (NF-133)
+  wins. From a checkout that may not hold the attempt's whole work, such as the registered one on the
+  default branch, it records nothing. Notes about what it could not record go to stderr. (NF-133)
+- `nf review decide` notes on stderr when the recorded worktree has uncommitted changes. (NF-133)
 - `nf attempt report` and `nf task deliver` bind a `delegate_task` attempt to the thread T3 created for it.
   (NF-133)
 - A `review_decision` that skips the review stops counting when a later attempt starts or another commit

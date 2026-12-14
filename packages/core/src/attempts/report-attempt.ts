@@ -20,6 +20,8 @@ export interface ReportAttemptInput {
   readonly cwd: string;
   /** T3 Code's `statev2.sqlite`; read-only, and its absence never fails the report. */
   readonly t3State: string;
+  /** The project's configured default branch, if any. */
+  readonly defaultBranch: string | null;
   readonly proposals: readonly EvidenceProposal[];
   readonly actor?: ActorRole | undefined;
 }
@@ -68,8 +70,10 @@ export const reportAttempt = Effect.fn("Attempts.report")(function* (
   const record = yield* workRecord({
     project,
     attempt: before,
+    attempts: yield* store.listAttempts(projectId, before.task_key),
     events: yield* store.listEvents(projectId, before.task_key),
     cwd: input.cwd,
+    defaultBranch: input.defaultBranch,
   });
   const binding = yield* delegatedThreadBinding(projectId, before, input.t3State);
   const report = yield* store.transaction(
