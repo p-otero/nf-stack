@@ -9,6 +9,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import { inspect } from "node:util";
 import { errorText, removeFile } from "@nf/core";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -116,10 +117,18 @@ export function logLine(home: string, text: string): void {
 
 /**
  * A background server is spawned without stdio, so a crash of its own would leave nothing behind;
- * the monitor only watches, and the process still ends the way it did before.
+ * the monitor only watches, and the process still ends the way it did before. The `crashed` line
+ * stays last because `startFailed` shows the log's last line.
  */
 export function reportCrashes(home: string): void {
-  process.on("uncaughtExceptionMonitor", (error) => logLine(home, errorText(error)));
+  process.on("uncaughtExceptionMonitor", (error) => {
+    const message = errorText(error).trim();
+    logLine(home, inspect(error));
+    logLine(
+      home,
+      `pid ${String(process.pid)} crashed: ${message.length > 0 ? message : String(error)}`,
+    );
+  });
 }
 
 /** What a background server prints goes to its log, whoever created the process. */

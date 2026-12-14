@@ -399,7 +399,7 @@ the like): T3 ties a listening port to that thread and would keep its session op
 port is the lock that leaves one server. The files in `$NF_HOME/serve` have one kind of writer each
 (`serve-state.ts`): `server.json` (port, pid and version, written by the server that bound the port),
 `stopped` (the person's intent) and `starting` (a launch in progress, created exclusively, retried
-after ten minutes).
+after two minutes).
 
 Nothing is ever killed and no pid is trusted. Once a second a background server checks those files and
 leaves when `stopped` exists or `server.json` names another process, which is how `nf serve stop` and
