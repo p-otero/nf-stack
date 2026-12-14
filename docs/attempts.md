@@ -16,6 +16,40 @@ nf attempt show OR-001-A1 --reports
 - `--mechanism` says how the work was started: `delegate_task`, `t3_thread_launch`,
   `thread_send_reuse` or `fork` for T3 Code threads, `direct` for work a thread does itself.
 - `nf attempt start` prints `<attempt key>  <client request id>`.
+- [`nf task deliver`](tasks.md#deliver) finishes the attempt and hands the task over to review in one
+  call; `nf attempt finish` is for any other ending.
+
+## Reporting
+
+A worker runs `nf attempt report` in the checkout where it works, with the body on stdin or in
+`--file`:
+
+```sh
+nf attempt report OR-001-A1 --kind result --file result.md --check "1=cmd: npm test" --check "2=opened /health by hand"
+```
+
+### Where the work is
+
+For an implementation or integration attempt, the report also records the worktree, the branch and the
+commits from the attempt's base to `HEAD`, newest last. Commits a merge brought in are left out; the merge
+itself is recorded.
+
+- What you recorded explicitly wins: the report fills in what is missing. A commit older than one already
+  recorded is not added, because the last commit counts as the attempt's head.
+- While the attempt is live, a later report follows a rename of a branch that a report recorded.
+- A report that runs in another worktree, or on another branch, than the recorded one adds no commits.
+- An integration's branch is never recorded, since there it names the target branch and holds its lock.
+- Review, research and design attempts record none of this.
+
+The report is always stored. What could not be recorded goes to stderr as a `note:`, such as a missing
+base, a base that is not an ancestor of `HEAD`, or uncommitted changes.
+
+### Proposed evidence
+
+`--check "<item>=<evidence>"` proposes evidence for one acceptance item; repeat it for more. It never
+changes the item's result: the coordinator confirms it with `nf task deliver --pass`, or records its own
+with `nf task check`. `nf attempt show` lists the proposals among the attempt's checks. The newest proposal
+for an item counts, and none counts after the item is rewritten or moves to another number.
 
 ## What can refuse a start
 
@@ -66,6 +100,22 @@ nf attempt start OR-001 --kind implementation --mechanism thread_send_reuse --co
 The new attempt records that thread as its own, its source thread and the attempt it continues. It
 inherits the finished attempt's `--provider`, `--model` and `--options` unless the start names them.
 If that attempt recorded an incomplete route, the half-route refusal above applies.
+
+To repair an attempt in its own thread, name only the attempt:
+
+```sh
+nf attempt start OR-001 --repair-of OR-001-A1
+```
+
+The repair takes the attempt's kind, profile, environment and thread, and starts with
+`--mechanism thread_send_reuse --context-mode reuse`. Its base is where the repaired attempt ended: its
+last recorded commit, else its branch tip, else its worktree's `HEAD`, else that attempt's own base. stderr
+names the thread and the base. `--base-commit`, `--reason` and the other flags still count, but any of
+`--kind`, `--mechanism`, `--context-mode` or `--source-thread` turns the inheritance off.
+
+It fails and says what to pass when the attempt is live, records no thread or is an integration that
+succeeded, when the reuse is refused, or when git cannot tell the base (for example, the branch no longer
+contains the recorded commit).
 
 nf refuses the reuse, and records the reason as a `reuse_refused` event so the coordinator opens a
 new thread, when:
@@ -128,6 +178,9 @@ An attempt with a thread, or younger than the dispatch timeout, is never `stale_
 
 It never marks a success and never changes a task's status. Each change is an event on the task.
 
+`nf attempt report` and `nf task deliver` record the binding of their own attempt the same way, so a
+delegated attempt rarely needs `--thread-id`. When T3's state cannot be read, they go on without it.
+
 ### How an attempt finds its run
 
 - A `thread_send_reuse` attempt is judged by the run T3 created for its own `t3_thread_send`. T3
@@ -151,7 +204,8 @@ state is only a dot.
 
 ## Branch, commits and pull request
 
-An attempt records the branch, commits and pull request it produced:
+An attempt records the branch, commits and pull request it produced. `nf attempt report` fills in the
+first two and `nf task deliver --pr` the last; record or correct them by hand with:
 
 ```sh
 nf attempt update OR-001-A1 --branch feat/x --add-commit <sha>

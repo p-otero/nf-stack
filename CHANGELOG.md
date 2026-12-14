@@ -3,10 +3,29 @@
 What changed for people who use `nf`, newest first. How to update is in
 [Upgrading](docs/upgrading.md). The data in `~/.nf` migrates by itself, after a backup.
 
-## 0.5.1 (unreleased)
+## 0.6.0 (unreleased)
+
+Ordinary work now closes in three commands: `nf attempt start`, `nf task deliver` and, once the change is
+merged, `nf task accept`.
+
+### Added
+
+- `nf task deliver <task> [--pr] [--pass 1,2|all] [--attempt]` finishes the attempt, records its pull
+  request, marks the acceptance items you confirm, moves the task to `review` and prints the review
+  decision with the next command. If any of it is refused, nothing changes.
+  [Details](docs/tasks.md#deliver). (NF-133)
+- `nf attempt report --check "1=cmd: bun test"` lets a worker propose evidence for an acceptance item.
+  The item changes only when the coordinator confirms it. (NF-133)
+- `nf attempt start <task> --repair-of <attempt>` with no other flag continues that attempt's thread, with
+  its kind, its route and the right base. When it cannot, it says what to pass. (NF-133)
 
 ### Changed
 
+- `nf attempt report`, run in a checkout of the project, records the worktree, branch and commits of an
+  implementation attempt, and the worktree and commits of an integration. What you recorded by hand
+  wins. Notes about what it could not record go to stderr. (NF-133)
+- `nf attempt report` and `nf task deliver` bind a `delegate_task` attempt to the thread T3 created for it.
+  (NF-133)
 - A `review_decision` that skips the review stops counting when a later attempt starts or another commit
   is recorded. `nf attempt start --kind integration` then asks for `nf review decide` again. (NF-131)
 - `nf task set` cannot drop an acceptance item that doesn't pass and close the task in the same call. Edit

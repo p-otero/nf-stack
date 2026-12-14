@@ -14,6 +14,7 @@ import { UsageError, parse } from "../args.ts";
 import type { Args } from "../args.ts";
 import { Cli } from "../context.ts";
 import { taskDetail, taskLine } from "../format.ts";
+import { deliver } from "./task-deliver.ts";
 import { depend } from "./task-depend.ts";
 
 const FIELD_FLAGS = {
@@ -391,9 +392,11 @@ export const task = Effect.fn("cli.task")(function* (argv: string[]) {
       return yield* check(rest);
     case "depend":
       return yield* depend(rest);
+    case "deliver":
+      return yield* deliver(rest);
     default:
       return yield* new UsageError({
-        message: `unknown task command '${sub ?? ""}' (add|list|show|next|set|approve|accept|reject|intervene|check|depend)`,
+        message: `unknown task command '${sub ?? ""}' (add|list|show|next|set|approve|accept|reject|intervene|check|depend|deliver)`,
       });
   }
 });

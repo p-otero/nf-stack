@@ -70,7 +70,8 @@ export function repoId(workspaceRoot: string, path: string): string {
   return rel.length === 0 ? "." : rel;
 }
 
-const realPath = (path: string): string => {
+/** `path` with its links resolved, or as given when it cannot be read. */
+export const realPath = (path: string): string => {
   try {
     return realpathSync.native(path);
   } catch {

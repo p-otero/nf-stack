@@ -54,6 +54,39 @@ Starting a writing attempt moves the task to `working`, also from `review`. A wr
 succeeds moves it to `review` unless a check is still unverified: then it stays in `working` and the
 note names the missing ones.
 
+## Deliver
+
+Ordinary work closes in three commands. The merge happens outside nf, between the last two:
+
+```sh
+nf attempt start OR-001 --kind implementation --mechanism delegate_task --base-commit <sha>
+nf task deliver OR-001 --pr 12 --pass all
+nf task accept OR-001
+```
+
+`nf task deliver` does this in one transaction:
+
+1. finishes the live implementation attempt as succeeded, or takes the latest succeeded one
+   (`--attempt` says which one you mean, and fails if it is not that one);
+2. records the pull request (`--pr`, a number or a URL);
+3. marks the items in `--pass` as passed, with the evidence the worker
+   [proposed](attempts.md#proposed-evidence);
+4. moves the task to `review`.
+
+`--pass all` covers every item that does not pass yet, plus any other with a new proposal. An item without
+proposed evidence makes the command fail, naming the item and the `nf task check` to run. After any
+refusal the store is as it was. An integration is not delivered: finish it with `nf attempt finish`.
+
+Items you leave out stay unverified and are listed. As with `nf attempt finish`, they keep the task in
+`working`; check them and deliver again.
+
+Then it runs [`nf review decide`](review-gate.md) and prints whether the change needs a review, why, and
+the next command. If that decision cannot be computed, the delivery stands, the exit code is 0 and the
+output gives the reason and the `nf review decide` call to run, with `--base` or `--head` when it needs
+one. With `--json`, `decision` is then `null` and `decision_error` holds the reason.
+
+## Reject
+
 `nf task reject OR-001 --comment "..."` sends a task in `review` back to `working`; see
 [UI review](ui-review.md#reject-with-a-comment).
 
@@ -65,6 +98,8 @@ Record each check with its evidence, then accept the task:
 nf task check OR-001 --item 1 --result pass --evidence "cmd: npm test"
 nf task accept OR-001
 ```
+
+`nf task deliver --pass` records the evidence the worker proposed, without a `nf task check` per item.
 
 Start the evidence with `cmd:` when a command verifies it; the [review gate](review-gate.md) can
 count those.
