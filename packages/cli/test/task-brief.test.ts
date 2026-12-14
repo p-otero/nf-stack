@@ -128,7 +128,7 @@ describe("task set brief fields", () => {
 
     expect((await p.nf(["task", "set", "T-001", "--title", "  "])).code).toBe(1);
     expect((await p.nf(["task", "set", "T-001"])).code).toBe(2);
-    expect((await p.nf(["help"])).out).toContain("--add-acceptance");
+    expect((await p.nf(["help", "task", "set"])).out).toContain("--add-acceptance");
   });
 
   test("acceptance edits reset changed and new items and keep unchanged results", async () => {
@@ -369,5 +369,98 @@ describe("task set brief fields", () => {
         { text: "third item", result: "unverified" },
       ],
     });
+  });
+});
+
+describe("task list json", () => {
+  test("--json prints a summary per task and --full the whole record", async () => {
+    const p = await project();
+    await addBrief(p);
+    await p.nf([
+      "task",
+      "add",
+      "--title",
+      "Child",
+      "--goal",
+      "g",
+      "--acceptance",
+      "a",
+      "--parent",
+      "T-001",
+    ]);
+    await p.nf([
+      "task",
+      "add",
+      "--title",
+      "Waiter",
+      "--goal",
+      "g",
+      "--acceptance",
+      "a",
+      "--depends-on",
+      "T-001",
+    ]);
+    await p.nf(["task", "check", "T-001", "--item", "1", "--result", "pass"]);
+
+    const summary = (await p.nf(["task", "list", "--json"])).json() as Record<string, unknown>[];
+    const own = summary.find((row) => row["key"] === "T-001");
+    expect(Object.keys(own ?? {}).toSorted()).toEqual([
+      "acceptance",
+      "key",
+      "kind",
+      "needs",
+      "parent",
+      "profile",
+      "status",
+      "strategy",
+      "title",
+      "ui",
+      "updated_at",
+    ]);
+    expect(own?.["acceptance"]).toEqual({ total: 2, pass: 1 });
+    const child = summary.find((row) => row["key"] === "T-002");
+    expect(child?.["parent"]).toBe("T-001");
+    const waiter = summary.find((row) => row["key"] === "T-003");
+    expect(waiter?.["needs"]).toEqual(["T-001"]);
+
+    const full = (await p.nf(["task", "list", "--json", "--full"])).json() as Record<
+      string,
+      unknown
+    >[];
+    expect(full[0]).toHaveProperty("goal");
+    expect(full[0]).toHaveProperty("acceptance");
+
+    const allFull = (
+      await p.nf(["task", "list", "--json", "--full", "--all-projects"])
+    ).json() as Record<string, unknown>[];
+    expect(allFull[0]).toHaveProperty("project");
+    const allSummary = (await p.nf(["task", "list", "--json", "--all-projects"])).json() as Record<
+      string,
+      unknown
+    >[];
+    expect(allSummary[0]).toHaveProperty("project");
+    expect(allSummary[0]).not.toHaveProperty("goal");
+    expect((await p.nf(["task", "list"])).out).toContain("T-001  todo");
+
+    await p.nf([
+      "task",
+      "add",
+      "--title",
+      "Carried fields",
+      "--goal",
+      "g",
+      "--acceptance",
+      "a",
+      "--source",
+      "legacy",
+      "--design-ref",
+      "docs/invented.md",
+    ]);
+    const shown = (await p.nf(["task", "show", "T-004", "--json"])).json() as Record<
+      string,
+      unknown
+    >;
+    expect(shown["source"]).toBe("legacy");
+    expect(shown["design_ref"]).toBe("docs/invented.md");
   });
 });

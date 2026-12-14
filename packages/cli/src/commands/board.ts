@@ -4,6 +4,7 @@ import * as Effect from "effect/Effect";
 import { boardData, boardViews, renderBoardSnapshot, t3StatePath } from "@nf/core";
 import { parse } from "../args.ts";
 import { boardTemplate } from "../board-page.ts";
+import { COMMAND_SPECS } from "../command-specs.ts";
 import { Cli } from "../context.ts";
 import { loadCachedPrices } from "../prices.ts";
 
@@ -14,7 +15,7 @@ function stamp(at: string): string {
 
 export const board = Effect.fn("cli.board")(function* (argv: string[]) {
   const cli = yield* Cli;
-  const a = yield* parse(argv, { out: { type: "string" }, "json-only": { type: "boolean" } });
+  const a = yield* parse(argv, COMMAND_SPECS.board);
   const project = yield* cli.project;
   const at = new Date().toISOString();
   const jsonOnly = a.bool("json-only");

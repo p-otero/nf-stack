@@ -1,7 +1,8 @@
 import * as Effect from "effect/Effect";
 import { BOARD_SCRIPT_NAME, initBoardScript } from "@nf/core";
-import { parse, portValue, UsageError } from "../args.ts";
-import { Cli } from "../context.ts";
+import { parse, portValue } from "../args.ts";
+import { COMMAND_SPECS } from "../command-specs.ts";
+import { Cli, groupCommand } from "../context.ts";
 import { DEFAULT_BOARD_PORT } from "./serve.ts";
 
 const IMPORT_HINT =
@@ -13,7 +14,7 @@ const boardCommand = (port: number): string =>
 
 const init = Effect.fn("cli.t3.init")(function* (argv: string[]) {
   const cli = yield* Cli;
-  const a = yield* parse(argv, { port: { type: "string" } }, 0);
+  const a = yield* parse(argv, COMMAND_SPECS["t3 init"], 0);
   const port = yield* portValue(a.str("port"), DEFAULT_BOARD_PORT, 1);
   const project = yield* cli.project;
   const result = yield* initBoardScript({
@@ -32,8 +33,6 @@ const init = Effect.fn("cli.t3.init")(function* (argv: string[]) {
   );
 });
 
-export const t3 = Effect.fn("cli.t3")(function* (argv: string[]) {
-  const [sub, ...rest] = argv;
-  if (sub === "init") return yield* init(rest);
-  return yield* new UsageError({ message: `unknown t3 command '${sub ?? ""}' (init)` });
-});
+export const T3_COMMANDS = { init };
+
+export const t3 = groupCommand("t3", T3_COMMANDS);

@@ -3,6 +3,7 @@ import { DEPENDENCY_KIND, DEPENDENCY_KINDS, oneOf } from "@nf/core";
 import type { DependencyKind } from "@nf/core";
 import { UsageError, parse } from "../args.ts";
 import type { Args } from "../args.ts";
+import { COMMAND_SPECS } from "../command-specs.ts";
 import { Cli } from "../context.ts";
 import { taskLine } from "../format.ts";
 
@@ -21,11 +22,7 @@ const dependencyKindFlag = (a: Args) => {
 
 export const depend = Effect.fn("cli.task.depend")(function* (argv: string[]) {
   const cli = yield* Cli;
-  const a = yield* parse(argv, {
-    on: { type: "string" },
-    parent: { type: "boolean" },
-    kind: { type: "string" },
-  });
+  const a = yield* parse(argv, COMMAND_SPECS["task depend"]);
   const project = yield* cli.project;
   const t = yield* (yield* cli.store).addDependency(
     project.id,

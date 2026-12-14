@@ -2,9 +2,12 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Scope from "effect/Scope";
+import type { SchemaError } from "effect/Schema";
 import type * as SqlClient from "effect/sql/SqlClient";
+import type { SqlError } from "effect/sql/SqlError";
 import { NfError, TaskStore, backupKeep, gitInfo, nfHome, storeLayer } from "@nf/core";
 import type { Project, StoreError } from "@nf/core";
+import { ExitStatus, UsageError } from "./args.ts";
 
 export interface Io {
   out(text: string): void;
@@ -117,3 +120,20 @@ const make = Effect.fn("Cli.make")(function* (options: {
 });
 
 export const layer = (options: Parameters<typeof make>[0]) => Layer.effect(Cli, make(options));
+
+/** Every rejection a command may return; `main` maps it to one line and an exit code. */
+export type CommandError = UsageError | ExitStatus | NfError | SchemaError | SqlError;
+
+export type Runner = (argv: string[]) => Effect.Effect<unknown, CommandError, Cli>;
+
+export const groupCommand = (name: string, runners: Record<string, Runner>): Runner =>
+  Effect.fn(`cli.${name}`)(function* (argv: string[]) {
+    const [sub, ...rest] = argv;
+    const run = runners[sub ?? ""];
+    if (run === undefined) {
+      return yield* new UsageError({
+        message: `unknown ${name} command '${sub ?? ""}' (${Object.keys(runners).join("|")})`,
+      });
+    }
+    return yield* run(rest);
+  });

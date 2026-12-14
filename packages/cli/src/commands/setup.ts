@@ -10,6 +10,7 @@ import type {
   Tools,
 } from "@nf/core";
 import { parse } from "../args.ts";
+import { COMMAND_SPECS } from "../command-specs.ts";
 import { Cli } from "../context.ts";
 import { linkResultText } from "../format.ts";
 import { manifest, version } from "../version.ts";
@@ -82,7 +83,7 @@ function nextSteps(checks: SetupChecks, skills: readonly LinkResult[]): readonly
 
 export const setup = Effect.fn("cli.setup")(function* (argv: string[]) {
   const cli = yield* Cli;
-  yield* parse(argv, {}, 0);
+  yield* parse(argv, COMMAND_SPECS.setup, 0);
   const out = (text = "") => Effect.sync(() => cli.io.out(`${text}\n`));
 
   yield* out(`nf setup  ${version()}`);

@@ -10,9 +10,11 @@ nf task next
 nf task show OR-001
 ```
 
-`nf task list` takes `--status` and `--all-projects`, `nf task next` prints the next ready task, and
-`nf task show` takes `--events` for the history. Commands print compact text; add `--json` for
-machine output. A rejected operation exits non-zero with a one-line error.
+`nf task list` takes `--status` and `--all-projects`; its `--json` prints one summary per task — key,
+title, status, kind, profile, strategy, ui, parent and needs dependencies, how many acceptance items
+pass, and `updated_at` — and `--json --full` prints the whole record. `nf task next` prints the next
+ready task, and `nf task show` takes `--events` for the history. Commands print compact text; add
+`--json` for machine output. A rejected operation exits non-zero with a one-line error.
 
 ## Task keys
 

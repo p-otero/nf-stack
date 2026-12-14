@@ -14,6 +14,7 @@ import {
   usageStats,
 } from "@nf/core";
 import { UsageError, parse } from "../args.ts";
+import { COMMAND_SPECS } from "../command-specs.ts";
 import { Cli } from "../context.ts";
 import {
   contextText,
@@ -34,15 +35,7 @@ export const stats = Effect.fn("cli.stats")(function* (argv: string[]) {
     const next = argv[i + 1];
     return !(arg === "--project" && (next === undefined || next.startsWith("--")));
   });
-  const a = yield* parse(
-    cleaned,
-    {
-      by: { type: "string" },
-      "all-projects": { type: "boolean" },
-      "profile-breakdown": { type: "boolean" },
-    },
-    2,
-  );
+  const a = yield* parse(cleaned, COMMAND_SPECS.stats, 2);
   const allProjects = a.bool("all-projects");
   const breakdown = a.bool("profile-breakdown");
   const [kind, key] = a.positionals;

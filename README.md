@@ -146,7 +146,7 @@ nf task accept OR-001
 ```
 
 `nf task show OR-001` prints the whole record. To see it on the board, run `nf serve` and open
-<http://localhost:4646/>. `nf help` lists every command.
+<http://localhost:4646/>. `nf help` lists every command, and `nf help <command>` explains one.
 
 ## Let agents do it
 

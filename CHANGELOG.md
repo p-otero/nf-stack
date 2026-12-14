@@ -5,6 +5,14 @@ What changed for people who use `nf`, newest first. How to update is in
 
 ## 0.5.1 (unreleased)
 
+### Added
+
+- `nf <command> [subcommand] --help` prints only that command's usage, flags and notes, `nf help` is a
+  short index, and `nf help --all` prints every command. Asking for help on an unknown command fails.
+  (NF-134)
+- `nf task list --json` prints one summary per task; `nf task list --json --full` prints the whole
+  records. (NF-134)
+
 ### Changed
 
 - A `review_decision` that skips the review stops counting when a later attempt starts or another commit
@@ -16,6 +24,8 @@ What changed for people who use `nf`, newest first. How to update is in
   opens, and `nf task accept` on the parent says how to get out. (NF-131)
 - `nf review decide` asks for `--head` when the repair of an integration recorded nothing, and for
   `--base` when a repair after an integration recorded no base. (NF-131)
+- The help no longer lists `attempt update --diff-location`, `attempt update --add-check`, or
+  `--design-ref` and `--source` on tasks. The options and the stored fields keep working. (NF-134)
 
 ### Fixed
 

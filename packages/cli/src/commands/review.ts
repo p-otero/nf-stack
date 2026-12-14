@@ -1,7 +1,8 @@
 import * as Effect from "effect/Effect";
 import { ACTOR_ROLE, decideReview, loadPolicy } from "@nf/core";
-import { UsageError, parse } from "../args.ts";
-import { Cli } from "../context.ts";
+import { parse } from "../args.ts";
+import { COMMAND_SPECS } from "../command-specs.ts";
+import { Cli, groupCommand } from "../context.ts";
 import { reviewDecisionText } from "../format.ts";
 
 /** The machine policy's gate; a machine without a policy reviews every change. */
@@ -17,7 +18,7 @@ const reviewGateOf = Effect.fn("cli.review.gate")(function* (home: string) {
 
 const decide = Effect.fn("cli.review.decide")(function* (argv: string[]) {
   const cli = yield* Cli;
-  const a = yield* parse(argv, { base: { type: "string" }, head: { type: "string" } });
+  const a = yield* parse(argv, COMMAND_SPECS["review decide"]);
   const project = yield* cli.project;
   const store = yield* cli.store;
   const key = yield* a.pos(0, "task");
@@ -38,14 +39,6 @@ const decide = Effect.fn("cli.review.decide")(function* (argv: string[]) {
   yield* cli.emit(decision, () => reviewDecisionText(task.key, decision));
 });
 
-export const review = Effect.fn("cli.review")(function* (argv: string[]) {
-  const [sub, ...rest] = argv;
-  switch (sub) {
-    case "decide":
-      return yield* decide(rest);
-    default:
-      return yield* new UsageError({
-        message: `unknown review command '${sub ?? ""}' (decide)`,
-      });
-  }
-});
+export const REVIEW_COMMANDS = { decide };
+
+export const review = groupCommand("review", REVIEW_COMMANDS);

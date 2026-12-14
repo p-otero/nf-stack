@@ -38,6 +38,9 @@ function cleanup(list: string[]): void {
     rmSync(list.pop() as string, { recursive: true, force: true, maxRetries: 5 });
 }
 
+/** Help wraps its prose; assertions match phrases across a line break. */
+const flatText = (text: string): string => text.replace(/\s+/g, " ");
+
 function tmp(prefix: string, into: string[] = dirs): string {
   const d = realpathSync(mkdtempSync(join(tmpdir(), prefix)));
   into.push(d);
@@ -113,7 +116,7 @@ describe("nf CLI under node", () => {
     expect(v.code).toBe(0);
     expect(v.out).toMatch(/^nf \d+\.\d+\.\d+\n$/);
     expect(v.err).toBe(""); // no node:sqlite ExperimentalWarning leaks
-    expect(nf(["help"]).out).toContain("attempt report");
+    expect(nf(["help", "attempt", "report"]).out).toContain("nf attempt report - ");
     const bad = nf(["frobnicate"]);
     expect(bad.code).toBe(2);
     expect(bad.err.trim().split("\n").length).toBe(1);
@@ -795,6 +798,8 @@ describe("task and attempt lifecycle", () => {
         "/w/1",
         "--branch",
         "feat/x",
+        "--diff-location",
+        "/w/1",
         "--add-commit",
         "abc",
         "--add-fallback",
@@ -809,6 +814,7 @@ describe("task and attempt lifecycle", () => {
         thread_id: "thread-1",
         commits: ["abc"],
         branch: "feat/x",
+        diff_location: "/w/1",
       });
 
       // worker-facing report: stdin and --file, append-only, no state change
@@ -1104,7 +1110,7 @@ describe("repairing a delivered task", () => {
   test(
     "repair-of names the attempt key it expects",
     async () => {
-      expect((await nf(["help"])).out).toContain("--repair-of <attempt key, e.g. NF-001-A1>");
+      expect((await nf(["help", "attempt", "start"])).out).toContain("e.g. NF-001-A1");
       await nf(["init", "--json", "--prefix", "T"]);
       const taskKey = (
         await nf([
@@ -1518,11 +1524,13 @@ describe("parent tasks and the review gate", () => {
   );
 
   test("help documents the parent close, the review gate and the override", async () => {
-    const help = await nf(["help"]);
-    expect(help.out).toContain("closes from todo or");
-    expect(help.out).toContain("a cancelled child counts as");
-    expect(help.out).toContain("review needs every acceptance");
-    expect(help.out).toContain("--override --reason");
+    const accept = flatText((await nf(["help", "task", "accept"])).out);
+    expect(accept).toContain("closes from todo or working");
+    expect(accept).toContain("a cancelled child counts as");
+    expect(accept).toContain("--override --reason");
+    expect(flatText((await nf(["help", "task", "set"])).out)).toContain(
+      "needs every acceptance item checked",
+    );
   });
 });
 
@@ -1687,8 +1695,9 @@ describe("closing a task runs the accept checks", () => {
   );
 
   test("help documents that --status done runs the accept checks", async () => {
-    const help = await nf(["help"]);
-    expect(help.out).toContain("--status done runs");
-    expect(help.out).toContain("an existing one keeps its kind");
+    expect(flatText((await nf(["help", "task", "set"])).out)).toContain("--status done runs");
+    expect(flatText((await nf(["help", "task", "depend"])).out)).toContain(
+      "an existing one keeps its kind",
+    );
   });
 });
