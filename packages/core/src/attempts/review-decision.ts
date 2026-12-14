@@ -31,6 +31,7 @@ import {
   resolveCommit,
   taskChangeBase,
 } from "./change-range.ts";
+import { basePastMergedMain } from "./merged-main.ts";
 
 export interface ReviewDecisionInput {
   readonly task: Task;
@@ -40,13 +41,15 @@ export interface ReviewDecisionInput {
   /** Null without a `review_gate`: the decision is always a review. */
   readonly gate: ReviewGate | null;
   /** Defaults to the newest succeeded implementation or repair attempt's base, inherited from the
-   * attempt it continues when it recorded none, and walked back over the earlier attempts whose work
-   * that base contains. */
+   * attempt it continues when it recorded none, walked back over the earlier attempts whose work
+   * that base contains, and moved to the newest main the branch merged since. */
   readonly base?: string | undefined;
   /** Defaults to that attempt's last recorded commit, else its branch or worktree, else the one
    * it continued on; without a record, or when a commit it recorded lies behind another, the
    * decision fails asking for --head. */
   readonly head?: string | undefined;
+  /** The project's configured default branch, if any. */
+  readonly defaultBranch?: string | null | undefined;
   readonly actor?: ActorRole | undefined;
 }
 
@@ -237,8 +240,8 @@ const manifestChanges = Effect.fnUntraced(function* (
 
 const gateDiff = Effect.fnUntraced(function* (input: ReviewDecisionInput, gate: ReviewGate) {
   const attempt = reviewSubject(input.attempts);
-  const base = input.base ?? (attempt === null ? null : yield* defaultBase(input, attempt));
-  if (base === null) {
+  const start = input.base ?? (attempt === null ? null : yield* defaultBase(input, attempt));
+  if (start === null) {
     return yield* new NfError({
       code: BASE_REQUIRED,
       message:
@@ -247,7 +250,17 @@ const gateDiff = Effect.fnUntraced(function* (input: ReviewDecisionInput, gate: 
           : `${attempt.key} has no base commit; pass --base`,
     });
   }
-  const head = yield* headOf(input, attempt, base);
+  const head = yield* headOf(input, attempt, start);
+  const base =
+    input.base !== undefined || attempt === null
+      ? start
+      : yield* basePastMergedMain(input.root, {
+          subject: attempt,
+          attempts: input.attempts,
+          base: start,
+          head,
+          defaultBranch: input.defaultBranch,
+        });
   const files = yield* changedFiles(input.root, base, head);
   if (files === null) {
     return yield* new NfError({

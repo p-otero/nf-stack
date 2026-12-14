@@ -1,5 +1,13 @@
 import * as Effect from "effect/Effect";
-import { ACTOR_ROLE, decideReview, loadPolicy, reviewSubject, uncommittedWork } from "@nf/core";
+import {
+  ACTOR_ROLE,
+  DEFAULT_PROJECT_CONFIG,
+  decideReview,
+  loadPolicy,
+  loadProjectConfig,
+  reviewSubject,
+  uncommittedWork,
+} from "@nf/core";
 import type { ActorRole } from "@nf/core";
 import { parse } from "../args.ts";
 import { COMMAND_SPECS } from "../command-specs.ts";
@@ -32,8 +40,18 @@ export const decideTask = Effect.fn("cli.review.decideTask")(function* (
   const task = yield* store.getTask(project.id, key);
   const attempts = yield* store.listAttempts(project.id, key);
   const gate = yield* reviewGateOf(cli.home);
+  const config = yield* loadProjectConfig(cli.home, project.prefix).pipe(
+    Effect.orElseSucceed(() => DEFAULT_PROJECT_CONFIG),
+  );
   const decision = yield* cli.withStore(
-    decideReview({ task, attempts, root: project.root_path, gate, ...options }),
+    decideReview({
+      task,
+      attempts,
+      root: project.root_path,
+      gate,
+      defaultBranch: config.defaultBranch,
+      ...options,
+    }),
   );
   return { task, attempts, decision };
 });

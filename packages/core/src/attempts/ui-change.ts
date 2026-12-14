@@ -6,6 +6,7 @@ import { UI_CHANGE_EVENT, classifyUiChange, unmeasuredUiChange } from "../domain
 import type { UiChange, UiReviewPolicy } from "../domain/ui-change.ts";
 import { changedFiles } from "../system/git.ts";
 import { changeStretches, recordedHeadOf, taskChangeBase } from "./change-range.ts";
+import { basePastMergedMain } from "./merged-main.ts";
 
 /** The attempt whose result is accepted: the newest one that wrote code. */
 export const acceptedAttempt = (attempts: readonly Attempt[]): Attempt | undefined =>
@@ -28,18 +29,26 @@ const measureStretch = Effect.fnUntraced(function* (
   subject: Attempt,
   attempts: readonly Attempt[],
   review: UiReviewPolicy,
+  defaultBranch: string | null | undefined,
 ) {
-  const base = yield* taskChangeBase(root, subject, attempts);
-  if (base.kind === "unresolved") return unmeasuredUiChange(base.detail);
-  if (base.kind === "none")
+  const start = yield* taskChangeBase(root, subject, attempts);
+  if (start.kind === "unresolved") return unmeasuredUiChange(start.detail);
+  if (start.kind === "none")
     return unmeasuredUiChange(`${subject.key}: no base commit to measure its change from`);
   const head = yield* recordedHeadOf(root, subject);
   if (head.kind === "none")
     return unmeasuredUiChange(`${subject.key}: no commit or branch to measure its change to`);
   if (head.kind !== "resolved") return unmeasuredUiChange(head.detail);
-  const files = yield* changedFiles(root, base.sha, head.sha);
+  const base = yield* basePastMergedMain(root, {
+    subject,
+    attempts,
+    base: start.sha,
+    head: head.sha,
+    defaultBranch,
+  });
+  const files = yield* changedFiles(root, base, head.sha);
   return files === null
-    ? unmeasuredUiChange(`${subject.key}: git cannot diff ${base.sha}..${head.sha}`)
+    ? unmeasuredUiChange(`${subject.key}: git cannot diff ${base}..${head.sha}`)
     : classifyUiChange(files, review);
 });
 
@@ -59,6 +68,8 @@ export const uiChangeOf = Effect.fn("UiChange.of")(function* (input: {
   readonly attempts: readonly Attempt[];
   readonly review: UiReviewPolicy | null;
   readonly events: readonly TaskEvent[];
+  /** The project's configured default branch, if any. */
+  readonly defaultBranch?: string | null | undefined;
 }) {
   const { root, review } = input;
   const attempt = acceptedAttempt(input.attempts);
@@ -66,7 +77,7 @@ export const uiChangeOf = Effect.fn("UiChange.of")(function* (input: {
   const approval = lastApproval(input.events);
   const attempts = approval === undefined ? input.attempts : startedSince(input.attempts, approval);
   const changes = yield* Effect.forEach(changeStretches(attempt, attempts), (subject) =>
-    measureStretch(root, subject, attempts, review),
+    measureStretch(root, subject, attempts, review, input.defaultBranch),
   );
   return mostDemanding(changes);
 });
@@ -85,6 +96,8 @@ export const taskUiChange = Effect.fn("UiChange.task")(function* (input: {
   readonly attempts: readonly Attempt[];
   readonly review: UiReviewPolicy | null;
   readonly events: readonly TaskEvent[];
+  /** The project's configured default branch, if any. */
+  readonly defaultBranch?: string | null | undefined;
 }) {
   const approval = lastApproval(input.events);
   if (approval !== undefined) {

@@ -56,7 +56,10 @@ const succeededIntegration = (attempt: Attempt): boolean =>
 
 /** The earlier attempts since the last succeeded integration, which comes first when there is one:
  * the work before it is already integrated. */
-const currentStretch = (attempt: Attempt, attempts: readonly Attempt[]): readonly Attempt[] => {
+export const currentStretch = (
+  attempt: Attempt,
+  attempts: readonly Attempt[],
+): readonly Attempt[] => {
   const earlier = earlierAttempts(attempt, attempts);
   return earlier.slice(Math.max(earlier.findLastIndex(succeededIntegration), 0));
 };

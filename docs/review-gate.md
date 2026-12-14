@@ -47,6 +47,37 @@ succeeded integration stops the walk: the work before it is already integrated. 
 continuation chain that recorded neither a commit nor a branch hands back its base when that base is
 an ancestor of the current one: seeing too much is safer than too little. An explicit `--base` wins.
 
+### After merging main
+
+When the branch merged main after that base, the base moves to the newest main commit the head contains,
+so what main gained in between is not charged to the task. A conflict resolution, or any other edit
+inside the merge commit, is part of what the head adds over main and still counts. Main is the project's
+[`defaultBranch`](configuration.md), else `origin/HEAD`, else `main` or `master`; NF reads the local
+branch and its `origin/` copy and takes the newest commit of either that the head contains.
+
+The base moves only when the history shows that main holds none of the task's own work:
+
+- the branch left main exactly at the base, and the head is not one of main's own commits. A branch that
+  landed with a merge commit is measured against main as it was before that merge;
+- every newer main came in as a merge of main into the branch, not inside another branch;
+- each of those merges still shows over main what the branch had changed until then. A line the branch
+  wrote or removed, that main changed the same way and the merge no longer shows, means the work may have
+  landed with a squash or a cherry-pick;
+- main gained no commit that an attempt of the task records, and the work of every earlier attempt since
+  the last succeeded integration is on the branch. An earlier attempt that succeeded and recorded nothing
+  counts as work NF cannot place; one that failed or was cancelled and recorded nothing does not.
+
+Otherwise the base stays where it was, which can count commits of main. That is the case for a branch
+rebased onto a newer main while its attempt records the old base, since a fast-forward of main looks the
+same; for a branch stacked on another one that has not landed; and for a repair that continues a branch
+main took in with a squash. `nf review decide` prints the base and head it used: check them with
+`git diff <base> <head>`, and pass `--base` when you know better. Passing only `--head` measures that
+commit with the same rule.
+
+The size of a [UI change](ui-review.md) uses the same range.
+
+### The head
+
 The head is, in order:
 
 1. that attempt's last recorded commit;
