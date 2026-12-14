@@ -5,13 +5,18 @@ export const ATTEMPT_REPORT_HELP: readonly HelpEntry[] = [
   {
     path: "attempt report",
     summary: "append a worker's checkpoint or result to an attempt",
-    usage: "nf attempt report NF-001-A1 --kind checkpoint|result [--file <path>]",
+    usage: `nf attempt report NF-001-A1 --kind ${REPORT_KIND_VALUES} [--file <path>] [--check "<item>=<evidence>"]`,
     flags: [
       ["--kind <kind>", REPORT_KIND_VALUES],
       ["--file <path>", "read the body from this file instead of stdin"],
+      [
+        "--check <item>=<evidence>",
+        'propose evidence for an acceptance item, such as "1=cmd: bun test"; repeatable, and it never changes the item\'s result',
+      ],
     ],
     notes: [
-      "The body is read from stdin (or --file). Append-only evidence: it never changes task or attempt state, and workers use it for their checkpoints and final result.",
+      "The body is read from stdin (or --file). Workers use the report for checkpoints and their final result; it never changes the task, its acceptance or how the attempt ended.",
+      "From a checkout of the project it also records a writing attempt's worktree, branch (never an integration's) and commits since its base; explicit values win. From a checkout that may not hold all its work it records nothing, and stderr notes why.",
     ],
   },
   {

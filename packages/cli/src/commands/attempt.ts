@@ -1,4 +1,3 @@
-import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -6,13 +5,14 @@ import * as Schema from "effect/Schema";
 import {
   CONTEXT_MODE,
   LOCAL_ENVIRONMENT,
+  NfError,
   attachArtifact,
   attemptLiveness,
   autoBlockQuotaRoute,
   detachArtifact,
   isNfError,
   loadProjectConfig,
-  pullRequestHref,
+  repairStart,
   resolveAttemptRoute,
   t3StatePath,
 } from "@nf/core";
@@ -23,6 +23,8 @@ import { Cli, groupCommand } from "../context.ts";
 import { attachmentLine, attemptDetail, livenessText, uiEvidenceHint } from "../format.ts";
 import { dispatchTimeoutMinutes, machinePolicy } from "../policy-read.ts";
 import { loadCachedPrices } from "../prices.ts";
+import { pullRequestUrl } from "../pull-request.ts";
+import { report } from "./attempt-report.ts";
 
 /** `--add-check` JSON: command and result are required text. */
 const CheckInput = Schema.Struct({
@@ -42,6 +44,9 @@ const repairOfValue = (value: string | undefined) => {
     : Effect.succeed(key);
 };
 
+/** Naming any of these says how to run the repair; without them it continues the repaired attempt. */
+const REPAIR_CHOICES = ["kind", "mechanism", "context-mode", "source-thread"] as const;
+
 const start = Effect.fn("cli.attempt.start")(function* (argv: string[]) {
   const cli = yield* Cli;
   const a = yield* parse(argv, COMMAND_SPECS["attempt start"]).pipe(
@@ -57,9 +62,21 @@ const start = Effect.fn("cli.attempt.start")(function* (argv: string[]) {
   const taskRef = yield* a.pos(0, "task");
   const task = yield* store.getTask(project.id, taskRef);
   const repairOf = yield* repairOfValue(a.str("repair-of"));
-  const contextMode = a.str("context-mode");
   const policy = yield* machinePolicy(cli.home);
-  const kind = yield* a.need("kind");
+  const repair =
+    repairOf === undefined || REPAIR_CHOICES.some((flag) => a.has(flag))
+      ? null
+      : yield* cli.withStore(
+          repairStart({
+            task,
+            repairOf,
+            root: project.root_path,
+            baseCommit: a.str("base-commit"),
+            actor: yield* a.actor("coordinator"),
+          }),
+        );
+  const contextMode = repair?.contextMode ?? a.str("context-mode");
+  const kind = repair?.kind ?? (yield* a.need("kind"));
   // A reuse start continues the route the finished attempt ran, which the store inherits.
   const resolvesRoute =
     contextMode !== CONTEXT_MODE.REUSE &&
@@ -91,25 +108,25 @@ const start = Effect.fn("cli.attempt.start")(function* (argv: string[]) {
   const created = yield* store
     .startAttempt(project.id, taskRef, {
       kind,
-      mechanism: yield* a.need("mechanism"),
+      mechanism: repair?.mechanism ?? (yield* a.need("mechanism")),
       provider: a.str("provider") ?? resolved?.provider,
       model: a.str("model") ?? resolved?.model,
       options: a.has("options") ? yield* a.json("options") : (resolved?.options ?? undefined),
-      profile: route?.profile ?? a.str("profile"),
+      profile: route?.profile ?? a.str("profile") ?? repair?.profile,
       strategy: a.str("strategy"),
       coordinatorModel: a.str("coordinator-model"),
       reason: a.str("reason"),
       contextMode,
-      sourceThread: a.str("source-thread"),
+      sourceThread: repair?.sourceThread ?? a.str("source-thread"),
       neverReuseFor,
       repairOf,
-      branch: a.str("branch"),
+      branch: a.str("branch") ?? repair?.branch,
       limits: policy?.limits ?? null,
       routeUnresolved: route?.reason ?? null,
       override: a.bool("override"),
       clientRequestId: a.str("client-request-id"),
-      baseCommit: a.str("base-commit"),
-      environmentId: a.str("environment-id"),
+      baseCommit: a.str("base-commit") ?? repair?.baseCommit,
+      environmentId: a.str("environment-id") ?? repair?.environmentId,
       actor: yield* a.actor("coordinator"),
     })
     .pipe(
@@ -117,9 +134,24 @@ const start = Effect.fn("cli.attempt.start")(function* (argv: string[]) {
         (err) => isNfError(err) && err.code === "route_required",
         (err) => Effect.fail(new UsageError({ message: err.message })),
       ),
+      Effect.catchIf(
+        (err) => isNfError(err) && err.code === "reuse_refused" && repair?.refusalHint != null,
+        (err) =>
+          Effect.fail(
+            new NfError({
+              code: "reuse_refused",
+              message: `${err.message}; ${repair?.refusalHint ?? ""}`,
+            }),
+          ),
+      ),
     );
   // human output is the key and the client request id the coordinator may pass on dispatch
   yield* cli.emit(created, () => `${created.key}  ${created.client_request_id ?? "—"}`);
+  if (repair !== null) {
+    cli.io.err(
+      `note: ${created.key} continues ${repair.source} in thread ${repair.sourceThread}, from base ${created.base_commit ?? "—"}\n`,
+    );
+  }
   if (evidenceThemes !== null) {
     yield* Effect.sync(() => cli.io.err(uiEvidenceHint(created.key, evidenceThemes)));
   }
@@ -144,17 +176,7 @@ const update = Effect.fn("cli.attempt.update")(function* (argv: string[]) {
   for (const [flag, col] of map) if (a.has(flag)) patch[col] = a.str(flag);
   if (a.has("pr")) {
     const raw = a.str("pr") ?? "";
-    if (raw.trim().length === 0) {
-      patch.pr_url = null;
-    } else {
-      const href = pullRequestHref(raw, project.remote_url);
-      if (href === null) {
-        return yield* new UsageError({
-          message: "--pr needs a pull request URL, or a number and a GitHub origin remote",
-        });
-      }
-      patch.pr_url = href;
-    }
+    patch.pr_url = raw.trim().length === 0 ? null : yield* pullRequestUrl(raw, project);
   }
   patch.addFallback = yield* a.jsons("add-fallback");
   patch.addCommits = a.strs("add-commit");
@@ -204,32 +226,6 @@ const finish = Effect.fn("cli.attempt.finish")(function* (argv: string[]) {
     }),
   );
   yield* cli.emit(done.attempt, () => `${done.attempt.key}  ${done.attempt.status}`);
-});
-
-/** Worker-facing: append-only evidence for exactly one attempt; never changes task or attempt state. */
-const report = Effect.fn("cli.attempt.report")(function* (argv: string[]) {
-  const cli = yield* Cli;
-  const a = yield* parse(argv, COMMAND_SPECS["attempt report"]);
-  const key = yield* a.pos(0, "attempt");
-  const kind = yield* a.need("kind");
-  const file = a.str("file");
-  let body: string;
-  if (file !== undefined) {
-    body = yield* Effect.try({
-      try: () => readFileSync(file, "utf8"),
-      catch: () => new UsageError({ message: `cannot read --file ${file}` }),
-    });
-  } else {
-    const stdin = yield* Effect.promise(() => cli.io.readStdin());
-    if (stdin === null) {
-      return yield* new UsageError({ message: "no report body: pipe it on stdin or pass --file" });
-    }
-    body = stdin;
-  }
-  const store = yield* cli.store;
-  const project = yield* cli.project;
-  const r = yield* store.addReport(project.id, key, kind, body);
-  return yield* cli.emit(r, () => `reported ${r.kind} for ${r.attempt_key}`);
 });
 
 /**

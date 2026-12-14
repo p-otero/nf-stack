@@ -10,3 +10,6 @@ const NON_WRITING_ATTEMPT_KINDS: ReadonlySet<AttemptKind> = new Set([
 export const deliversTaskChange = (attempt: Pick<Attempt, "kind" | "repair_of">): boolean =>
   attempt.kind === ATTEMPT_KIND.IMPLEMENTATION ||
   (attempt.repair_of !== null && !NON_WRITING_ATTEMPT_KINDS.has(attempt.kind));
+
+/** The same commit, which either side may have recorded abbreviated. */
+export const sameCommit = (a: string, b: string): boolean => a.startsWith(b) || b.startsWith(a);

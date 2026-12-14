@@ -65,3 +65,13 @@ export const loadAttempt = Effect.fnUntraced(function* (
   };
   return attempt;
 });
+
+/** Every thread an attempt of the project records, finished attempts included. */
+export const attemptThreadsIn = (sql: SqlClient.SqlClient) =>
+  Effect.fn("TaskStore.attemptThreads")(function* (projectId: string) {
+    const rows = yield* sql<{ thread_id: string }>`SELECT DISTINCT a.thread_id FROM attempts a
+      JOIN tasks t ON t.id = a.task_id
+      WHERE t.project_id = ${projectId} AND a.thread_id IS NOT NULL
+      ORDER BY a.thread_id`;
+    return rows.map((row) => row.thread_id);
+  });

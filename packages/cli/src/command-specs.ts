@@ -83,6 +83,11 @@ export const COMMAND_SPECS = {
     parent: { type: "boolean" },
     kind: { type: "string" },
   },
+  "task deliver": {
+    pr: { type: "string" },
+    pass: { type: "string" },
+    attempt: { type: "string" },
+  },
   "attempt start": {
     kind: { type: "string" },
     mechanism: { type: "string" },
@@ -128,7 +133,11 @@ export const COMMAND_SPECS = {
     override: { type: "boolean" },
     reason: { type: "string" },
   },
-  "attempt report": { kind: { type: "string" }, file: { type: "string" } },
+  "attempt report": {
+    kind: { type: "string" },
+    file: { type: "string" },
+    check: { type: "string", multiple: true },
+  },
   "attempt reconcile": { "stall-minutes": { type: "string" }, apply: { type: "boolean" } },
   "attempt show": { reports: { type: "boolean" }, attachments: { type: "boolean" } },
   "attempt attach": {

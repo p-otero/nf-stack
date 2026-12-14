@@ -1,3 +1,4 @@
+import { PASS_ALL } from "@nf/core";
 import type { HelpEntry } from "./model.ts";
 import { ACCEPTANCE_RESULT_VALUES, DEPENDENCY_KIND_VALUES } from "./values.ts";
 
@@ -63,6 +64,26 @@ export const TASK_REVIEW_HELP: readonly HelpEntry[] = [
     notes: [
       "Recorded as a task event. Without --kind or --parent a new edge is needs and an existing one keeps its kind.",
       "An edge that leaves tasks waiting on each other is refused naming them (a parent waits on its children).",
+    ],
+  },
+  {
+    path: "task deliver",
+    summary: "hand a task's work over to review in one transaction",
+    usage: "nf task deliver NF-001 [--pr <number|url>] [--pass <1,2|all>] [--attempt NF-001-A1]",
+    flags: [
+      ["--pr <number|url>", "the pull request to record; a number needs a GitHub origin remote"],
+      [
+        "--pass <1,2|all>",
+        `acceptance items to confirm with the evidence its reports proposed; ${PASS_ALL} is every unverified one`,
+      ],
+      [
+        "--attempt <attempt>",
+        "the attempt to deliver (default: the live implementation attempt, else the latest succeeded one)",
+      ],
+    ],
+    notes: [
+      "Finishes the live implementation attempt succeeded (or takes the latest succeeded one), records its pull request, marks the --pass items with the evidence its reports proposed and moves the task to review, then decides like 'nf review decide' and prints the next command.",
+      "An item without proposed evidence refuses the call and changes nothing; unverified items are listed and keep the task in working; when the decision cannot be computed the delivery stands and the 'nf review decide' to run is printed.",
     ],
   },
 ];

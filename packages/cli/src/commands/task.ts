@@ -16,6 +16,7 @@ import { COMMAND_SPECS } from "../command-specs.ts";
 import { Cli, groupCommand } from "../context.ts";
 import { taskDetail, taskLine } from "../format.ts";
 import { taskSummary } from "../task-summary.ts";
+import { deliver } from "./task-deliver.ts";
 import { depend } from "./task-depend.ts";
 
 const uiFlag = (a: Args): Effect.Effect<boolean | undefined, UsageError> =>
@@ -328,6 +329,7 @@ export const TASK_COMMANDS = {
   intervene,
   check,
   depend,
+  deliver,
 };
 
 export const task = groupCommand("task", TASK_COMMANDS);

@@ -7,6 +7,8 @@ nf review decide OR-001
 nf review decide OR-001 --base <sha> --head <sha>
 ```
 
+[`nf task deliver`](tasks.md#deliver) runs the same decision after it hands the task over.
+
 It applies the `review_gate` block of [`policy.yaml`](policy.md) to the task, its acceptance evidence
 and its diff, prints the decision with its rule and reason, and records it as a `review_decision`
 event. `nf attempt start --kind integration` then needs either a succeeded review attempt or a

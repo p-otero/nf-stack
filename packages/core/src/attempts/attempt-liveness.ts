@@ -16,6 +16,7 @@ import type {
   AttemptLivenessChange,
   AttemptLivenessReport as AttemptLivenessReportType,
   AttemptLivenessView,
+  AttemptStatus,
 } from "@nf/contracts";
 import {
   classifyThread,
@@ -27,7 +28,7 @@ import type { ThreadActivity } from "../domain/liveness.ts";
 import { errorText } from "../domain/errors.ts";
 import { TaskStore } from "../persistence/task-store.persistence.ts";
 import { readDelegations, readSentRuns, readThreadActivity } from "../sources/t3-liveness.ts";
-import type { DelegatedThread } from "../sources/t3-liveness.ts";
+import { delegatedBindings, dispatchOf } from "./delegated-bindings.ts";
 
 const decodeReport = Schema.decodeEffect(AttemptLivenessReport);
 
@@ -80,89 +81,6 @@ function changeOf(view: AttemptLivenessView): AttemptLivenessChange | null {
   return null;
 }
 
-interface Dispatch {
-  attempt: string;
-  client_request_id: string;
-  coordinator_thread_id: string | null;
-}
-
-/** A `delegate_task` attempt without a thread whose dispatch T3 may have projected. */
-function dispatchOf(attempt: Attempt): Dispatch | null {
-  return attempt.thread_id === null &&
-    attempt.mechanism === MECHANISM.DELEGATE_TASK &&
-    attempt.client_request_id !== null
-    ? {
-        attempt: attempt.key,
-        client_request_id: attempt.client_request_id,
-        coordinator_thread_id: attempt.coordinator_thread_id,
-      }
-    : null;
-}
-
-/** The attempt key a brief names as a whole token, e.g. `NF-056-A1` but not `NF-056-A10`. */
-function namesAttempt(prompt: string, attemptKey: string): boolean {
-  const boundary = /[A-Za-z0-9]/;
-  for (let at = prompt.indexOf(attemptKey); at >= 0; at = prompt.indexOf(attemptKey, at + 1)) {
-    const before = prompt[at - 1] ?? "";
-    const after = prompt[at + attemptKey.length] ?? "";
-    if (!boundary.test(before) && !boundary.test(after)) return true;
-  }
-  return false;
-}
-
-/**
- * The thread T3 created for each dispatch: an exact client request id wins, else the one
- * conversation under the attempt's own coordinator whose brief names the attempt key. Anything
- * else stays unbound rather than binding the wrong thread; the caller reports it in flight.
- */
-function delegatedBindings(
-  dispatches: readonly Dispatch[],
-  exact: ReadonlyMap<string, string>,
-  delegations: readonly DelegatedThread[],
-  claimed: ReadonlySet<string>,
-): Map<string, string> {
-  const bindings = new Map<string, string>();
-  const taken = new Set(claimed);
-  const unresolved: Dispatch[] = [];
-  for (const dispatch of dispatches) {
-    const threadId = exact.get(dispatch.client_request_id);
-    if (threadId !== undefined && !taken.has(threadId)) {
-      bindings.set(dispatch.attempt, threadId);
-      taken.add(threadId);
-    } else {
-      unresolved.push(dispatch);
-    }
-  }
-  if (unresolved.length === 0) return bindings;
-  const namedByConversation = new Map<string, Set<string>>();
-  for (const delegation of delegations) {
-    const keys = unresolved.flatMap((dispatch) =>
-      dispatch.coordinator_thread_id !== null &&
-      delegation.parent_thread_id === dispatch.coordinator_thread_id &&
-      namesAttempt(delegation.prompt, dispatch.attempt)
-        ? [dispatch.attempt]
-        : [],
-    );
-    if (keys.length === 0) continue;
-    const named = namedByConversation.get(delegation.thread_id) ?? new Set<string>();
-    for (const key of keys) named.add(key);
-    namedByConversation.set(delegation.thread_id, named);
-  }
-  for (const dispatch of unresolved) {
-    const candidates = [...namedByConversation]
-      .filter(
-        ([threadId, keys]) => keys.size === 1 && keys.has(dispatch.attempt) && !taken.has(threadId),
-      )
-      .map(([threadId]) => threadId);
-    const [only] = candidates;
-    if (candidates.length === 1 && only !== undefined) {
-      bindings.set(dispatch.attempt, only);
-      taken.add(only);
-    }
-  }
-  return bindings;
-}
-
 interface JudgedAttempt {
   attempt: Attempt;
   view: AttemptLivenessView;
@@ -192,19 +110,13 @@ function bindChange(judged: JudgedAttempt): AttemptLivenessChange | null {
   };
 }
 
-/**
- * Judge every live attempt from T3's own projections: read-only unless `apply` records a gone
- * thread as `unknown`, a finished failure as `failed`, or a dispatch that never got a thread within
- * the dispatch timeout as `failed`/`dispatch_lost`; an attempt with no thread id binds to the thread
- * T3 created for it. Never a success and never the task's status.
- */
-export const attemptLiveness = Effect.fn("AttemptLiveness.attemptLiveness")(function* (
-  projectId: string,
+/** Judge `live` from T3's projections, with the thread behind each attempt that recorded none. */
+const judgeAttempts = Effect.fnUntraced(function* (
+  live: readonly Attempt[],
   options: AttemptLivenessOptions,
+  /** Threads that attempts outside `live` hold, which no dispatch here can be. */
+  heldThreads: readonly string[] = [],
 ) {
-  const store = yield* TaskStore;
-  const project = yield* store.getProject(projectId);
-  const live = yield* store.liveAttempts(projectId);
   const stallMinutes = options.stallMinutes ?? DEFAULT_STALL_MINUTES;
   const dispatchTimeoutMinutes = options.dispatchTimeoutMinutes ?? DEFAULT_DISPATCH_TIMEOUT_MINUTES;
   const nowMs = (options.now ?? new Date()).getTime();
@@ -248,7 +160,7 @@ export const attemptLiveness = Effect.fn("AttemptLiveness.attemptLiveness")(func
         dispatches,
         delegations.threads,
         delegations.delegated,
-        threadIds,
+        new Set([...threadIds, ...heldThreads]),
       );
       const sent =
         sends.length === 0
@@ -354,15 +266,69 @@ export const attemptLiveness = Effect.fn("AttemptLiveness.attemptLiveness")(func
     };
   });
 
+  return { judged, warnings: read.warnings };
+});
+
+/** What recording the thread T3 created for the attempt writes on it. */
+export interface ThreadBinding {
+  readonly thread_id: string;
+  readonly status?: AttemptStatus;
+}
+
+const bindingOf = (judged: JudgedAttempt): ThreadBinding | null => {
+  if (judged.boundThread === null) return null;
+  const change = changeOf(judged.view) ?? bindChange(judged);
+  return {
+    thread_id: judged.boundThread,
+    ...(change !== null && change.to === ATTEMPT_STATUS.ACTIVE ? { status: change.to } : {}),
+  };
+};
+
+/**
+ * The binding `attemptLiveness` would apply to one `delegate_task` attempt without a thread, finished
+ * or not, unless another attempt already holds that thread; null when it has one, T3 names none or T3
+ * cannot be read. It reads, never writes.
+ */
+export const delegatedThreadBinding = Effect.fn("AttemptLiveness.delegatedThreadBinding")(
+  function* (projectId: string, attempt: Attempt, t3State: string) {
+    if (dispatchOf(attempt) === null) return null;
+    const store = yield* TaskStore;
+    const live = yield* store.liveAttempts(projectId);
+    const candidates = live.some((other) => other.key === attempt.key) ? live : [...live, attempt];
+    const { judged } = yield* judgeAttempts(
+      candidates,
+      { t3State, bestEffort: true },
+      yield* store.attemptThreads(projectId),
+    );
+    const entry = judged.find((candidate) => candidate.attempt.key === attempt.key);
+    return entry === undefined ? null : bindingOf(entry);
+  },
+);
+
+/**
+ * Judge every live attempt from T3's own projections: read-only unless `apply` records a gone
+ * thread as `unknown`, a finished failure as `failed`, or a dispatch that never got a thread within
+ * the dispatch timeout as `failed`/`dispatch_lost`; an attempt with no thread id binds to the thread
+ * T3 created for it. Never a success and never the task's status.
+ */
+export const attemptLiveness = Effect.fn("AttemptLiveness.attemptLiveness")(function* (
+  projectId: string,
+  options: AttemptLivenessOptions,
+) {
+  const store = yield* TaskStore;
+  const project = yield* store.getProject(projectId);
+  const live = yield* store.liveAttempts(projectId);
+  const { judged, warnings } = yield* judgeAttempts(live, options);
+
   const changes: AttemptLivenessChange[] = [];
   const applied = new Map<string, string>();
   if (options.apply === true) {
     for (const entry of judged) {
       const change = changeOf(entry.view) ?? bindChange(entry);
-      if (entry.boundThread !== null) {
+      const binding = bindingOf(entry);
+      if (binding !== null) {
         yield* store.updateAttempt(projectId, entry.view.attempt, {
-          thread_id: entry.boundThread,
-          ...(change !== null && change.to === ATTEMPT_STATUS.ACTIVE ? { status: change.to } : {}),
+          ...binding,
           actor: ACTOR_ROLE.COORDINATOR,
         });
       }
@@ -405,11 +371,11 @@ export const attemptLiveness = Effect.fn("AttemptLiveness.attemptLiveness")(func
   const report: AttemptLivenessReportType = {
     project: { id: project.id, name: project.name },
     applied: options.apply === true,
-    stall_minutes: stallMinutes,
-    dispatch_timeout_minutes: dispatchTimeoutMinutes,
+    stall_minutes: options.stallMinutes ?? DEFAULT_STALL_MINUTES,
+    dispatch_timeout_minutes: options.dispatchTimeoutMinutes ?? DEFAULT_DISPATCH_TIMEOUT_MINUTES,
     attempts: views.map(withApplied),
     changes,
-    warnings: read.warnings,
+    warnings,
   };
   return yield* decodeReport(report);
 });

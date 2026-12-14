@@ -18,10 +18,16 @@ export const ATTEMPT_HELP: readonly HelpEntry[] = [
   {
     path: "attempt start",
     summary: "record an attempt and the route it runs on",
-    usage: "nf attempt start NF-001 --kind <kind> --mechanism <mechanism> [options]",
+    usage: `nf attempt start NF-001 (--kind <kind> --mechanism <mechanism> | --repair-of <attempt>) [options]`,
     flags: [
-      ["--kind <kind>", `what the attempt does: ${ATTEMPT_KIND_VALUES}`],
-      ["--mechanism <mechanism>", `how the work reaches the thread: ${MECHANISM_VALUES}`],
+      [
+        "--kind <kind>",
+        `what the attempt does: ${ATTEMPT_KIND_VALUES}; required unless --repair-of continues one`,
+      ],
+      [
+        "--mechanism <mechanism>",
+        `how the work reaches the thread: ${MECHANISM_VALUES}; required unless --repair-of continues one`,
+      ],
       ["--provider <provider>", "route provider; with --model it skips route resolution"],
       ["--model <model>", "route model"],
       ["--options <json>", "provider options recorded with the route"],
@@ -31,7 +37,10 @@ export const ATTEMPT_HELP: readonly HelpEntry[] = [
       ["--reason <text>", "why this attempt"],
       ["--context-mode <mode>", CONTEXT_MODE_VALUES],
       ["--source-thread <id>", "the previous attempt's thread; required with --context-mode reuse"],
-      ["--repair-of <attempt>", "the attempt key this one repairs, e.g. NF-001-A1"],
+      [
+        "--repair-of <attempt>",
+        "the attempt key this one repairs, e.g. NF-001-A1; alone it continues that attempt's thread",
+      ],
       ["--client-request-id <id>", "idempotency key the coordinator passes on"],
       ["--base-commit <sha>", "commit the attempt starts from"],
       ["--branch <name>", "target branch; required for an integration"],
@@ -45,6 +54,7 @@ export const ATTEMPT_HELP: readonly HelpEntry[] = [
       "The policy's limits cap live writers, reviews and routes per project.",
       "An integration needs --branch, holds it alone and waits for a succeeded review attempt or a review_decision that skips one, which stops counting once a later attempt starts or another commit is recorded.",
       "Any attempt waits while a blocking dependency is neither done nor integrated on its target branch; parent edges never block; --override --reason bypasses a refusal and records an override event.",
+      "--repair-of without --kind, --mechanism, --context-mode or --source-thread continues the repaired attempt's thread with its kind and route, from the commit it ended at (or --base-commit), and says what to pass when it cannot.",
     ],
   },
   {
@@ -70,6 +80,7 @@ export const ATTEMPT_HELP: readonly HelpEntry[] = [
     notes: [
       "A finished attempt (succeeded, failed, cancelled, superseded) keeps its bookkeeping editable: every option above is accepted after the finish, while --status moves only a live attempt.",
       "An update never moves the task, blocks a route or touches acceptance, and a thread id recorded after the finish attributes that thread's usage on the next nf sync.",
+      "nf attempt report already records a writing attempt's worktree, branch and commits from the checkout it runs in; these fields correct or complete that record.",
     ],
   },
   {
