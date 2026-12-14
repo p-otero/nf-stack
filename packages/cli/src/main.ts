@@ -2,10 +2,12 @@ import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
-import { errorText, isNfError } from "@nf/core";
+import { errorText, isNfError, nfHome } from "@nf/core";
 import { ExitStatus, UsageError } from "./args.ts";
 import * as Cli from "./context.ts";
 import type { Io } from "./context.ts";
+import { isBackgroundServer } from "./commands/serve-launch.ts";
+import { logIo } from "./commands/serve-state.ts";
 import { COMMANDS } from "./dispatch.ts";
 import { helpAll, helpIndex, resolveHelp } from "./help.ts";
 import { version } from "./version.ts";
@@ -69,7 +71,7 @@ const helpCommand = (rest: readonly string[], io: Io): number => {
 /** Run the CLI; resolves to the process exit code. */
 export async function main(
   argv: string[],
-  io: Io = processIo,
+  io: Io = isBackgroundServer(argv) ? logIo(nfHome()) : processIo,
   env: Record<string, string | undefined> = process.env,
   cwd: string = process.cwd(),
 ): Promise<number> {

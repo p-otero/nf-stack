@@ -93,8 +93,10 @@ message.
 ### In the background
 
 `nf serve` belongs to its terminal: closing that stops the server. `nf serve --background` starts one
-that needs no terminal and opens no window. It outlives the shell, the agent and the worktree that
-started it, and each NF home has one. `nf serve status` prints its URL, pid, version, NF home, log and
+that needs no terminal and opens no window. It outlives the shell and the worktree that started it,
+and each NF home has one. On Windows it also outlives the agent: T3 Code ends an agent's processes
+together, and the server is created outside that group through WMI. Where PowerShell or WMI is
+blocked it starts as a plain detached process, and ends with the agent. `nf serve status` prints its URL, pid, version, NF home, log and
 how to stop it.
 
 You rarely start it yourself. `nf attempt start`, `nf task add`, `nf task deliver` and
@@ -111,7 +113,8 @@ don't wait for it, and they never fail because of it. Commands that only read ne
   [`serve.autoStart`](configuration.md#serveautostart) to `false`. With `NF_HOME` set, auto-start is
   off unless that home's config says `true`.
 - **After an update** the server restarts itself on the new code, about 20 seconds after the files of
-  its install or checkout stop changing. If you update by installing somewhere else, the next of those
+  its install or checkout stop changing. While an install is missing or incomplete it keeps running,
+  for ten minutes at most. If you update by installing somewhere else, the next of those
   commands replaces a server of an older version. A newer one is never replaced by an older `nf`, and
   a server in a terminal is never replaced.
 - **If a start fails**, the next try is ten minutes later and a note names the log.

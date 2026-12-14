@@ -88,6 +88,7 @@ export async function bindInBackground(server: Server, port: number, own: Health
     const bound = await listenUnlessHeld(server, port);
     if (bound !== null) return { port: bound, running: null };
   }
+  if (!namesThisProcess(own.nfHome)) return first;
   throw new NfError({
     code: "port_in_use",
     message: `the nf serve ${first.running.version} on port ${String(port)} did not leave it`,

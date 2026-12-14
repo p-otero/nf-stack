@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { readdirSync, statSync } from "node:fs";
+import { existsSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { SHIPS_BOARD } from "./board-page.ts";
@@ -9,7 +9,7 @@ const at = (path: string): string => fileURLToPath(new URL(path, import.meta.url
 /** The launcher of this very code, both in a checkout and beside an npm install's `dist`. */
 export const NF_BIN = at("../bin/nf.js");
 
-/** The files and directories this process was loaded from, its board page included. */
+/** What this process runs, and what a checkout builds its board page from. */
 const CODE_PATHS: readonly string[] = SHIPS_BOARD
   ? [at("../package.json"), at(".")]
   : [
@@ -18,8 +18,15 @@ const CODE_PATHS: readonly string[] = SHIPS_BOARD
         at(`../../${name}/src`),
       ]),
       at("../../board/components.json"),
-      at("../../board/dist/index.html"),
     ];
+
+/** Without one of these the install is being replaced, or is gone. */
+const NEEDED: readonly string[] = [
+  NF_BIN,
+  ...(SHIPS_BOARD
+    ? [at("../package.json"), at("./main.js"), at("./board/index.html"), at("./model-traits.yaml")]
+    : [at("./main.ts")]),
+];
 
 function fileLines(path: string): string[] {
   try {
@@ -31,6 +38,8 @@ function fileLines(path: string): string[] {
   }
 }
 
-/** Changes when an update, a pull or an edit touches the code on disk. */
-export const codeStamp = (): string =>
-  createHash("sha256").update(CODE_PATHS.flatMap(fileLines).join("\n")).digest("hex");
+/** Changes when an update, a pull or an edit touches the code on disk; null while it is incomplete. */
+export const codeStamp = (): string | null =>
+  NEEDED.every((path) => existsSync(path))
+    ? createHash("sha256").update(CODE_PATHS.flatMap(fileLines).join("\n")).digest("hex")
+    : null;

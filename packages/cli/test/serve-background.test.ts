@@ -7,6 +7,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  unlinkSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
@@ -14,6 +15,11 @@ import { createServer } from "node:http";
 import type { Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import { serverEnvironment } from "../src/commands/serve-launch.ts";
+import * as Cli from "../src/context.ts";
 
 const NODE = process.env["NF_TEST_NODE"] ?? "node";
 const BIN = join(import.meta.dir, "..", "bin", "nf.js");
@@ -117,7 +123,7 @@ interface Home {
 
 /** A home with one project whose background board uses a free port, never the default one. */
 async function newHome(config: string | null, holder?: Server): Promise<Home> {
-  const home = tmp("nf-background-home-");
+  const home = tmp("nf-background home ñ-");
   const cwd = tmp("nf-background-repo-");
   const port = holder === undefined ? await freePort() : await listen(holder);
   homes.push(home);
@@ -151,6 +157,27 @@ afterEach(async () => {
   for (const dir of dirs.splice(0))
     rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 });
+
+/** Puts itself in a job object, runs a write there and ends the job, as T3 ends an agent. */
+const END_JOB = `
+Add-Type @"
+using System; using System.Runtime.InteropServices;
+public static class Job {
+  [DllImport("kernel32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr CreateJobObjectW(IntPtr a, string n);
+  [DllImport("kernel32.dll")] public static extern bool AssignProcessToJobObject(IntPtr j, IntPtr p);
+  [DllImport("kernel32.dll")] public static extern bool TerminateJobObject(IntPtr j, uint c);
+  [DllImport("kernel32.dll")] public static extern IntPtr GetCurrentProcess();
+}
+"@
+$job = [Job]::CreateJobObjectW([IntPtr]::Zero, $null)
+if (-not [Job]::AssignProcessToJobObject($job, [Job]::GetCurrentProcess())) { exit 1 }
+& $env:TEST_NODE $env:TEST_BIN task add --title Job --goal g --acceptance a
+$health = $null
+for ($i = 0; $i -lt 300 -and $null -eq $health; $i++) {
+  try { $health = Invoke-RestMethod $env:TEST_HEALTH -TimeoutSec 2 } catch { Start-Sleep -Milliseconds 100 }
+}
+[void][Job]::TerminateJobObject($job, 77)
+`;
 
 describe("nf serve --background", () => {
   test("starts once, says where it runs, syncs telemetry and stops", async () => {
@@ -210,6 +237,150 @@ describe("nf serve --background", () => {
       JSON.stringify({ port: at.port, pid: 0, version: "99.0.0" }),
     );
     expect(await until(() => gone(at.port))).toBe(true);
+  });
+
+  test("restarts when its code changed while it was starting, with or without its log", async () => {
+    const at = await newHome(null);
+    spawn(NODE, [BIN, "serve", "--background-server=other-code", "--port", String(at.port)], {
+      cwd: at.home,
+      env: environment(at.home),
+      detached: true,
+      stdio: "ignore",
+    }).unref();
+    const first = await until(() => health(at.port));
+    await until(async () => (existsSync(state(at, "serve.log")) ? true : null));
+    unlinkSync(state(at, "serve.log"));
+    const second = await until(
+      () => health(at.port).then((found) => (found?.pid === first.pid ? null : found)),
+      60_000,
+    );
+    expect(second.background).toBe(true);
+  });
+
+  test("several starts that replace an older server all report the one that stays", async () => {
+    const at = await newHome(null);
+    const record = () =>
+      JSON.parse(readFileSync(state(at, "server.json"), "utf8")) as { pid: number };
+    const older = createServer((_request, response) =>
+      response.end(
+        JSON.stringify({
+          app: "nf",
+          version: "0.0.1",
+          nfHome: at.home,
+          pid: process.pid,
+          background: true,
+        }),
+      ),
+    );
+    await listen(older, at.port);
+    const leaving = until(async () => (record().pid === 0 ? null : true))
+      .then(() => pause(1_500))
+      .then(() => close(older));
+    const runs = await Promise.all(
+      [1, 2, 3].map(() => nf(at.home, at.cwd, ["serve", "--background", "--json"])),
+    );
+    await leaving;
+    servers.splice(0);
+    const winner = await health(at.port);
+    for (const run of runs) {
+      expect(run).toMatchObject({ code: 0, err: "" });
+      expect(JSON.parse(run.out)).toMatchObject({ pid: winner?.pid });
+    }
+  });
+
+  test.skipIf(process.platform !== "win32")(
+    "outlives the job of the agent that started it",
+    async () => {
+      const at = await newHome(AUTO);
+      const script = join(at.cwd, "job.ps1");
+      writeFileSync(script, END_JOB);
+      const agent = spawnSync(
+        "powershell",
+        ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script],
+        {
+          cwd: at.cwd,
+          env: {
+            ...environment(at.home),
+            TEST_NODE: NODE,
+            TEST_BIN: BIN,
+            TEST_HEALTH: `http://127.0.0.1:${at.port}/api/health`,
+          },
+        },
+      );
+      expect(agent.status).toBe(77);
+      await pause(500);
+      expect((await health(at.port))?.background).toBe(true);
+    },
+  );
+
+  test("keeps the caller's session out of the server and its paths absolute", () => {
+    const kept = { PATH: "p", T3CODE_CLI_PATH: "t3", T3CODE_HOME: "h", GH_TOKEN: "invented" };
+    expect(
+      serverEnvironment({
+        cwd: tmpdir(),
+        env: {
+          ...kept,
+          NF_HOME: "relative",
+          T3CODE_THREAD_ID: "thread",
+          T3_ACP_MCP_TOKEN: "t",
+          CLAUDE_CODE_MESSAGING_TOKEN: "t",
+          CLAUDECODE: "1",
+        },
+      }),
+    ).toEqual({ ...kept, NF_HOME: join(tmpdir(), "relative") });
+  });
+
+  test("prices each sync with the rates on disk", async () => {
+    const at = await newHome(null);
+    mkdirSync(join(at.home, "pi", "demo"), { recursive: true });
+    const lines = [
+      { type: "session", version: 3, id: "pi-1", timestamp: "2026-01-01T10:00:00Z" },
+      {
+        type: "message",
+        id: "m1",
+        parentId: null,
+        timestamp: "2026-01-01T10:05:00Z",
+        message: {
+          role: "assistant",
+          provider: "invented",
+          model: "invented-model",
+          responseId: "r1",
+          usage: { input: 100, output: 0, totalTokens: 100, cacheRead: 0, cacheWrite: 0 },
+        },
+      },
+    ];
+    writeFileSync(
+      join(at.home, "pi", "demo", "s.jsonl"),
+      lines.map((line) => JSON.stringify(line)).join("\n") + "\n",
+    );
+    const cost = () => {
+      const db = new DatabaseSync(join(at.home, "nf.db"), { readOnly: true, timeout: 5000 });
+      try {
+        return db.prepare("SELECT cost_usd FROM usage_events").all() as {
+          cost_usd: number | null;
+        }[];
+      } finally {
+        db.close();
+      }
+    };
+    expect((await nf(at.home, at.cwd, ["serve", "--background"])).code).toBe(0);
+    await until(async () => (cost().length === 1 ? true : null));
+    expect(cost()).toEqual([{ cost_usd: null }]);
+
+    writeFileSync(
+      join(at.home, "absent-rates.json"),
+      JSON.stringify({
+        "invented-model": { input_cost_per_token: 0.01, output_cost_per_token: 0.01 },
+      }),
+    );
+    const origin = `http://127.0.0.1:${at.port}`;
+    const token = /"token":"([^"]+)"/.exec(await (await fetch(origin)).text())?.[1] ?? "";
+    const synced = await fetch(`${origin}/api/sync`, {
+      method: "POST",
+      headers: { "X-NF-Board-Token": token, Origin: origin },
+    });
+    expect(synced.status).toBe(200);
+    expect(cost()).toEqual([{ cost_usd: 1 }]);
   });
 
   test("never stops a server that runs in a terminal", async () => {
@@ -314,4 +485,29 @@ describe("a coordinator's write", () => {
     expect(existsSync(state(at, "starting"))).toBe(false);
     await Promise.all(servers.splice(0).map(close));
   });
+});
+
+test("a store that failed to open is opened again by the next request", async () => {
+  const home = tmp("nf-background-store-");
+  writeFileSync(join(home, "nf.db"), "not a database, only text that is long enough to be read");
+  const io = { out: () => undefined, err: () => undefined, readStdin: async () => null };
+  const opened = await Effect.runPromise(
+    Effect.gen(function* () {
+      const cli = yield* Cli.Cli;
+      const first = yield* Effect.exit(cli.store);
+      unlinkSync(join(home, "nf.db"));
+      const projects = yield* (yield* cli.store).listProjects();
+      return { failed: Exit.isFailure(first), projects };
+    }).pipe(
+      Effect.provide(
+        Cli.layer({
+          io,
+          env: { NF_HOME: home },
+          cwd: home,
+          globals: { json: false, project: undefined },
+        }),
+      ),
+    ),
+  );
+  expect(opened).toEqual({ failed: true, projects: [] });
 });

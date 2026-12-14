@@ -1,6 +1,3 @@
-import { spawn } from "node:child_process";
-import type { ChildProcess } from "node:child_process";
-import { closeSync, existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import * as Effect from "effect/Effect";
@@ -10,12 +7,13 @@ import { parse } from "../args.ts";
 import { COMMAND_SPECS } from "../command-specs.ts";
 import { Cli } from "../context.ts";
 import type { Runner } from "../context.ts";
-import { NF_BIN, codeStamp } from "../nf-code.ts";
+import { codeStamp } from "../nf-code.ts";
 import { version } from "../version.ts";
 import { isOlder, isReplaceable } from "./serve-bind.ts";
 import {
   DEFAULT_BOARD_PORT,
   boardUrl,
+  errnoCode,
   homeMismatch,
   portHolder,
   portInUse,
@@ -23,22 +21,21 @@ import {
   sameHome,
 } from "./serve-health.ts";
 import type { Health } from "./serve-health.ts";
+import { launchServer, startWithoutWaiting } from "./serve-launch.ts";
+import type { LaunchOptions } from "./serve-launch.ts";
 import {
   claimStart,
+  endStart,
   isStopped,
   lastLogLine,
   logFile,
   logLine,
   namesThisProcess,
-  openLog,
   prepareState,
   readRecord,
   setStopped,
   trimLog,
 } from "./serve-state.ts";
-
-/** The option a launcher starts the server process with; people use `--background`. */
-export const BACKGROUND_SERVER_FLAG = "background-server";
 
 const ASKED_PROBE_MS = 5_000;
 const AUTO_PROBE_MS = 250;
@@ -47,9 +44,7 @@ const STOP_MS = 30_000;
 const POLL_MS = 100;
 const WATCH_MS = 1_000;
 const CODE_WATCH_MS = 10_000;
-
-/** Paths the server reads from its environment; its working directory is not the caller's. */
-const PATH_VARIABLES = ["NF_HOME", "NF_T3_STATE", "NF_PI_SESSIONS", "NF_PRICES"] as const;
+const UNINSTALLED_MS = 10 * 60_000;
 
 type CliService = Cli["Service"];
 
@@ -57,49 +52,37 @@ const homeOf = (cli: CliService): string => resolve(cli.cwd, cli.home);
 
 const portOf = (home: string): number => readRecord(home)?.port ?? DEFAULT_BOARD_PORT;
 
-/**
- * Starts the server process and forgets it. It owns no console, no handle of the caller's and a
- * working directory in the NF home, so it outlives the shell and the worktree it was started from.
- */
-function launch(cli: CliService, port: number): ChildProcess {
-  const home = homeOf(cli);
-  const env = { ...cli.env };
-  for (const name of PATH_VARIABLES) {
-    const value = env[name];
-    if (value) env[name] = resolve(cli.cwd, value);
-  }
-  const log = openLog(home);
-  try {
-    const child = spawn(
-      process.execPath,
-      [NF_BIN, "serve", `--${BACKGROUND_SERVER_FLAG}`, "--port", String(port)],
-      { cwd: home, env, detached: true, windowsHide: true, stdio: ["ignore", log, log] },
-    );
-    child.on("error", () => undefined);
-    child.unref();
-    return child;
-  } finally {
-    closeSync(log);
-  }
-}
+const launchOptions = (cli: CliService, port: number): LaunchOptions => ({
+  home: homeOf(cli),
+  cwd: cli.cwd,
+  env: cli.env,
+  port,
+});
 
-type BackgroundEnd = "signal" | "stopped" | "replaced" | "updated";
+type BackgroundEnd = "signal" | "stopped" | "replaced" | "updated" | "uninstalled";
 
 /**
  * Resolves when a background server has to leave: the person stopped it, the home names another
- * server (or is gone), or its code changed on disk and has settled.
+ * server (or is gone), or the code it was started from (`loaded`) changed on disk and has settled.
+ * An install that is missing or half-written is an update in progress until it lasts too long.
  */
-export const backgroundEnd = Effect.fn("cli.serve.backgroundEnd")(function* (home: string) {
-  const loaded = codeStamp();
-  let seen = loaded;
+export const backgroundEnd = Effect.fn("cli.serve.backgroundEnd")(function* (
+  home: string,
+  loaded: string,
+) {
+  let seen: string | null = null;
   let checkedAt = Date.now();
+  let completeAt = Date.now();
   const check = Effect.sync((): BackgroundEnd | null => {
     if (isStopped(home)) return "stopped";
     if (!namesThisProcess(home)) return "replaced";
-    if (Date.now() - checkedAt < CODE_WATCH_MS) return null;
-    checkedAt = Date.now();
+    const now = Date.now();
+    if (now - checkedAt < CODE_WATCH_MS) return null;
+    checkedAt = now;
     trimLog(home);
     const current = codeStamp();
+    if (current === null) return now - completeAt > UNINSTALLED_MS ? "uninstalled" : null;
+    completeAt = now;
     const settled = current === seen;
     seen = current;
     return settled && current !== loaded ? "updated" : null;
@@ -119,11 +102,9 @@ export const afterBackgroundEnd = Effect.fn("cli.serve.afterBackgroundEnd")(func
   port: number,
 ) {
   const cli = yield* Cli;
-  const home = homeOf(cli);
   yield* Effect.sync(() => {
-    if (!existsSync(logFile(home))) return;
-    logLine(home, `pid ${String(process.pid)} ended: ${reason}`);
-    if (reason === "updated" && existsSync(NF_BIN)) launch(cli, port);
+    logLine(homeOf(cli), `pid ${String(process.pid)} ended: ${reason}`);
+    if (reason === "updated") startWithoutWaiting(launchOptions(cli, port));
   });
 });
 
@@ -146,25 +127,37 @@ async function ownServer(home: string, port: number): Promise<Running | null> {
     : null;
 }
 
+/** Only says whether waiting still makes sense: a reused pid costs time, never a signal. */
+function isAlive(pid: number | null): boolean {
+  if (pid === null || pid <= 0) return false;
+  try {
+    return process.kill(pid, 0);
+  } catch (error) {
+    return errnoCode(error) === "EPERM";
+  }
+}
+
 /* oxlint-disable no-await-in-loop -- each turn waits for another process */
 async function waitUntilRunning(
   home: string,
   port: number,
-  child: ChildProcess,
+  launched: number | null,
   replaced: number | undefined,
 ): Promise<Running> {
   const deadline = Date.now() + START_MS;
   while (Date.now() < deadline) {
-    await delay(POLL_MS);
+    const starting = isAlive(launched);
     const record = readRecord(home);
     const running = record === null ? null : await ownServer(home, record.port);
     const pid = running?.health.pid;
     if (running !== null && pid === record?.pid && pid !== replaced) return running;
-    if (child.pid === undefined) break;
-    if (child.exitCode === null) continue;
-    const other = child.exitCode === 0 && port !== 0 ? await ownServer(home, port) : null;
-    if (other !== null) return other;
-    break;
+    const another = record !== null && record.pid !== replaced && isAlive(record.pid);
+    if (!starting && !another) {
+      const terminal = port === 0 ? null : await ownServer(home, port);
+      if (terminal !== null && terminal.health.pid !== replaced) return terminal;
+      break;
+    }
+    await delay(POLL_MS);
   }
   throw startFailed(home);
 }
@@ -199,7 +192,10 @@ async function start(
   cli: CliService,
   home: string,
   requested: number | null,
-): Promise<Running & { readonly reused: boolean }> {
+  unlessStopped: boolean,
+): Promise<(Running & { readonly reused: boolean }) | null> {
+  if (!unlessStopped) setStopped(home, false);
+  else if (isStopped(home)) return null;
   const recorded = portOf(home);
   if (requested !== null && requested !== recorded) {
     const elsewhere = readRecord(home) === null ? null : await ownServer(home, recorded);
@@ -218,24 +214,29 @@ async function start(
     if (holder.kind === "nf") {
       if (!sameHome(holder.health.nfHome, home)) throw homeMismatch(port, holder.health.nfHome);
       if (!isReplaceable(holder, home, version())) {
-        setStopped(home, false);
+        endStart(home);
         return { port, health: holder.health, reused: true };
       }
       replaced = holder.health.pid;
     }
   }
-  setStopped(home, false);
   claimStart(home);
-  const running = await waitUntilRunning(home, port, launch(cli, port), replaced);
+  const launched = await launchServer(launchOptions(cli, port));
+  const running = await waitUntilRunning(home, port, launched, replaced);
   return { ...running, reused: false };
 }
 
 /** `nf serve --background`. */
-export const startInBackground = Effect.fn("cli.serve.start")(function* (requested: number | null) {
+export const startInBackground = Effect.fn("cli.serve.start")(function* (
+  requested: number | null,
+  unlessStopped: boolean,
+) {
   const cli = yield* Cli;
   const home = homeOf(cli);
   prepareState(home);
-  const { port, health, reused } = yield* asked(() => start(cli, home, requested));
+  const started = yield* asked(() => start(cli, home, requested, unlessStopped));
+  if (started === null) return yield* Effect.void;
+  const { port, health, reused } = started;
   const url = boardUrl(port);
   return yield* cli.emit(
     { url, port, pid: health.pid ?? null, background: health.background === true, reused },
@@ -355,7 +356,7 @@ const startIfDown = Effect.gen(function* () {
   prepareState(home);
   const claim = claimStart(home);
   if (claim === "busy") return;
-  launch(cli, port);
+  startWithoutWaiting(launchOptions(cli, port));
   cli.io.err(
     claim === "first"
       ? `note: starting the live board at ${boardUrl(port)} ('nf serve stop' keeps it off)\n`

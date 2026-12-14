@@ -374,8 +374,8 @@ the server sees an attempt finish from another process. One `Ref` of the in-flig
 single-flight: the interval, the finished-attempt watcher and the page's refresh all join the pass
 already running, so two syncs never overlap, and a machine with neither a T3 database nor a Pi
 sessions directory answers `skipped` with the reason rather than failing every tick. The pass is
-built with `cli.withStore`, so the scheduler itself needs no services; the price chain is the
-board's cached one, since a server refreshes usage, not the network catalog. `serve-sync.ts` adds
+built with `cli.withStore`, so the scheduler itself needs no services; it reads the cached price chain
+in every pass, since a pass reprices stored usage and must not undo a newer `nf sync`. `serve-sync.ts` adds
 `POST /api/sync` behind the same token and origin as a review decision: it waits for the pass and
 answers its result, `skipped` as a normal answer and a failure as 500 with the message.
 `readSyncState` (`persistence/usage.persistence.ts`) gives the board the last pass that wrote the
@@ -384,10 +384,18 @@ belongs to the process, is passed into `boardData` by the server and stays out o
 Telemetry tab shows the last sync in relative time, offers the refresh and shows a failure inline.
 
 `nf serve --background` and `keepsBoardOn`, which wraps the runners of `attempt start`, `task add`,
-`task deliver` and `coordinator register`, launch the same server detached
-(`serve-background.ts`): no console, stdio on `$NF_HOME/serve/serve.log` and the NF home as its working
-directory, so it holds no pipe, window or worktree of its caller. Every child process it can reach
-sets `windowsHide`, because a process without a console would otherwise open one for each. Binding the
+`task deliver` and `coordinator register`, launch the same server (`serve-background.ts`,
+`serve-launch.ts`): no console, no stdio and the NF home as its working directory, so it holds no
+pipe, window or worktree of its caller, and it writes its own log, `$NF_HOME/serve/serve.log`. Every
+child process it can reach sets `windowsHide`, because a process without a console would otherwise
+open one for each. `nf serve --background` creates the server and waits until it answers; a write, and
+a server whose code changed, hand that command to a detached process and go on.
+
+T3 ends an agent on Windows by terminating its job object, which `detached` does not leave and which
+refuses a breakaway. So there the server is created by WMI (`Win32_Process.Create`, through the
+PowerShell that ships with Windows), with a plain detached spawn as the fallback. Its environment is
+the caller's without the variables that name the agent's session (`T3CODE_THREAD_ID`, `CLAUDE*` and
+the like): T3 ties a listening port to that thread and would keep its session open. Binding the
 port is the lock that leaves one server. The files in `$NF_HOME/serve` have one kind of writer each
 (`serve-state.ts`): `server.json` (port, pid and version, written by the server that bound the port),
 `stopped` (the person's intent) and `starting` (a launch in progress, created exclusively, retried
@@ -397,8 +405,9 @@ Nothing is ever killed and no pid is trusted. Once a second a background server 
 leaves when `stopped` exists or `server.json` names another process, which is how `nf serve stop` and
 a newer version ask for it; both find it through `/api/health`, which answers its pid, home and
 whether it runs in the background. Every ten seconds it hashes the sizes and mtimes of its own code
-(`nf-code.ts`) and, once a change settles, starts its successor and leaves. A write that finds the port
-taken costs one loopback connection, about 2 ms, and a launch about 20 ms; neither waits for an answer
+(`nf-code.ts`) against the stamp its launcher took before it loaded, and once a change settles it
+leaves and starts its successor. A write that finds the port
+taken costs one loopback connection, about 2 ms, and a launch about 15 ms; neither waits for an answer
 from the server.
 
 `serve-git.ts` adds the read-only git API for the board's Git tab and task dialog, all `GET`:

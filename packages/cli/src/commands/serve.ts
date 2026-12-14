@@ -18,7 +18,7 @@ import {
   t3StatePath,
   usageSyncScheduler,
 } from "@nf/core";
-import type { BoardPageData, LocationCache, PriceFile, SyncReport, SyncScheduler } from "@nf/core";
+import type { BoardPageData, LocationCache, SyncReport, SyncScheduler } from "@nf/core";
 import { parse, portValue } from "../args.ts";
 import { boardTemplate } from "../board-page.ts";
 import { COMMAND_SPECS } from "../command-specs.ts";
@@ -26,7 +26,6 @@ import { Cli } from "../context.ts";
 import { loadCachedPrices } from "../prices.ts";
 import { version } from "../version.ts";
 import {
-  BACKGROUND_SERVER_FLAG,
   SERVE_COMMANDS,
   afterBackgroundEnd,
   backgroundEnd,
@@ -45,6 +44,7 @@ import {
 } from "./serve-health.ts";
 import type { Health } from "./serve-health.ts";
 import { ifNoneMatch, json, notModified, send, sendJson } from "./serve-http.ts";
+import { BACKGROUND_SERVER_FLAG } from "./serve-launch.ts";
 import { endStart } from "./serve-state.ts";
 import { SYNC_PATH, serveSync } from "./serve-sync.ts";
 import {
@@ -70,8 +70,6 @@ interface ServeContext {
   readonly page: string;
   /** PR facts and git answers kept between polls, so only a cold board waits for them. */
   readonly locations: LocationCache;
-  /** Cached rates, read once: a board shows what the store holds and never refreshes them. */
-  readonly prices: PriceFile;
   /** The telemetry sync behind the board: its schedule, the refresh route and the tab's progress. */
   readonly scheduler: SyncScheduler;
   /** One send of a coordinator notice, through t3 on this machine. */
@@ -139,7 +137,7 @@ async function serveBoard(
         home: cli.home,
         t3State: t3StatePath(cli.env),
         artifactBase: ARTIFACT_BASE,
-        prices: context.prices,
+        prices: await Effect.runPromise(loadCachedPrices(cli.home, cli.env)),
         readPullRequest: context.locations.readPullRequest,
         gitProbe: context.locations.gitProbe,
         sync,
@@ -290,8 +288,11 @@ export const serve = Effect.fn("cli.serve")(function* (argv: string[]) {
   if (first === "status" || first === "stop") return yield* SERVE_COMMANDS[first](rest);
   const a = yield* parse(argv, COMMAND_SPECS.serve, 0);
   const port = yield* portValue(a.str("port"), DEFAULT_BOARD_PORT, 0);
-  if (a.bool("background")) return yield* startInBackground(a.has("port") ? port : null);
-  const background = a.bool(BACKGROUND_SERVER_FLAG);
+  if (a.bool("background")) {
+    return yield* startInBackground(a.has("port") ? port : null, a.bool("unless-stopped"));
+  }
+  const loaded = a.str(BACKGROUND_SERVER_FLAG);
+  const background = loaded !== undefined;
   const health = ownHealth({ version: version(), nfHome: cli.home, background });
   const token = randomBytes(32).toString("base64url");
   const page = renderBoardSource(yield* boardTemplate, {
@@ -300,13 +301,12 @@ export const serve = Effect.fn("cli.serve")(function* (argv: string[]) {
     actions: TASKS_API,
     token,
   });
-  const prices = yield* loadCachedPrices(cli.home, cli.env);
   const machine = yield* loadMachineConfig(cli.home);
   const notices = noticeDelivery(cli);
   const scheduler = yield* usageSyncScheduler({
     t3State: t3StatePath(cli.env),
     piSessions: cli.env["NF_PI_SESSIONS"] ?? join(homedir(), ".pi", "agent", "sessions"),
-    prices,
+    prices: loadCachedPrices(cli.home, cli.env),
     intervalMs: machine.syncIntervalMs,
     tick: notices.drain,
     provideStore: cli.withStore,
@@ -316,7 +316,6 @@ export const serve = Effect.fn("cli.serve")(function* (argv: string[]) {
     health,
     page,
     locations: locationCache(),
-    prices,
     scheduler,
     deliverNotice: notices.deliverNotice,
   };
@@ -351,7 +350,7 @@ export const serve = Effect.fn("cli.serve")(function* (argv: string[]) {
     Effect.gen(function* () {
       yield* scheduler.start;
       const reason = yield* background
-        ? Effect.raceFirst(waitForSignal, backgroundEnd(cli.home))
+        ? Effect.raceFirst(waitForSignal, backgroundEnd(cli.home, loaded))
         : waitForSignal;
       yield* close(server);
       return reason;

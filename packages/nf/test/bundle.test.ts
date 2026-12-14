@@ -7,6 +7,7 @@ import {
   readFileSync,
   readdirSync,
   realpathSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -175,6 +176,12 @@ describe("the built package", () => {
       expect(nf(old, "--background", "--port", "0").stderr).toBe("");
       const first = status();
       expect(first.version).toBe("0.0.1");
+
+      const moved = join(install, "dist-being-replaced");
+      renameSync(join(install, "dist"), moved);
+      await new Promise((resume) => setTimeout(resume, 25_000));
+      expect(status().pid).toBe(first.pid);
+      renameSync(moved, join(install, "dist"));
 
       setVersion("0.0.2");
       let second = status();

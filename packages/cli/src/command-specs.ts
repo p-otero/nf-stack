@@ -197,7 +197,8 @@ export const COMMAND_SPECS = {
   serve: {
     port: { type: "string" },
     background: { type: "boolean" },
-    "background-server": { type: "boolean" },
+    "unless-stopped": { type: "boolean" },
+    "background-server": { type: "string" },
   },
   "serve status": {},
   "serve stop": {},
@@ -216,11 +217,11 @@ export type CommandPath = keyof typeof COMMAND_SPECS;
 
 /**
  * Accepted but kept out of the help: older fields that still parse and are still imported, and the
- * option `nf` starts its own background server with.
+ * options `nf` starts its own background server with.
  */
 export const HIDDEN_FLAGS: Readonly<Record<string, readonly string[]>> = {
   "attempt update": ["diff-location", "add-check"],
-  serve: ["background-server"],
+  serve: ["unless-stopped", "background-server"],
   "task add": ["design-ref", "source"],
   "task approve": ["approved-by-user"],
   "task set": ["design-ref", "source"],

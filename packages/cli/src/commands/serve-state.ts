@@ -4,14 +4,15 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
-  rmSync,
   statSync,
+  unlinkSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import type { Io } from "../context.ts";
 import { errnoCode } from "./serve-health.ts";
 
 const MAX_LOG_BYTES = 128 * 1024;
@@ -58,11 +59,20 @@ export function namesThisProcess(home: string): boolean {
   return record === null ? existsSync(file(home, "server.json")) : record.pid === process.pid;
 }
 
+/** Not `rmSync`: on Windows, Node 24.13 silently keeps a file whose path is not ASCII. */
+function remove(path: string): void {
+  try {
+    unlinkSync(path);
+  } catch (error) {
+    if (errnoCode(error) !== "ENOENT") throw error;
+  }
+}
+
 export const isStopped = (home: string): boolean => existsSync(file(home, "stopped"));
 
 export const setStopped = (home: string, stopped: boolean): void => {
   if (stopped) writeFileSync(file(home, "stopped"), "");
-  else rmSync(file(home, "stopped"), { force: true });
+  else remove(file(home, "stopped"));
 };
 
 /**
@@ -84,7 +94,7 @@ export function claimStart(home: string): "first" | "retry" | "busy" {
 }
 
 export const endStart = (home: string): void => {
-  rmSync(file(home, "starting"), { force: true });
+  remove(file(home, "starting"));
 };
 
 /** Keeps the newest half once the log outgrows its limit. */
@@ -104,9 +114,21 @@ export function openLog(home: string): number {
   return openSync(logFile(home), "a");
 }
 
-export const logLine = (home: string, text: string): void => {
-  appendFileSync(logFile(home), `${new Date().toISOString()} ${text}\n`);
-};
+/** The log is a courtesy: a home that cannot take a line never stops the server. */
+export function logLine(home: string, text: string): void {
+  try {
+    appendFileSync(logFile(home), `${new Date().toISOString()} ${text.trimEnd()}\n`);
+  } catch {
+    return;
+  }
+}
+
+/** What a background server prints goes to its log, whoever created the process. */
+export const logIo = (home: string): Io => ({
+  out: (text) => logLine(home, text),
+  err: (text) => logLine(home, text),
+  readStdin: async () => null,
+});
 
 export function lastLogLine(home: string): string {
   try {
