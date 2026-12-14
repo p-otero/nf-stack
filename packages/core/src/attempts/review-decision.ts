@@ -72,7 +72,7 @@ const NO_DIFF: GateDiff = {
 
 /** The newest succeeded implementation or repair, else the newest: the range's subject, so one
  * without a base asks for --base instead of falling back to an older attempt. */
-const defaultAttempt = (attempts: readonly Attempt[]): Attempt | null => {
+export const reviewSubject = (attempts: readonly Attempt[]): Attempt | null => {
   const writers = attempts.filter(deliversTaskChange);
   return (
     writers.findLast((attempt) => attempt.status === ATTEMPT_STATUS.SUCCEEDED) ??
@@ -81,9 +81,23 @@ const defaultAttempt = (attempts: readonly Attempt[]): Attempt | null => {
   );
 };
 
+const BASE_REQUIRED = "base_required";
+const HEAD_REQUIRED = "head_required";
+const GIT_FAILED = "git_failed";
+
+const RETRY_FLAGS: Readonly<Record<string, string>> = {
+  [BASE_REQUIRED]: " --base <sha>",
+  [HEAD_REQUIRED]: " --head <sha>",
+  [GIT_FAILED]: " --base <sha> --head <sha>",
+};
+
+/** The `nf review decide` call that answers a decision which could not be computed. */
+export const reviewDecideRetry = (taskKey: string, code: string): string =>
+  `nf review decide ${taskKey}${RETRY_FLAGS[code] ?? ""}`;
+
 const askForHead = (detail: string) =>
   new NfError({
-    code: "invalid_value",
+    code: HEAD_REQUIRED,
     message: `${detail}; pass --head`,
   });
 
@@ -91,7 +105,7 @@ const askForHead = (detail: string) =>
 const defaultBase = Effect.fnUntraced(function* (input: ReviewDecisionInput, attempt: Attempt) {
   const base = yield* taskChangeBase(input.root, attempt, input.attempts);
   if (base.kind === "unresolved") {
-    return yield* new NfError({ code: "invalid_value", message: `${base.detail}; pass --base` });
+    return yield* new NfError({ code: BASE_REQUIRED, message: `${base.detail}; pass --base` });
   }
   return base.kind === "base" ? base.sha : null;
 });
@@ -222,11 +236,11 @@ const manifestChanges = Effect.fnUntraced(function* (
 });
 
 const gateDiff = Effect.fnUntraced(function* (input: ReviewDecisionInput, gate: ReviewGate) {
-  const attempt = defaultAttempt(input.attempts);
+  const attempt = reviewSubject(input.attempts);
   const base = input.base ?? (attempt === null ? null : yield* defaultBase(input, attempt));
   if (base === null) {
     return yield* new NfError({
-      code: "invalid_value",
+      code: BASE_REQUIRED,
       message:
         attempt === null
           ? `${input.task.key} has no attempt with a base commit; pass --base`
@@ -237,7 +251,7 @@ const gateDiff = Effect.fnUntraced(function* (input: ReviewDecisionInput, gate: 
   const files = yield* changedFiles(input.root, base, head);
   if (files === null) {
     return yield* new NfError({
-      code: "git_failed",
+      code: GIT_FAILED,
       message: `git cannot diff ${base}..${head} in ${input.root}; check --base and --head`,
     });
   }

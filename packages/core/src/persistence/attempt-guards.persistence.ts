@@ -13,7 +13,7 @@ import {
 } from "@nf/contracts";
 import type { AttemptKind, AttemptLimit, PolicyLimits } from "@nf/contracts";
 import { REVIEW_DECISION_EVENT } from "../domain/review-gate.ts";
-import { deliversTaskChange } from "../domain/task-change.ts";
+import { deliversTaskChange, sameCommit } from "../domain/task-change.ts";
 import type { StoreContext } from "./store-rows.ts";
 
 /** What one guard sees of the start it may refuse; project-wide counts are the policy's scope. */
@@ -201,9 +201,6 @@ const integrationLock: AttemptGuard = (sql, request) => {
         },
   );
 };
-
-/** The same commit, which either side may have recorded abbreviated. */
-const sameCommit = (a: string, b: string): boolean => a.startsWith(b) || b.startsWith(a);
 
 /** How many commits an `attempt_updated` note says it added: each stored commit adds one `commit`. */
 const commitsAdded = (note: string | null): number =>

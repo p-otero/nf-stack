@@ -31,6 +31,7 @@ import type { RegisterProjectInput } from "./projects.persistence.ts";
 import type { EventExtra, StoreError } from "./store-rows.ts";
 import type { AddAttachmentInput } from "./attachments.persistence.ts";
 import { attachmentStore } from "./attachments.persistence.ts";
+import { attemptThreadsIn } from "./attempt-read.persistence.ts";
 import { attemptStore } from "./attempts.persistence.ts";
 import { coordinatorNoticeStore } from "./coordinator-notices.persistence.ts";
 import type { EnqueueNoticeInput, NoticeResult } from "./coordinator-notices.persistence.ts";
@@ -157,6 +158,7 @@ export class TaskStore extends Context.Service<
     readonly listAttempts: Op<Attempt[], [projectId: string, taskRef: string]>;
     /** Every attempt that may still be running in the project, oldest first. */
     readonly liveAttempts: Op<Attempt[], [projectId: string]>;
+    readonly attemptThreads: Op<string[], [projectId: string]>;
     readonly startAttempt: Op<
       Attempt,
       [projectId: string, taskRef: string, input: StartAttemptInput]
@@ -234,6 +236,7 @@ const make = Effect.fn("TaskStore.make")(function* (options: { readonly machine:
     ...brief,
     ...transitions,
     ...attempts,
+    attemptThreads: attemptThreadsIn(sql),
     ...reports,
     ...attachments,
     ...notices,

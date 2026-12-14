@@ -24,6 +24,7 @@ import type {
   TaskStatus,
 } from "@nf/contracts";
 import { acceptanceRefs } from "../domain/acceptance.ts";
+import { attemptUpdateNote } from "../domain/attempt-update-note.ts";
 import { formatAttemptKey, splitAttemptKey } from "../domain/keys.ts";
 import { parseThreadLink } from "../domain/thread-link.ts";
 import { isLiveAttemptStatus } from "../domain/transitions.ts";
@@ -91,6 +92,8 @@ export interface AttemptPatch {
   addCommits?: readonly string[] | undefined;
   addChecks?:
     readonly { command: string; result: string; detail?: string | null | undefined }[] | undefined;
+  /** `nf attempt report` filled these in by itself; nobody named them. */
+  fromReport?: boolean | undefined;
   actor?: ActorRole | undefined;
 }
 
@@ -241,9 +244,7 @@ export const attemptStore = (
     patch: AttemptPatch,
   ) {
     const row = yield* findAttemptRow(projectId, attemptKey);
-    const id = row.id;
-    const key = row.key;
-    const cur = row.status;
+    const { id, key, status: cur } = row;
     const sets: Record<string, string | null> = {};
     const changed: string[] = [];
     if (patch.status !== undefined) {
@@ -329,7 +330,7 @@ export const attemptStore = (
       yield* sql`UPDATE attempts SET ${sql.update(sets)} WHERE id = ${id}`;
       yield* event(row.task_id, "attempt_updated", patch.actor ?? ACTOR_ROLE.COORDINATOR, {
         attemptId: id,
-        note: `${key}: ${changed.join(", ")}`,
+        note: attemptUpdateNote(key, changed, patch.fromReport === true),
       });
     }
     return yield* getAttempt(projectId, key);
