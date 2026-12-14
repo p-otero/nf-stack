@@ -18,7 +18,9 @@ const codeBlock = definePrimitive({
   sync: (options) => ({ value: options.text ?? "" }),
   api: (context) => {
     let timer: ReturnType<typeof setTimeout> | undefined
-    context.onDestroy(() => clearTimeout(timer))
+    context.onDestroy(() => {
+      clearTimeout(timer)
+    })
     let text = context.options().text
     context.onOptions((options) => {
       if (options.text === text) return
@@ -36,7 +38,9 @@ const codeBlock = definePrimitive({
           () => {
             clearTimeout(timer)
             context.store.set({ copied: true })
-            timer = setTimeout(() => context.store.set({ copied: false }), COPIED_FOR)
+            timer = setTimeout(() => {
+              context.store.set({ copied: false })
+            }, COPIED_FOR)
             dispatch(context, "onCopy", code, { reason: "copy", event })
             return true
           },

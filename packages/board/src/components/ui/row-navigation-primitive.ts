@@ -101,7 +101,9 @@ const rowNavigation = definePrimitive({
           onToggle(id, event)
         }
       },
-      focus: (id?: string) => roving.focus(id),
+      focus: (id?: string) => {
+        roving.focus(id)
+      },
       active: () => context.store.get().active,
     }
   },

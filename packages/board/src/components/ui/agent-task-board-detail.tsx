@@ -1,12 +1,16 @@
 "use client"
 
-import type { ReactNode, Ref } from "react"
+import { memo, type ReactNode, type Ref } from "react"
 
 import type { TaskLink, TaskView, ThreadRef } from "@/lib/agent-task-types"
 import type { DetailPresentation } from "@/components/ui/agent-task-board-props"
 import type { TaskDisplayOptions } from "@/components/ui/task-card"
 import { TaskDetailDialog } from "@/components/ui/task-detail-dialog"
 import { TaskDetailPanel, type CloseReason } from "@/components/ui/task-detail-panel"
+
+// Perf: a step that changes the board but not the selected task leaves its details as they were.
+const BoardTaskDetailPanel = memo(TaskDetailPanel)
+const BoardTaskDetailDialog = memo(TaskDetailDialog)
 
 type AgentTaskBoardDetailProps = {
   presentation: DetailPresentation
@@ -48,7 +52,7 @@ function AgentTaskBoardDetail({
           {header}
           <div ref={bodyRef}>{children}</div>
         </div>
-        <TaskDetailDialog
+        <BoardTaskDetailDialog
           task={selected}
           presentation={presentation}
           {...display}
@@ -68,7 +72,7 @@ function AgentTaskBoardDetail({
       >
         <div className="min-w-0 flex-1">{children}</div>
         {selected && (
-          <TaskDetailPanel
+          <BoardTaskDetailPanel
             key={selected.id}
             task={selected}
             {...display}

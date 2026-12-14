@@ -6,7 +6,7 @@ import { DataTableCheckbox, type DataTableColumn } from "@/components/ui/data-ta
 import { NavigableCell, useCellNavigationActive } from "@/components/ui/cell-navigation"
 import { NavigableRow } from "@/components/ui/row-navigation"
 import { Empty } from "@/components/ui/empty"
-import { Skeleton } from "@/components/ui/skeleton"
+import { SkeletonLine } from "@/components/ui/skeleton"
 import { TableCell, TableRow } from "@/components/ui/table"
 import { assumeType } from "@/lib/narrow"
 import { cn } from "@/lib/utils"
@@ -20,6 +20,8 @@ type DataTableRowProps<Row> = {
   /** The checkbox's name; without it the row has no checkbox. */
   selectLabel?: string
   selected?: boolean
+  /** A press on the row opens it. */
+  pressable?: boolean
   /** Checks or unchecks the row by id; undefined `checked` flips it. */
   onToggle?: (id: string, checked?: boolean, event?: Event) => void
   /** The row's place among all rows, while the table is virtualized. */
@@ -47,9 +49,13 @@ const DataTableRow = assumeType<GenericDataTableRow>(
   }),
 )
 
-function assignRef(ref: unknown, node: HTMLElement | null) {
-  if (typeof ref === "function") return Reflect.apply(ref, undefined, [node])
+function assignRef(ref: unknown, node: HTMLElement | null): unknown {
+  if (typeof ref === "function") {
+    const cleanup: unknown = Reflect.apply(ref, undefined, [node])
+    return cleanup
+  }
   if (ref && typeof ref === "object") Reflect.set(ref, "current", node)
+  return undefined
 }
 
 function DataTableRowElement<Row>({
@@ -58,6 +64,7 @@ function DataTableRowElement<Row>({
   columns,
   selectLabel,
   selected = false,
+  pressable = false,
   onToggle,
   index,
   position,
@@ -72,7 +79,7 @@ function DataTableRowElement<Row>({
       const unmeasure = measure?.(node)
       return () => {
         if (typeof unmeasure === "function") unmeasure()
-        if (typeof cleanup === "function") cleanup()
+        if (typeof cleanup === "function") Reflect.apply(cleanup, undefined, [])
         else assignRef(ref, null)
       }
     },
@@ -88,7 +95,7 @@ function DataTableRowElement<Row>({
       aria-rowindex={index === undefined ? undefined : index + 2}
       data-row-id={id}
       data-selected={selected ? "" : undefined}
-      className={rowClassName}
+      className={cn(rowClassName, pressable && "cursor-pointer")}
     >
       {selectLabel !== undefined &&
         cellAt(
@@ -110,7 +117,7 @@ function DataTableRowElement<Row>({
             data-align={column.align}
             wrap={column.wrap}
             className={cn(
-              "data-[align=center]:text-center data-[align=end]:text-end",
+              "data-[align=center]:text-center data-[align=end]:text-end not-last:data-[align=end]:pe-section",
               cells && cellClassName,
               column.cellClassName,
             )}
@@ -148,9 +155,7 @@ function DataTableLoadingRows({ rows, columns }: { rows: number; columns: number
     <TableRow key={`loading-${row}`} data-slot="data-table-loading-row" className="hover:bg-transparent">
       {Array.from({ length: columns }, (_cell, column) => (
         <TableCell key={column}>
-          <div className="flex h-lh items-center">
-            <Skeleton className="h-4 w-full max-w-40" />
-          </div>
+          <SkeletonLine className="max-w-40" />
         </TableCell>
       ))}
     </TableRow>

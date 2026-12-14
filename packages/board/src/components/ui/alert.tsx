@@ -34,24 +34,21 @@ type AlertProps = PartProps<"div"> & {
    * destructive tones, which interrupts a screen reader, `role="status"` otherwise. Off by default.
    */
   live?: boolean
-  /** @deprecated Use `live`. Always `role="alert"`, whatever the tone. */
-  announce?: boolean
 }
 
-function liveRole(tone: AlertTone, live?: boolean, announce?: boolean) {
-  if (announce) return "alert"
+function liveRole(tone: AlertTone, live?: boolean) {
   if (!live) return undefined
   return tone === "warning" || tone === "destructive" ? "alert" : "status"
 }
 
-function Alert({ className, tone, action, live, announce, render, children, ...props }: AlertProps) {
+function Alert({ className, tone, action, live, render, children, ...props }: AlertProps) {
   const resolvedTone = tone ?? "info"
   return renderElement(
     "div",
     {
       "data-slot": "alert",
       "data-tone": resolvedTone,
-      role: liveRole(resolvedTone, live, announce),
+      role: liveRole(resolvedTone, live),
       className: cn(alertVariants({ tone }), className),
       ...props,
       children: (

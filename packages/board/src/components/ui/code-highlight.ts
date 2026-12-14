@@ -209,8 +209,15 @@ function diffKind(line: string): DiffKind | undefined {
   return undefined
 }
 
-/** A language whose parser hasn't loaded yet comes back plain; call `loadParser` and highlight again once it resolves. */
-function highlight(code: string, language: CodeLanguage, parser = parsers.get(language)): CodeLine[] {
+/**
+ * A language whose parser hasn't loaded yet, or a `null` parser, comes back plain; call `loadParser` and highlight
+ * again once it resolves.
+ */
+function highlight(
+  code: string,
+  language: CodeLanguage,
+  parser: Parser | null | undefined = parsers.get(language),
+): CodeLine[] {
   if (language === "diff") {
     return code.split("\n").map((line) => ({ tokens: line ? [{ text: line }] : [], diff: diffKind(line) }))
   }

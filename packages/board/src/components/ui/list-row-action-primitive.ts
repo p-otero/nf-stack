@@ -19,7 +19,7 @@ type ListRowActionOptions = {
   perform?: (id: string) => void
 }
 
-function reasonOf(options: unknown): { reason: ListRowActionReason; event?: Event } {
+function refusalReason(options: unknown): { reason: ListRowActionReason; event?: Event } {
   if (typeof options !== "object" || options === null) return { reason: "imperative" }
   const { reason = "imperative", event } = options as ChangeOptions<ListRowActionReason>
   return { reason, event: event instanceof Event ? event : undefined }
@@ -48,7 +48,7 @@ const listRowAction = definePrimitive({
           const ids = rows().map((candidate) => candidate.value)
           throw new RangeError(`No row "${String(id)}" offers this action. Rows: ${ids.join(", ")}.`)
         }
-        const details = reasonOf(options)
+        const details = refusalReason(options)
         if (row.disabled !== undefined) {
           const why = row.disabled ? `: ${row.disabled}` : ""
           return unavailable("run", `isn't available on "${row.label}"${why}`, details)

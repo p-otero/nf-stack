@@ -88,10 +88,10 @@ function createLineSelection(source: SelectionSource) {
 
   return {
     select,
-    onSelect(next: SelectHandler) {
+    onSelect: (next: SelectHandler) => {
       handler = next
     },
-    moved(cell: GridCell, from: GridCell | null, shift: boolean, reason: GridFocusReason, event?: Event) {
+    moved: (cell: GridCell, from: GridCell | null, shift: boolean, reason: GridFocusReason, event?: Event) => {
       if (shift) select(from, cell, true, reason === "item-press" ? "item-press" : "list-navigation", event)
       else if (reason === "item-press" && pressedLeftOfCode(event)) select(cell, cell, false, "item-press", event)
     },

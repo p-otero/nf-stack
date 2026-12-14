@@ -4,45 +4,12 @@ import { Button as ButtonPrimitive, type ButtonState } from "@ui-sdk/react/butto
 import { cva, type VariantProps } from "class-variance-authority"
 import { Children, isValidElement, useRef, type ComponentProps, type ReactNode } from "react"
 
+import { buttonVariants } from "@/components/ui/button-variants"
 import { ShortcutHint, useAriaKeyshortcuts, useShortcut } from "@/components/ui/shortcuts"
 import { Spinner } from "@/components/ui/spinner"
 import { ControlTooltip, type ControlTooltipOption } from "@/components/ui/tooltip"
-import { cnState } from "@/lib/utils"
+import { cn, cnState } from "@/lib/utils"
 import { assumeType } from "@/lib/narrow"
-
-const buttonVariants = cva(
-  "touch-target inline-flex shrink-0 not-data-pending:[&>[data-show=pending]]:hidden cursor-pointer items-center justify-center gap-inline rounded-control text-sm font-medium whitespace-nowrap transition-colors outline-none select-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background data-disabled:not-data-pending:cursor-not-allowed data-disabled:not-data-pending:opacity-50 active:not-data-disabled:translate-y-px data-pending:relative data-pending:cursor-progress data-pending:[&>[data-slot=spinner]+*]:hidden data-pending:has-[>[data-slot=spinner][data-overlay]]:text-transparent! [&_svg]:pointer-events-none [&_svg]:size-4 [&_svg]:shrink-0",
-  {
-    variants: {
-      variant: {
-        default: "bg-primary text-primary-foreground hover:bg-primary/90",
-        secondary:
-          "bg-secondary/(--control-glass-opacity) text-secondary-foreground glass-control glass-control-edge hover:bg-secondary/80",
-        outline:
-          "border border-control-edge bg-background/(--glass-opacity) glass-control hover:bg-accent hover:text-accent-foreground",
-        ghost: "hover:bg-accent hover:text-accent-foreground hover:glass-control",
-        destructive: "bg-destructive text-destructive-foreground hover:bg-destructive/90",
-        link: "text-link underline-offset-4 hover:underline",
-      },
-      size: {
-        sm: "h-control-sm px-control-x",
-        default: "h-control px-control-x",
-        lg: "h-control-lg px-control-x text-base",
-        icon: "size-control",
-      },
-      wrap: {
-        true: "h-auto shrink whitespace-normal py-inset-chip text-center",
-        false: "",
-      },
-    },
-    compoundVariants: [
-      { wrap: true, size: "sm", class: "min-h-control-sm" },
-      { wrap: true, size: "default", class: "min-h-control" },
-      { wrap: true, size: "lg", class: "min-h-control-lg" },
-    ],
-    defaultVariants: { variant: "default", size: "default", wrap: false },
-  },
-)
 
 type ButtonVariants = VariantProps<typeof buttonVariants>
 
@@ -197,5 +164,32 @@ function Button({
   )
 }
 
-export { Button, buttonVariants, withSpinner as withPendingSpinner }
-export type { ButtonLookProps, ButtonProps }
+type ButtonLabelProps = ComponentProps<"span"> & {
+  /** Every other label the button shows, like "Copied" beside "Copy": the button keeps the width of the longest. */
+  alternatives: readonly ReactNode[]
+}
+
+/**
+ * A label that changes (Copy and Copied, Locate and Locating) without resizing its button or moving what's beside it:
+ * the labels share one grid cell and the ones not shown keep their width, hidden.
+ */
+function ButtonLabel({ alternatives, className, children, ...props }: ButtonLabelProps) {
+  return (
+    <span data-slot="button-label" className={cn("inline-grid", className)} {...props}>
+      <span className="col-start-1 row-start-1">{children}</span>
+      {alternatives.map((alternative, index) => (
+        <span
+          // oxlint-disable-next-line react/no-array-index-key -- the labels are a fixed list in a fixed order
+          key={index}
+          aria-hidden="true"
+          className="invisible col-start-1 row-start-1"
+        >
+          {alternative}
+        </span>
+      ))}
+    </span>
+  )
+}
+
+export { Button, ButtonLabel, buttonVariants, withSpinner as withPendingSpinner }
+export type { ButtonLabelProps, ButtonLookProps, ButtonProps }

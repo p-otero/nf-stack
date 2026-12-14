@@ -15,6 +15,8 @@ type UseShortcutOptions = {
   enabled?: boolean
   /** What it does, for the `ShortcutsDialog`. Without one it still runs but isn't listed. */
   description?: string
+  /** The heading `ShortcutsDialog` lists it under, outside a `ShortcutScope`. */
+  group?: string
   /** Whether it runs while focus is in a text field or contenteditable. Shortcuts with ⌘, Ctrl or ⌥ always do. */
   allowInInput?: boolean
   /** Checked on every key press. */
@@ -37,7 +39,7 @@ function layerOf(layer: UseShortcutOptions["layer"], scope: ScopeContextValue | 
 function useShortcut(
   keys: string | null | undefined,
   handler: (event: KeyboardEvent) => void,
-  { scope, enabled = true, description, allowInInput, when, layer }: UseShortcutOptions = {},
+  { scope, enabled = true, description, group, allowInInput, when, layer }: UseShortcutOptions = {},
 ) {
   const context = use(ScopeContext)
   const resolvedScope = scope === null ? undefined : (scope ?? context?.scope)
@@ -57,14 +59,17 @@ function useShortcut(
     }
     return addShortcut({
       keys,
-      handler: (event) => latest.current.handler(event),
+      handler: (event) => {
+        latest.current.handler(event)
+      },
       scope: resolvedScope,
       layer: hasLayer ? currentLayer : undefined,
       description,
+      group,
       allowInInput,
       when: () => latest.current.when?.() ?? true,
     })
-  }, [keys, enabled, resolvedScope, hasLayer, description, allowInInput])
+  }, [keys, enabled, resolvedScope, hasLayer, description, group, allowInInput])
 }
 
 export { ScopeContext, useShortcut }

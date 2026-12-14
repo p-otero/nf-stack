@@ -75,7 +75,9 @@ function attachFastLink(root: HTMLElement, options: () => FastLinkOptions) {
     else if (hashRoute && view) view.location.hash = intent.url.hash
     else view?.location.assign(intent.url.href)
   }
-  const navigate = (intent: FastLinkIntent) => follow(intent, false)
+  const navigate = (intent: FastLinkIntent) => {
+    follow(intent, false)
+  }
   const onPointerDown = (event: PointerEvent) => {
     press = event
     pendingPress = undefined

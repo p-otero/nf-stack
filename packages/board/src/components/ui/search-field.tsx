@@ -16,7 +16,7 @@ type InputProps = ComponentProps<typeof Input>
 type SearchFieldProps = {
   /** Accessible name for the search landmark and its input. */
   label: string
-  clearLabel?: string
+  labels?: { /** Names the clear button; "Clear search" by default. */ clear?: string }
   value?: string
   defaultValue?: string
   onValueChange?: InputProps["onValueChange"]
@@ -30,7 +30,7 @@ type SearchFieldProps = {
 
 function SearchField({
   label,
-  clearLabel = "Clear search",
+  labels,
   value,
   defaultValue,
   onValueChange,
@@ -60,7 +60,7 @@ function SearchField({
           disabled={disabled}
           className="[&::-webkit-search-cancel-button]:hidden"
         />
-        <InputClear aria-label={clearLabel} />
+        <InputClear aria-label={labels?.clear ?? "Clear search"} />
       </InputGroup>
     </SearchFieldRoot>
   )

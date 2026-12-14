@@ -68,7 +68,10 @@ function useTrailRows({ count, estimate, getKey, text, findable }: TrailRowsOpti
   const { pin: pinFlow, scrollToIndex: scrollFlow } = flow
   const { pin: pinLayered, scrollToIndex: scrollLayered } = layered
   const pin = useCallback(
-    (index: number | undefined) => (absolute ? pinLayered(index) : pinFlow(index)),
+    (index: number | undefined) => {
+      if (absolute) pinLayered(index)
+      else pinFlow(index)
+    },
     [absolute, pinFlow, pinLayered],
   )
   const { renderNow } = flow
@@ -84,7 +87,10 @@ function useTrailRows({ count, estimate, getKey, text, findable }: TrailRowsOpti
     [absolute, renderNow, scrollFlow, scrollLayered],
   )
   const scrollToIndex = useCallback(
-    (index: number) => (absolute ? scrollLayered(index) : scrollFlow(index)),
+    (index: number) => {
+      if (absolute) scrollLayered(index)
+      else scrollFlow(index)
+    },
     [absolute, scrollFlow, scrollLayered],
   )
 

@@ -3,7 +3,16 @@
 import type { ChangeDetails } from "@ui-sdk/core"
 import type { CollapsibleOpenChangeReason } from "@ui-sdk/react/collapsible"
 import { CollapsiblePanel } from "@ui-sdk/react/collapsible"
-import { Children, createContext, use, useId, useState, type ComponentProps, type ReactNode } from "react"
+import {
+  Children,
+  createContext,
+  isValidElement,
+  use,
+  useId,
+  useState,
+  type ComponentProps,
+  type ReactNode,
+} from "react"
 import { CircleMinusIcon, CirclePlusIcon } from "lucide-react"
 
 import { Badge } from "@/components/ui/badge"
@@ -50,6 +59,23 @@ const toneColor = {
 function CollapseIcon({ collapsed }: { collapsed: boolean }) {
   const Icon = collapsed ? CirclePlusIcon : CircleMinusIcon
   return <Icon data-slot="board-column-collapse-icon" data-icon={collapsed ? "circle-plus" : "circle-minus"} />
+}
+
+// Perf: each card is its own list item, so UI SDK reads a card's row from the card and not from the whole column
+// (the column's <li>), which costs every component on a card the text of every card around it.
+function StaticCardList({ children, inTransferBoard }: { children: ReactNode; inTransferBoard: boolean }) {
+  if (inTransferBoard) return children
+  const cards = Children.toArray(children)
+  if (cards.length === 0) return null
+  return (
+    <ul data-slot="board-column-cards" className="flex flex-col gap-items">
+      {cards.map((card, index) => (
+        <li key={isValidElement(card) && card.key !== null ? card.key : index} data-slot="board-column-card">
+          {card}
+        </li>
+      ))}
+    </ul>
+  )
 }
 
 const nextHeadingLevel = { 2: 3, 3: 4, 4: 5, 5: 6, 6: 6 } as const satisfies Record<HeadingLevel, HeadingLevel>
@@ -171,7 +197,7 @@ function BoardColumn({
               {cards}
             </BoardList>
           ) : (
-            !isEmpty && cards
+            !isEmpty && <StaticCardList inTransferBoard={lists !== null}>{cards}</StaticCardList>
           )}
         </ScrollAreaContent>
       </ScrollAreaViewport>
@@ -230,6 +256,7 @@ type BoardColumnGroupProps = Omit<ComponentProps<"section">, "title"> & {
 
 function BoardColumnGroup({ title, count, className, children, ...props }: BoardColumnGroupProps) {
   const titleId = useId()
+  const inTransferBoard = useBoardLists() !== null
   const Heading = `h${use(HeadingLevelContext)}` as const
   return (
     <section
@@ -244,7 +271,7 @@ function BoardColumnGroup({ title, count, className, children, ...props }: Board
         </Heading>
         <Count value={count} />
       </div>
-      {children}
+      <StaticCardList inTransferBoard={inTransferBoard}>{children}</StaticCardList>
     </section>
   )
 }

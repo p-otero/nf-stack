@@ -9,6 +9,8 @@ type ShortcutRegistration = {
   scope?: string
   layer?: ShortcutLayer
   description?: string
+  /** The heading `ShortcutsDialog` lists it under when it has no scope: "Go to", "Orders". */
+  group?: string
   allowInInput?: boolean
   when?: () => boolean
 }
@@ -20,9 +22,10 @@ type ListedShortcut = {
   description: string
   scope?: string
   scopeLabel?: string
+  group?: string
 }
 
-type Entry = { keys: string; last: string[]; description?: string; scope?: string }
+type Entry = { keys: string; last: string[]; description?: string; scope?: string; group?: string }
 
 const SEQUENCE_TIMEOUT = 1200
 
@@ -76,9 +79,15 @@ function retainPrefix(prefix: string) {
     existing.count += 1
   } else {
     const offs = variantsOf(prefix).map((keys) =>
-      registerShortcut(keys, () => startPending(prefix), {
-        when: () => pending === null && !isTypingTarget(document.activeElement),
-      }),
+      registerShortcut(
+        keys,
+        () => {
+          startPending(prefix)
+        },
+        {
+          when: () => pending === null && !isTypingTarget(document.activeElement),
+        },
+      ),
     )
     const off = () => {
       for (const unregister of offs) unregister()
@@ -107,6 +116,7 @@ function addShortcut(registration: ShortcutRegistration) {
     last: variantsOf(second ?? first),
     description: registration.description,
     scope: registration.scope,
+    group: registration.group,
   }
   const options = { scope: registration.scope, layer: registration.layer, allowInInput: registration.allowInInput }
   const description = registration.description
@@ -196,6 +206,7 @@ function listShortcuts(): ListedShortcut[] {
       description: info.description,
       scope: info.scope,
       scopeLabel: info.scope === undefined ? undefined : scopeLabels.get(info.scope)?.at(-1),
+      group: entry?.group,
     })
   }
   return result

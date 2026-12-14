@@ -16,7 +16,9 @@ function useNow({ now, intervalMs = 30_000 }: UseNowOptions = {}) {
   useEffect(() => {
     if (fixed !== undefined) return
     let timer: ReturnType<typeof setInterval> | undefined
-    const update = () => setTick(Date.now())
+    const update = () => {
+      setTick(Date.now())
+    }
     const stop = () => {
       clearInterval(timer)
       timer = undefined
@@ -26,7 +28,10 @@ function useNow({ now, intervalMs = 30_000 }: UseNowOptions = {}) {
       if (!document.hidden) timer = setInterval(update, intervalMs)
     }
     const onVisibilityChange = () => {
-      if (document.hidden) return stop()
+      if (document.hidden) {
+        stop()
+        return
+      }
       update()
       start()
     }

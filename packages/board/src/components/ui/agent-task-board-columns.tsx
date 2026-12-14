@@ -1,7 +1,7 @@
 "use client"
 
 import type { ChangeDetails, TransferLists, TransferReason } from "@ui-sdk/core"
-import { useMemo, type ReactNode } from "react"
+import { memo, useMemo, type ReactNode } from "react"
 
 import {
   TASK_STATUSES,
@@ -20,7 +20,7 @@ import { isOneOf } from "@/lib/narrow"
 
 type AgentTaskBoardColumnsProps = {
   columns: StatusColumn[]
-  selectedTaskId: string | null
+  selected: string | null
   display: TaskDisplayOptions & { labels: AgentTaskBoardLabels }
   onCollapsedChange: (status: TaskStatus, collapsed: boolean) => void
   /** Each column's accent tone; none leaves the columns plain. */
@@ -67,29 +67,36 @@ function GroupCards({ group, render }: { group: Group; render: (id: string) => R
   return <BoardList value={groupList(group)}>{ids.map(render)}</BoardList>
 }
 
-function AgentTaskBoardColumns({
-  columns,
-  selectedTaskId,
-  display,
-  onCollapsedChange,
-  tones,
-  renderCardActions,
-  onMoveTask,
-  canMoveTask,
-}: AgentTaskBoardColumnsProps) {
-  const { labels } = display
-  const movable = onMoveTask !== undefined
-  const byId = useMemo(
-    () => new Map(columns.flatMap((column) => column.tasks.map((task) => [task.id, task]))),
-    [columns],
-  )
-  const lists = useMemo(() => (movable ? listsOf(columns) : undefined), [movable, columns])
+type StatusColumnViewProps = {
+  column: StatusColumn
+  /** The selected task's id when this column can hold it, so a selection elsewhere leaves the column as it was. */
+  selected: string | null
+  display: TaskDisplayOptions & { labels: AgentTaskBoardLabels }
+  byId: ReadonlyMap<string, TaskView>
+  movable: boolean
+  tone?: Tone
+  renderCardActions?: (task: TaskView) => ReactNode
+  onCollapsedChange: (status: TaskStatus, collapsed: boolean) => void
+}
 
+// Perf: a column renders again only when its own tasks or selection change, so selecting a card or filtering one
+// column leaves the others as they were.
+const StatusColumnView = memo(function StatusColumnView({
+  column,
+  selected,
+  display,
+  byId,
+  movable,
+  tone,
+  renderCardActions,
+  onCollapsedChange,
+}: StatusColumnViewProps) {
+  const { labels } = display
   const card = (task: TaskView) => (
     <TaskCard
       key={task.id}
       task={task}
-      selected={task.id === selectedTaskId}
+      selected={task.id === selected}
       renderActions={renderCardActions}
       movable={movable}
       {...display}
@@ -104,6 +111,60 @@ function AgentTaskBoardColumns({
       </BoardItem>
     )
   }
+
+  let content: ReactNode | ((ids: string[]) => ReactNode)
+  if (column.groups) {
+    const { ready, waiting } = column.groups
+    const groups: { group: Group; title: string; tasks: TaskView[] }[] = [
+      { group: "ready", title: labels.ready, tasks: ready },
+      { group: "waiting", title: labels.waiting, tasks: waiting },
+    ]
+    content = groups
+      .filter(({ tasks }) => movable || tasks.length > 0)
+      .map(({ group, title, tasks }) => (
+        <BoardColumnGroup key={group} title={title} count={tasks.length}>
+          {movable ? <GroupCards group={group} render={movableCard} /> : tasks.map(card)}
+        </BoardColumnGroup>
+      ))
+  } else {
+    content = movable ? (ids: string[]) => ids.map(movableCard) : column.tasks.map(card)
+  }
+  return (
+    <BoardColumn
+      value={movable && !column.groups ? column.status : undefined}
+      data-status={column.status}
+      title={labels.columns[column.status]}
+      tone={tone}
+      count={column.tasks.length}
+      collapsed={column.collapsed}
+      onCollapsedChange={(collapsed) => {
+        onCollapsedChange(column.status, collapsed)
+      }}
+      empty={<p className="text-sm text-muted-foreground">{labels.empty.column}</p>}
+      labels={labels.components.boardColumn}
+    >
+      {content}
+    </BoardColumn>
+  )
+})
+
+function AgentTaskBoardColumns({
+  columns,
+  selected,
+  display,
+  onCollapsedChange,
+  tones,
+  renderCardActions,
+  onMoveTask,
+  canMoveTask,
+}: AgentTaskBoardColumnsProps) {
+  const { labels } = display
+  const movable = onMoveTask !== undefined
+  const byId = useMemo(
+    () => new Map(columns.flatMap((column) => column.tasks.map((task) => [task.id, task]))),
+    [columns],
+  )
+  const lists = useMemo(() => (movable ? listsOf(columns) : undefined), [movable, columns])
 
   const accepts = (id: string, list: string) => {
     const task = byId.get(id)
@@ -125,41 +186,19 @@ function AgentTaskBoardColumns({
     onMoveTask({ id: task.id, from: task.status, to, index: details.index, before }, details)
   }
 
-  const board = columns.map((column) => {
-    let content: ReactNode | ((ids: string[]) => ReactNode)
-    if (column.groups) {
-      const { ready, waiting } = column.groups
-      const groups: { group: Group; title: string; tasks: TaskView[] }[] = [
-        { group: "ready", title: labels.ready, tasks: ready },
-        { group: "waiting", title: labels.waiting, tasks: waiting },
-      ]
-      content = groups
-        .filter(({ tasks }) => movable || tasks.length > 0)
-        .map(({ group, title, tasks }) => (
-          <BoardColumnGroup key={group} title={title} count={tasks.length}>
-            {movable ? <GroupCards group={group} render={movableCard} /> : tasks.map(card)}
-          </BoardColumnGroup>
-        ))
-    } else {
-      content = movable ? (ids: string[]) => ids.map(movableCard) : column.tasks.map(card)
-    }
-    return (
-      <BoardColumn
-        key={column.status}
-        value={movable && !column.groups ? column.status : undefined}
-        data-status={column.status}
-        title={labels.columns[column.status]}
-        tone={tones?.[column.status]}
-        count={column.tasks.length}
-        collapsed={column.collapsed}
-        onCollapsedChange={(collapsed) => onCollapsedChange(column.status, collapsed)}
-        empty={<p className="text-sm text-muted-foreground">{labels.empty.column}</p>}
-        labels={labels.components.boardColumn}
-      >
-        {content}
-      </BoardColumn>
-    )
-  })
+  const board = columns.map((column) => (
+    <StatusColumnView
+      key={column.status}
+      column={column}
+      selected={movable || column.tasks.some((task) => task.id === selected) ? selected : null}
+      display={display}
+      byId={byId}
+      movable={movable}
+      tone={tones?.[column.status]}
+      renderCardActions={renderCardActions}
+      onCollapsedChange={onCollapsedChange}
+    />
+  ))
 
   if (!lists) return <Board aria-label={labels.views.board}>{board}</Board>
   return (

@@ -1,3 +1,5 @@
+import { memo } from "react"
+
 import type { BoardSummary } from "@/lib/agent-task-board-model"
 import type { AgentTaskBoardLabels } from "@/components/ui/agent-task-labels"
 import { Stat, StatGroup, StatLabel, StatValue } from "@/components/ui/stat"
@@ -11,7 +13,13 @@ type AgentTaskBoardSummaryProps = {
   className?: string
 }
 
-function AgentTaskBoardSummary({ summary, labels, locale, formatCurrency, className }: AgentTaskBoardSummaryProps) {
+function AgentTaskBoardSummaryComponent({
+  summary,
+  labels,
+  locale,
+  formatCurrency,
+  className,
+}: AgentTaskBoardSummaryProps) {
   const text = labels.summary
   const { accepted, rated } = summary.acceptedFirstPass
   return (
@@ -40,6 +48,9 @@ function AgentTaskBoardSummary({ summary, labels, locale, formatCurrency, classN
     </StatGroup>
   )
 }
+
+// Perf: selecting a task or switching the view leaves the totals as they were.
+const AgentTaskBoardSummary = memo(AgentTaskBoardSummaryComponent)
 
 export { AgentTaskBoardSummary }
 export type { AgentTaskBoardSummaryProps }

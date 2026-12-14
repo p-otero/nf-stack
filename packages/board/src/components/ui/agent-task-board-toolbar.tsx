@@ -1,5 +1,6 @@
 "use client"
 
+import { memo } from "react"
 import { ClockIcon } from "lucide-react"
 
 import {
@@ -9,6 +10,7 @@ import {
   type FilterOptions,
   type TaskFilters,
 } from "@/lib/agent-task-board-model"
+import { useTimeZone } from "@/lib/locale"
 import { formatInstant } from "@/lib/time"
 import type { AgentTaskBoardController, BoardView } from "@/components/ui/agent-task-board-primitive"
 import type { AgentTaskBoardLabels } from "@/components/ui/agent-task-labels"
@@ -93,7 +95,7 @@ type AgentTaskBoardToolbarProps = {
 
 const clearedFilters = (controls: readonly FilterControl[]) => recordOf(controls, () => null)
 
-function AgentTaskBoardToolbar({
+function AgentTaskBoardToolbarComponent({
   options,
   filters,
   view,
@@ -101,12 +103,13 @@ function AgentTaskBoardToolbar({
   controller,
   generatedAt,
   locale,
-  timeZone,
+  timeZone: timeZoneProp,
   stages,
   stageCounts,
   noStage,
   controls,
 }: AgentTaskBoardToolbarProps) {
+  const timeZone = useTimeZone(timeZoneProp)
   const filtered = activeFilters(filters, controls).length > 0
   const choices = (["project", "profile", "model"] as const).filter(
     (name) => controls.includes(name) && options[choiceSources[name]].length > 0,
@@ -121,7 +124,9 @@ function AgentTaskBoardToolbar({
             className="flex items-center gap-inline text-sm text-muted-foreground"
           >
             <ClockIcon className="size-4" />
-            <time dateTime={generatedAt}>{labels.snapshot(formatInstant(generatedAt, { locale, timeZone }))}</time>
+            <time dateTime={generatedAt} suppressHydrationWarning>
+              {labels.snapshot(formatInstant(generatedAt, { locale, timeZone }))}
+            </time>
           </p>
         )}
         <SegmentedControl<BoardView>
@@ -142,7 +147,7 @@ function AgentTaskBoardToolbar({
             {search && (
               <SearchField
                 label={labels.filters.search}
-                clearLabel={labels.filters.clearSearch}
+                labels={{ clear: labels.filters.clearSearch }}
                 placeholder={labels.filters.searchPlaceholder}
                 value={filters.query ?? ""}
                 onValueChange={(value) => controller.filter({ query: value || null }, { reason: "input-change" })}
@@ -187,6 +192,9 @@ function AgentTaskBoardToolbar({
     </div>
   )
 }
+
+// Perf: an agent step or a click that changes neither filters nor view leaves the toolbar as it was.
+const AgentTaskBoardToolbar = memo(AgentTaskBoardToolbarComponent)
 
 export { AgentTaskBoardToolbar, clearedFilters }
 export type { AgentTaskBoardToolbarProps }

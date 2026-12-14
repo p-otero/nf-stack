@@ -58,18 +58,18 @@ function checkOrder(next: unknown, current: readonly string[]): string[] {
   return keys
 }
 
-function reasonOf(options: unknown): { reason: SortableReason; event?: Event } {
+function refusalReason(options: unknown): { reason: SortableReason; event?: Event } {
   if (typeof options !== "object" || options === null) return { reason: "imperative" }
   const { reason = "imperative", event } = options as ChangeOptions<SortableReason>
   return { reason, event: event instanceof Event ? event : undefined }
 }
 
-const textOf = (el: HTMLElement | undefined) => el?.textContent?.replaceAll(/\s+/g, " ").trim() || undefined
+const stringOf = (el: HTMLElement | undefined) => el?.textContent.replaceAll(/\s+/g, " ").trim() || undefined
 
 function shown(options: SortableOptions) {
   return {
     handle: options.handle ?? false,
-    orientation: options.orientation ?? ("vertical" as ReorderOrientation),
+    orientation: options.orientation ?? "vertical",
     agentMoves: options.agentMoves ?? true,
     preview: options.preview ?? false,
     disabledKeys: options.disabledKeys ?? ([] as readonly string[]),
@@ -143,11 +143,11 @@ const sortable = definePrimitive({
       preview: context.options().preview ?? false,
       createAutoScroll: autoScroll === false ? false : { edge: 40, speed: 14, ...autoScroll },
       disabled: ({ key }) => disabled(key),
-      label: (key) => context.options().itemLabel?.(key) ?? textOf(itemElement(key)),
+      label: (key) => context.options().itemLabel?.(key) ?? stringOf(itemElement(key)),
       message: (message) => labels().message(message),
     })
     const itemElement = (key: string) => roving.items().find((item) => item.key === key)?.el
-    const labelOf = (key: string) => context.options().itemLabel?.(key) ?? textOf(itemElement(key)) ?? key
+    const labelOf = (key: string) => context.options().itemLabel?.(key) ?? stringOf(itemElement(key)) ?? key
     const check = (key: unknown) => {
       const { value } = context.store.get()
       if (typeof key !== "string" || !value.includes(key)) {
@@ -182,7 +182,7 @@ const sortable = definePrimitive({
         const next = checkOrder(order, value)
         const moved = next.filter((key, index) => key !== value[index] && disabled(key))
         if (moved.length > 0) throw new Error(`Items can't be moved: ${moved.join(", ")}.`)
-        return settled(change("value", next, reasonOf(options)), "reorder", reasonOf(options))
+        return settled(change("value", next, refusalReason(options)), "reorder", refusalReason(options))
       },
       press(event: PointerEvent, key: string) {
         const why = { reason: "item-press" as const, event }
@@ -258,7 +258,11 @@ const sortable = definePrimitive({
       },
       bind: (el, part) => {
         const cleanups = [part.api.roving.bind(el, part), part.api.drag.bind(el, part)]
-        return () => cleanups.forEach((cleanup) => cleanup())
+        return () => {
+          cleanups.forEach((cleanup) => {
+            cleanup()
+          })
+        }
       },
     }),
     handle: slot<{ value: string }>({

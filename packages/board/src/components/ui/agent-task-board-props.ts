@@ -38,9 +38,9 @@ interface AgentTaskBoardBaseProps {
   columnAccent?: ColumnAccent
   /** Overrides `taskStatusAccentTones`; the cards' status icons follow. */
   columnTones?: Partial<Record<TaskStatus, Tone>>
-  selectedTaskId?: string | null
-  defaultSelectedTaskId?: string | null
-  onSelectTask?: (id: string | null) => void
+  selected?: string | null
+  defaultSelected?: string | null
+  onSelectedChange?: (id: string | null) => void
   labels?: AgentTaskBoardLabelsInput
   formatCurrency?: (usd: number) => string
   renderThreadLink?: (thread: ThreadRef) => ReactNode

@@ -37,9 +37,8 @@ const listPopupClassName =
   // oxlint-disable-next-line eskais/scroll-area -- the floating list of Select, Combobox and Autocomplete, capped by UI SDK like dropdown-menu's; SelectList inside it can be a scroll area
   "m-0 max-h-(--available-height) min-w-(--anchor-width) overflow-y-auto overscroll-contain surface-floating p-inline outline-none transition-opacity duration-micro ease-standard data-ending-style:opacity-0 data-starting-style:opacity-0"
 
-// Spec: a tint alone misses the 3:1 a state needs (WCAG 1.4.11), so the highlight also draws a full ring.
 const listItemClassName =
-  "flex min-h-control-sm cursor-default items-center gap-inline rounded-control px-inset-item text-sm outline-none select-none data-disabled:cursor-not-allowed data-disabled:opacity-50 data-highlighted:bg-accent data-highlighted:text-accent-foreground data-highlighted:ring-2 data-highlighted:ring-ring data-highlighted:ring-inset [&_svg]:size-4 [&_svg]:shrink-0"
+  "flex min-h-control-sm cursor-default items-center gap-inline rounded-control px-inset-item text-sm outline-none select-none data-disabled:cursor-not-allowed data-disabled:opacity-50 data-highlighted:item-highlight [&_svg]:size-4 [&_svg]:shrink-0"
 
 const listIndicatorClassName = "ms-auto inline-flex items-center"
 
@@ -111,12 +110,12 @@ function SelectSeparator({ className, ...props }: ComponentProps<typeof SelectSe
   return <SelectSeparatorPrimitive className={cnState(listSeparatorClassName, className)} {...props} />
 }
 
-type SelectValueChangeDetails = Parameters<NonNullable<SelectPrimitiveProps<string, false>["onValueChange"]>>[1]
+type SelectValueChangeDetails = Parameters<NonNullable<SelectPrimitiveProps["onValueChange"]>>[1]
 
 type WithoutItems<Props> = Props extends unknown ? Omit<Props, "items"> : never
 
 // Workaround: UI SDK's `SelectProps<T, false>` still admits `multiple: true`; this is its single-value variant only.
-type SingleSelectProps<T> = SelectPrimitiveProps<T, false> & { multiple?: false }
+type SingleSelectProps<T> = SelectPrimitiveProps<T> & { multiple?: false }
 
 type SelectOption<T = string> = { value: T; label: string; disabled?: boolean; description?: ReactNode }
 type SelectOptionGroup<T = string> = { label: string; options: readonly SelectOption<T>[] }
@@ -130,7 +129,7 @@ type SelectProps<T = string, Multiple extends boolean | undefined = false> = Wit
   /** The choices as data, flat or in groups. Without children, the trigger and list render from them. */
   options?: SelectOptions<T>
   /** The label of a first "none" choice that sets the value to `null`, like "No team". Single selects only. */
-  clearable?: string
+  emptyOption?: string
   /** Names the trigger when no `FieldLabel` or `SelectLabel` does. Used only when rendering from `options`. */
   "aria-label"?: string
   /** The trigger's height when rendering from `options`: `sm` for toolbars and filters (not with a floating label). */
@@ -143,16 +142,10 @@ type DataAttributes = { [attribute: `data-${string}`]: string | number | boolean
 
 const noneValue = "\u0000eskais-select-none"
 
-function noneOf<T>(): T {
-  // Workaround: a sentinel the list holds in T's place for the "none" choice; it is never reported, since onValueChange maps it to
-  // null, so a T that isn't a string never meets it.
-  return assumeType<T>(noneValue)
-}
-
 const isGroup = <T,>(option: SelectOption<T> | SelectOptionGroup<T>): option is SelectOptionGroup<T> =>
   "options" in option
 
-function toListData<T>(options: SelectOptions<T>, clearable?: string): ListData<T> {
+function toListData<T>(options: SelectOptions<T>, emptyOption?: string): ListData<T> {
   const items: ListData<T> = options.map((option) =>
     isGroup(option)
       ? {
@@ -162,7 +155,10 @@ function toListData<T>(options: SelectOptions<T>, clearable?: string): ListData<
         }
       : { value: option.value, label: option.label, disabled: option.disabled },
   )
-  return clearable === undefined ? items : [{ value: noneOf<T>(), label: clearable }, ...items]
+  if (emptyOption === undefined) return items
+  // Workaround: a sentinel the list holds in T's place for the "none" choice; it is never reported, since onValueChange
+  // maps it to null, so a T that isn't a string never meets it.
+  return [{ value: assumeType<T>(noneValue), label: emptyOption }, ...items]
 }
 
 function OptionItem<T>({ option }: { option: SelectOption<T> }) {
@@ -181,18 +177,18 @@ function OptionItem<T>({ option }: { option: SelectOption<T> }) {
   )
 }
 
-function OptionList<T>({ options, clearable }: { options: SelectOptions<T>; clearable?: string }) {
+function OptionList<T>({ options, emptyOption }: { options: SelectOptions<T>; emptyOption?: string }) {
   return (
     <SelectContent>
-      {clearable === undefined ? null : (
-        <SelectItem<T> value={noneOf<T>()} className="text-muted-foreground">
-          {clearable}
+      {emptyOption === undefined ? null : (
+        <SelectItem value={noneValue} className="text-muted-foreground">
+          {emptyOption}
         </SelectItem>
       )}
       {options.map((option, index) =>
         isGroup(option) ? (
           <Fragment key={`group:${option.label}`}>
-            {index > 0 || clearable !== undefined ? <SelectSeparator /> : null}
+            {index > 0 || emptyOption !== undefined ? <SelectSeparator /> : null}
             <SelectGroup>
               <SelectGroupLabel>{option.label}</SelectGroupLabel>
               {option.options.map((item) => (
@@ -208,9 +204,9 @@ function OptionList<T>({ options, clearable }: { options: SelectOptions<T>; clea
   )
 }
 
-/** UI SDK's Select, plus `options` and `clearable`. With children it renders them, as the parts API always has. */
+/** UI SDK's Select, plus `options` and `emptyOption`. With children it renders them, as the parts API always has. */
 function Select<T = string, Multiple extends boolean | undefined = false>(props: SelectProps<T, Multiple>) {
-  const { options, clearable, "aria-label": ariaLabel, size, triggerProps, children, ...root } = props
+  const { options, emptyOption, "aria-label": ariaLabel, size, triggerProps, children, ...root } = props
   // Workaround: `Omit` over UI SDK's props, which distribute over a generic `Multiple`, can't be put back together by TypeScript;
   // `root` is those props less ours, with `items` readonly, which UI SDK only reads.
   const primitive = assumeType<SelectPrimitiveProps<T, Multiple>>(root)
@@ -218,7 +214,7 @@ function Select<T = string, Multiple extends boolean | undefined = false>(props:
   const one = assumeType<SingleSelectProps<T>>(root)
   const single = primitive.multiple !== true
   const [own, setOwn] = useState<SingleSelectProps<T>["value"] | T>(() => one.defaultValue ?? null)
-  const items = options ? toListData(options, single ? clearable : undefined) : primitive.items
+  const items = options ? toListData(options, single ? emptyOption : undefined) : primitive.items
   const rendered =
     children ??
     (options ? (
@@ -226,11 +222,11 @@ function Select<T = string, Multiple extends boolean | undefined = false>(props:
         <SelectTrigger aria-label={ariaLabel} size={size} {...triggerProps}>
           <SelectValue />
         </SelectTrigger>
-        <OptionList<T> options={options} clearable={single ? clearable : undefined} />
+        <OptionList<T> options={options} emptyOption={single ? emptyOption : undefined} />
       </>
     ) : null)
 
-  if (clearable === undefined || !single) {
+  if (emptyOption === undefined || !single) {
     return (
       <SelectPrimitive<T, Multiple> {...primitive} items={items}>
         {rendered}
@@ -243,22 +239,18 @@ function Select<T = string, Multiple extends boolean | undefined = false>(props:
     items,
     value: controlled ? one.value : own,
     onValueChange: (next: T | null, details: SelectValueChangeDetails) => {
-      const value = next === noneOf<T>() ? null : next
+      const value = Object.is(next, noneValue) ? null : next
       one.onValueChange?.(value, details)
       if (!details.canceled && !controlled) setOwn(value)
     },
   }
-  return <SelectPrimitive<T, false> {...clearing}>{rendered}</SelectPrimitive>
+  return <SelectPrimitive<T> {...clearing}>{rendered}</SelectPrimitive>
 }
 
 floatingLabelControls.add(Select)
 
-/** @deprecated Import `ChevronDownIcon` from `lucide-react`. */
-const ChevronIcon = ChevronDownIcon
-
 export {
   CheckIcon,
-  ChevronIcon,
   Select,
   SelectContent,
   SelectGroup,

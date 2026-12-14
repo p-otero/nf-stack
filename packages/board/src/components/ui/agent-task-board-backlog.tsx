@@ -18,7 +18,7 @@ import { TaskStatusIcon, taskStatusLabels } from "@/components/ui/task-status"
 
 type AgentTaskBoardBacklogProps = {
   tasks: TaskView[]
-  selectedTaskId: string | null
+  selected: string | null
   display: TaskDisplayOptions & { labels: AgentTaskBoardLabels }
   /** After Approve/Reject in each row, in every mode. */
   renderActions?: (task: TaskView) => ReactNode
@@ -110,7 +110,7 @@ function BacklogRow({
 }
 
 /** Proposals and to-do tasks that aren't ready, as rows grouped by why they wait. */
-function AgentTaskBoardBacklog({ tasks, selectedTaskId, display, renderActions }: AgentTaskBoardBacklogProps) {
+function AgentTaskBoardBacklog({ tasks, selected, display, renderActions }: AgentTaskBoardBacklogProps) {
   const { labels } = display
   const { proposed, notReady } = backlogGroups(tasks)
   if (proposed.length === 0 && notReady.length === 0) {
@@ -138,7 +138,7 @@ function AgentTaskBoardBacklog({ tasks, selectedTaskId, display, renderActions }
             <BacklogRow
               key={task.id}
               task={task}
-              selected={task.id === selectedTaskId}
+              selected={task.id === selected}
               display={display}
               renderActions={renderActions}
             />

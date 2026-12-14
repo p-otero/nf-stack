@@ -9,7 +9,15 @@ import {
   FieldLegend as FieldLegendPrimitive,
   FieldSet as FieldSetPrimitive,
 } from "@ui-sdk/react/field"
-import { Children, createContext, isValidElement, useContext, type ComponentProps, type ReactNode } from "react"
+import {
+  Children,
+  createContext,
+  isValidElement,
+  useContext,
+  useState,
+  type ComponentProps,
+  type ReactNode,
+} from "react"
 
 import { cnState } from "@/lib/utils"
 
@@ -37,9 +45,9 @@ type FormControlAdapter = {
   blur?: boolean
 }
 
-/** The border, fill and states every text control's box shares. */
+/** The border, fill and states every text control's box shares. Focused, the border takes the ring's colour, so the two read as one edge. */
 const fieldSurfaceClassName =
-  "border border-input bg-field/(--glass-opacity) shadow-xs transition-colors hover:border-input-strong/50 aria-invalid:border-destructive data-disabled:cursor-not-allowed data-disabled:opacity-50"
+  "border border-input bg-field/(--glass-opacity) shadow-control transition-colors hover:border-input-strong/50 not-aria-invalid:focus-visible:border-ring not-has-aria-invalid:has-focus-visible:border-ring aria-invalid:border-destructive data-disabled:cursor-not-allowed data-disabled:opacity-50"
 
 /** How FormField binds each control, by component; a control missing from it binds `value`/`onValueChange` as is. */
 const formControlAdapters = new Map<unknown, FormControlAdapter>()
@@ -54,7 +62,7 @@ const checkboxRowClassName =
   "has-[>[data-slot=checkbox]]:flex-row has-[>[data-slot=checkbox]]:items-start has-[>[data-slot=checkbox]]:gap-inline has-[>[data-slot=switch]]:flex-row has-[>[data-slot=switch]]:items-center has-[>[data-slot=switch]]:gap-inline pointer-coarse:has-[>[data-slot=checkbox]]:items-center pointer-coarse:has-[>[data-slot=checkbox],>[data-slot=switch]]:min-h-(--control-height-touch)"
 
 const textControls =
-  "[data-slot=input],[data-slot=native-select],[data-slot=select-value],[data-slot=number-input-control],[data-slot=date-picker-input],[data-slot=combobox-input],[data-slot=autocomplete-input],[data-slot=password-input-control],[data-slot=date-input],[data-slot=time-input]"
+  "[data-slot=input],[data-slot=native-select],[data-slot=select-value],[data-slot=number-input-control],[data-slot=date-picker-input],[data-slot=combobox-input],[data-slot=autocomplete-input],[data-slot=password-input-control],[data-slot=date-input],[data-slot=time-input],[data-slot=duration-input]"
 
 const placementClassName: Record<FieldLabelPlacement, string> = {
   top: "[--field-control-height:var(--control-height)]",
@@ -103,7 +111,15 @@ type FieldProps = ComponentProps<typeof FieldPrimitive> & {
    * error, no padding of its own). Wins over the Form's, `top` included.
    */
   labelPlacement?: FieldLabelPlacement
+  /**
+   * Keeps one line under the control for a `FieldError` while there is none, so an error that appears on blur or
+   * submit doesn't push the fields and buttons below it.
+   */
+  reserveError?: boolean
 }
+
+const reservedErrorLine =
+  "data-reserve-error:not-has-[>[data-slot=field-error]]:after:h-lh data-reserve-error:not-has-[>[data-slot=field-error]]:after:text-sm"
 
 const ownPadding = /^!?-?p[xytbse]?-(?!0$)/
 
@@ -128,20 +144,32 @@ function inFloatingLayout(children: FieldProps["children"], className: unknown) 
   )
 }
 
-function Field({ className, labelPlacement: ownPlacement, ...props }: FieldProps) {
+const FieldTextInvalidContext = createContext<(invalid: boolean) => void>(() => {})
+
+/** Shows the field invalid while a control holds text it can't read, before any submit. The Field's `invalid` wins. */
+function useFieldTextInvalid() {
+  return useContext(FieldTextInvalidContext)
+}
+
+function Field({ className, labelPlacement: ownPlacement, invalid, reserveError, ...props }: FieldProps) {
   const inherited = useContext(FieldLabelPlacementDefault)
+  const [textInvalid, setTextInvalid] = useState(false)
   const labelPlacement =
     ownPlacement ?? (inherited !== undefined && inFloatingLayout(props.children, className) ? inherited : "top")
   return (
     <FieldLabelPlacementContext value={labelPlacement}>
-      <FieldPrimitive
-        data-label-placement={labelPlacement}
-        className={cnState(
-          `flex flex-col gap-inline ${checkboxRowClassName} ${placementClassName[labelPlacement]}`,
-          className,
-        )}
-        {...props}
-      />
+      <FieldTextInvalidContext value={setTextInvalid}>
+        <FieldPrimitive
+          invalid={invalid ?? (textInvalid || undefined)}
+          data-label-placement={labelPlacement}
+          data-reserve-error={reserveError ? "" : undefined}
+          className={cnState(
+            `flex flex-col gap-inline ${checkboxRowClassName} ${placementClassName[labelPlacement]} ${reservedErrorLine}`,
+            className,
+          )}
+          {...props}
+        />
+      </FieldTextInvalidContext>
     </FieldLabelPlacementContext>
   )
 }
@@ -211,6 +239,7 @@ export {
   formControlAdapters,
   padsItself,
   useFieldLabelPlacement,
+  useFieldTextInvalid,
   useFloatingPlaceholder,
 }
 export type { FieldLabelPlacement, FieldProps, FieldSetProps, FormControlAdapter }

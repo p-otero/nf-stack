@@ -11,11 +11,11 @@ type ListOptions = {
   entries?: readonly ListEntry[]
   /** Runs before a row is chosen, by a person or an agent; `details.cancel()` stops it. */
   onSelect?: (id: string, details: ChangeDetails<ListSelectReason>) => void
-  /** What choosing a row does once `onSelect` allowed it, when no event will do it natively. */
+  /** What choosing a row does once `onSelect` allowed it, when no event will do it natively; `false` if the app cancelled it. */
   activate?: (id: string) => boolean
 }
 
-function reasonOf(options: unknown): { reason: ListSelectReason; event?: Event } {
+function refusalReason(options: unknown): { reason: ListSelectReason; event?: Event } {
   if (typeof options !== "object" || options === null) return { reason: "imperative" }
   const { reason = "imperative", event } = options as ChangeOptions<ListSelectReason>
   return { reason, event: event instanceof Event ? event : undefined }
@@ -35,11 +35,11 @@ const list = definePrimitive({
           const ids = entries().map((entry) => entry.value)
           throw new RangeError(`No row "${String(id)}". Rows: ${ids.join(", ")}.`)
         }
-        const details = reasonOf(options)
+        const details = refusalReason(options)
         if (dispatch(context, "onSelect", row.value, details)) return settled(false, "select", details)
         const pressAlreadyActivatedRow = Boolean(details.event)
         if (pressAlreadyActivatedRow) return true
-        return context.options().activate?.(row.value) ?? true
+        return settled(context.options().activate?.(row.value) ?? true, "select", details)
       },
       entries,
     }

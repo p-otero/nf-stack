@@ -54,11 +54,6 @@ function sortRows<Row>(
     .map((entry) => entry.row)
 }
 
-function nextSort(current: DataTableSort | null | undefined, columnId: string): DataTableSort {
-  if (current?.columnId === columnId && current.direction === "ascending") return { columnId, direction: "descending" }
-  return { columnId, direction: "ascending" }
-}
-
 function pageCountOf(total: number, pageSize: number | undefined): number {
   if (!pageSize || pageSize <= 0 || !Number.isFinite(pageSize)) return 1
   return Math.max(1, Math.ceil(total / pageSize))
@@ -94,5 +89,5 @@ function toggleIds(selected: readonly string[], ids: readonly string[], checked:
   return [...next]
 }
 
-export { clampPage, compareSortValues, nextSort, pageCountOf, paginate, selectionState, sortRows, toggleIds }
+export { clampPage, compareSortValues, pageCountOf, paginate, selectionState, sortRows, toggleIds }
 export type { DataTablePage, DataTableSort, SelectionState, SortDirection, SortValue }

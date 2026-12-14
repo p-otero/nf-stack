@@ -1,5 +1,5 @@
 import type { ComponentType, ReactNode } from "react"
-import { isRecord } from "@/lib/narrow"
+import { isRecord, stringOf } from "@/lib/narrow"
 
 type ChartSeriesTheme = { light: string; dark: string }
 
@@ -46,7 +46,7 @@ function chartStyleSheet(config: ChartConfig, chartId: string) {
 }
 
 function formatChartValue(value: unknown, { locale, format }: ChartFormatOptions = {}) {
-  if (typeof value !== "number") return value == null ? "" : String(value)
+  if (typeof value !== "number") return value == null ? "" : stringOf(value)
   if (typeof format === "function") return format(value)
   return new Intl.NumberFormat(locale, format).format(value)
 }
@@ -58,8 +58,8 @@ function resolveChartSeries(config: ChartConfig, item: ChartPayloadItem | undefi
   const payload = item?.payload
   const row = isRecord(payload) ? payload : undefined
   let configKey = key
-  if (typeof own?.[key] === "string") configKey = own[key] as string
-  else if (typeof row?.[key] === "string") configKey = row[key] as string
+  if (typeof own?.[key] === "string") configKey = own[key]
+  else if (typeof row?.[key] === "string") configKey = row[key]
   return { key: configKey, series: config[configKey] ?? config[key] }
 }
 

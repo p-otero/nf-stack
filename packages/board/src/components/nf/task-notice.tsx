@@ -1,7 +1,7 @@
 import { useCallback, useState } from "react";
 
+import type { TaskNoticeView, TaskView as NfTaskView } from "@nf/contracts";
 import { retryNotice } from "@/board-data";
-import type { TaskNotice } from "@/lib/agent-task-types";
 import type { Tone } from "@/lib/tone";
 import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
@@ -15,32 +15,36 @@ const NOTIFYING = "Notifying coordinator…";
 const NO_COORDINATOR = "no coordinator registered — run `nf coordinator register`";
 const MISSED_DEADLINE = "it was not delivered within 24 hours";
 
-const waiting = (notice: TaskNotice): boolean =>
+/** NF's `notice`; the board's own view type doesn't declare the field. */
+const noticeOf = (task: Pick<NfTaskView, "id" | "notice">): TaskNoticeView | undefined =>
+  task.notice;
+
+const waiting = (notice: TaskNoticeView): boolean =>
   notice.state === "pending" || notice.state === "sending";
 
 /** A failed or expired notice is the only one a person sends again; the rest are on their way. */
-const mayRetry = (notice: TaskNotice): boolean =>
+const mayRetry = (notice: TaskNoticeView): boolean =>
   notice.state === "failed" || notice.state === "expired";
 
-const notNotifiedReason = (notice: TaskNotice): string => {
+const notNotifiedReason = (notice: TaskNoticeView): string => {
   if (notice.reason !== null) return notice.reason;
   return notice.state === "no_coordinator" ? NO_COORDINATOR : MISSED_DEADLINE;
 };
 
 /** The one line the board shows for a notice, in the design's wording. */
-function noticeText(notice: TaskNotice): string {
+function noticeText(notice: TaskNoticeView): string {
   if (notice.state === "sent") return notice.delivery === "queued" ? NOTIFIED_QUEUED : NOTIFIED;
   if (waiting(notice)) return NOTIFYING;
   return `Not notified: ${notNotifiedReason(notice)}`;
 }
 
-function noticeTone(notice: TaskNotice): Tone {
+function noticeTone(notice: TaskNoticeView): Tone {
   if (notice.state === "sent") return "success";
   return waiting(notice) ? "info" : "warning";
 }
 
 /** The detail's line is plain text, so its state shows in the text's own colour. */
-const lineTone = (notice: TaskNotice): string | undefined => {
+const lineTone = (notice: TaskNoticeView): string | undefined => {
   if (notice.state === "sent") return undefined;
   return waiting(notice) ? "text-muted-foreground" : "text-warning";
 };
@@ -53,8 +57,8 @@ const messageOf = (error: unknown): string =>
  * board answers with the refetched notice, the press reads as waiting, so a retry never looks
  * like it did nothing.
  */
-function useNoticePress(taskId: string, notice: TaskNotice, live: ReviewLive | undefined) {
-  const [pressed, setPressed] = useState<TaskNotice | null>(null);
+function useNoticePress(taskId: string, notice: TaskNoticeView, live: ReviewLive | undefined) {
+  const [pressed, setPressed] = useState<TaskNoticeView | null>(null);
   const [error, setError] = useState<string | null>(null);
   if (pressed !== null && pressed !== notice) setPressed(null);
   const retry = useCallback(() => {
@@ -80,7 +84,7 @@ function NotifyAgain({
   pressing,
   retry,
 }: {
-  notice: TaskNotice;
+  notice: TaskNoticeView;
   live: ReviewLive | undefined;
   /** The notice a press would send again; it keeps the button while the press is in flight. */
   retryable: boolean;
@@ -126,7 +130,7 @@ function TaskNotice({
   className,
 }: {
   taskId: string;
-  notice: TaskNotice;
+  notice: TaskNoticeView;
   live: ReviewLive | undefined;
   variant?: "chip" | "line";
   className?: string;
@@ -162,4 +166,4 @@ function TaskNotice({
   );
 }
 
-export { TaskNotice };
+export { TaskNotice, noticeOf };

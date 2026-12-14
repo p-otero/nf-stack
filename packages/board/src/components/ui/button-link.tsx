@@ -1,6 +1,6 @@
 import type { VariantProps } from "class-variance-authority"
 
-import { buttonVariants } from "@/components/ui/button"
+import { buttonVariants } from "@/components/ui/button-variants"
 import { Link, type LinkProps } from "@/components/ui/link"
 import { cn } from "@/lib/utils"
 

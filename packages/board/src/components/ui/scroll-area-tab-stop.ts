@@ -3,10 +3,26 @@ const focusables =
 
 const ownTabStops = /* @__PURE__ */ new WeakSet<Element>()
 
+// Workaround: UI SDK (0.1.0-beta.25) keeps the elements a modal made inert in this registry, shared by every copy of
+// core on the page, and exports no way to ask it. Its own tab stop counts content a modal made inert as focusable.
+const modalRegistry = Symbol.for("ui-sdk.modal@2")
+
+function inertByModal(el: Element) {
+  const shared: unknown = Reflect.get(globalThis, modalRegistry)
+  if (typeof shared !== "object" || shared === null || !("inert" in shared)) return false
+  return shared.inert instanceof WeakMap && shared.inert.has(el)
+}
+
+function behindModal(el: Element) {
+  for (const inert of el.querySelectorAll("[inert]")) if (inertByModal(inert)) return true
+  return false
+}
+
 function isFocusable(node: Node, root: Element): node is HTMLElement {
   if (!(node instanceof HTMLElement) || node === root || node.tabIndex < 0) return false
   if (!node.matches(focusables) || node.matches(":disabled")) return false
-  const inert = node.closest("[inert]")
+  let inert = node.closest("[inert]")
+  while (inert && inertByModal(inert)) inert = inert.parentElement?.closest("[inert]") ?? null
   return inert === null || inert === root || !root.contains(inert)
 }
 
@@ -20,20 +36,22 @@ function focusableIn(node: Node, root: Element) {
 }
 
 /**
- * Makes `el` a tab stop while `wanted()` and nothing focusable sits below it, as axe's scrollable-region-focusable
- * asks. One focusable descendant, the witness, proves it needs no stop, so a mutation costs a look at the nodes it
- * touched: a roving tabindex moving between rows never rescans the content, which only happens when the witness
- * itself goes. A `tabindex` written by anyone else, before or after it binds, wins and turns all of it off.
+ * A tab stop (`0`) while `wanted()` and nothing focusable is below, out of the tab order (`-1`) while unwanted or
+ * behind a modal. One focusable descendant, the witness, proves no stop is needed, so a roving tabindex never
+ * rescans the content. A `tabindex` anyone else writes, before or after binding, wins.
  */
 function bindTabStop(el: HTMLElement, wanted: () => boolean) {
   if (el.hasAttribute("tabindex") && !ownTabStops.has(el)) return { check: () => {}, stop: () => {} }
   let witness = focusableIn(el, el)
+  let behind = behindModal(el)
   let written = el.getAttribute("tabindex")
+  let unseenWrites = 0
   let handedOver = false
 
   const check = () => {
     if (handedOver) return
-    const stop = wanted() && !witness ? "0" : null
+    const want = wanted()
+    const stop = want && !witness ? "0" : behind || !want ? "-1" : null
     if (el.getAttribute("tabindex") === stop) return
     if (stop === null) {
       el.removeAttribute("tabindex")
@@ -43,12 +61,18 @@ function bindTabStop(el: HTMLElement, wanted: () => boolean) {
       ownTabStops.add(el)
     }
     written = stop
+    unseenWrites++
   }
   check()
   if (typeof MutationObserver === "undefined") return { check, stop: () => {} }
+  unseenWrites = 0
 
   const observer = new MutationObserver((records) => {
-    if (el.getAttribute("tabindex") !== written) {
+    let writes = 0
+    for (const record of records) if (record.target === el && record.attributeName === "tabindex") writes++
+    const theirs = writes > unseenWrites
+    unseenWrites = 0
+    if (theirs || el.getAttribute("tabindex") !== written) {
       handedOver = true
       ownTabStops.delete(el)
       observer.disconnect()
@@ -56,9 +80,11 @@ function bindTabStop(el: HTMLElement, wanted: () => boolean) {
     }
     const before = witness
     const touched: Node[] = []
+    let inertChanged = false
     for (const record of records) {
       if (record.type === "attributes") {
         if (record.target === el) continue
+        inertChanged ||= record.attributeName === "inert"
         touched.push(record.target)
         if (witness && record.target.contains(witness) && !isFocusable(witness, el)) witness = undefined
       } else {
@@ -71,6 +97,7 @@ function bindTabStop(el: HTMLElement, wanted: () => boolean) {
     }
     // Perf: only a witness that left with no newcomer to replace it costs a look at the whole content.
     if (before && !witness) witness = focusableIn(el, el)
+    if (inertChanged) behind = behindModal(el)
     check()
   })
   observer.observe(el, {
@@ -79,7 +106,12 @@ function bindTabStop(el: HTMLElement, wanted: () => boolean) {
     attributes: true,
     attributeFilter: ["tabindex", "disabled", "href", "contenteditable", "inert"],
   })
-  return { check, stop: () => observer.disconnect() }
+  return {
+    check,
+    stop: () => {
+      observer.disconnect()
+    },
+  }
 }
 
 export { bindTabStop }

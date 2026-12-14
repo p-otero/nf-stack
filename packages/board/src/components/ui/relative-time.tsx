@@ -3,7 +3,7 @@
 import { renderElement, type PartProps } from "@ui-sdk/react/primitive"
 
 import { useNow, type UseNowOptions } from "@/components/ui/use-now"
-import { useLocale } from "@/lib/locale"
+import { useLocale, useTimeZone } from "@/lib/locale"
 import { formatInstant, formatRelative, toISO, type Instant } from "@/lib/time"
 import { cn } from "@/lib/utils"
 
@@ -21,7 +21,7 @@ function RelativeTime({
   value,
   now,
   locale: localeProp,
-  timeZone,
+  timeZone: timeZoneProp,
   intervalMs,
   formatStyle,
   className,
@@ -30,6 +30,7 @@ function RelativeTime({
 }: RelativeTimeProps) {
   const current = useNow({ now, intervalMs })
   const locale = useLocale(localeProp)
+  const timeZone = useTimeZone(timeZoneProp)
   return renderElement(
     "time",
     {

@@ -57,7 +57,7 @@ const COLUMNS: readonly DataTableColumn<Row>[] = [
         )}
         <span>{row.entity.label}</span>
         {row.entity.kind === "coordination" ? (
-          <Badge variant="info" className="font-normal">
+          <Badge tone="info" className="font-normal">
             coordination
           </Badge>
         ) : null}
@@ -157,7 +157,7 @@ function TelemetryTab({
   const entity = groupBy === "coordinator" ? "coordinator" : groupBy;
   if (view.rows.length === 0) {
     return (
-      <div data-slot="nf-telemetry" className="flex flex-col gap-surface">
+      <div data-slot="nf-telemetry" className="flex flex-col gap-inset-surface">
         <TelemetrySync sync={sync} onRefresh={onRefresh} />
         <Empty>
           <EmptyHeader>
@@ -173,7 +173,7 @@ function TelemetryTab({
   }
 
   return (
-    <div data-slot="nf-telemetry" className="flex flex-col gap-surface">
+    <div data-slot="nf-telemetry" className="flex flex-col gap-inset-surface">
       <TelemetrySync sync={sync} onRefresh={onRefresh} />
       <StatGroup>
         <Stat>
@@ -213,7 +213,7 @@ function TelemetryTab({
         </Stat>
       </StatGroup>
 
-      <div className="grid gap-surface lg:grid-cols-2">
+      <div className="grid gap-inset-surface lg:grid-cols-2">
         <Card>
           <CardHeader>
             <div className="grid gap-1">
@@ -269,7 +269,7 @@ function TelemetryTab({
             </CardDescription>
           </div>
           <div className="flex flex-wrap items-center gap-items">
-            <Badge variant="success" className="font-normal">
+            <Badge tone="success" className="font-normal">
               {`saved ${quantityText(view.cache.totals.savings)}`}
             </Badge>
             {view.cache.totals.unpriced === null ? null : (

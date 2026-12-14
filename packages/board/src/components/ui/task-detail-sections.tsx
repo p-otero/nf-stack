@@ -235,7 +235,13 @@ function TaskDetailDependencies({
           label: `${dependency.id} ${dependency.title ?? ""}`.trim(),
           tone: taskStatusTones[dependency.status],
         }))}
-        onSelect={selectable ? (id) => (canSelect?.(id) ?? true) && onSelectTask?.(id) : undefined}
+        onSelect={
+          selectable
+            ? (id) => {
+                if (canSelect?.(id) ?? true) onSelectTask(id)
+              }
+            : undefined
+        }
       />
     </Block>
   )
@@ -311,7 +317,12 @@ function TaskDetailLinks({
         aria-label={labels.panel.linksOf(task.id)}
         labels={labels.link}
         renderLink={renderLink}
-        onOpenLink={onOpenLink && ((link) => onOpenLink(link, task))}
+        onOpenLink={
+          onOpenLink &&
+          ((link) => {
+            onOpenLink(link, task)
+          })
+        }
       />
     </Block>
   )

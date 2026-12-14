@@ -28,8 +28,7 @@ type InputProps = ComponentProps<typeof InputPrimitive> & {
   sensitive?: boolean
   /** With `sensitive`: a toggle that shows and hides the value; it hides again on submit and when the page is hidden. */
   revealable?: boolean
-  /** Names the toggle; "Show" by default. */
-  revealLabel?: string
+  labels?: { /** Names the `revealable` toggle; "Show" by default. */ reveal?: string }
   /** With `sensitive`: reads, clears and focuses the field from anywhere; `createPasswordInputController()`. */
   sensitiveController?: PasswordInputController
 }
@@ -67,7 +66,7 @@ function SensitiveInput({
   className,
   style,
   revealable = false,
-  revealLabel = "Show",
+  labels,
   sensitiveController,
   autoComplete = "new-password",
   value,
@@ -95,6 +94,7 @@ function SensitiveInput({
   ref,
   ...rest
 }: InputProps) {
+  const reveal = labels?.reveal ?? "Show"
   if (value !== undefined || defaultValue !== undefined) {
     throw new Error("A sensitive Input is uncontrolled: drop value and defaultValue, and read it on submit.")
   }
@@ -136,9 +136,9 @@ function SensitiveInput({
         className="h-full w-full min-w-0 bg-transparent font-mono outline-none placeholder:font-sans placeholder:text-muted-foreground data-disabled:cursor-not-allowed"
       />
       {revealable ? (
-        <ControlTooltip label={revealLabel}>
+        <ControlTooltip label={reveal}>
           <PasswordInputTogglePrimitive
-            aria-label={revealLabel}
+            aria-label={reveal}
             className="touch-target inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-control text-muted-foreground outline-none hover:bg-accent hover:text-accent-foreground focus-visible:ring-2 focus-visible:ring-ring data-disabled:cursor-not-allowed data-disabled:hover:bg-transparent [&_svg]:size-4"
           >
             {(state) => (state.visible ? <EyeOffIcon /> : <EyeIcon />)}
@@ -149,13 +149,13 @@ function SensitiveInput({
   )
 }
 
-function Input({ className, sensitive = false, revealable, revealLabel, sensitiveController, ...props }: InputProps) {
+function Input({ className, sensitive = false, revealable, labels, sensitiveController, ...props }: InputProps) {
   if (sensitive) {
     return (
       <SensitiveInput
         className={className}
         revealable={revealable}
-        revealLabel={revealLabel}
+        labels={labels}
         sensitiveController={sensitiveController}
         {...props}
       />
