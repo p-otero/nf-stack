@@ -75,6 +75,9 @@ relative time is computed against it, and the time zone is the machine's.
 ```sh
 nf serve
 nf serve --port 5000
+nf serve --background
+nf serve status
+nf serve stop
 ```
 
 It serves every project in `$NF_HOME` at `http://localhost:4646/`, bound to `127.0.0.1` only.
@@ -85,7 +88,36 @@ keeps the choice in the URL without a reload.
 One server serves the whole store. A second `nf serve` on the same port finds the running one and exits
 0, so several worktrees and threads share it. A running server whose `NF_HOME` differs is refused with
 an error rather than answered from another store, and a port held by anything else fails with a clear
-message. There is no daemon: the terminal owns the process, and stopping it stops the server.
+message.
+
+### In the background
+
+`nf serve` belongs to its terminal: closing that stops the server. `nf serve --background` starts one
+that needs no terminal and opens no window. It outlives the shell, the agent and the worktree that
+started it, and each NF home has one. `nf serve status` prints its URL, pid, version, NF home, log and
+how to stop it.
+
+You rarely start it yourself. `nf attempt start`, `nf task add`, `nf task deliver` and
+`nf coordinator register` start it when nothing listens on its port, with one note on stderr. They
+don't wait for it, and they never fail because of it. Commands that only read never start it.
+
+- **The port** is the one the home's background server used last, 4646 the first time. If another
+  program or another NF home holds it, those commands do nothing and say nothing;
+  `nf serve --background` says why. To change it, run `nf serve stop` and then
+  `nf serve --background --port <n>`.
+- **`nf serve stop` keeps it off**: nothing starts it again until you run `nf serve --background`. It
+  refuses to stop a server that runs in a terminal.
+- **To turn auto-start off** and still start the board by hand, set
+  [`serve.autoStart`](configuration.md#serveautostart) to `false`. With `NF_HOME` set, auto-start is
+  off unless that home's config says `true`.
+- **After an update** the server restarts itself on the new code, about 20 seconds after the files of
+  its install or checkout stop changing. If you update by installing somewhere else, the next of those
+  commands replaces a server of an older version. A newer one is never replaced by an older `nf`, and
+  a server in a terminal is never replaced.
+- **If a start fails**, the next try is ten minutes later and a note names the log.
+
+Its files are in `$NF_HOME/serve`. The log keeps the starts, the stops and the errors, up to about
+128 KiB.
 
 ### Review decisions
 
@@ -144,7 +176,7 @@ The routes exist for the page alone and are not a public API.
 
 | Route | What it does |
 | --- | --- |
-| `GET /api/health` | `{ app: "nf", version, nfHome }` |
+| `GET /api/health` | `{ app: "nf", version, nfHome, pid, background }` |
 | `GET /api/board[?project=<PREFIX>]` | The JSON a snapshot embeds. Without `project`, every project's board |
 | `GET /artifacts/<id>` | A recorded attachment |
 | `GET /api/git/{repos,worktrees,branches,log,commit,compare,worktree}?project=<PREFIX>` | Read-only git data for the Git tab |

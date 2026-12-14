@@ -383,6 +383,24 @@ store, which outlives a restart; the live half of `SyncView` (running, this pass
 belongs to the process, is passed into `boardData` by the server and stays out of the ETag. The
 Telemetry tab shows the last sync in relative time, offers the refresh and shows a failure inline.
 
+`nf serve --background` and `keepsBoardOn`, which wraps the runners of `attempt start`, `task add`,
+`task deliver` and `coordinator register`, launch the same server detached
+(`serve-background.ts`): no console, stdio on `$NF_HOME/serve/serve.log` and the NF home as its working
+directory, so it holds no pipe, window or worktree of its caller. Every child process it can reach
+sets `windowsHide`, because a process without a console would otherwise open one for each. Binding the
+port is the lock that leaves one server. The files in `$NF_HOME/serve` have one kind of writer each
+(`serve-state.ts`): `server.json` (port, pid and version, written by the server that bound the port),
+`stopped` (the person's intent) and `starting` (a launch in progress, created exclusively, retried
+after ten minutes).
+
+Nothing is ever killed and no pid is trusted. Once a second a background server checks those files and
+leaves when `stopped` exists or `server.json` names another process, which is how `nf serve stop` and
+a newer version ask for it; both find it through `/api/health`, which answers its pid, home and
+whether it runs in the background. Every ten seconds it hashes the sizes and mtimes of its own code
+(`nf-code.ts`) and, once a change settles, starts its successor and leaves. A write that finds the port
+taken costs one loopback connection, about 2 ms, and a launch about 20 ms; neither waits for an answer
+from the server.
+
 `serve-git.ts` adds the read-only git API for the board's Git tab and task dialog, all `GET`:
 `/api/git/repos?project=`, `/api/git/worktrees`, `/api/git/branches`, `/api/git/log` (`branch`,
 `all`, `cursor`, `limit`), `/api/git/commit?sha=`, `/api/git/compare?base=&head=`,
@@ -410,7 +428,7 @@ remote-tracking ref does.
 `nf t3 init` (`packages/cli/src/commands/t3.ts`) registers that server for T3 Code by merging the
 `Board` script into the project checkout's `t3.json`; the merge, its validation against T3's file
 schema and the write live in `packages/core/src/system/t3-project-file.ts`. The port default is
-`serve.ts`'s and both commands share it.
+`serve-health.ts`'s and both commands share it.
 
 ## Lint and tests
 

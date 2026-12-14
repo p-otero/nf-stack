@@ -23,6 +23,12 @@ merged, `nf task accept`.
   (NF-134)
 - `nf task list --json` prints one summary per task; `nf task list --json --full` prints the whole
   records. (NF-134)
+- The live board runs by itself. `nf attempt start`, `nf task add`, `nf task deliver` and
+  `nf coordinator register` start it in the background when it is not running, so telemetry keeps
+  syncing without a terminal. `nf serve --background` starts it by hand, `nf serve status` says where it
+  runs, and `nf serve stop` stops it and keeps it off. `serve.autoStart: false` in `~/.nf/config.yaml`
+  turns the automatic start off; with `NF_HOME` set it is off by default. After an update it restarts
+  on the new version. [Details](docs/board.md#in-the-background). (NF-138)
 
 ### Changed
 

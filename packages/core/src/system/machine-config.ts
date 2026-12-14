@@ -4,7 +4,13 @@ import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import { parse } from "yaml";
-import { MACHINE_CONFIG_KEYS, MachineConfig, NfError, SYNC_CONFIG_KEYS } from "@nf/contracts";
+import {
+  MACHINE_CONFIG_KEYS,
+  MachineConfig,
+  NfError,
+  SERVE_CONFIG_KEYS,
+  SYNC_CONFIG_KEYS,
+} from "@nf/contracts";
 import { errorText } from "../domain/errors.ts";
 import { formatIssuePaths } from "../domain/schema-errors.ts";
 import { isRecord } from "../domain/validate.ts";
@@ -15,10 +21,13 @@ export const DEFAULT_SYNC_INTERVAL_MINUTES = 10;
 export interface ResolvedMachineConfig {
   /** Milliseconds between two scheduled syncs; null when the schedule is off. */
   readonly syncIntervalMs: number | null;
+  /** `serve.autoStart` as written; null when the file does not say. */
+  readonly serveAutoStart: boolean | null;
 }
 
 export const DEFAULT_MACHINE_CONFIG: ResolvedMachineConfig = {
   syncIntervalMs: DEFAULT_SYNC_INTERVAL_MINUTES * 60_000,
+  serveAutoStart: null,
 };
 
 /** `$NF_HOME/config.yaml`, the machine's own settings. */
@@ -39,21 +48,18 @@ const yamlErrorLine = (error: unknown): string => {
   return detail.split("\n")[0] ?? "invalid YAML";
 };
 
+function unknownKeys(value: unknown, known: readonly string[], prefix = ""): string[] {
+  if (!isRecord(value)) return [];
+  return Object.keys(value)
+    .filter((key) => !known.includes(key))
+    .map((key) => `${prefix}${key}: unknown key (one of ${known.join("|")})`);
+}
+
 function documentIssues(document: unknown, config: MachineConfig): string[] {
-  const issues: string[] = [];
+  const issues = unknownKeys(document, MACHINE_CONFIG_KEYS);
   if (isRecord(document)) {
-    for (const key of Object.keys(document)) {
-      if (!(MACHINE_CONFIG_KEYS as readonly string[]).includes(key)) {
-        issues.push(`${key}: unknown key (one of ${MACHINE_CONFIG_KEYS.join("|")})`);
-      }
-    }
-    if (isRecord(document["sync"])) {
-      for (const key of Object.keys(document["sync"])) {
-        if (!(SYNC_CONFIG_KEYS as readonly string[]).includes(key)) {
-          issues.push(`sync.${key}: unknown key (one of ${SYNC_CONFIG_KEYS.join("|")})`);
-        }
-      }
-    }
+    issues.push(...unknownKeys(document["sync"], SYNC_CONFIG_KEYS, "sync."));
+    issues.push(...unknownKeys(document["serve"], SERVE_CONFIG_KEYS, "serve."));
   }
   const minutes = config.sync?.intervalMinutes;
   if (minutes !== undefined && minutes < 0) {
@@ -64,7 +70,10 @@ function documentIssues(document: unknown, config: MachineConfig): string[] {
 
 const resolveConfig = (config: MachineConfig): ResolvedMachineConfig => {
   const minutes = config.sync?.intervalMinutes ?? DEFAULT_SYNC_INTERVAL_MINUTES;
-  return { syncIntervalMs: minutes === 0 ? null : minutes * 60_000 };
+  return {
+    syncIntervalMs: minutes === 0 ? null : minutes * 60_000,
+    serveAutoStart: config.serve?.autoStart ?? null,
+  };
 };
 
 /** Parse and validate the machine config YAML; every problem is a `path: message` line. */

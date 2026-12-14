@@ -49,13 +49,13 @@ export interface Tools {
 type Version = readonly [number, number, number];
 
 /** The numbers of `>=24.13` or `24.13.0`; `[0, 0, 0]` when the text has none. */
-function parseVersion(text: string): Version {
+export function parseVersion(text: string): Version {
   const match = /(\d+)\.(\d+)(?:\.(\d+))?/.exec(text);
   if (match === null) return [0, 0, 0];
   return [Number(match[1]), Number(match[2]), Number(match[3] ?? 0)];
 }
 
-function meetsMinimum(found: Version, minimum: Version): boolean {
+export function meetsMinimum(found: Version, minimum: Version): boolean {
   const [foundMajor, foundMinor, foundPatch] = found;
   const [minMajor, minMinor, minPatch] = minimum;
   if (foundMajor !== minMajor) return foundMajor > minMajor;

@@ -32,10 +32,14 @@ describe("machine config", () => {
   test("the file sets the interval and zero turns the schedule off", async () => {
     const home = tempDir("nf-home-");
     writeFileSync(machineConfigFile(home), "sync:\n  intervalMinutes: 3\n");
-    expect(await Effect.runPromise(loadMachineConfig(home))).toEqual({ syncIntervalMs: 180_000 });
+    expect(await Effect.runPromise(loadMachineConfig(home))).toMatchObject({
+      syncIntervalMs: 180_000,
+    });
 
     writeFileSync(machineConfigFile(home), "sync:\n  intervalMinutes: 0\n");
-    expect(await Effect.runPromise(loadMachineConfig(home))).toEqual({ syncIntervalMs: null });
+    expect(await Effect.runPromise(loadMachineConfig(home))).toMatchObject({
+      syncIntervalMs: null,
+    });
   });
 
   test("an empty file keeps the defaults", async () => {
@@ -44,7 +48,9 @@ describe("machine config", () => {
   });
 
   test("unknown keys and invalid intervals are rejected with their path", async () => {
-    expect(await parseError("telemetry: {}\n")).toMatch(/telemetry: unknown key \(one of sync\)/);
+    expect(await parseError("telemetry: {}\n")).toMatch(
+      /telemetry: unknown key \(one of sync\|serve\)/,
+    );
     expect(await parseError("sync:\n  minutes: 4\n")).toMatch(
       /sync\.minutes: unknown key \(one of intervalMinutes\)/,
     );
@@ -53,6 +59,17 @@ describe("machine config", () => {
     );
     expect(await parseError("sync:\n  intervalMinutes: soon\n")).toMatch(/sync\.intervalMinutes/);
     expect(await parseError("sync: [\n")).toMatch(/yaml:/);
+  });
+
+  test("serve.autoStart stays unset unless the file says so", async () => {
+    expect((await parse("")).serveAutoStart).toBeNull();
+    expect((await parse("serve: {}\n")).serveAutoStart).toBeNull();
+    expect((await parse("serve:\n  autoStart: false\n")).serveAutoStart).toBe(false);
+    expect((await parse("serve:\n  autoStart: true\n")).serveAutoStart).toBe(true);
+    expect(await parseError("serve:\n  port: 1\n")).toMatch(
+      /serve\.port: unknown key \(one of autoStart\)/,
+    );
+    expect(await parseError("serve:\n  autoStart: later\n")).toMatch(/serve\.autoStart/);
   });
 
   test("the config belongs to the store, beside nf.db", () => {

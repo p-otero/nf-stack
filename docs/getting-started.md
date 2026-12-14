@@ -69,6 +69,10 @@ This adds a Board script, `nf serve` and its preview URL, to the `t3.json` at th
 registered checkout. Import it in T3 Code: project Actions settings → **Import scripts** →
 **Import from t3.json**. The details are in [Board](board.md#register-the-board-in-t3-code).
 
+You don't have to keep that script running: the first task or attempt you record starts the board
+[in the background](board.md#in-the-background). `nf serve status` says where it is, and `nf serve stop`
+turns it off.
+
 ## Choose the models
 
 The routing policy in `~/.nf/policy.yaml` belongs to this machine. Run `/nf-autoconfigure` in T3

@@ -1,0 +1,370 @@
+import { spawn } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
+import { closeSync, existsSync } from "node:fs";
+import { resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import * as Effect from "effect/Effect";
+import * as Schedule from "effect/Schedule";
+import { NfError, errorText, isNfError, loadMachineConfig } from "@nf/core";
+import { parse } from "../args.ts";
+import { COMMAND_SPECS } from "../command-specs.ts";
+import { Cli } from "../context.ts";
+import type { Runner } from "../context.ts";
+import { NF_BIN, codeStamp } from "../nf-code.ts";
+import { version } from "../version.ts";
+import { isOlder, isReplaceable } from "./serve-bind.ts";
+import {
+  DEFAULT_BOARD_PORT,
+  boardUrl,
+  homeMismatch,
+  portHolder,
+  portInUse,
+  portIsFree,
+  sameHome,
+} from "./serve-health.ts";
+import type { Health } from "./serve-health.ts";
+import {
+  claimStart,
+  isStopped,
+  lastLogLine,
+  logFile,
+  logLine,
+  namesThisProcess,
+  openLog,
+  prepareState,
+  readRecord,
+  setStopped,
+  trimLog,
+} from "./serve-state.ts";
+
+/** The option a launcher starts the server process with; people use `--background`. */
+export const BACKGROUND_SERVER_FLAG = "background-server";
+
+const ASKED_PROBE_MS = 5_000;
+const AUTO_PROBE_MS = 250;
+const START_MS = 60_000;
+const STOP_MS = 30_000;
+const POLL_MS = 100;
+const WATCH_MS = 1_000;
+const CODE_WATCH_MS = 10_000;
+
+/** Paths the server reads from its environment; its working directory is not the caller's. */
+const PATH_VARIABLES = ["NF_HOME", "NF_T3_STATE", "NF_PI_SESSIONS", "NF_PRICES"] as const;
+
+type CliService = Cli["Service"];
+
+const homeOf = (cli: CliService): string => resolve(cli.cwd, cli.home);
+
+const portOf = (home: string): number => readRecord(home)?.port ?? DEFAULT_BOARD_PORT;
+
+/**
+ * Starts the server process and forgets it. It owns no console, no handle of the caller's and a
+ * working directory in the NF home, so it outlives the shell and the worktree it was started from.
+ */
+function launch(cli: CliService, port: number): ChildProcess {
+  const home = homeOf(cli);
+  const env = { ...cli.env };
+  for (const name of PATH_VARIABLES) {
+    const value = env[name];
+    if (value) env[name] = resolve(cli.cwd, value);
+  }
+  const log = openLog(home);
+  try {
+    const child = spawn(
+      process.execPath,
+      [NF_BIN, "serve", `--${BACKGROUND_SERVER_FLAG}`, "--port", String(port)],
+      { cwd: home, env, detached: true, windowsHide: true, stdio: ["ignore", log, log] },
+    );
+    child.on("error", () => undefined);
+    child.unref();
+    return child;
+  } finally {
+    closeSync(log);
+  }
+}
+
+type BackgroundEnd = "signal" | "stopped" | "replaced" | "updated";
+
+/**
+ * Resolves when a background server has to leave: the person stopped it, the home names another
+ * server (or is gone), or its code changed on disk and has settled.
+ */
+export const backgroundEnd = Effect.fn("cli.serve.backgroundEnd")(function* (home: string) {
+  const loaded = codeStamp();
+  let seen = loaded;
+  let checkedAt = Date.now();
+  const check = Effect.sync((): BackgroundEnd | null => {
+    if (isStopped(home)) return "stopped";
+    if (!namesThisProcess(home)) return "replaced";
+    if (Date.now() - checkedAt < CODE_WATCH_MS) return null;
+    checkedAt = Date.now();
+    trimLog(home);
+    const current = codeStamp();
+    const settled = current === seen;
+    seen = current;
+    return settled && current !== loaded ? "updated" : null;
+  });
+  const end = yield* check.pipe(
+    Effect.repeat({
+      schedule: Schedule.spaced(WATCH_MS),
+      until: (reason) => reason !== null,
+    }),
+  );
+  return end ?? "replaced";
+});
+
+/** The last words of a background server, and its successor when only its code went out of date. */
+export const afterBackgroundEnd = Effect.fn("cli.serve.afterBackgroundEnd")(function* (
+  reason: BackgroundEnd,
+  port: number,
+) {
+  const cli = yield* Cli;
+  const home = homeOf(cli);
+  yield* Effect.sync(() => {
+    if (!existsSync(logFile(home))) return;
+    logLine(home, `pid ${String(process.pid)} ended: ${reason}`);
+    if (reason === "updated" && existsSync(NF_BIN)) launch(cli, port);
+  });
+});
+
+interface Running {
+  readonly port: number;
+  readonly health: Health;
+}
+
+const startFailed = (home: string): NfError =>
+  new NfError({
+    code: "serve_failed",
+    message: `the background nf serve did not start: ${lastLogLine(home) || "no output"} (log: ${logFile(home)})`,
+  });
+
+/** The server that answers for this home on the port, whoever started it. */
+async function ownServer(home: string, port: number): Promise<Running | null> {
+  const holder = await portHolder(port, ASKED_PROBE_MS);
+  return holder.kind === "nf" && sameHome(holder.health.nfHome, home)
+    ? { port, health: holder.health }
+    : null;
+}
+
+/* oxlint-disable no-await-in-loop -- each turn waits for another process */
+async function waitUntilRunning(
+  home: string,
+  port: number,
+  child: ChildProcess,
+  replaced: number | undefined,
+): Promise<Running> {
+  const deadline = Date.now() + START_MS;
+  while (Date.now() < deadline) {
+    await delay(POLL_MS);
+    const record = readRecord(home);
+    const running = record === null ? null : await ownServer(home, record.port);
+    const pid = running?.health.pid;
+    if (running !== null && pid === record?.pid && pid !== replaced) return running;
+    if (child.pid === undefined) break;
+    if (child.exitCode === null) continue;
+    const other = child.exitCode === 0 && port !== 0 ? await ownServer(home, port) : null;
+    if (other !== null) return other;
+    break;
+  }
+  throw startFailed(home);
+}
+
+async function waitUntilGone(running: Running): Promise<boolean> {
+  const deadline = Date.now() + STOP_MS;
+  while (Date.now() < deadline) {
+    const holder = await portHolder(running.port, ASKED_PROBE_MS);
+    if (holder.kind === "free") return true;
+    if (holder.kind === "nf" && holder.health.pid !== running.health.pid) return true;
+    await delay(POLL_MS);
+  }
+  return false;
+}
+/* oxlint-enable no-await-in-loop */
+
+const asked = <A>(run: () => Promise<A>) =>
+  Effect.tryPromise({
+    try: run,
+    catch: (error) =>
+      isNfError(error) ? error : new NfError({ code: "serve_failed", message: errorText(error) }),
+  });
+
+const pidText = (health: Health): string =>
+  health.pid === undefined ? "" : ` (pid ${String(health.pid)})`;
+
+const placeText = (health: Health): string =>
+  health.background === true ? "in the background" : "in a terminal";
+
+/** The server already there, or a new one once it answers. */
+async function start(
+  cli: CliService,
+  home: string,
+  requested: number | null,
+): Promise<Running & { readonly reused: boolean }> {
+  const recorded = portOf(home);
+  if (requested !== null && requested !== recorded) {
+    const elsewhere = readRecord(home) === null ? null : await ownServer(home, recorded);
+    if (elsewhere !== null) {
+      throw new NfError({
+        code: "already_running",
+        message: `nf serve already runs at ${boardUrl(recorded)}; run 'nf serve stop' before you change its port`,
+      });
+    }
+  }
+  const port = requested ?? recorded;
+  let replaced: number | undefined;
+  if (port !== 0) {
+    const holder = await portHolder(port, ASKED_PROBE_MS);
+    if (holder.kind === "other") throw portInUse(port);
+    if (holder.kind === "nf") {
+      if (!sameHome(holder.health.nfHome, home)) throw homeMismatch(port, holder.health.nfHome);
+      if (!isReplaceable(holder, home, version())) {
+        setStopped(home, false);
+        return { port, health: holder.health, reused: true };
+      }
+      replaced = holder.health.pid;
+    }
+  }
+  setStopped(home, false);
+  claimStart(home);
+  const running = await waitUntilRunning(home, port, launch(cli, port), replaced);
+  return { ...running, reused: false };
+}
+
+/** `nf serve --background`. */
+export const startInBackground = Effect.fn("cli.serve.start")(function* (requested: number | null) {
+  const cli = yield* Cli;
+  const home = homeOf(cli);
+  prepareState(home);
+  const { port, health, reused } = yield* asked(() => start(cli, home, requested));
+  const url = boardUrl(port);
+  return yield* cli.emit(
+    { url, port, pid: health.pid ?? null, background: health.background === true, reused },
+    () =>
+      `nf serve: ${reused ? "already running" : "running"} at ${url} ${placeText(health)}${pidText(health)}` +
+      (health.background === true ? "; stop it with 'nf serve stop'" : ""),
+  );
+});
+
+/** Whether a coordinator's write may start the board, and why not when it may not. */
+const autoStart = Effect.fn("cli.serve.autoStartState")(function* (cli: CliService) {
+  const { serveAutoStart } = yield* loadMachineConfig(cli.home);
+  if (serveAutoStart === false) return { on: false, why: "serve.autoStart is false" };
+  if (serveAutoStart === null && cli.env["NF_HOME"]) {
+    return { on: false, why: "NF_HOME is set; serve.autoStart: true turns it on" };
+  }
+  return isStopped(homeOf(cli))
+    ? { on: false, why: "stopped with 'nf serve stop'; 'nf serve --background' turns it on again" }
+    : { on: true, why: null };
+});
+
+const row = (label: string, text: string) => `  ${label.padEnd(12)}${text}`;
+
+const status = Effect.fn("cli.serve.status")(function* (argv: string[]) {
+  const cli = yield* Cli;
+  yield* parse(argv, COMMAND_SPECS["serve status"], 0);
+  const home = homeOf(cli);
+  const port = portOf(home);
+  const auto = yield* autoStart(cli);
+  const holder = yield* Effect.promise(() => portHolder(port, ASKED_PROBE_MS));
+  const health =
+    holder.kind === "nf" && sameHome(holder.health.nfHome, home) ? holder.health : null;
+  const background = health?.background === true;
+  const stop = background ? "nf serve stop" : "Ctrl+C in the terminal that runs it";
+  const held =
+    health !== null || holder.kind === "free"
+      ? null
+      : holder.kind === "nf"
+        ? `port ${String(port)} serves NF_HOME ${holder.health.nfHome}`
+        : `port ${String(port)} is in use by another process`;
+  return yield* cli.emit(
+    {
+      running: health !== null,
+      url: health === null ? null : boardUrl(port),
+      port,
+      pid: health?.pid ?? null,
+      version: health?.version ?? null,
+      nfHome: home,
+      background,
+      stop: health === null ? null : stop,
+      held,
+      autoStart: auto.on,
+      autoStartOff: auto.why,
+      log: logFile(home),
+    },
+    () =>
+      [
+        health === null
+          ? `nf serve: not running${held === null ? "" : `; ${held}`}`
+          : `nf serve: running at ${boardUrl(port)} ${placeText(health)}`,
+        ...(health === null
+          ? [row("start", "nf serve --background")]
+          : [
+              row("pid", String(health.pid ?? "unknown")),
+              row("version", health.version),
+              row("stop", stop),
+            ]),
+        row("home", home),
+        row("auto-start", auto.on ? "on" : `off (${auto.why ?? ""})`),
+        row("log", logFile(home)),
+      ].join("\n"),
+  );
+});
+
+const stop = Effect.fn("cli.serve.stop")(function* (argv: string[]) {
+  const cli = yield* Cli;
+  yield* parse(argv, COMMAND_SPECS["serve stop"], 0);
+  const home = homeOf(cli);
+  const running = yield* asked(() => ownServer(home, portOf(home)));
+  if (running !== null && running.health.background !== true) {
+    return yield* new NfError({
+      code: "serve_in_terminal",
+      message: `the nf serve at ${boardUrl(running.port)} runs in a terminal${pidText(running.health)}; stop it there`,
+    });
+  }
+  yield* Effect.sync(() => {
+    prepareState(home);
+    setStopped(home, true);
+  });
+  if (running !== null && !(yield* asked(() => waitUntilGone(running)))) {
+    return yield* new NfError({
+      code: "serve_stuck",
+      message: `the nf serve at ${boardUrl(running.port)}${pidText(running.health)} was told to stop and still answers`,
+    });
+  }
+  return yield* cli.emit(
+    { stopped: running !== null, port: running?.port ?? null, pid: running?.health.pid ?? null },
+    () =>
+      `nf serve: ${running === null ? "not running" : "stopped"}; it stays off until 'nf serve --background'`,
+  );
+});
+
+export const SERVE_COMMANDS = { status, stop };
+
+const startIfDown = Effect.gen(function* () {
+  const cli = yield* Cli;
+  if (!(yield* autoStart(cli)).on) return;
+  const home = homeOf(cli);
+  const record = readRecord(home);
+  const port = record?.port ?? DEFAULT_BOARD_PORT;
+  const needed = yield* Effect.promise(async () => {
+    if (await portIsFree(port, AUTO_PROBE_MS)) return true;
+    if (record === null || !isOlder(record.version, version())) return false;
+    return isReplaceable(await portHolder(port, AUTO_PROBE_MS), home, version());
+  });
+  if (!needed) return;
+  prepareState(home);
+  const claim = claimStart(home);
+  if (claim === "busy") return;
+  launch(cli, port);
+  cli.io.err(
+    claim === "first"
+      ? `note: starting the live board at ${boardUrl(port)} ('nf serve stop' keeps it off)\n`
+      : `note: the live board did not start last time, trying again (log: ${logFile(home)})\n`,
+  );
+});
+
+/** A coordinator's write that leaves the board running. The command never fails or waits for it. */
+export const keepsBoardOn =
+  (run: Runner): Runner =>
+  (argv) =>
+    Effect.tap(run(argv), () => Effect.ignoreCause(startIfDown));
