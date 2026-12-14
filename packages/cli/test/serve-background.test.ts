@@ -15,6 +15,7 @@ import { createServer } from "node:http";
 import type { Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -145,6 +146,47 @@ const addTask = (at: Home, title = "Invented") =>
 
 const state = (at: Home, name: string): string => join(at.home, "serve", name);
 
+const lastLine = (log: string): string => log.trimEnd().split("\n").at(-1) ?? "";
+
+/** The log of a background server whose preload throws the statement once the server is up. */
+async function crashed(thrown: () => string): Promise<string> {
+  const at = await newHome(null);
+  const crash = join(tmp("nf-crash-"), "crash.mjs");
+  writeFileSync(
+    crash,
+    [
+      'import { existsSync } from "node:fs";',
+      "const until = () => {",
+      "  // The log means the server is up, so its crash listener is installed.",
+      "  if (existsSync(process.env.NF_CRASH_LOG)) throwIt();",
+      "  setTimeout(until, 25);",
+      "};",
+      `const throwIt = () => { ${thrown()} };`,
+      "setTimeout(until, 25);",
+      "",
+    ].join("\n"),
+  );
+  const child = spawn(
+    NODE,
+    [
+      "--import",
+      pathToFileURL(crash).href,
+      BIN,
+      "serve",
+      "--background-server=stale",
+      `--port=${String(at.port)}`,
+    ],
+    {
+      cwd: at.home,
+      env: { ...environment(at.home), NF_CRASH_LOG: state(at, "serve.log") },
+      stdio: "ignore",
+    },
+  );
+  const code = await new Promise<number | null>((resume) => child.on("exit", resume));
+  expect(code).toBe(1);
+  return readFileSync(state(at, "serve.log"), "utf8");
+}
+
 afterEach(async () => {
   for (const server of servers.splice(0)) await close(server);
   for (const home of homes.splice(0)) {
@@ -255,6 +297,18 @@ describe("nf serve --background", () => {
       60_000,
     );
     expect(second.background).toBe(true);
+  });
+
+  test("a server that crashes writes its stack and a last line to the log", async () => {
+    const log = await crashed(() => 'throw new Error("invented background crash");');
+    expect(log).toContain("Error: invented background crash");
+    expect(log).toMatch(/\n\s+at /);
+    expect(lastLine(log)).toMatch(/ pid \d+ crashed: invented background crash$/);
+  });
+
+  test("a crash that carries no message still names the process last", async () => {
+    const log = await crashed(() => 'throw new AggregateError([], "");');
+    expect(lastLine(log)).toMatch(/ pid \d+ crashed: AggregateError$/);
   });
 
   test("several starts that replace an older server all report the one that stays", async () => {

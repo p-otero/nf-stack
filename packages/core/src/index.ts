@@ -80,6 +80,7 @@ export * from "./sources/t3-source.ts";
 export * from "./system/artifacts.ts";
 export * from "./system/board-bundle.ts";
 export * from "./system/board-page.ts";
+export * from "./system/files.ts";
 export * from "./system/git.ts";
 export * from "./system/home.ts";
 export * from "./system/machine-config.ts";

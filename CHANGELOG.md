@@ -55,6 +55,11 @@ merged, `nf task accept`.
 
 ### Fixed
 
+- A background board that crashes writes its error to `$NF_HOME/serve/serve.log`, and a start that
+  failed is retried two minutes later instead of ten. (NF-141)
+- `nf` no longer ends with an error when Node prints a warning other than the one for `node:sqlite`.
+  On Windows, the screenshot `nf attempt detach --delete-file` removes and the backups pruning
+  discards are gone even when `$NF_HOME` has non-ASCII characters. (NF-141)
 - An attempt that failed, recorded nothing or ran in parallel before an integration no longer hides a
   screen the user has not approved. Neither does an integration that failed after recording the commit
   it landed. (NF-131)

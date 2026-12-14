@@ -117,7 +117,7 @@ don't wait for it, and they never fail because of it. Commands that only read ne
   for ten minutes at most. If you update by installing somewhere else, the next of those
   commands replaces a server of an older version. A newer one is never replaced by an older `nf`, and
   a server in a terminal is never replaced.
-- **If a start fails**, the next try is ten minutes later and a note names the log.
+- **If a start fails**, the next try is two minutes later and a note names the log.
 
 Its files are in `$NF_HOME/serve`. The log keeps the starts, the stops and the errors, up to about
 128 KiB.

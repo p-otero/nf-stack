@@ -1,9 +1,9 @@
-import { rmSync } from "node:fs";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import * as Effect from "effect/Effect";
 import type { ActorRole, AttemptAttachment } from "@nf/contracts";
 import { text } from "../domain/validate.ts";
 import { TaskStore } from "../persistence/task-store.persistence.ts";
+import { removeFile } from "../system/files.ts";
 
 export interface DetachArtifactInput {
   /** `$NF_HOME`, whose artifact tree is the only place a deleted file may live. */
@@ -35,7 +35,7 @@ export const detachArtifact = Effect.fn("Attachments.detachArtifact")(function* 
   if (input.deleteFile !== true) return removed;
   for (const attachment of removed) {
     if (!insideArtifacts(input.home, attachment.path)) continue;
-    yield* Effect.sync(() => rmSync(attachment.path, { force: true }));
+    yield* Effect.sync(() => removeFile(attachment.path));
   }
   return removed;
 });
