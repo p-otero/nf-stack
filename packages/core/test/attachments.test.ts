@@ -284,6 +284,27 @@ describe("attempt attachments", () => {
     expect(existsSync(dark.path)).toBe(true);
   });
 
+  test("detach --delete-file removes it in a home whose path is not ASCII", async () => {
+    const f = await fixture();
+    const { attempt } = await uiTask(f);
+    const home = tempDir("jardín-ñ-");
+    const light = await f.run(
+      attachArtifact(f.projectId, attempt.key, {
+        home,
+        file: writeFile("light.png", PNG),
+        kind: "screenshot",
+        theme: "light",
+        name: "checkout",
+      }),
+    );
+    expect(light.path.startsWith(home)).toBe(true);
+
+    await f.run(
+      detachArtifact(f.projectId, attempt.key, { home, reference: light.id, deleteFile: true }),
+    );
+    expect(existsSync(light.path)).toBe(false);
+  });
+
   test("an unknown attachment fails with the names the attempt does have", async () => {
     const f = await fixture();
     const { attempt } = await uiTask(f);

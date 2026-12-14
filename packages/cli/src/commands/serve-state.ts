@@ -5,11 +5,11 @@ import {
   openSync,
   readFileSync,
   statSync,
-  unlinkSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import { errorText, removeFile } from "@nf/core";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import type { Io } from "../context.ts";
@@ -17,7 +17,7 @@ import { errnoCode } from "./serve-health.ts";
 
 const MAX_LOG_BYTES = 128 * 1024;
 /** A start that has not finished after this long failed, so the next write may try again. */
-const START_RETRY_MS = 10 * 60_000;
+const START_RETRY_MS = 2 * 60_000;
 
 /** The home's last background server. The next one starts on the same port. */
 const ServerRecord = Schema.Struct({
@@ -59,20 +59,11 @@ export function namesThisProcess(home: string): boolean {
   return record === null ? existsSync(file(home, "server.json")) : record.pid === process.pid;
 }
 
-/** Not `rmSync`: on Windows, Node 24.13 silently keeps a file whose path is not ASCII. */
-function remove(path: string): void {
-  try {
-    unlinkSync(path);
-  } catch (error) {
-    if (errnoCode(error) !== "ENOENT") throw error;
-  }
-}
-
 export const isStopped = (home: string): boolean => existsSync(file(home, "stopped"));
 
 export const setStopped = (home: string, stopped: boolean): void => {
   if (stopped) writeFileSync(file(home, "stopped"), "");
-  else remove(file(home, "stopped"));
+  else removeFile(file(home, "stopped"));
 };
 
 /**
@@ -94,7 +85,7 @@ export function claimStart(home: string): "first" | "retry" | "busy" {
 }
 
 export const endStart = (home: string): void => {
-  remove(file(home, "starting"));
+  removeFile(file(home, "starting"));
 };
 
 /** Keeps the newest half once the log outgrows its limit. */
@@ -121,6 +112,14 @@ export function logLine(home: string, text: string): void {
   } catch {
     return;
   }
+}
+
+/**
+ * A background server is spawned without stdio, so a crash of its own would leave nothing behind;
+ * the monitor only watches, and the process still ends the way it did before.
+ */
+export function reportCrashes(home: string): void {
+  process.on("uncaughtExceptionMonitor", (error) => logLine(home, errorText(error)));
 }
 
 /** What a background server prints goes to its log, whoever created the process. */

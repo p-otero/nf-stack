@@ -45,7 +45,7 @@ import {
 import type { Health } from "./serve-health.ts";
 import { ifNoneMatch, json, notModified, send, sendJson } from "./serve-http.ts";
 import { BACKGROUND_SERVER_FLAG } from "./serve-launch.ts";
-import { endStart } from "./serve-state.ts";
+import { endStart, reportCrashes } from "./serve-state.ts";
 import { SYNC_PATH, serveSync } from "./serve-sync.ts";
 import {
   NOTICE_RETRY_PATH,
@@ -293,6 +293,7 @@ export const serve = Effect.fn("cli.serve")(function* (argv: string[]) {
   }
   const loaded = a.str(BACKGROUND_SERVER_FLAG);
   const background = loaded !== undefined;
+  if (background) reportCrashes(cli.home);
   const health = ownHealth({ version: version(), nfHome: cli.home, background });
   const token = randomBytes(32).toString("base64url");
   const page = renderBoardSource(yield* boardTemplate, {

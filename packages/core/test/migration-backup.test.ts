@@ -201,4 +201,17 @@ describe("pruning backups", () => {
     }
     expect(backups(f.home)).toEqual(["nf-20261115T030000Z.db", "restore-me.db"]);
   });
+
+  test("a pruned backup leaves a home whose path is not ASCII", async () => {
+    const home = tempDir("jardín-ñ-");
+    const opened = await openStore(home);
+    try {
+      await opened.run(backupStore(home, { now: new Date("2026-11-15T01:00:00Z"), keep: 1 }));
+      await opened.run(backupStore(home, { now: new Date("2026-11-15T02:00:00Z"), keep: 1 }));
+    } finally {
+      await opened.close();
+    }
+    expect(backups(home)).toEqual(["nf-20261115T020000Z.db"]);
+    expect(existsSync(join(home, "backups", "nf-20261115T010000Z.db"))).toBe(false);
+  });
 });

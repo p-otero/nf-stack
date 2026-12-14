@@ -15,6 +15,7 @@ import { createServer } from "node:http";
 import type { Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -255,6 +256,30 @@ describe("nf serve --background", () => {
       60_000,
     );
     expect(second.background).toBe(true);
+  });
+
+  test("a server that crashes writes its error to the log", async () => {
+    const at = await newHome(null);
+    const crash = join(tmp("nf-crash-"), "crash.mjs");
+    writeFileSync(
+      crash,
+      'setTimeout(() => { throw new Error("invented background crash"); }, 3000);\n',
+    );
+    const child = spawn(
+      NODE,
+      [
+        "--import",
+        pathToFileURL(crash).href,
+        BIN,
+        "serve",
+        "--background-server=stale",
+        `--port=${String(at.port)}`,
+      ],
+      { cwd: at.home, env: environment(at.home), stdio: "ignore" },
+    );
+    const code = await new Promise<number | null>((resume) => child.on("exit", resume));
+    expect(code).toBe(1);
+    expect(readFileSync(state(at, "serve.log"), "utf8")).toContain("invented background crash");
   });
 
   test("several starts that replace an older server all report the one that stays", async () => {

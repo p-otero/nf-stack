@@ -22,6 +22,8 @@ const NODE = process.env["NF_TEST_NODE"] ?? "node";
 const BIN = join(import.meta.dir, "..", "bin", "nf.js");
 const FIXTURES = join(import.meta.dir, "..", "..", "core", "test", "fixtures");
 const V1 = join(FIXTURES, "tasks-v1.json");
+const PNG =
+  "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c6360000002000100ffff03000006000557bfabd40000000049454e44ae426082";
 
 // A call through runner() is a fresh node process, so these tests need room for a slow machine.
 setDefaultTimeout(60_000);
@@ -123,6 +125,55 @@ describe("nf CLI under node", () => {
     const outside = nf(["status"]);
     expect(outside.code).toBe(1);
     expect(outside.err).toMatch(/^nf: /);
+  });
+
+  test("a detached screenshot is gone from a home whose path is not ASCII", () => {
+    const home = tmp("jardín-ñ-");
+    const nf = runner(home, repo());
+    expect(nf(["init", "--prefix", "DT"]).code).toBe(0);
+    const task = nf(["task", "add", "--title", "Invented", "--goal", "g", "--acceptance", "a"]);
+    expect(task.code).toBe(0);
+    const started = nf([
+      "attempt",
+      "start",
+      "DT-001",
+      "--kind",
+      "implementation",
+      "--mechanism",
+      "delegate_task",
+      "--provider",
+      "opencode",
+      "--model",
+      "x",
+    ]);
+    expect(started.code).toBe(0);
+    const shot = join(tmp("nf-shot-"), "captura.png");
+    writeFileSync(shot, Buffer.from(PNG, "hex"));
+    const attached = nf([
+      "attempt",
+      "attach",
+      "DT-001-A1",
+      "--file",
+      shot,
+      "--kind",
+      "screenshot",
+      "--theme",
+      "light",
+      "--json",
+    ]).json() as { id: string; path: string };
+    expect(existsSync(attached.path)).toBe(true);
+    const detached = nf(["attempt", "detach", "DT-001-A1", attached.id, "--delete-file", "--json"]);
+    expect(detached.code).toBe(0);
+    expect(existsSync(attached.path)).toBe(false);
+  });
+
+  test("a pruned backup is gone from a home whose path is not ASCII", async () => {
+    const home = tmp("jardín-ñ-");
+    const nf = runner(home, tmp("nf-cwd-"), { NF_BACKUP_KEEP: "1" });
+    expect(nf(["backup"]).code).toBe(0);
+    await new Promise((resume) => setTimeout(resume, 1_100));
+    expect(nf(["backup"]).code).toBe(0);
+    expect(readdirSync(join(home, "backups"))).toHaveLength(1);
   });
 
   test("project prefixes: derived keys, legacy lookup and nf project set", () => {

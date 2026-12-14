@@ -1,9 +1,10 @@
-import { existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync } from "node:fs";
 import { basename, join } from "node:path";
 import { NfError } from "@nf/contracts";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import { errorText } from "../domain/errors.ts";
+import { removeFile } from "../system/files.ts";
 import { BACKUP_KEEP_DEFAULT, backupsDir, utcStamp } from "../system/home.ts";
 
 export interface BackupOptions {
@@ -54,7 +55,7 @@ export function outdatedBackups(
 
 function prune(dir: string, keep: number, written: string): void {
   for (const name of outdatedBackups(readdirSync(dir), keep, written)) {
-    rmSync(join(dir, name), { force: true });
+    removeFile(join(dir, name));
   }
 }
 
