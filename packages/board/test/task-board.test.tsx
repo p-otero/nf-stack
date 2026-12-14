@@ -7,7 +7,7 @@ setDefaultTimeout(15_000);
 const screen = registerDom("http://127.0.0.1:4646/?project=SS");
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
-const { createElement } = await import("react");
+const { act, createElement } = await import("react");
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { fireEvent, within } = await import("@testing-library/react");
 const { render, warmUp } = await import("./render");
@@ -59,7 +59,9 @@ describe("task board", () => {
     expect(screen.getByText(NOT_NOTIFIED)).toBeTruthy();
     expect(document.querySelector('[data-task-detail="dialog"]')).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: /Back off webhook retries/ }));
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /Back off webhook retries/ }));
+    });
     const dialog = document.querySelector<HTMLElement>('[data-task-detail="dialog"]');
     if (dialog === null) throw new Error("the press opened no dialog");
     expect(within(dialog).getByText(NOT_NOTIFIED)).toBeTruthy();
