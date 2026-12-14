@@ -30,7 +30,7 @@ export const ATTEMPT_HELP: readonly HelpEntry[] = [
       ["--coordinator-model <model>", "default: the model of the coordinator's closest turn"],
       ["--reason <text>", "why this attempt"],
       ["--context-mode <mode>", CONTEXT_MODE_VALUES],
-      ["--source-thread <id>", "the previous attempt's thread"],
+      ["--source-thread <id>", "the previous attempt's thread; required with --context-mode reuse"],
       ["--repair-of <attempt>", "the attempt key this one repairs, e.g. NF-001-A1"],
       ["--client-request-id <id>", "idempotency key the coordinator passes on"],
       ["--base-commit <sha>", "commit the attempt starts from"],

@@ -175,6 +175,8 @@ describe("help commands", () => {
     expect(index.out.length).toBeLessThan(3000);
     expect(await run([])).toEqual({ code: 2, out: index.out, err: "" });
     expect(await run(["--help"])).toEqual({ code: 0, out: index.out, err: "" });
+    expect(await run(["help", "--json"])).toEqual({ code: 0, out: index.out, err: "" });
+    expect(await run(["help", "--actor", "user"])).toEqual({ code: 0, out: index.out, err: "" });
   });
 
   test("nf help <command> <sub> and nf <command> <sub> --help agree", async () => {
@@ -183,6 +185,8 @@ describe("help commands", () => {
     expect(viaHelp.out).toBe(`${page("task set")}\n`);
     expect((await run(["task", "set", "--help"])).out).toBe(viaHelp.out);
     expect((await run(["task", "set", "NF-001", "--help"])).out).toBe(viaHelp.out);
+    expect((await run(["help", "--json", "task", "set"])).out).toBe(viaHelp.out);
+    expect((await run(["help", "task", "set", "--project", "demo"])).out).toBe(viaHelp.out);
   });
 
   test("nf help --all prints every page", async () => {

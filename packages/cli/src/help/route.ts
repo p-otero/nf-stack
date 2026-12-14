@@ -38,19 +38,20 @@ export const ROUTE_HELP: readonly HelpEntry[] = [
   {
     path: "route unblock",
     summary: "clear a route block",
-    usage: "nf route unblock [--provider <provider> --model <model>] [--all]",
+    usage: "nf route unblock (--provider <provider> --model <model> | --all)",
     flags: [
       ["--provider <provider>", "route provider"],
       ["--model <model>", "route model"],
       ["--all", "clear every block"],
     ],
-    notes: [
-      "nf route list shows each block's source, whether its probe is due and the attempt of an automatic one.",
-    ],
+    notes: ["Pass --provider with --model, or --all, never both."],
   },
   {
     path: "route list",
     summary: "the active route blocks",
     usage: "nf route list",
+    notes: [
+      "Each block shows its source, whether its probe is due and the attempt of an automatic one.",
+    ],
   },
 ];

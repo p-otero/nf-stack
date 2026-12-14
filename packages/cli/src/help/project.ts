@@ -12,7 +12,9 @@ export const PROJECT_HELP: readonly HelpEntry[] = [
       ["--coordinator-thread-id <id>", "coordinator thread of the project"],
       ["--coordinator-thread-link <link>", "link to that thread"],
     ],
-    notes: ["Running it again on a registered checkout only answers 'already registered'."],
+    notes: [
+      "Running it again on a registered checkout keeps its name; --prefix re-keys its tasks and attempts, the --coordinator-* options update the project, and a changed origin remote is recorded too.",
+    ],
   },
   {
     path: "project",

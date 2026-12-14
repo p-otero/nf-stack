@@ -46,7 +46,7 @@ export const TASK_HELP: readonly HelpEntry[] = [
       ["--full", "--json prints the whole task record instead of the summary"],
     ],
     notes: [
-      "--json prints one summary per task: key, title, status, kind, profile, strategy, ui, parent, needs, the acceptance item count and how many pass, and updated_at.",
+      "--json prints one summary per task: key, title, status, kind, profile, strategy, ui, parents, needs, the acceptance item count and how many pass, and updated_at.",
     ],
   },
   {
@@ -69,7 +69,7 @@ export const TASK_HELP: readonly HelpEntry[] = [
       ["--status <status>", TASK_STATUS_VALUES],
       ["--reason <text>", "recorded with the change"],
       ["--override", "with --reason, record a bypass of a refusal"],
-      ["--reopen", "allow changing a done or cancelled task"],
+      ["--reopen", "move a done or cancelled task back to todo"],
       ["--blocker <json>", "describe the blocker; an empty value clears it"],
       ["--decision-needed <text>", DECISION_NEEDED],
       ["--evidence <text>", "exact checks and their results"],
@@ -88,7 +88,7 @@ export const TASK_HELP: readonly HelpEntry[] = [
     ],
     notes: [
       "A new or rewritten acceptance item returns to unverified; an unchanged one keeps its result.",
-      "A done or cancelled task needs --reopen in the same call.",
+      "Changing the title, goal or acceptance of a done or cancelled task needs --reopen in the same call, which moves it back to todo; other fields do not.",
       "Review needs every acceptance item checked (pass or fail), else it names the unverified ones; --override --reason records the bypass.",
       "--status done runs the accept checks (children, design, UI evidence): a design task, and a ui change the user must approve, close with 'nf task accept --approved-by-user'; --override --reason bypasses open children and records it.",
       "--kind or --ui/--no-ui in the same call does not skip those checks, and neither does dropping an acceptance item that does not pass, so change it in a separate call.",

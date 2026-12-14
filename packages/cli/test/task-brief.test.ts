@@ -401,6 +401,8 @@ describe("task list json", () => {
       "--depends-on",
       "T-001",
     ]);
+    await p.nf(["task", "add", "--title", "Second app", "--goal", "g", "--acceptance", "a"]);
+    await p.nf(["task", "depend", "T-002", "--on", "T-004", "--kind", "parent"]);
     await p.nf(["task", "check", "T-001", "--item", "1", "--result", "pass"]);
 
     const summary = (await p.nf(["task", "list", "--json"])).json() as Record<string, unknown>[];
@@ -410,7 +412,7 @@ describe("task list json", () => {
       "key",
       "kind",
       "needs",
-      "parent",
+      "parents",
       "profile",
       "status",
       "strategy",
@@ -420,7 +422,7 @@ describe("task list json", () => {
     ]);
     expect(own?.["acceptance"]).toEqual({ total: 2, pass: 1 });
     const child = summary.find((row) => row["key"] === "T-002");
-    expect(child?.["parent"]).toBe("T-001");
+    expect((child?.["parents"] as string[] | undefined)?.toSorted()).toEqual(["T-001", "T-004"]);
     const waiter = summary.find((row) => row["key"] === "T-003");
     expect(waiter?.["needs"]).toEqual(["T-001"]);
 
@@ -457,7 +459,7 @@ describe("task list json", () => {
       "--design-ref",
       "docs/invented.md",
     ]);
-    const shown = (await p.nf(["task", "show", "T-004", "--json"])).json() as Record<
+    const shown = (await p.nf(["task", "show", "T-005", "--json"])).json() as Record<
       string,
       unknown
     >;

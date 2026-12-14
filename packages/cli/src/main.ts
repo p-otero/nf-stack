@@ -44,13 +44,22 @@ const printHelp = (words: readonly string[], io: Io): number => {
   return 0;
 };
 
+/** Help ignores the global options but must accept them, as every command does. */
+const HELP_VALUE_OPTIONS: ReadonlySet<string> = new Set(["--project", "--actor"]);
+
 const helpCommand = (rest: readonly string[], io: Io): number => {
-  const unknownOption = rest.find(
-    (arg) => arg.startsWith("-") && arg !== "--all" && arg !== "--help" && arg !== "-h",
-  );
-  if (unknownOption !== undefined)
-    return usageExit(io, `unknown option '${unknownOption}' for help`);
-  const words = rest.filter((arg) => !arg.startsWith("-"));
+  const words: string[] = [];
+  for (let index = 0; index < rest.length; index += 1) {
+    const arg = rest[index] ?? "";
+    if (arg === "--all" || arg === "--json" || arg === "--help" || arg === "-h") continue;
+    if (arg.startsWith("--project=") || arg.startsWith("--actor=")) continue;
+    if (HELP_VALUE_OPTIONS.has(arg)) {
+      index += 1;
+      continue;
+    }
+    if (arg.startsWith("-")) return usageExit(io, `unknown option '${arg}' for help`);
+    words.push(arg);
+  }
   if (!rest.includes("--all")) return printHelp(words, io);
   if (words.length > 0) return usageExit(io, "--all takes no command");
   io.out(`${helpAll()}\n`);

@@ -20,11 +20,14 @@ export const ATTEMPT_REPORT_HELP: readonly HelpEntry[] = [
     usage: "nf attempt reconcile [--apply] [--stall-minutes <n>]",
     flags: [
       ["--apply", "record the verdicts instead of only printing them"],
-      ["--stall-minutes <n>", "how long without activity counts as stalled"],
+      [
+        "--stall-minutes <n>",
+        "how long a run may be silent before it counts as stalled (default 20)",
+      ],
     ],
     notes: [
       "Verdicts: running, stalled, waiting_input, finished_ok, finished_failed, missing or stale_dispatch (live with no thread after recovery.dispatch_timeout_minutes, default 15).",
-      "Read-only unless --apply; --apply finishes a stale dispatch failed with failure_class dispatch_lost, which releases its integration lock and limit slots, and binds an attempt with no thread to the delegated thread T3 created for it.",
+      "Read-only unless --apply. --apply records a missing thread as unknown and a finished failure as failed, and finishes a stale dispatch failed with failure_class dispatch_lost, which releases its integration lock and limit slots. It never records finished_ok and never changes the task. It also binds an attempt with no thread to the delegated thread T3 created for it, and activates a dispatch whose thread is still running.",
     ],
   },
   {

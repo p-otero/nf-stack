@@ -11,7 +11,7 @@ export interface TaskSummary {
   readonly profile: string | null;
   readonly strategy: Task["strategy"];
   readonly ui: boolean;
-  readonly parent: string | null;
+  readonly parents: readonly string[];
   readonly needs: readonly string[];
   readonly acceptance: { readonly total: number; readonly pass: number };
   readonly updated_at: string;
@@ -27,7 +27,7 @@ export function taskSummary(t: Task, project?: string): TaskSummary {
     profile: t.profile,
     strategy: t.strategy,
     ui: t.ui,
-    parent: t.dependencies.find((d) => d.kind === DEPENDENCY_KIND.PARENT)?.key ?? null,
+    parents: t.dependencies.filter((d) => d.kind === DEPENDENCY_KIND.PARENT).map((d) => d.key),
     needs: t.dependencies.filter((d) => d.kind === DEPENDENCY_KIND.NEEDS).map((d) => d.key),
     acceptance: {
       total: t.acceptance.length,
