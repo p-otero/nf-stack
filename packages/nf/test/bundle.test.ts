@@ -13,6 +13,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 
 // The published layout: `dist/` beside the manifest is what makes nf read the shipped board, the
 // shipped skills and the shipped package version.
@@ -106,6 +107,18 @@ describe("the built package", () => {
     const result = spawnSync(NODE, [BIN, "--version"], { encoding: "utf8", env: env(home) });
     expect(result.stdout.trim()).toBe(`nf ${VERSION}`);
     expect(result.stderr).not.toContain("SQLite is an experimental");
+  });
+
+  test("keeps running when Node prints a warning it does not hide", () => {
+    const home = tmp("nf-package-home-");
+    const warn = join(tmp("nf-package-warning-"), "warn.mjs");
+    writeFileSync(warn, 'setTimeout(() => process.emitWarning("invented keeper warning"), 0);\n');
+    const result = spawnSync(NODE, ["--import", pathToFileURL(warn).href, BIN, "--version"], {
+      encoding: "utf8",
+      env: env(home),
+    });
+    expect(result.status).toBe(0);
+    expect(result.stderr).toContain("invented keeper warning");
   });
 
   test("links the skills it ships, not a checkout", () => {
