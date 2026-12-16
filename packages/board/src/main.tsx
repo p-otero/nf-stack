@@ -1,7 +1,8 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createRoot } from "react-dom/client";
 
-import { Appearance, createAppearance } from "@/components/ui/appearance";
+import { Appearance } from "@/components/ui/appearance";
+import { createBoardAppearance } from "@/board-appearance";
 import { BoardPage } from "@/components/nf/board-page";
 import { ColorSchemeProvider } from "@/components/nf/color-scheme-provider";
 import { boardSession, parseBoardData, parseBoardSource } from "@/board-data";
@@ -13,7 +14,7 @@ const root = document.getElementById("root");
 if (session === null || root === null)
   throw new Error("nf board: the page is missing its board data or root element.");
 
-const appearance = createAppearance({ colorScheme: "system", theme: "glass" });
+const appearance = createBoardAppearance();
 appearance.apply();
 
 // A failed poll is shown at once; the page still refetches on the interval, so `Retry` is optional.
@@ -24,7 +25,7 @@ createRoot(root).render(
     <Appearance appearance={appearance}>
       <ColorSchemeProvider appearance={appearance}>
         <main className="flex flex-col gap-inset-surface bg-background p-inset-surface text-foreground">
-          <BoardPage session={session} />
+          <BoardPage session={session} appearance={appearance} />
         </main>
       </ColorSchemeProvider>
     </Appearance>

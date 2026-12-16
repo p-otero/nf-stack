@@ -2,6 +2,7 @@ import { useCallback, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { boardHref, readBoard, refreshTelemetry } from "@/board-data";
+import type { BoardAppearance } from "@/board-appearance";
 import type { BoardSession, SyncChannel } from "@/board-data";
 import { BoardError } from "@/components/nf/board-error";
 import { BoardLoading } from "@/components/nf/board-loading";
@@ -11,7 +12,13 @@ import type { ReviewLive } from "@/components/nf/review-actions";
 /** The query key's stand-in for every project, since a key is `["board", project]`. */
 const ALL_PROJECTS = "all";
 
-function BoardPage({ session }: { session: BoardSession }) {
+function BoardPage({
+  session,
+  appearance,
+}: {
+  session: BoardSession;
+  appearance: BoardAppearance;
+}) {
   const live = session.kind === "live";
   const api = session.kind === "live" ? session.api : undefined;
   const channel = useMemo(
@@ -61,6 +68,7 @@ function BoardPage({ session }: { session: BoardSession }) {
       data={data}
       project={project}
       projects={data.projects}
+      appearance={appearance}
       live={live}
       api={api}
       review={review}

@@ -16,6 +16,8 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
+import { appearanceScript } from "../src/lib/appearance-state.ts";
+import { createBoardAppearance } from "../src/board-appearance.ts";
 import { pageProblems, reactDevBanner } from "./page-checks.mjs";
 
 const board = resolve(import.meta.dirname, "..");
@@ -95,6 +97,10 @@ const inlineScript = (js) => js.replaceAll(/<\/script/gi, "<\\/script");
 function assemble(css, js) {
   return readFileSync(join(source, "index.html"), "utf8")
     .replace("<!-- nf-board-style -->", () => `<style>${css}</style>`)
+    .replace(
+      "<!-- nf-board-appearance -->",
+      () => `<script>${appearanceScript(createBoardAppearance())}</script>`,
+    )
     .replace(
       "<!-- nf-board-script -->",
       () => `<script type="module">${inlineScript(js)}</script>`,

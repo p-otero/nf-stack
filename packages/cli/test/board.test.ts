@@ -162,13 +162,16 @@ function externalReferences(html: string): string[] {
   const checks: [string, RegExp][] = [
     [markup, /<script[^>]+src=/i],
     [markup, /<link[^>]+rel="?(stylesheet|preload|modulepreload)/i],
-    // Fonts and images must be inlined bytes, never a file:// or network request.
-    [styles, /url\((?!\s*["']?data:)/i],
+    // Fonts and images must be inlined bytes, never a file:// or network request; url(#id) is an
+    // element of the page itself, like the Liquid theme's lens filter.
+    [styles, /url\((?!\s*["']?(data:|#))/i],
   ];
   return checks
     .filter(([text, pattern]) => pattern.test(text))
     .map(([, pattern]) => String(pattern));
 }
+
+const styledPage = (css: string) => `<html><head><style>${css}</style></head></html>`;
 
 /** A frame sized to its content rejects any viewport unit anywhere in the page. */
 function viewportUnits(html: string): string[] {
@@ -182,6 +185,15 @@ beforeAll(() => {
 });
 
 describe("nf board", () => {
+  test("the self-containment check passes an in-page url(#id) and fails a file next to the page", () => {
+    expect(
+      externalReferences(styledPage('a { backdrop-filter: url("#eskais-liquid-lens") }')),
+    ).toEqual([]);
+    expect(externalReferences(styledPage("a { background: url(./files/glow.png) }"))).toHaveLength(
+      1,
+    );
+  });
+
   test("writes one self-contained snapshot with the project's views", () => {
     const home = tmp("nf-board-home-");
     const cwd = repo();
