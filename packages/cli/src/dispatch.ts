@@ -1,6 +1,7 @@
 import { attempt, ATTEMPT_COMMANDS } from "./commands/attempt.ts";
 import { board } from "./commands/board.ts";
 import { brief, BRIEF_COMMANDS } from "./commands/brief.ts";
+import { clean } from "./commands/clean.ts";
 import { coordinator, COORDINATOR_COMMANDS } from "./commands/coordinator.ts";
 import { backup, importCmd, skills, SKILLS_COMMANDS } from "./commands/ops.ts";
 import { policy, POLICY_COMMANDS } from "./commands/policy.ts";
@@ -39,6 +40,7 @@ export const COMMANDS: Record<string, DispatchedCommand> = {
   review: { run: review, subcommands: REVIEW_COMMANDS },
   route: { run: route, subcommands: ROUTE_COMMANDS },
   backup: { run: backup },
+  clean: { run: clean },
   skills: { run: skills, subcommands: SKILLS_COMMANDS },
   setup: { run: setup },
 };

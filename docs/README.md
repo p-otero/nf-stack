@@ -8,8 +8,8 @@ Start with the [README](../README.md) for what NF is and a first task.
   T3 Code.
 - [Upgrading](upgrading.md): updating NF, store migrations and
   [upgrading from 0.4.0](upgrading.md#upgrading-from-040).
-- [Tasks and store](tasks.md): task keys, states, dependencies, acceptance, the store and its
-  backups.
+- [Tasks and store](tasks.md): task keys, states, dependencies, acceptance, the store, its
+  backups and cleaning up with `nf clean`.
 - [Attempts and liveness](attempts.md): starting attempts, the route they record, reusing a thread,
   finding stuck ones, and the branch, commits and pull request they produced.
 - [Usage and prices](usage.md): `nf sync`, `nf stats` and where prices come from.

@@ -34,6 +34,13 @@ merged, `nf task accept`.
   address to open. Only the Tailscale login that owns the machine gets in. The address is published
   only while the board runs, and the background board keeps the choice across restarts, updates and
   port changes; `--private off` removes it and `--private status` shows it. Off by default. [Details](docs/board.md#on-your-phone). (NF-143)
+- `nf clean` lists what NF no longer needs on this machine and the space each item frees: attachments
+  of closed tasks unchanged for more than 30 days and with no unfinished attempt, store backups past
+  the newest 5, board snapshots past the newest 10 per project, and worktree folders git no longer
+  knows. `nf clean --yes` builds that list again with the same rules, deletes it, except the worktree
+  folders, which it only lists, prints what it deleted and detaches the deleted attachments so the
+  board no longer links them. `--older-than`, `--keep-backups`, `--keep-boards` and `--json` adjust
+  it. [Details](docs/tasks.md#cleaning-up). (NF-145)
 
 ### Changed
 
