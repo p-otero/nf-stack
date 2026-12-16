@@ -29,6 +29,10 @@ merged, `nf task accept`.
   runs, and `nf serve stop` stops it and keeps it off. `serve.autoStart: false` in `~/.nf/config.yaml`
   turns the automatic start off; with `NF_HOME` set it is off by default. After an update it restarts
   on the new version. [Details](docs/board.md#in-the-background). (NF-138)
+- The board has an Appearance button in its top-right corner. It sets the colours (System, Light or
+  Dark), the density (Comfortable or Compact) and Liquid glass. Each choice applies at once and is kept
+  in the browser, so the board opens in it with no flash. The live board and a snapshot file each keep
+  their own. [Details](docs/board.md#appearance). (NF-144)
 
 ### Changed
 

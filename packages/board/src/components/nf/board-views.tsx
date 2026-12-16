@@ -1,9 +1,11 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 
 import type { TaskFilters } from "@/lib/agent-task-board-model";
 import { Tabs, TabsList, TabsPanel, TabsTab } from "@/components/ui/tabs";
 import type { BoardView } from "@/components/ui/agent-task-board-primitive";
+import type { BoardAppearance } from "@/board-appearance";
 import type { BoardData, BoardProject } from "@/board-data";
+import { AppearanceMenu } from "@/components/nf/appearance-menu";
 import { boardViewHref, parseBoardView, type BoardViewId } from "@/components/nf/git/git-model";
 import { GitTab } from "@/components/nf/git/git-tab";
 import { useGitLocation } from "@/components/nf/git/hooks/use-git-location";
@@ -23,6 +25,7 @@ function BoardViews({
   data,
   project,
   projects,
+  appearance,
   live,
   api,
   review,
@@ -32,6 +35,7 @@ function BoardViews({
   data: BoardData;
   project: string | null;
   projects: readonly BoardProject[];
+  appearance: BoardAppearance;
   live: boolean;
   /** The live board API's address; the Git tab reads the git routes beside it. */
   api?: string | undefined;
@@ -57,11 +61,30 @@ function BoardViews({
     setView(next);
   };
 
+  const appearanceMenu = <AppearanceMenu appearance={appearance} />;
+  const pageCorner = (content: ReactNode) => (
+    <div className="flex items-end justify-between gap-items">
+      {content}
+      {appearanceMenu}
+    </div>
+  );
+  const tabs = (
+    <TabsList aria-label="Board views">
+      {views.map((item) => (
+        <TabsTab key={item.id} value={item.id}>
+          {item.label}
+        </TabsTab>
+      ))}
+    </TabsList>
+  );
+
   return (
     <div className="flex flex-col gap-group">
-      {onProjectChange === undefined ? null : (
-        <ProjectSelect projects={projects} value={project} onChange={onProjectChange} />
-      )}
+      {onProjectChange === undefined
+        ? null
+        : pageCorner(
+            <ProjectSelect projects={projects} value={project} onChange={onProjectChange} />,
+          )}
       <Tabs
         value={view}
         onValueChange={(next) => {
@@ -69,13 +92,7 @@ function BoardViews({
           if (known !== undefined) changeView(known.id);
         }}
       >
-        <TabsList aria-label="Board views">
-          {views.map((item) => (
-            <TabsTab key={item.id} value={item.id}>
-              {item.label}
-            </TabsTab>
-          ))}
-        </TabsList>
+        {onProjectChange === undefined ? pageCorner(tabs) : tabs}
         <TabsPanel value="tasks" className="flex flex-col gap-group pt-group">
           <TaskBoard
             tasks={data.tasks}

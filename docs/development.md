@@ -75,7 +75,7 @@ background tab). The project choice is kept in the URL with `history.replaceStat
 
 The components come from the public `p-otero/eskais-ui` registry pinned to the Eskais UI v0.5.0 tag
 (`refs/tags/v0.5.0`) in `packages/board/components.json`. They are installed with shadcn: `theme`,
-`theme-glass`, `font-geist`, `floating`, `card`, `liveness-indicator`, `appearance`,
+`theme-glass`, `theme-liquid`, `font-geist`, `floating`, `card`, `liveness-indicator`, `appearance`,
 `agent-task-board`, `badge`, `chart`, `data-table`, `meter`, `stat`, `tabs`, `attachments`, `lightbox`,
 `stage-track`, `list-item`, `textarea`, `repository-select`, `commit-history`, `git-diff` and
 `git-tree`.
@@ -85,8 +85,11 @@ The `shadcn` devDependency stays on the exact version that wrote them, and `@ui-
 that shadcn and re-pins the betas. The component files are generated, so the repo formatter and linter
 skip them.
 
-The entry uses the glass theme and follows the system light/dark scheme through the installed
-`Appearance` API; the task dialog stays opaque over it.
+The entry builds its look with the installed `createAppearance` (`src/board-appearance.ts`): glass or
+liquid, the colour scheme and the density, each kept in `localStorage` (`nf-board.color-scheme`,
+`nf-board.density`, `nf-board.theme`) and set from the Appearance menu. `bun run board:build` writes
+`appearanceScript` for that appearance into the page's `<head>`, so a kept choice is on `<html>`
+before the first paint.
 
 The board uses the generated built-ins instead of patching or filling slots:
 

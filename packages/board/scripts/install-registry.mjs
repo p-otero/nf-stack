@@ -11,6 +11,7 @@ const manifestPath = join(board, "package.json");
 const ITEMS = [
   "@eskais/theme",
   "@eskais/theme-glass",
+  "@eskais/theme-liquid",
   "@eskais/font-geist",
   "@eskais/floating",
   "@eskais/card",
