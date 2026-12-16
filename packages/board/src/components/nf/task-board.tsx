@@ -84,7 +84,7 @@ function CopyThreadId({ thread }: { thread: ThreadRef }) {
   const [copied, setCopied] = useState(false);
   const copy = () => {
     void navigator.clipboard
-      .writeText(thread.id)
+      ?.writeText(thread.id)
       .then(() => {
         setCopied(true);
         globalThis.setTimeout(() => setCopied(false), COPY_FEEDBACK_MS);
