@@ -16,10 +16,16 @@ import {
 } from "@/components/ui/data-table-parts"
 import { createDataTableController, dataTable } from "@/components/ui/data-table-primitive"
 import { useRowPress } from "@/components/ui/data-table-press"
-import { DataTableEmptyRow, DataTableGapRow, DataTableLoadingRows, DataTableRow } from "@/components/ui/data-table-row"
+import {
+  DataTableEmptyRow,
+  DataTableGapRow,
+  DataTableLoadingRows,
+  DataTableRow,
+  DataTableTotalsRow,
+} from "@/components/ui/data-table-row"
 import { CellNavigationProvider, useCellNavigation } from "@/components/ui/cell-navigation"
 import { RowNavigationProvider, useRowNavigation } from "@/components/ui/row-navigation"
-import { Table, TableBody, TableHead, TableHeader, TableRow } from "@/components/ui/table"
+import { Table, TableBody, TableFooter, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import {
   clampPage,
   pageCountOf,
@@ -76,6 +82,7 @@ function DataTable<Row>({
   total,
   pageCount: pageCountProp,
   secondarySorts,
+  totals,
   fetching = false,
   renderPagination,
   loading = false,
@@ -285,6 +292,11 @@ function DataTable<Row>({
             </RowNavigationProvider>
           )}
         </TableBody>
+        {totals && (loading || visible.length > 0) && (
+          <TableFooter>
+            <DataTableTotalsRow columns={columns} totals={totals} label={labels.totals} selectable={selectable} />
+          </TableFooter>
+        )}
       </Table>
       {pageSize !== undefined &&
         pageCount > 1 &&

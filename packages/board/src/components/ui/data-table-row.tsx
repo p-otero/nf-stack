@@ -44,6 +44,8 @@ const rowClassName = cn(
 const cellClassName =
   "outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-solid focus-visible:outline-ring"
 
+const cellAlignment = "data-[align=center]:text-center data-[align=end]:text-end not-last:data-[align=end]:pe-section"
+
 type GenericDataTableRow = <Row>(props: DataTableRowProps<Row>) => ReactNode
 
 // Workaround: `memo` drops the row's type parameter; this gives it back.
@@ -122,11 +124,7 @@ function DataTableRowElement<Row>({
             key={column.id}
             data-align={column.align}
             wrap={column.wrap}
-            className={cn(
-              "data-[align=center]:text-center data-[align=end]:text-end not-last:data-[align=end]:pe-section",
-              cells && cellClassName,
-              column.cellClassName,
-            )}
+            className={cn(cellAlignment, cells && cellClassName, column.cellClassName)}
           >
             {column.cell(row)}
           </TableCell>,
@@ -168,5 +166,36 @@ function DataTableLoadingRows({ rows, columns }: { rows: number; columns: number
   ))
 }
 
-export { DataTableEmptyRow, DataTableGapRow, DataTableLoadingRows, DataTableRow }
+type DataTableTotalsRowProps<Row> = {
+  columns: readonly DataTableColumn<Row>[]
+  totals: Readonly<Record<string, ReactNode>>
+  label: string
+  selectable: boolean
+}
+
+function DataTableTotalsRow<Row>({ columns, totals, label, selectable }: DataTableTotalsRowProps<Row>) {
+  return (
+    <TableRow data-slot="data-table-totals" className="hover:bg-transparent">
+      {selectable && <TableCell className="w-0" />}
+      {columns.map((column, col) =>
+        col === 0 && totals[column.id] === undefined ? (
+          <th
+            key={column.id}
+            scope="row"
+            data-slot="table-cell"
+            className="px-inset-item py-inset-item text-start font-medium"
+          >
+            {label}
+          </th>
+        ) : (
+          <TableCell key={column.id} data-align={column.align} className={cn("tabular-nums", cellAlignment)}>
+            {totals[column.id]}
+          </TableCell>
+        ),
+      )}
+    </TableRow>
+  )
+}
+
+export { DataTableEmptyRow, DataTableGapRow, DataTableLoadingRows, DataTableRow, DataTableTotalsRow }
 export type { DataTableRowProps }

@@ -59,6 +59,7 @@ function createScrollView(store: ScrollAreaStore) {
   let touchY: number | null = null
   let pressed = false
   let easing = 0
+  let cornered = false
   const scrollEnds = { x: 0, y: 0 }
   const lastScroll = { x: 0, y: 0 }
   const hideTimers = { x: 0, y: 0 }
@@ -138,10 +139,14 @@ function createScrollView(store: ScrollAreaStore) {
     }
   }
 
+  // Perf: the corner's size is inherited, so writing it restyles the whole content; without a corner there's none to
+  // write, as its readers fall back to 0.
   function writeCorner(overflowX: boolean, overflowY: boolean) {
     if (!root) return
     const state = store.get()
     const both = overflowX && overflowY && state.scrollbarsX > 0 && state.scrollbarsY > 0
+    if (!both && !cornered) return
+    cornered = both
     write(root, "--scroll-area-corner-width", both ? thickness.y : 0)
     write(root, "--scroll-area-corner-height", both ? thickness.x : 0)
   }

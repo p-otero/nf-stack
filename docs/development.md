@@ -73,8 +73,8 @@ background tab). The project choice is kept in the URL with `history.replaceStat
 
 ### Components
 
-The components come from the public `p-otero/eskais-ui` registry pinned to the Eskais UI v0.4.2 tag
-(`refs/tags/v0.4.2`) in `packages/board/components.json`. They are installed with shadcn: `theme`,
+The components come from the public `p-otero/eskais-ui` registry pinned to the Eskais UI v0.5.0 tag
+(`refs/tags/v0.5.0`) in `packages/board/components.json`. They are installed with shadcn: `theme`,
 `theme-glass`, `font-geist`, `floating`, `card`, `liveness-indicator`, `appearance`,
 `agent-task-board`, `badge`, `chart`, `data-table`, `meter`, `stat`, `tabs`, `attachments`, `lightbox`,
 `stage-track`, `list-item`, `textarea`, `repository-select`, `commit-history`, `git-diff` and

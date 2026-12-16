@@ -96,6 +96,8 @@ type BoardColumnProps = Omit<ComponentProps<"li">, "title" | "children" | "value
   /** The column's list in a board that moves cards; its `children` function renders the list's cards. */
   value?: string
   count?: number | ReactNode
+  /** A line under the title, as a total of the column's cards; hidden while it's collapsed. */
+  summary?: ReactNode
   actions?: ReactNode
   empty?: ReactNode
   headingLevel?: HeadingLevel
@@ -114,6 +116,7 @@ function BoardColumn({
   value,
   title,
   count,
+  summary,
   actions,
   empty,
   headingLevel = 3,
@@ -187,6 +190,16 @@ function BoardColumn({
     </div>
   )
 
+  const summaryLine =
+    summary === undefined || summary === null ? null : (
+      <div
+        data-slot="board-column-summary"
+        className="px-inset-item text-caption text-muted-foreground group-data-collapsed/board-column:hidden"
+      >
+        {summary}
+      </div>
+    )
+
   const body = (
     <ScrollArea className="flex min-h-0 flex-col">
       <ScrollAreaViewport aria-labelledby={titleId} className="h-auto max-h-(--board-column-max-height)">
@@ -236,11 +249,13 @@ function BoardColumn({
             }}
           >
             {header}
+            {summaryLine}
             <CollapsiblePanel>{body}</CollapsiblePanel>
           </Collapsible>
         ) : (
           <section aria-labelledby={titleId} className={surface}>
             {header}
+            {summaryLine}
             {body}
           </section>
         )}

@@ -45,6 +45,8 @@ type DataTableLabels = {
   pageStatus: (page: number, pageCount: number) => string
   /** A secondary sort's place, read after the sort button's name: "sorted second". */
   sortRank: (rank: number) => string
+  /** The row of `totals`. */
+  totals: string
 }
 
 const ordinals = ["first", "second", "third", "fourth", "fifth"]
@@ -57,6 +59,7 @@ const dataTableLabels: DataTableLabels = {
   nextPage: "Next page",
   pageStatus: (page, pageCount) => `Page ${page} of ${pageCount}`,
   sortRank: (rank) => `sorted ${ordinals[rank - 1] ?? `${String(rank)}th`}`,
+  totals: "Total",
 }
 
 type DataTablePageOptions = { reason?: DataTablePageChangeReason; event?: Event }
@@ -216,6 +219,11 @@ type DataTableProps<Row> = {
   total?: number
   /** The number of pages in `manual` mode; wins over `total`. */
   pageCount?: number
+  /**
+   * A last row of figures, each under the column of its id; `labels.totals` names the row in the first column, unless
+   * it has a figure. There is no such row while there are no rows.
+   */
+  totals?: Readonly<Record<string, ReactNode>>
   /** The sorts after `sort`, in `manual` mode: each header shows its place. */
   secondarySorts?: readonly DataTableSort[]
   /** The rows are being refreshed: `aria-busy` on the table while the current rows stay. */
