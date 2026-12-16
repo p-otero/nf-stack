@@ -7,6 +7,7 @@ import {
   readdirSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
@@ -18,7 +19,7 @@ const NODE = process.env["NF_TEST_NODE"] ?? "node";
 const BIN = join(import.meta.dir, "..", "bin", "nf.js");
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-setDefaultTimeout(120_000);
+setDefaultTimeout(300_000);
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -86,6 +87,9 @@ interface CleanJson {
     readonly bytes: number | null;
     readonly task?: string;
     readonly records?: number;
+    readonly files?: number;
+    readonly freed_bytes?: number;
+    readonly failed?: readonly string[];
   }[];
   readonly total_bytes: number;
   readonly freed_bytes?: number;
@@ -148,27 +152,92 @@ function finish(home: string, cwd: string, key: string): void {
 }
 
 /**
- * Move every timestamp of the task `days` into the past, as if it had closed then; the events'
- * append-only triggers step aside for the fixture.
+ * Move the task's events written since `since` (all of them without it) into the past, a second
+ * apart in their order, the newest `days` ago, as its updated_at. The events' append-only triggers
+ * step aside for the fixture.
  */
-function age(home: string, key: string, days: number): void {
-  const at = new Date(Date.now() - days * DAY_MS).toISOString();
+function age(home: string, key: string, days: number, since = ""): void {
+  const newest = Date.now() - days * DAY_MS;
   const db = new DatabaseSync(join(home, "nf.db"));
+  const triggers = db
+    .prepare(
+      "SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'task_events'",
+    )
+    .all() as { name: string; sql: string }[];
   try {
     const row = db.prepare("SELECT id FROM tasks WHERE key = ?").get(key) as { id: string };
-    db.prepare("UPDATE tasks SET updated_at = ? WHERE id = ?").run(at, row.id);
-    const triggers = db
+    db.prepare("UPDATE tasks SET updated_at = ? WHERE id = ?").run(
+      new Date(newest).toISOString(),
+      row.id,
+    );
+    const events = db
       .prepare(
-        "SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'task_events'",
+        "SELECT rowid AS n FROM task_events WHERE task_id = ? AND created_at >= ? ORDER BY created_at, rowid",
       )
-      .all() as { name: string; sql: string }[];
+      .all(row.id, since) as { n: number }[];
     for (const trigger of triggers) db.exec(`DROP TRIGGER "${trigger.name}"`);
-    db.prepare("UPDATE task_events SET created_at = ? WHERE task_id = ?").run(at, row.id);
-    for (const trigger of triggers) db.exec(trigger.sql);
+    const move = db.prepare("UPDATE task_events SET created_at = ? WHERE rowid = ?");
+    for (const [index, event] of events.entries()) {
+      const at = newest - (events.length - 1 - index) * 1000;
+      move.run(new Date(at).toISOString(), event.n);
+    }
   } finally {
+    for (const trigger of triggers) {
+      if (
+        db.prepare("SELECT 1 FROM sqlite_master WHERE name = ?").get(trigger.name) === undefined
+      ) {
+        db.exec(trigger.sql);
+      }
+    }
     db.close();
   }
 }
+
+function startAttempt(home: string, cwd: string, key: string, kind: string): string {
+  return nf(home, cwd, [
+    "attempt",
+    "start",
+    key,
+    "--kind",
+    kind,
+    "--mechanism",
+    "direct",
+    "--provider",
+    "pi",
+    "--model",
+    "gpt-x",
+  ])
+    .split(/\s+/)
+    .at(0) as string;
+}
+
+function attach(home: string, cwd: string, attempt: string, name: string): string {
+  const source = join(cwd, `${name}.png`);
+  writeFileSync(source, `pixels of ${name}`);
+  const attached = JSON.parse(
+    nf(home, cwd, [
+      "attempt",
+      "attach",
+      attempt,
+      "--file",
+      source,
+      "--kind",
+      "screenshot",
+      "--theme",
+      "light",
+      "--name",
+      name,
+      "--json",
+    ]),
+  ) as { path: string };
+  return attached.path;
+}
+
+const attachmentTasks = (result: CleanJson): string[] =>
+  result.items
+    .filter((item) => item.kind === CLEAN_KIND.ATTACHMENTS)
+    .map((item) => item.task ?? "")
+    .toSorted();
 
 const taskDir = (home: string, key: string) => join(home, "artifacts", "orchard", key);
 
@@ -217,7 +286,13 @@ describe("nf clean: attachments", () => {
 
     const done = cleanJson(home, cwd, ["--yes"]);
     expect(done.dry_run).toBe(false);
-    expect(done.items).toEqual(dry.items);
+    expect(done.items.map(({ freed_bytes: _freed, failed: _failed, ...item }) => item)).toEqual([
+      ...dry.items,
+    ]);
+    for (const item of done.items) {
+      expect(item.failed ?? []).toEqual([]);
+      if (item.kind !== CLEAN_KIND.WORKTREE) expect(item.freed_bytes ?? null).toBe(item.bytes);
+    }
     expect(done.freed_bytes).toBe(dry.total_bytes);
     expect(done.detached_attachments).toBe(2);
     expect(existsSync(taskDir(home, old.key))).toBe(false);
@@ -243,6 +318,49 @@ describe("nf clean: attachments", () => {
     expect(
       cleanJson(home, cwd).items.filter((item) => item.kind === CLEAN_KIND.ATTACHMENTS),
     ).toEqual([]);
+  });
+
+  test("a closed task's newest event counts, and a task with a running attempt is never touched", () => {
+    const { home, cwd } = setup();
+    const control = taskWithShot(home, cwd, "control");
+    finish(home, cwd, control.key);
+    age(home, control.key, 45);
+
+    const fresh = taskWithShot(home, cwd, "fresh-shot");
+    finish(home, cwd, fresh.key);
+    age(home, fresh.key, 45);
+    const freshShot = attach(home, cwd, `${fresh.key}-A1`, "added-today");
+
+    const running = taskWithShot(home, cwd, "running");
+    finish(home, cwd, running.key);
+    const review = startAttempt(home, cwd, running.key, "review");
+    const reviewShot = attach(home, cwd, review, "review-shot");
+    age(home, running.key, 45);
+
+    const reclosed = taskWithShot(home, cwd, "reclosed");
+    finish(home, cwd, reclosed.key);
+    age(home, reclosed.key, 60);
+    const marker = new Date().toISOString();
+    nf(home, cwd, ["task", "set", reclosed.key, "--reopen", "--status", "todo"]);
+    nf(home, cwd, ["task", "set", reclosed.key, "--status", "cancelled"]);
+    age(home, reclosed.key, 10, marker);
+
+    expect(attachmentTasks(cleanJson(home, cwd))).toEqual([control.key]);
+    expect(attachmentTasks(cleanJson(home, cwd, ["--older-than", "5"]))).toEqual(
+      [control.key, reclosed.key].toSorted(),
+    );
+    expect(attachmentTasks(cleanJson(home, cwd, ["--older-than", "0"]))).not.toContain(running.key);
+
+    const done = cleanJson(home, cwd, ["--yes"]);
+    expect(attachmentTasks(done)).toEqual([control.key]);
+    expect(existsSync(control.shot)).toBe(false);
+    for (const kept of [fresh.shot, freshShot, running.shot, reviewShot, reclosed.shot]) {
+      expect(existsSync(kept)).toBe(true);
+    }
+    const reviewShown = JSON.parse(
+      nf(home, cwd, ["attempt", "show", review, "--attachments", "--json"]),
+    ) as { attachments: unknown[] };
+    expect(reviewShown.attachments).toHaveLength(1);
   });
 
   test("folders of tasks the store does not know stay", () => {
@@ -294,8 +412,11 @@ describe("nf clean: backups and boards", () => {
       { length: 12 },
       (_, index) => `orchard-202601${String(index + 10)}T000000Z.html`,
     );
+    const twins = ["orchard-20260110T000000Z.json", "orchard-20260121T000000Z.json"];
     const grove = ["grove-hill-20260101T000000Z.json", "grove-hill-20260102T000000Z.html"];
-    for (const name of [...orchard, ...grove, "notes.txt"]) writeFileSync(join(dir, name), name);
+    for (const name of [...orchard, ...twins, ...grove, "notes.txt"]) {
+      writeFileSync(join(dir, name), name);
+    }
 
     const byDefault = cleanJson(home, cwd).items.filter((item) => item.kind === CLEAN_KIND.BOARD);
     expect(byDefault.map((item) => item.path)).toEqual(
@@ -304,6 +425,7 @@ describe("nf clean: backups and boards", () => {
         .map((name) => join(dir, name))
         .toReversed(),
     );
+    expect(byDefault.map((item) => item.files)).toEqual([1, 2]);
 
     const fewer = cleanJson(home, cwd, ["--keep-boards", "1"]).items.filter(
       (item) => item.kind === CLEAN_KIND.BOARD,
@@ -313,8 +435,23 @@ describe("nf clean: backups and boards", () => {
 
     nf(home, cwd, ["clean", "--yes"]);
     expect(readdirSync(dir).toSorted()).toEqual(
-      [...orchard.slice(2), ...grove, "notes.txt"].toSorted(),
+      [...orchard.slice(2), twins[1] ?? "", ...grove, "notes.txt"].toSorted(),
     );
+  });
+
+  test("a boards folder that links outside NF_HOME is left alone", () => {
+    const { home, cwd } = setup();
+    const outside = tmp("nf-clean-linked-boards-");
+    const names = Array.from(
+      { length: 12 },
+      (_, index) => `orchard-202601${String(index + 10)}T000000Z.html`,
+    );
+    for (const name of names) writeFileSync(join(outside, name), name);
+    symlinkSync(outside, join(home, "boards"), "junction");
+
+    expect(cleanJson(home, cwd).items.filter((item) => item.kind === CLEAN_KIND.BOARD)).toEqual([]);
+    nf(home, cwd, ["clean", "--yes"]);
+    expect(readdirSync(outside)).toHaveLength(12);
   });
 
   test("a count below the minimum is a usage error", () => {
@@ -373,5 +510,25 @@ describe("removeItem", () => {
     expect(existsSync(outside)).toBe(true);
     expect(removal.failed.toSorted()).toEqual([outside, home].toSorted());
     expect(removal.bytes).toBe(3);
+  });
+
+  test("never follows a junction out of NF_HOME", () => {
+    const home = tmp("nf-clean-junction-home-");
+    const outside = tmp("nf-clean-junction-out-");
+    writeFileSync(join(outside, "precious.png"), "precious");
+    const link = join(home, "artifacts", "orchard");
+    mkdirSync(join(home, "artifacts"));
+    symlinkSync(outside, link, "junction");
+    const reached = join(link, "precious.png");
+    const removal = removeItem(home, {
+      kind: CLEAN_KIND.ATTACHMENTS,
+      path: link,
+      bytes: 8,
+      files: [reached],
+      dirs: [link],
+    });
+    expect(removal.failed).toEqual([reached]);
+    expect(removal.bytes).toBe(0);
+    expect(existsSync(join(outside, "precious.png"))).toBe(true);
   });
 });

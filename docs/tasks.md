@@ -176,20 +176,23 @@ nf clean --yes
 ```
 
 `nf clean` lists what NF no longer needs on this machine, with the space each item frees and a total,
-and deletes nothing. `nf clean --yes` deletes exactly what that list shows. Nothing runs it on a
-schedule. It covers:
+and deletes nothing. `nf clean --yes` builds the list again with the same rules, deletes it and prints
+every item it deleted. It does not reuse an earlier dry run, so an item that crossed a limit since then,
+such as a task that turned 30 days old, is deleted too. Nothing runs it on a schedule. It covers:
 
 | What | Removed | Flag |
 | --- | --- | --- |
-| Screenshots and files in `$NF_HOME/artifacts/<project>/<task>` | Of tasks done or cancelled more than 30 days ago | `--older-than <days>` |
+| Screenshots and files in `$NF_HOME/artifacts/<project>/<task>` | Of tasks done or cancelled and last changed more than 30 days ago | `--older-than <days>` |
 | Store backups in `$NF_HOME/backups` | All but the newest 5; a `.db` goes with its `-shm` and `-wal` | `--keep-backups <n>` (at least 1) |
-| Board snapshots in `$NF_HOME/boards` | All but the newest 10 of each project | `--keep-boards <n>` |
+| Board snapshots in `$NF_HOME/boards` | All but the newest 10 of each project; an `.html` and a `.json` with the same timestamp are one snapshot | `--keep-boards <n>` |
 | Worktree folders git no longer knows | Never: they are only listed | |
 
-Attachments of open tasks, and of tasks closed within `--older-than` days, are never touched. A task
-counts as closed from the last time it changed. When its files go, `nf clean --yes` also detaches them
-from their attempts and records an `attachment_detached` event, so the board no longer links them.
-Files are only ever deleted inside `$NF_HOME`, and folders of tasks the store does not know stay.
+A task's last change is its newest event, a new attempt or attachment on a closed task included.
+Attachments of open tasks, of tasks changed within `--older-than` days and of tasks with an attempt
+that has not finished are never touched. When its files go, `nf clean --yes` also detaches them from
+their attempts and records an `attachment_detached` event, so the board no longer links them. A file
+is only deleted when its real path, with links and junctions resolved, lies inside the real
+`$NF_HOME`, and folders of tasks the store does not know stay.
 
 A worktree folder is listed when it sits next to the project's worktrees, or an attempt recorded it,
 and `git worktree list` no longer names it: its `.git` still points into the repository, or, with

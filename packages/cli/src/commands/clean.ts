@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import * as Effect from "effect/Effect";
-import { ACTOR_ROLE, TASK_STATUS, artifactDirectory } from "@nf/core";
+import { ACTOR_ROLE, FINAL_ATTEMPT_STATUSES, TASK_STATUS, artifactDirectory } from "@nf/core";
 import type { Project, Task, TaskStore } from "@nf/core";
 import { UsageError, parse } from "../args.ts";
 import {
@@ -8,11 +8,12 @@ import {
   backupItems,
   boardItems,
   insideHome,
+  reallyInside,
   removeItem,
   strayWorktrees,
   walk,
 } from "../clean-plan.ts";
-import type { CleanItem } from "../clean-plan.ts";
+import type { CleanItem, Removal } from "../clean-plan.ts";
 import { COMMAND_SPECS } from "../command-specs.ts";
 import { Cli } from "../context.ts";
 
@@ -22,15 +23,17 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 
 const CLOSED: ReadonlySet<string> = new Set([TASK_STATUS.DONE, TASK_STATUS.CANCELLED]);
 
+const FINISHED: ReadonlySet<string> = new Set(FINAL_ATTEMPT_STATUSES);
+
 type Store = TaskStore["Service"];
 
-/** When the task last entered its closed status; any later change to it counts as closing too. */
-const closedAt = Effect.fnUntraced(function* (store: Store, project: Project, task: Task) {
+/** The task's last change: its newest event of any kind, attempts and attachments included. */
+const lastChange = Effect.fnUntraced(function* (store: Store, project: Project, task: Task) {
   const events = yield* store.listEvents(project.id, task.key);
-  const entered = events
-    .filter((event) => event.to_status === task.status)
-    .map((event) => Date.parse(event.created_at));
-  return Math.max(Date.parse(task.updated_at), ...entered);
+  return Math.max(
+    Date.parse(task.updated_at),
+    ...events.map((event) => Date.parse(event.created_at)),
+  );
 });
 
 const recordsUnder = Effect.fnUntraced(function* (
@@ -62,9 +65,11 @@ const attachmentItems = Effect.fnUntraced(function* (
     for (const task of yield* store.listTasks({ projectId: project.id })) {
       if (!CLOSED.has(task.status)) continue;
       const dir = artifactDirectory(home, project.name, task.key, "");
-      if (!existsSync(dir)) continue;
-      const closed = yield* closedAt(store, project, task);
+      if (!existsSync(dir) || !reallyInside(home, dir)) continue;
+      const closed = yield* lastChange(store, project, task);
       if (!(closed < cutoff)) continue;
+      const attempts = yield* store.listAttempts(project.id, task.key);
+      if (attempts.some((attempt) => !FINISHED.has(attempt.status))) continue;
       const tree = walk(dir);
       items.push({
         kind: CLEAN_KIND.ATTACHMENTS,
@@ -238,23 +243,31 @@ export const clean = Effect.fn("cli.clean")(function* (argv: string[]) {
     );
   }
 
-  let freed = 0;
   let detached = 0;
-  const failed: string[] = [];
+  const removed: { item: CleanItem; removal: Removal }[] = [];
   for (const item of deletable) {
     const removal = removeItem(cli.home, item);
-    freed += removal.bytes;
-    failed.push(...removal.failed);
+    removed.push({ item, removal });
     if (item.kind === CLEAN_KIND.ATTACHMENTS) {
       detached += yield* detachRemoved(store, projects, item);
     }
   }
+  const freed = removed.reduce((sum, { removal }) => sum + removal.bytes, 0);
+  const failed = removed.flatMap(({ removal }) => removal.failed);
+  const deleted = removed.filter(({ removal }) => removal.failed.length === 0);
+  const listedOnly = items.filter((item) => item.kind === CLEAN_KIND.WORKTREE);
   return yield* cli.emit(
     {
       dry_run: false,
       ...options,
-      items: items.map(itemJson),
-      total_bytes: total,
+      items: [
+        ...removed.map(({ item, removal }) => ({
+          ...itemJson(item),
+          freed_bytes: removal.bytes,
+          failed: removal.failed,
+        })),
+        ...listedOnly.map(itemJson),
+      ],
       freed_bytes: freed,
       detached_attachments: detached,
       failed,
@@ -262,9 +275,10 @@ export const clean = Effect.fn("cli.clean")(function* (argv: string[]) {
     () => {
       if (items.length === 0) return "nothing to clean";
       return [
-        ...items.map(itemLine),
+        ...removed.map(({ item, removal }) => itemLine({ ...item, bytes: removal.bytes })),
+        ...listedOnly.map(itemLine),
         "",
-        `freed ${sizeText(freed)} in ${count(deletable.length, "item")}; ${count(detached, "attachment")} detached from the store`,
+        `deleted ${count(deleted.length, "item")}, freed ${sizeText(freed)}; ${count(detached, "attachment")} detached from the store`,
         ...failed.map((file) => `could not delete ${file}`),
         ...(worktrees === 0
           ? []

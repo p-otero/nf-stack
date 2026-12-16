@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, lstatSync, readdirSync, readFileSync, rmdirSync } from "node:fs";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, rmdirSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { backupsDir, outdatedBackups, pathKey, removeFile } from "@nf/core";
 
 export const CLEAN_KIND = {
@@ -28,6 +28,28 @@ export interface CleanItem {
 export const insideHome = (home: string, file: string): boolean => {
   const path = relative(resolve(home), resolve(file));
   return path !== "" && !path.startsWith("..") && !isAbsolute(path);
+};
+
+const realPath = (path: string): string | null => {
+  try {
+    return realpathSync.native(path);
+  } catch {
+    return null;
+  }
+};
+
+/** `path` once junctions and symbolic links are resolved still lies inside the resolved `home`. */
+export const reallyInside = (home: string, path: string): boolean => {
+  const realHome = realPath(home);
+  const real = realPath(path);
+  return realHome !== null && real !== null && insideHome(realHome, real);
+};
+
+/** The file itself may be a link, which is removed, not followed: only its folder is resolved. */
+const fileReallyInside = (home: string, file: string): boolean => {
+  const realHome = realPath(home);
+  const folder = realPath(dirname(file));
+  return realHome !== null && folder !== null && insideHome(realHome, join(folder, basename(file)));
 };
 
 const listDir = (dir: string): string[] => {
@@ -83,6 +105,7 @@ const COMPANIONS = ["", "-shm", "-wal"] as const;
 /** Backups past the newest `keep`, each `.db` with the `-shm` and `-wal` files beside it. */
 export const backupItems = (home: string, keep: number): CleanItem[] => {
   const dir = backupsDir(home);
+  if (!reallyInside(home, dir)) return [];
   const names = listDir(dir);
   const present = new Set(names);
   return outdatedBackups(names, keep).map((name) => {
@@ -102,30 +125,30 @@ export const backupItems = (home: string, keep: number): CleanItem[] => {
 /** `nf board` names a snapshot `<project>-<UTC stamp>.html` or `.json`. */
 const BOARD_NAME = /^(.+)-(\d{8}T\d{6}Z)\.(?:html|json)$/;
 
-/** Snapshots past the newest `keep` of each project. */
+/** Snapshots past the newest `keep` of each project; an `.html` and a `.json` of one stamp are one. */
 export const boardItems = (home: string, keep: number): CleanItem[] => {
   const dir = join(home, "boards");
-  const byProject = new Map<string, { name: string; stamp: string }[]>();
+  if (!reallyInside(home, dir)) return [];
+  const byProject = new Map<string, Map<string, string[]>>();
   for (const name of listDir(dir)) {
     const match = BOARD_NAME.exec(name);
     if (match === null || isDirectory(join(dir, name))) continue;
     const project = match[1] ?? "";
-    const list = byProject.get(project) ?? [];
-    list.push({ name, stamp: match[2] ?? "" });
-    byProject.set(project, list);
+    const stamps = byProject.get(project) ?? new Map<string, string[]>();
+    const stamp = match[2] ?? "";
+    stamps.set(stamp, [...(stamps.get(stamp) ?? []), name]);
+    byProject.set(project, stamps);
   }
   const items: CleanItem[] = [];
-  for (const [project, list] of [...byProject].toSorted(([a], [b]) => a.localeCompare(b))) {
-    const newestFirst = list.toSorted((a, b) =>
-      a.stamp === b.stamp ? b.name.localeCompare(a.name) : b.stamp.localeCompare(a.stamp),
-    );
-    for (const { name } of newestFirst.slice(keep)) {
-      const path = join(dir, name);
+  for (const [project, stamps] of [...byProject].toSorted(([a], [b]) => a.localeCompare(b))) {
+    const newestFirst = [...stamps].toSorted(([a], [b]) => b.localeCompare(a));
+    for (const [, names] of newestFirst.slice(keep)) {
+      const files = names.toSorted((a, b) => a.localeCompare(b)).map((name) => join(dir, name));
       items.push({
         kind: CLEAN_KIND.BOARD,
-        path,
-        bytes: sizeOf(path),
-        files: [path],
+        path: files[0] ?? dir,
+        bytes: files.reduce((sum, file) => sum + sizeOf(file), 0),
+        files,
         dirs: [],
         project,
       });
@@ -229,12 +252,15 @@ export interface Removal {
   readonly failed: readonly string[];
 }
 
-/** Delete the item's files and then its emptied directories; nothing outside `home` is touched. */
+/**
+ * Delete the item's files and then its emptied directories; nothing whose real path lies outside
+ * the real `home` is touched.
+ */
 export const removeItem = (home: string, item: CleanItem): Removal => {
   let bytes = 0;
   const failed: string[] = [];
   for (const file of item.files) {
-    if (!insideHome(home, file)) {
+    if (!insideHome(home, file) || !fileReallyInside(home, file)) {
       failed.push(file);
       continue;
     }
@@ -247,7 +273,7 @@ export const removeItem = (home: string, item: CleanItem): Removal => {
     }
   }
   for (const dir of item.dirs) {
-    if (insideHome(home, dir)) removeEmptyDir(dir);
+    if (insideHome(home, dir) && reallyInside(home, dir)) removeEmptyDir(dir);
   }
   return { bytes, failed };
 };
