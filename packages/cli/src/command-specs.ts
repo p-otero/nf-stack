@@ -204,6 +204,12 @@ export const COMMAND_SPECS = {
   "serve stop": {},
   "t3 init": { port: { type: "string" } },
   backup: {},
+  clean: {
+    "older-than": { type: "string" },
+    "keep-backups": { type: "string" },
+    "keep-boards": { type: "string" },
+    yes: { type: "boolean" },
+  },
   "skills link": {
     "dry-run": { type: "boolean" },
     force: { type: "boolean" },
