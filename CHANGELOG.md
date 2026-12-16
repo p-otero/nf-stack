@@ -33,6 +33,11 @@ merged, `nf task accept`.
   Dark), the density (Comfortable or Compact) and Liquid glass. Each choice applies at once and is kept
   in the browser, so the board opens in it with no flash. The live board and a snapshot file each keep
   their own. [Details](docs/board.md#appearance). (NF-144)
+- `nf serve --private on` opens the live board on your phone through Tailscale: it publishes the
+  board's port inside your tailnet with `tailscale serve` (plain HTTP, never Funnel) and prints the
+  address to open. Only the Tailscale login that owns the machine gets in. The address is published
+  only while the board runs, and the background board keeps the choice across restarts, updates and
+  port changes; `--private off` removes it and `--private status` shows it. Off by default. [Details](docs/board.md#on-your-phone). (NF-143)
 - `nf clean` lists what NF no longer needs on this machine and the space each item frees: attachments
   of closed tasks unchanged for more than 30 days and with no unfinished attempt, store backups past
   the newest 5, board snapshots past the newest 10 per project, and worktree folders git no longer
@@ -68,6 +73,9 @@ merged, `nf task accept`.
 
 ### Fixed
 
+- The live board answers only requests addressed to its own host, reads included, so a page on
+  another site cannot read it through DNS rebinding. The copy buttons no longer throw where the page
+  has no clipboard access. (NF-143)
 - The board's reject dialog says why it could not send a task back: the comment is missing, or the
   server's reason. It only showed a red border. (NF-135)
 - A diff line, a chart or a table row with the keyboard's focus shows its outline on the board. (NF-135)

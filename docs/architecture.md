@@ -410,6 +410,25 @@ leaves and starts its successor. A write that finds the port
 taken costs one loopback connection, about 2 ms, and a launch about 15 ms; neither waits for an answer
 from the server.
 
+Private access (`nf serve --private on|off|status`, `serve-private.ts`) never changes the bind. The
+command records the tailnet host and port in `$NF_HOME/serve/private.json`, which a background server
+also rewrites when it moves the entry to its new port, and `tailnet.json` records the port nf last
+published on until the entry is removed, so `nf serve stop` and a board's release remove it even after
+private access was turned off. A board that publishes reads `private.json` again and takes the entry
+away if `--private off` ran meanwhile. The Tailscale entry, `tailscale serve --bg --http=<port>` to `http://127.0.0.1:<port>`, lives
+only while a board answers on that port (`serve-tailnet.ts`): a server adds it once it listens and
+removes it before it closes the port, so a successor that binds next adds it after the removal;
+`nf serve stop` removes one a killed server left, and `--private on` publishes only when the board
+answers. `serve-tailscale.ts` only reads `tailscale status --json` and `tailscale serve status
+--json` otherwise, decodes both with Schema, keeps 64-bit user ids as text and tells nf's entry by
+its target rather than its host name, which a rename changes. An entry left under an old name is
+removed by adding and removing one under the current name, which drops the port's listener. `serve-access.ts` admits every request
+before routing: a loopback `Host` on the server's port, or the recorded tailnet host and port with a
+`Tailscale-User-Login` equal to the machine owner's login, which it asks Tailscale for and keeps a
+minute. `tailscale serve` strips that header from client requests and sets it from the peer's
+identity, over HTTP as over HTTPS, and only a loopback process can reach the server without it. The
+write guard accepts that tailnet origin as the page's own while `private.json` names this port.
+
 `serve-git.ts` adds the read-only git API for the board's Git tab and task dialog, all `GET`:
 `/api/git/repos?project=`, `/api/git/worktrees`, `/api/git/branches`, `/api/git/log` (`branch`,
 `all`, `cursor`, `limit`), `/api/git/commit?sha=`, `/api/git/compare?base=&head=`,

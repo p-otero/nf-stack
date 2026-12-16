@@ -197,6 +197,7 @@ export const COMMAND_SPECS = {
   serve: {
     port: { type: "string" },
     background: { type: "boolean" },
+    private: { type: "string" },
     "unless-stopped": { type: "boolean" },
     "background-server": { type: "string" },
   },

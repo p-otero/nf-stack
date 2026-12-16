@@ -22,6 +22,7 @@ import {
 } from "./serve-health.ts";
 import type { Health } from "./serve-health.ts";
 import { launchServer, startWithoutWaiting } from "./serve-launch.ts";
+import { portsToRelease, releaseEntry } from "./serve-tailnet.ts";
 import type { LaunchOptions } from "./serve-launch.ts";
 import {
   claimStart,
@@ -33,6 +34,7 @@ import {
   namesThisProcess,
   prepareState,
   readRecord,
+  recordedPort,
   setStopped,
   trimLog,
 } from "./serve-state.ts";
@@ -48,9 +50,7 @@ const UNINSTALLED_MS = 10 * 60_000;
 
 type CliService = Cli["Service"];
 
-const homeOf = (cli: CliService): string => resolve(cli.cwd, cli.home);
-
-const portOf = (home: string): number => readRecord(home)?.port ?? DEFAULT_BOARD_PORT;
+export const homeOf = (cli: CliService): string => resolve(cli.cwd, cli.home);
 
 const launchOptions = (cli: CliService, port: number): LaunchOptions => ({
   home: homeOf(cli),
@@ -196,7 +196,7 @@ async function start(
 ): Promise<(Running & { readonly reused: boolean }) | null> {
   if (!unlessStopped) setStopped(home, false);
   else if (isStopped(home)) return null;
-  const recorded = portOf(home);
+  const recorded = recordedPort(home);
   if (requested !== null && requested !== recorded) {
     const elsewhere = readRecord(home) === null ? null : await ownServer(home, recorded);
     if (elsewhere !== null) {
@@ -264,7 +264,7 @@ const status = Effect.fn("cli.serve.status")(function* (argv: string[]) {
   const cli = yield* Cli;
   yield* parse(argv, COMMAND_SPECS["serve status"], 0);
   const home = homeOf(cli);
-  const port = portOf(home);
+  const port = recordedPort(home);
   const auto = yield* autoStart(cli);
   const holder = yield* Effect.promise(() => portHolder(port, ASKED_PROBE_MS));
   const health =
@@ -315,7 +315,7 @@ const stop = Effect.fn("cli.serve.stop")(function* (argv: string[]) {
   const cli = yield* Cli;
   yield* parse(argv, COMMAND_SPECS["serve stop"], 0);
   const home = homeOf(cli);
-  const running = yield* asked(() => ownServer(home, portOf(home)));
+  const running = yield* asked(() => ownServer(home, recordedPort(home)));
   if (running !== null && running.health.background !== true) {
     return yield* new NfError({
       code: "serve_in_terminal",
@@ -331,6 +331,10 @@ const stop = Effect.fn("cli.serve.stop")(function* (argv: string[]) {
       code: "serve_stuck",
       message: `the nf serve at ${boardUrl(running.port)}${pidText(running.health)} was told to stop and still answers`,
     });
+  }
+  for (const port of portsToRelease(home, recordedPort(home))) {
+    const released = yield* Effect.promise(() => releaseEntry(home, { env: cli.env }, port));
+    if (released !== null) cli.io.err(`note: ${released}\n`);
   }
   return yield* cli.emit(
     { stopped: running !== null, port: running?.port ?? null, pid: running?.health.pid ?? null },
