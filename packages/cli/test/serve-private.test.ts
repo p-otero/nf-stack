@@ -370,7 +370,7 @@ describe("tailscale serve", () => {
   test("gives the exact operator command when Linux denies it, without sudo", async () => {
     const tailscale = fakeTailscale();
     dirs.push(tailscale.dir);
-    tailscale.set({ denied: true });
+    tailscale.set({ refusal: "Access denied: serve config denied" });
     const options = { env: { ...process.env, ...tailscale.env }, platform: "linux" as const };
     const failure = await ensurePublished(options, TAILNET_HOST, 4747).then(
       () => "published",
@@ -480,6 +480,8 @@ describe("nf serve with private access", () => {
   });
 });
 
+const BUSY = "Another client is changing the serve config; please try again.";
+
 const OLD_HOST = "oldbox.example-tailnet.ts.net";
 
 const underOldName = (port: number) => ({
@@ -507,10 +509,10 @@ describe("nf's Tailscale entry and the board's lifecycle", () => {
 
     const previous = { host: OLD_HOST, port: at.port };
     writeState(at, "private.json", previous);
-    at.tailscale.set({ denied: true });
+    at.tailscale.set({ refusal: BUSY });
     const failed = await nf(at, ["serve", "--private", "on"]);
     expect(failed.code).toBe(1);
-    expect(failed.err).toContain("Access denied");
+    expect(failed.err).toContain(`tailscale serve failed: ${BUSY}`);
     expect(privateRecord(at)).toEqual(previous);
   });
 
@@ -546,11 +548,14 @@ describe("nf's Tailscale entry and the board's lifecycle", () => {
     expect((await nf(at, ["serve", "--private", "off"])).code).toBe(0);
     expect(at.tailscale.serveConfig()).toEqual({});
 
-    await until(() =>
-      at.tailscale.calls().some((argv) => sameJson(argv, ["serve", `--http=${at.port}`, "off"])),
+    await until(
+      () =>
+        at.tailscale
+          .calls()
+          .some((argv) => sameJson(argv, ["serve", `--http=${at.port}`, "off"])) &&
+        !existsSync(join(at.home, "serve", "tailnet.json")),
     );
     expect(at.tailscale.serveConfig()).toEqual({ TCP: {}, Web: {} });
-    expect(existsSync(join(at.home, "serve", "tailnet.json"))).toBe(false);
     expect(privateRecord(at)).toBeNull();
   });
 
@@ -573,7 +578,7 @@ describe("nf's Tailscale entry and the board's lifecycle", () => {
 
   test("--private on with the board down says when it cannot remove a leftover entry", async () => {
     const at = await newHome();
-    at.tailscale.set({ serve: ours(at.port), denied: true });
+    at.tailscale.set({ serve: ours(at.port), refusal: BUSY });
     const on = await nf(at, ["serve", "--private", "on"]);
     expect(on.code).toBe(0);
     expect(on.err).toContain(`could not remove the Tailscale entry on port ${at.port}`);

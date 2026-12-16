@@ -28,7 +28,7 @@ if (command === "status --json") {
 } else if (command === "serve status --json") {
   process.stdout.write(JSON.stringify(state.serve));
 } else if (argv[0] === "serve" && argv[1] === "--bg" && httpPort(argv[2]) && argv.length === 4) {
-  if (state.denied) fail("Access denied: serve config denied");
+  if (state.refusal) fail(state.refusal);
   if (state.bgDelayMs > 0) {
     await new Promise((resume) => setTimeout(resume, state.bgDelayMs));
     Object.assign(state, JSON.parse(readFileSync(statePath, "utf8")));
@@ -40,7 +40,7 @@ if (command === "status --json") {
   state.serve = serve;
   writeFileSync(statePath, JSON.stringify(state));
 } else if (argv[0] === "serve" && httpPort(argv[1]) && argv[2] === "off" && argv.length === 3) {
-  if (state.denied) fail("Access denied: serve config denied");
+  if (state.refusal) fail(state.refusal);
   const port = httpPort(argv[1]);
   if (state.serve.Web?.[host + ":" + port] === undefined) fail("error: failed to remove web serve: handler does not exist");
   delete state.serve.TCP[port];
@@ -72,7 +72,8 @@ export interface FakeTailscaleState {
   readonly host?: string;
   readonly status?: string;
   readonly daemon?: "up" | "down";
-  readonly denied?: boolean;
+  /** What `serve --bg` and `serve ... off` fail with, as tailscaled refusing the change. */
+  readonly refusal?: string;
   /** Holds `serve --bg` this long before it applies, as a slow tailscaled would. */
   readonly bgDelayMs?: number;
   readonly serve?: unknown;
@@ -109,7 +110,7 @@ export function fakeTailscale(): FakeTailscale {
         host: state.host ?? TAILNET_HOST,
         status: state.status ?? statusJson("Running", null, state.host),
         daemon: state.daemon ?? "up",
-        denied: state.denied ?? false,
+        refusal: state.refusal ?? null,
         bgDelayMs: state.bgDelayMs ?? 0,
         serve: state.serve ?? {},
       }),
