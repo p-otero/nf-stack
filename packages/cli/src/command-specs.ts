@@ -194,7 +194,14 @@ export const COMMAND_SPECS = {
   },
   "route list": {},
   board: { out: { type: "string" }, "json-only": { type: "boolean" } },
-  serve: { port: { type: "string" } },
+  serve: {
+    port: { type: "string" },
+    background: { type: "boolean" },
+    "unless-stopped": { type: "boolean" },
+    "background-server": { type: "string" },
+  },
+  "serve status": {},
+  "serve stop": {},
   "t3 init": { port: { type: "string" } },
   backup: {},
   "skills link": {
@@ -208,9 +215,13 @@ export const COMMAND_SPECS = {
 
 export type CommandPath = keyof typeof COMMAND_SPECS;
 
-/** Accepted but kept out of the help: older fields that still parse and are still imported. */
+/**
+ * Accepted but kept out of the help: older fields that still parse and are still imported, and the
+ * options `nf` starts its own background server with.
+ */
 export const HIDDEN_FLAGS: Readonly<Record<string, readonly string[]>> = {
   "attempt update": ["diff-location", "add-check"],
+  serve: ["unless-stopped", "background-server"],
   "task add": ["design-ref", "source"],
   "task approve": ["approved-by-user"],
   "task set": ["design-ref", "source"],

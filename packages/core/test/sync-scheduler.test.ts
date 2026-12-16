@@ -244,7 +244,7 @@ describe("telemetry sync schedule", () => {
       usageSyncScheduler({
         t3State,
         piSessions,
-        prices,
+        prices: Effect.succeed(prices),
         intervalMs: null,
         provideStore: (effect) => Effect.promise(() => f.run(effect)),
       }),
@@ -287,7 +287,7 @@ describe("telemetry sync schedule", () => {
       usageSyncScheduler({
         t3State,
         piSessions: join(dir, "sessions"),
-        prices,
+        prices: Effect.succeed(prices),
         intervalMs: null,
         provideStore: (effect) => Effect.promise(() => f.run(effect)),
       }),

@@ -23,6 +23,12 @@ merged, `nf task accept`.
   (NF-134)
 - `nf task list --json` prints one summary per task; `nf task list --json --full` prints the whole
   records. (NF-134)
+- The live board runs by itself. `nf attempt start`, `nf task add`, `nf task deliver` and
+  `nf coordinator register` start it in the background when it is not running, so telemetry keeps
+  syncing without a terminal. `nf serve --background` starts it by hand, `nf serve status` says where it
+  runs, and `nf serve stop` stops it and keeps it off. `serve.autoStart: false` in `~/.nf/config.yaml`
+  turns the automatic start off; with `NF_HOME` set it is off by default. After an update it restarts
+  on the new version. [Details](docs/board.md#in-the-background). (NF-138)
 
 ### Changed
 
@@ -31,6 +37,8 @@ merged, `nf task accept`.
   wins. From a checkout that may not hold the attempt's whole work, such as the registered one on the
   default branch, it records nothing. Notes about what it could not record go to stderr. (NF-133)
 - `nf review decide` notes on stderr when the recorded worktree has uncommitted changes. (NF-133)
+- `nf review decide` and `nf task deliver` note on stderr when the branch merged a newer main, with the
+  `--base` that measures only its own change. (NF-140)
 - `nf attempt report` and `nf task deliver` bind a `delegate_task` attempt to the thread T3 created for it.
   (NF-133)
 - A `review_decision` that skips the review stops counting when a later attempt starts or another commit
@@ -52,6 +60,11 @@ merged, `nf task accept`.
 - The board's reject dialog says why it could not send a task back: the comment is missing, or the
   server's reason. It only showed a red border. (NF-135)
 - A diff line, a chart or a table row with the keyboard's focus shows its outline on the board. (NF-135)
+- A background board that crashes writes its error to `$NF_HOME/serve/serve.log`, and a start that
+  failed is retried two minutes later instead of ten. (NF-141)
+- `nf` no longer ends with an error when Node prints a warning other than the one for `node:sqlite`.
+  On Windows, the screenshot `nf attempt detach --delete-file` removes and the backups pruning
+  discards are gone even when `$NF_HOME` has non-ASCII characters. (NF-141)
 - An attempt that failed, recorded nothing or ran in parallel before an integration no longer hides a
   screen the user has not approved. Neither does an integration that failed after recording the commit
   it landed. (NF-131)

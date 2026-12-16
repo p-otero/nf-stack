@@ -546,6 +546,56 @@ describe("a report never hides work from the review", () => {
     expect((await l.ok(["review", "decide", "T-001", "--head", head])).err).toBe("");
   });
 
+  test("deliver and review decide name the base past a merged main", async () => {
+    const l = await lab({ gate: BY_SIZE });
+    await l.ok(START("implementation", "--base-commit", l.base));
+    commit(l.work, "lamp.txt", "on\n");
+    const gained = commit(l.root, "big.txt", LONG);
+    await l.ok(REPORT("T-001-A1"), { cwd: l.work });
+    expect((await l.ok(["review", "decide", "T-001"])).err).toBe("");
+
+    // Local main falls behind the origin copy the branch merges.
+    git(l.root, "update-ref", "refs/remotes/origin/main", gained);
+    git(l.root, "reset", "-q", "--hard", l.base);
+    git(l.work, "merge", "-q", "--no-edit", "origin/main");
+    await l.ok(REPORT("T-001-A1"), { cwd: l.work });
+    const head = git(l.work, "rev-parse", "HEAD");
+    const command = `nf review decide T-001 --base ${gained}`;
+    const note = `note: the branch contains main up to ${gained}; to measure only its own change run '${command}'\n`;
+    expect((await l.ok(["task", "deliver", "T-001"])).err).toContain(note);
+    const decided = await l.ok(["review", "decide", "T-001", "--json"]);
+    expect(decided.err).toBe(note);
+    expect(decided.json()).toMatchObject({ review: true, base: l.base, head });
+    expect((await l.ok(["review", "decide", "T-001", "--head", head])).err).toContain(
+      `'${command} --head ${head}'`,
+    );
+    const measured = await l.ok(["review", "decide", "T-001", "--base", gained, "--json"]);
+    expect(measured.err).toBe("");
+    expect(measured.json()).toMatchObject({ review: false, base: gained, head });
+
+    git(l.root, "update-ref", "-d", "refs/remotes/origin/main");
+    git(l.root, "branch", "-m", "main", "trunk");
+    expect((await l.ok(["review", "decide", "T-001"])).err).toBe("");
+  });
+
+  test("no base is named when main holds work the task recorded", async () => {
+    const l = await lab({ gate: BY_SIZE });
+    await l.ok(START("implementation", "--base-commit", l.base));
+    commit(l.work, "lamp.txt", "on\n");
+    git(l.root, "merge", "-q", "--squash", "feat/lamp");
+    git(l.root, "commit", "-q", "-m", "squash the lamp");
+    const landed = git(l.root, "rev-parse", "HEAD");
+    git(l.work, "merge", "-q", "--no-edit", "main");
+    const head = commit(l.work, "fix.txt", "fixed\n");
+    for (const sha of [landed.slice(0, 10), head])
+      await l.ok(["attempt", "update", "T-001-A1", "--add-commit", sha]);
+    const decided = await l.ok(["review", "decide", "T-001", "--json"]);
+    expect(decided.err).toBe("");
+    expect(decided.json()).toMatchObject({ base: l.base, head });
+    git(l.root, "merge", "-q", "--ff-only", "feat/lamp");
+    expect((await l.ok(["review", "decide", "T-001"])).err).toBe("");
+  });
+
   test("a late report under a finished attempt leaves the work to the later one", async () => {
     const l = await lab({ gate: BY_SIZE });
     await l.ok(START("implementation", "--base-commit", l.base));

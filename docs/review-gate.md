@@ -47,6 +47,12 @@ succeeded integration stops the walk: the work before it is already integrated. 
 continuation chain that recorded neither a commit nor a branch hands back its base when that base is
 an ancestor of the current one: seeing too much is safer than too little. An explicit `--base` wins.
 
+A branch that merged main after its base is also charged with what main gained in between. `nf review
+decide` and `nf task deliver` then say so on stderr, with the `--base` that measures only the branch's
+own change; the decision stays as it is. There is no note when main already holds a commit the task
+recorded, but NF cannot see a squash nobody recorded: don't use that base if part of the task already
+landed that way.
+
 The head is, in order:
 
 1. that attempt's last recorded commit;

@@ -86,7 +86,11 @@ export const ensureBoardBundle = Effect.fn("Board.ensureBoardBundle")(function* 
   const state = boardBundleState(snapshot);
   if (state === "fresh") return yield* Effect.void;
   const result = yield* Effect.sync(() =>
-    spawnSync("bun", ["run", "board:build"], { cwd: options.root, encoding: "utf8" }),
+    spawnSync("bun", ["run", "board:build"], {
+      cwd: options.root,
+      encoding: "utf8",
+      windowsHide: true,
+    }),
   );
   const why =
     state === "missing"

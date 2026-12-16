@@ -14,6 +14,7 @@ NF works without any of these files. `NF_HOME` is the folder that holds everythi
 | `config.yaml` | [Machine config](#machine-config) |
 | `backups/` | Snapshots from `nf backup` and the copies made before a migration |
 | `boards/` | Snapshots from `nf board` |
+| `serve/` | The [background board](board.md#in-the-background): its port, log and whether you stopped it |
 | `artifacts/` | Screenshots, recordings and files attached to attempts |
 | `openrouter-models.json` | The cached OpenRouter [prices](usage.md#prices) |
 | `machine-id` | Names this machine in the store |
@@ -108,8 +109,23 @@ optional and validated with Effect Schema:
 ```yaml
 sync:
   intervalMinutes: 10
+serve:
+  autoStart: true
 ```
+
+An unknown key or an invalid value is rejected with the path of the problem. A running server reads
+the file when it starts.
+
+### `sync.intervalMinutes`
 
 `sync.intervalMinutes` is how often `nf serve` [syncs telemetry](board.md#telemetry-sync) while it
 runs. The default is 10. `0` turns the timer off; a finished attempt and the board's Refresh still
-sync. An unknown key or a negative interval is rejected with the path of the problem.
+sync.
+
+### `serve.autoStart`
+
+Whether the commands that write a coordinator's work start the board
+[in the background](board.md#in-the-background) when it is not running. Without the key it is on for the
+default home (`~/.nf`) and off when `NF_HOME` is set, so tests, CI and scratch homes never start a
+server. `true` or `false` decides for that home either way. `false` does not stop a running server:
+use `nf serve stop`.
