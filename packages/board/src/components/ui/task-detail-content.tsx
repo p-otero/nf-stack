@@ -74,7 +74,7 @@ function TaskDetailMeta({
     <div className="flex flex-wrap items-center gap-items text-xs">
       <span className="font-mono text-muted-foreground">{task.id}</span>
       <TaskStatusIcon status={task.status} />
-      <TaskStatusPill status={task.status} labels={labels?.components.taskStatus} />
+      <TaskStatusPill status={task.status} labels={labels.components.taskStatus} />
     </div>
   )
 }

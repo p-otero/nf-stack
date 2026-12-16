@@ -8,8 +8,12 @@ import { assumeType } from "@/lib/narrow"
 function layersBesideViewport(scroller: HTMLElement) {
   const root = scroller.parentElement
   if (root?.dataset.slot !== "scroll-area") return () => {}
-  scroller.prepend = (...nodes) => root.prepend(...nodes)
-  scroller.append = (...nodes) => root.append(...nodes)
+  scroller.prepend = (...nodes) => {
+    root.prepend(...nodes)
+  }
+  scroller.append = (...nodes) => {
+    root.append(...nodes)
+  }
   return () => {
     Reflect.deleteProperty(scroller, "prepend")
     Reflect.deleteProperty(scroller, "append")
@@ -38,17 +42,34 @@ function windowScroller(view: Window) {
     get clientWidth() {
       return view.innerWidth
     },
-    scrollTo: (options: ScrollToOptions) => view.scrollTo(options),
+    get scrollHeight() {
+      return view.document.documentElement.scrollHeight
+    },
+    get scrollWidth() {
+      return view.document.documentElement.scrollWidth
+    },
+    scrollTo: (options: ScrollToOptions) => {
+      view.scrollTo(options)
+    },
     clientTop: 0,
     clientLeft: 0,
     getBoundingClientRect: () => new DOMRect(0, 0, view.innerWidth, view.innerHeight),
-    prepend: (node: Node) => view.document.body.prepend(node),
-    append: (node: Node) => view.document.body.append(node),
-    addEventListener: (type: string, listener: EventListener, options?: AddEventListenerOptions) =>
-      view.addEventListener(type, listener, options),
-    removeEventListener: (type: string, listener: EventListener) => view.removeEventListener(type, listener),
+    prepend: (node: Node) => {
+      view.document.body.prepend(node)
+    },
+    append: (node: Node) => {
+      view.document.body.append(node)
+    },
+    addEventListener: (type: string, listener: EventListener, options?: AddEventListenerOptions) => {
+      view.addEventListener(type, listener, options)
+    },
+    removeEventListener: (type: string, listener: EventListener) => {
+      view.removeEventListener(type, listener)
+    },
     ownerDocument: {
-      defaultView: {},
+      defaultView: {
+        getComputedStyle: () => view.getComputedStyle(view.document.documentElement),
+      },
       createElement: (tag: string) => view.document.createElement(tag),
       createTextNode: (text: string) => view.document.createTextNode(text),
     },

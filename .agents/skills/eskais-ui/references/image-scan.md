@@ -17,7 +17,7 @@ Leave `progress` out while the analysis can't tell how far it is; pass it once i
 
 `regions={[{ id, label, box: { x, y, width, height }, description?, tone? }]}`: the box is in fractions of the image, from its top left corner, as most detectors return it (divide pixel boxes by the image's natural size). It is physical: right to left doesn't mirror an image, so it doesn't mirror the boxes. They render in reading order (top to bottom, then left to right). `description` follows the label ("92%"); `tone` colours the box and its legend swatch.
 
-`selectedRegion` / `defaultSelectedRegion` / `onSelectedRegionChange(id | null, details)` hold the selection; a second press clears it, and `details.cancel()` refuses it.
+`selected` / `defaultSelected` / `onSelectedChange(id | null, details)` hold the selection; a second press clears it, and `details.cancel()` refuses it.
 
 ## Frame and fit
 

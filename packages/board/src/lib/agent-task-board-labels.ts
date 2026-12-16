@@ -480,7 +480,7 @@ function mergeLabels(
 ): AgentTaskBoardLabels {
   const merged: Record<string, unknown> = { ...base }
   for (const override of overrides) {
-    for (const [key, value] of Object.entries(override ?? {})) {
+    for (const [key, value] of Object.entries<unknown>(override ?? {})) {
       if (value === undefined) continue
       const current = merged[key]
       merged[key] = isPlainObject(current) && isPlainObject(value) ? { ...current, ...value } : value

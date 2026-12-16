@@ -17,9 +17,11 @@ const gaugeClassNames = {
   label: "text-sm font-medium",
   value: "text-sm text-muted-foreground tabular-nums",
   track: "relative h-2 w-full basis-full overflow-hidden rounded-full bg-input/40",
+  // Perf: the bar keeps the track's width and slides in from the start, so a new value moves it on the compositor
+  // instead of laying it out again (UI SDK's inline width is overridden).
   indicator:
-    // oxlint-disable-next-line shadcn/no-arbitrary-values -- transitions only the properties that move; transition-all also eased every colour and shadow change
-    "absolute inset-y-0 rounded-full bg-primary transition-[width,background-color] motion-reduce:transition-none group-data-[tone=neutral]/gauge:bg-muted-foreground group-data-[tone=info]/gauge:bg-info group-data-[tone=success]/gauge:bg-success group-data-[tone=warning]/gauge:bg-warning group-data-[tone=destructive]/gauge:bg-destructive group-data-[tone=violet]/gauge:bg-violet",
+    // oxlint-disable-next-line shadcn/no-arbitrary-values -- a translate from the root's value variable, and only the properties that move
+    "absolute inset-y-0 w-full! rounded-full bg-primary translate-x-[calc(var(--progress-value,var(--meter-value))-100%)] rtl:translate-x-[calc(100%-var(--progress-value,var(--meter-value)))] transition-[translate,background-color] motion-reduce:transition-none group-data-[tone=neutral]/gauge:bg-muted-foreground group-data-[tone=info]/gauge:bg-info group-data-[tone=success]/gauge:bg-success group-data-[tone=warning]/gauge:bg-warning group-data-[tone=destructive]/gauge:bg-destructive group-data-[tone=violet]/gauge:bg-violet",
 }
 
 /** Colours the indicator by what the value means; without it the indicator takes the primary colour. */

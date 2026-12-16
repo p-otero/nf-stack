@@ -39,7 +39,13 @@ function Chip({ item, onSelect }: { item: DependencyChip; onSelect?: (id: string
     )
   }
   return (
-    <Button title={item.label} className={cn(className, pressableClassName)} onClick={() => onSelect(item.id)}>
+    <Button
+      title={item.label}
+      className={cn(className, pressableClassName)}
+      onClick={() => {
+        onSelect(item.id)
+      }}
+    >
       {label}
     </Button>
   )

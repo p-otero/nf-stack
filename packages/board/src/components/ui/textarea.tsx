@@ -10,7 +10,7 @@ function Textarea({ className, ...props }: ComponentProps<typeof TextareaPrimiti
   return (
     <TextareaPrimitive
       className={cnState(
-        `${fieldSurfaceClassName} min-h-20 w-full min-w-0 rounded-choice px-control-x py-inset-item text-entry outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring`,
+        `${fieldSurfaceClassName} min-h-20 w-full min-w-0 rounded-choice px-control-x py-inset-item text-entry outline-none placeholder:text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring`,
         className,
       )}
       {...props}

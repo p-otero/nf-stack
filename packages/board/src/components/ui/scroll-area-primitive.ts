@@ -149,12 +149,18 @@ const scrollArea = /* @__PURE__ */ definePrimitive({
         if (state.stickToEnd === stickToEnd && state.type === type && state.scrollHideDelay === scrollHideDelay) return
         if (state.stickToEnd !== stickToEnd) store.set({ sticking: state.stickToEnd })
         ;({ stickToEnd, type, scrollHideDelay } = state)
-        queueMicrotask(() => destroyed || view.refresh())
+        queueMicrotask(() => {
+          if (!destroyed) view.refresh()
+        })
       }),
     )
     return {
-      scrollToEnd: (options?: ScrollAreaScrollOptions) => view.scrollToEdge("end", options),
-      scrollToStart: (options?: ScrollAreaScrollOptions) => view.scrollToEdge("start", options),
+      scrollToEnd: (options?: ScrollAreaScrollOptions) => {
+        view.scrollToEdge("end", options)
+      },
+      scrollToStart: (options?: ScrollAreaScrollOptions) => {
+        view.scrollToEdge("start", options)
+      },
       isAtEnd: () => view.isAt("end") ?? atEnd(store.get()),
       isAtStart: () => view.isAt("start") ?? atStart(store.get()),
       isSticking: () => store.get().stickToEnd && store.get().sticking,

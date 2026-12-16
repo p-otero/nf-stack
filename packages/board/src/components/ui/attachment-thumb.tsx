@@ -49,8 +49,7 @@ type AttachmentThumbProps = {
   size?: AttachmentSize
   /** Runs on a press; `event.preventDefault()` stops a file's link from opening. Without it, an image is static. */
   onOpen?: (attachment: Attachment, event: MouseEvent<HTMLElement>) => void
-  /** The accessible name of an image's button. */
-  openLabel?: (name: string) => string
+  labels?: { /** The accessible name of an image's button, from the file's name. */ open?: (name: string) => string }
   locale?: string
   className?: string
 }
@@ -75,7 +74,7 @@ function AttachmentThumb({
   attachment,
   size = "md",
   onOpen,
-  openLabel = defaultOpenLabel,
+  labels,
   locale: localeProp,
   className,
 }: AttachmentThumbProps) {
@@ -114,9 +113,11 @@ function AttachmentThumb({
       <Button
         {...shared}
         render={buttonWithOwnSlot}
-        aria-label={openLabel(attachment.name)}
+        aria-label={(labels?.open ?? defaultOpenLabel)(attachment.name)}
         title={attachment.name}
-        onClick={(event) => onOpen(attachment, event)}
+        onClick={(event) => {
+          onOpen(attachment, event)
+        }}
         className={cn(box, "touch-target cursor-pointer transition-colors hover:border-ring", focusRing)}
       >
         {image}
@@ -159,7 +160,12 @@ function AttachmentThumb({
         target="_blank"
         rel="noreferrer"
         title={attachment.name}
-        onClick={onOpen && ((event) => onOpen(attachment, event))}
+        onClick={
+          onOpen &&
+          ((event) => {
+            onOpen(attachment, event)
+          })
+        }
         className={pressable}
       >
         {content}
@@ -172,7 +178,9 @@ function AttachmentThumb({
         {...shared}
         render={buttonWithOwnSlot}
         title={attachment.name}
-        onClick={(event) => onOpen(attachment, event)}
+        onClick={(event) => {
+          onOpen(attachment, event)
+        }}
         className={pressable}
       >
         {content}

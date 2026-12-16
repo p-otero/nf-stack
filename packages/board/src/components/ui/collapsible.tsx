@@ -41,7 +41,7 @@ function CollapsiblePanel({ className, ...props }: ComponentProps<typeof Collaps
   return (
     <CollapsiblePanelPrimitive
       className={cnState(
-        // oxlint-disable-next-line shadcn/no-arbitrary-values -- transitions only the properties that move; transition-all also eased every colour and shadow change
+        // oxlint-disable-next-line shadcn/no-arbitrary-values, eskais/no-layout-transition -- the panel opens to its height on a press, which moves what follows by design
         "h-(--collapsible-panel-height) transition-[height] duration-panel ease-standard data-ending-style:h-0 data-ending-style:overflow-hidden data-starting-style:h-0 data-starting-style:overflow-hidden",
         className,
       )}

@@ -96,7 +96,9 @@ const boardNavigation = definePrimitive({
         }
       },
       /** Gives a card the tab stop without moving focus. */
-      activate: (id: string) => context.store.set({ active: id }),
+      activate: (id: string) => {
+        context.store.set({ active: id })
+      },
       active: () => context.store.get().active,
     }
   },

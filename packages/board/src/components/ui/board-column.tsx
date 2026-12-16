@@ -3,7 +3,16 @@
 import type { ChangeDetails } from "@ui-sdk/core"
 import type { CollapsibleOpenChangeReason } from "@ui-sdk/react/collapsible"
 import { CollapsiblePanel } from "@ui-sdk/react/collapsible"
-import { Children, createContext, use, useId, useState, type ComponentProps, type ReactNode } from "react"
+import {
+  Children,
+  createContext,
+  isValidElement,
+  use,
+  useId,
+  useState,
+  type ComponentProps,
+  type ReactNode,
+} from "react"
 import { CircleMinusIcon, CirclePlusIcon } from "lucide-react"
 
 import { Badge } from "@/components/ui/badge"
@@ -52,6 +61,23 @@ function CollapseIcon({ collapsed }: { collapsed: boolean }) {
   return <Icon data-slot="board-column-collapse-icon" data-icon={collapsed ? "circle-plus" : "circle-minus"} />
 }
 
+// Perf: each card is its own list item, so UI SDK reads a card's row from the card and not from the whole column
+// (the column's <li>), which costs every component on a card the text of every card around it.
+function StaticCardList({ children, inTransferBoard }: { children: ReactNode; inTransferBoard: boolean }) {
+  if (inTransferBoard) return children
+  const cards = Children.toArray(children)
+  if (cards.length === 0) return null
+  return (
+    <ul data-slot="board-column-cards" className="flex flex-col gap-items">
+      {cards.map((card, index) => (
+        <li key={isValidElement(card) && card.key !== null ? card.key : index} data-slot="board-column-card">
+          {card}
+        </li>
+      ))}
+    </ul>
+  )
+}
+
 const nextHeadingLevel = { 2: 3, 3: 4, 4: 5, 5: 6, 6: 6 } as const satisfies Record<HeadingLevel, HeadingLevel>
 
 const HeadingLevelContext = createContext<HeadingLevel>(3)
@@ -70,6 +96,8 @@ type BoardColumnProps = Omit<ComponentProps<"li">, "title" | "children" | "value
   /** The column's list in a board that moves cards; its `children` function renders the list's cards. */
   value?: string
   count?: number | ReactNode
+  /** A line under the title, as a total of the column's cards; hidden while it's collapsed. */
+  summary?: ReactNode
   actions?: ReactNode
   empty?: ReactNode
   headingLevel?: HeadingLevel
@@ -88,6 +116,7 @@ function BoardColumn({
   value,
   title,
   count,
+  summary,
   actions,
   empty,
   headingLevel = 3,
@@ -161,6 +190,16 @@ function BoardColumn({
     </div>
   )
 
+  const summaryLine =
+    summary === undefined || summary === null ? null : (
+      <div
+        data-slot="board-column-summary"
+        className="px-inset-item text-caption text-muted-foreground group-data-collapsed/board-column:hidden"
+      >
+        {summary}
+      </div>
+    )
+
   const body = (
     <ScrollArea className="flex min-h-0 flex-col">
       <ScrollAreaViewport aria-labelledby={titleId} className="h-auto max-h-(--board-column-max-height)">
@@ -171,7 +210,7 @@ function BoardColumn({
               {cards}
             </BoardList>
           ) : (
-            !isEmpty && cards
+            !isEmpty && <StaticCardList inTransferBoard={lists !== null}>{cards}</StaticCardList>
           )}
         </ScrollAreaContent>
       </ScrollAreaViewport>
@@ -210,11 +249,13 @@ function BoardColumn({
             }}
           >
             {header}
+            {summaryLine}
             <CollapsiblePanel>{body}</CollapsiblePanel>
           </Collapsible>
         ) : (
           <section aria-labelledby={titleId} className={surface}>
             {header}
+            {summaryLine}
             {body}
           </section>
         )}
@@ -230,6 +271,7 @@ type BoardColumnGroupProps = Omit<ComponentProps<"section">, "title"> & {
 
 function BoardColumnGroup({ title, count, className, children, ...props }: BoardColumnGroupProps) {
   const titleId = useId()
+  const inTransferBoard = useBoardLists() !== null
   const Heading = `h${use(HeadingLevelContext)}` as const
   return (
     <section
@@ -244,7 +286,7 @@ function BoardColumnGroup({ title, count, className, children, ...props }: Board
         </Heading>
         <Count value={count} />
       </div>
-      {children}
+      <StaticCardList inTransferBoard={inTransferBoard}>{children}</StaticCardList>
     </section>
   )
 }

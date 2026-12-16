@@ -18,17 +18,26 @@ import { buttonVariants, type ButtonLookProps } from "@/components/ui/button"
 import { ScrollArea, ScrollAreaScrollbar, ScrollAreaViewport } from "@/components/ui/scroll-area"
 import { ControlTooltip } from "@/components/ui/tooltip"
 import {
+  DialogLabelsProvider,
+  dialogControlsClearance,
+  dialogLabels,
+  useDialogLabels,
+  useDialogWindow,
+  type DialogButtonsProps,
+  type DialogFrameProps,
+  type DialogLabels,
+  type DialogWindowProps,
+} from "@/components/ui/dialog-window"
+import {
   focusedElement,
   mayReturnFocus,
   useFocusAboveKeyboard,
-  useKeepPageStill,
-  useRecordFocusMove,
-  useRecordOpener,
-  type FocusMemory,
+  useRevealFocused,
 } from "@/components/ui/use-dialog-focus"
 import { useVisualViewportBox } from "@/components/ui/use-dialog-viewport"
 import { cn, cnState } from "@/lib/utils"
 import { assumeType } from "@/lib/narrow"
+import { createDialogWindowController, type DialogWindowController } from "@/components/ui/dialog-window-primitive"
 
 const backdropClassName =
   "fixed inset-0 z-overlay bg-overlay transition-opacity duration-dialog ease-standard data-ending-style:pointer-events-none data-ending-style:opacity-0 data-starting-style:opacity-0"
@@ -44,6 +53,10 @@ const dialogContentVariants = cva(
     "top-[calc((clamp(0px,var(--dialog-viewport-top,0px),100%-var(--dialog-viewport-height,100%))+min(100%,var(--dialog-viewport-bottom,100%)))/2)] bottom-auto max-h-[min(var(--dialog-max-height),calc(var(--dialog-viewport-height,100%)-2*var(--floating-offset)))]",
     // oxlint-disable-next-line shadcn/no-arbitrary-values -- no token can read the visual viewport, which useVisualViewportBox sets on the content itself
     "data-dialog-keyboard:top-auto data-dialog-keyboard:bottom-[max(0px,100%-var(--dialog-viewport-bottom,100%))] data-dialog-keyboard:mb-floating data-dialog-keyboard:translate-y-0",
+    // oxlint-disable-next-line shadcn/no-arbitrary-values -- where the close and maximize buttons sit: centred on the title's line
+    "[--dialog-controls-inset:calc(var(--spacing-inset-surface)-var(--spacing-inline))] data-dialog-flush:[--dialog-controls-inset:var(--spacing-items)]",
+    // oxlint-disable-next-line shadcn/no-arbitrary-values -- maximized, it fills the visible viewport inside the safe areas
+    "not-narrow:data-maximized:left-[env(safe-area-inset-left)] not-narrow:data-maximized:right-[env(safe-area-inset-right)] not-narrow:data-maximized:top-[max(env(safe-area-inset-top),clamp(0px,var(--dialog-viewport-top,0px),100%-var(--dialog-viewport-height,100%)))] not-narrow:data-maximized:bottom-auto not-narrow:data-maximized:mb-0 not-narrow:data-maximized:h-[calc(var(--dialog-viewport-height,100%)-env(safe-area-inset-top)-env(safe-area-inset-bottom))] not-narrow:data-maximized:max-h-none not-narrow:data-maximized:w-auto not-narrow:data-maximized:max-w-none not-narrow:data-maximized:translate-y-0 not-narrow:data-maximized:rounded-none not-narrow:data-maximized:border-0",
   ],
   {
     variants: {
@@ -95,21 +108,9 @@ type DialogContentProps = ComponentProps<typeof DialogContentPrimitive> & {
   size?: DialogSize
   /** On narrow screens it rises from the bottom as a full-width sheet; `false` keeps it centered. */
   sheet?: boolean
-}
+} & DialogWindowProps
 
 type FinalFocus = ComponentProps<typeof DialogContentPrimitive>["finalFocus"]
-
-// Workaround: UI SDK 0.1.0-beta.10 records the opener after a React `autoFocus` inside the content has moved focus,
-// then returns focus past the opener; these two mount before and after the children to record it first.
-function RecordOpenerBeforeChildren({ memoryRef }: { memoryRef: RefObject<FocusMemory> }) {
-  useRecordOpener(memoryRef)
-  return null
-}
-
-function RecordFocusMoveAfterChildren({ memoryRef }: { memoryRef: RefObject<FocusMemory> }) {
-  useRecordFocusMove(memoryRef)
-  return null
-}
 
 function OpenGuards({
   contentRef,
@@ -119,22 +120,14 @@ function OpenGuards({
   parentClassName?: string
 }) {
   useVisualViewportBox(contentRef, parentClassName)
-  useFocusAboveKeyboard(contentRef)
-  useKeepPageStill(contentRef)
+  useFocusAboveKeyboard(contentRef, parentClassName !== undefined)
   return null
 }
 
-function withFocusMarkers(
-  content: ReactNode,
-  memoryRef: RefObject<FocusMemory>,
-  contentRef: RefObject<HTMLElement | null>,
-  parentClassName?: string,
-) {
+function withOpenGuards(content: ReactNode, contentRef: RefObject<HTMLElement | null>, parentClassName?: string) {
   return (
     <>
-      <RecordOpenerBeforeChildren memoryRef={memoryRef} />
       {content}
-      <RecordFocusMoveAfterChildren memoryRef={memoryRef} />
       <OpenGuards contentRef={contentRef} parentClassName={parentClassName} />
     </>
   )
@@ -159,31 +152,21 @@ function resolveFocusTarget(target: Exclude<FinalFocus, "none">) {
 }
 
 /**
- * Give the content the returned `finalFocus` and `attach` (as its ref), and its children through `wrap`. Focus returns
- * to the opener after an `autoFocus` field took it and stays where it is while another modal holds it.
- * `viewportParentClassName` puts the visible viewport box on the content's parent instead.
+ * Give the content the returned `finalFocus` and `attach` (as its ref), and its children through `wrap`. Focus stays
+ * where it is while another modal holds it. `viewportParentClassName` puts the visible viewport box on the content's
+ * parent instead.
  */
 function useFocusReturn(
   finalFocus: FinalFocus,
   forwarded?: Ref<HTMLElement>,
   { viewportParentClassName }: { viewportParentClassName?: string } = {},
 ) {
-  const memoryRef = useRef<FocusMemory>({ opener: null, movedBeforeOpen: false })
   const contentRef = useRef<HTMLElement | null>(null)
-  const openerOrUiSdkFallback = () => {
-    const { opener, movedBeforeOpen } = memoryRef.current
-    return movedBeforeOpen && opener?.isConnected ? opener : null
-  }
-  const guarded = () => {
-    if (!mayReturnFocus(contentRef.current)) return focusWhereItIs()
-    return finalFocus === undefined
-      ? openerOrUiSdkFallback()
-      : resolveFocusTarget(finalFocus as Exclude<FinalFocus, "none">)
-  }
+  const guarded = () => (mayReturnFocus(contentRef.current) ? resolveFocusTarget(finalFocus) : focusWhereItIs())
   function wrap<State>(children: ReactNode | ((state: State) => ReactNode)) {
     return typeof children === "function"
-      ? (state: State) => withFocusMarkers(children(state), memoryRef, contentRef, viewportParentClassName)
-      : withFocusMarkers(children, memoryRef, contentRef, viewportParentClassName)
+      ? (state: State) => withOpenGuards(children(state), contentRef, viewportParentClassName)
+      : withOpenGuards(children, contentRef, viewportParentClassName)
   }
   const attach = useCallback(
     (element: HTMLElement | null) => {
@@ -195,6 +178,23 @@ function useFocusReturn(
   return { finalFocus: finalFocus === "none" ? finalFocus : guarded, wrap, attach }
 }
 
+function withControls<State>(children: ReactNode | ((state: State) => ReactNode), controls: ReactNode) {
+  if (controls === null) return children
+  return typeof children === "function" ? (
+    (state: State) => (
+      <>
+        {children(state)}
+        {controls}
+      </>
+    )
+  ) : (
+    <>
+      {children}
+      {controls}
+    </>
+  )
+}
+
 function DialogContent({
   className,
   size = "md",
@@ -202,19 +202,36 @@ function DialogContent({
   finalFocus,
   ref,
   children,
+  closeButton,
+  maximizable,
+  maximized,
+  defaultMaximized,
+  onMaximizedChange,
+  windowController,
+  labels,
   ...props
 }: DialogContentProps) {
-  const { attach, finalFocus: returnFocus, wrap } = useFocusReturn(finalFocus, ref as Ref<HTMLElement> | undefined)
+  const { attach, finalFocus: returnFocus, wrap } = useFocusReturn(finalFocus, ref)
+  const { controls, attributes } = useDialogWindow({
+    closeButton,
+    maximizable: maximizable ?? size !== "full",
+    maximized,
+    defaultMaximized,
+    onMaximizedChange,
+    windowController,
+    labels,
+  })
   return (
     <DialogContentPrimitive
       ref={attach}
       data-size={size}
       data-sheet={sheet ? "" : undefined}
+      {...attributes}
       className={cnState(dialogContentVariants({ size, sheet }), className)}
       finalFocus={returnFocus}
       {...props}
     >
-      {wrap(children)}
+      {wrap(withControls(children, controls))}
     </DialogContentPrimitive>
   )
 }
@@ -222,26 +239,39 @@ function DialogContent({
 function DialogHeader({ className, render, ...props }: PartProps<"div">) {
   return renderElement(
     "div",
-    { "data-slot": "dialog-header", className: cn("flex shrink-0 flex-col gap-inline", className), ...props },
+    {
+      "data-slot": "dialog-header",
+      className: cn("flex shrink-0 flex-col gap-inline", dialogControlsClearance, className),
+      ...props,
+    },
     render,
   )
 }
 
 /**
- * Scrolls between the header and footer and clips the hidden inputs of Select and Checkbox. Under
- * `data-dialog-flush` it drops its padding; keep the sides with `in-data-dialog-flush:px-inset-surface`.
+ * Scrolls between the header and footer and clips the hidden inputs of Select and Checkbox. While its content
+ * overflows, it ends `inset-surface` below the last child, and a focused field stops that far from its edges. Under
+ * `data-dialog-flush` it drops its padding; keep the sides with `in-data-dialog-flush:px-inset-surface`. Its top and
+ * bottom padding leave room for a focus ring and its margins take it back, so the spacing around it stays the same.
  */
 function DialogBody({ className, render, ...props }: PartProps<"div">) {
+  const revealFocused = useRevealFocused()
   return (
-    <ScrollArea className="-mx-inset-surface flex min-h-0 min-w-0 flex-1 flex-col in-data-dialog-flush:mx-0">
+    <ScrollArea
+      className={cn(
+        "-mx-inset-surface -mt-(--dialog-ring-room) flex min-h-0 min-w-0 flex-1 flex-col not-data-overflow-y:-mb-(--dialog-ring-room) in-data-dialog-flush:mx-0",
+        // oxlint-disable-next-line shadcn/no-arbitrary-values -- one value for the padding and the margins that cancel it, none in a flush dialog
+        "[--dialog-ring-room:var(--spacing-inline)] in-data-dialog-flush:[--dialog-ring-room:0px]",
+      )}
+    >
       <ScrollAreaViewport
         render={(viewport) =>
           renderElement(
             "div",
-            mergeProps(viewport, props, {
+            mergeProps(viewport, revealFocused, props, {
               "data-slot": "dialog-body",
               className: cn(
-                "relative flex h-auto min-h-0 min-w-0 flex-1 flex-col gap-group overscroll-contain px-inset-surface in-data-dialog-flush:px-0",
+                "relative flex h-auto min-h-0 min-w-0 flex-1 flex-col gap-group overscroll-contain scroll-py-inset-surface px-inset-surface py-(--dialog-ring-room) not-in-data-dialog-flush:data-overflow-y:pb-inset-surface in-data-dialog-flush:px-0",
                 className,
               ),
             }),
@@ -297,12 +327,23 @@ export {
   DialogDescription,
   DialogFooter,
   DialogHeader,
+  DialogLabelsProvider,
   DialogTitle,
   DialogTrigger,
   backdropClassName,
   contentClassName,
   createDialogController,
+  createDialogWindowController,
   dialogContentVariants,
+  dialogLabels,
+  useDialogLabels,
   useFocusReturn,
 }
-export type { DialogContentProps, DialogSize }
+export type {
+  DialogButtonsProps,
+  DialogContentProps,
+  DialogFrameProps,
+  DialogLabels,
+  DialogSize,
+  DialogWindowController,
+}

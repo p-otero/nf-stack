@@ -1,4 +1,4 @@
-import { useCallback, useId, useState } from "react";
+import { useCallback, useState } from "react";
 
 import { reviewTask } from "@/board-data";
 import { Button } from "@/components/ui/button";
@@ -20,8 +20,6 @@ function RejectDialog({ taskId, live }: { taskId: string; live: ReviewLive }) {
   const [comment, setComment] = useState("");
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const fieldId = useId();
-  const errorId = `${fieldId}-error`;
 
   const close = useCallback((next: boolean) => {
     setOpen(next);
@@ -63,27 +61,22 @@ function RejectDialog({ taskId, live }: { taskId: string; live: ReviewLive }) {
       </Button>
       <Dialog open={open} onOpenChange={close}>
         <DialogBackdrop />
-        <DialogContent size="md">
+        <DialogContent size="md" maximizable={false}>
           <DialogTitle>Reject {taskId}?</DialogTitle>
           <DialogDescription>
             The task goes back to working, and your comment becomes its repair note.
           </DialogDescription>
-          <Field data-invalid={error !== null ? "" : undefined}>
-            <FieldLabel htmlFor={fieldId}>Comment</FieldLabel>
+          <Field invalid={error !== null}>
+            <FieldLabel>Comment</FieldLabel>
             <Textarea
-              id={fieldId}
               value={comment}
               onChange={(event) => {
                 setComment(event.target.value);
                 if (error !== null) setError(null);
               }}
               placeholder="What must the next attempt fix?"
-              aria-invalid={error !== null ? true : undefined}
-              aria-describedby={errorId}
             />
-            <FieldError id={errorId} role="alert">
-              {error ?? ""}
-            </FieldError>
+            <FieldError role="alert">{error}</FieldError>
           </Field>
           <DialogFooter>
             <Button variant="outline" onClick={() => close(false)}>

@@ -24,7 +24,8 @@ type PaginationLabels = {
   navigation: string
   previous: string
   next: string
-  page: (page: number) => string
+  /** A page link's name; `pageCount` lets it say "Page 2 of 16". */
+  page: (page: number, pageCount: number) => string
 }
 
 const defaultPaginationLabels: PaginationLabels = {
@@ -60,7 +61,7 @@ function Pagination({ className, labels, children, "aria-label": ariaLabel, ...p
               {items.map((item) => (
                 <PaginationItem key={item}>
                   {typeof item === "number" ? (
-                    <PaginationLink page={item} aria-label={text.page(item)} />
+                    <PaginationLink page={item} aria-label={text.page(item, props.pageCount ?? item)} />
                   ) : (
                     <PaginationEllipsis />
                   )}

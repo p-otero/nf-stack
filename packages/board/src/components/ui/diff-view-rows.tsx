@@ -144,7 +144,7 @@ function Cell({ row, col, rowKey, className, children, ...data }: CellProps) {
     {
       className: cn(
         // oxlint-disable-next-line shadcn/no-arbitrary-values -- a selected line keeps its added/removed fill, so its mark is a bar at the start edge
-        "relative grid min-w-0 outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring aria-selected:shadow-[inset_3px_0_0_var(--ring)]",
+        "relative grid min-w-0 outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-solid focus-visible:outline-ring aria-selected:shadow-[inset_3px_0_0_var(--ring)]",
         className,
       ),
       children,

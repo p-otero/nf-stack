@@ -9,14 +9,18 @@ interface UseNowOptions {
   intervalMs?: number
 }
 
-function useNow({ now, intervalMs = 30_000 }: UseNowOptions = {}) {
+const defaultIntervalMs = 30_000
+
+function useNow({ now, intervalMs = defaultIntervalMs }: UseNowOptions = {}) {
   const fixed = now === undefined ? undefined : toTime(now)
   const [tick, setTick] = useState(() => fixed ?? Date.now())
 
   useEffect(() => {
     if (fixed !== undefined) return
     let timer: ReturnType<typeof setInterval> | undefined
-    const update = () => setTick(Date.now())
+    const update = () => {
+      setTick(Date.now())
+    }
     const stop = () => {
       clearInterval(timer)
       timer = undefined
@@ -26,7 +30,10 @@ function useNow({ now, intervalMs = 30_000 }: UseNowOptions = {}) {
       if (!document.hidden) timer = setInterval(update, intervalMs)
     }
     const onVisibilityChange = () => {
-      if (document.hidden) return stop()
+      if (document.hidden) {
+        stop()
+        return
+      }
       update()
       start()
     }
@@ -42,5 +49,5 @@ function useNow({ now, intervalMs = 30_000 }: UseNowOptions = {}) {
   return fixed ?? tick
 }
 
-export { useNow }
+export { defaultIntervalMs, useNow }
 export type { UseNowOptions }

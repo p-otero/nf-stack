@@ -24,7 +24,7 @@ function useCommitGraph(commits: readonly Commit[]): CommitGraph {
 
 /** The merges opened since the last render, whose rows ease in and whose lanes draw in. */
 function useJustExpanded(expanded: readonly string[]): ReadonlySet<string> {
-  const [seen, setSeen] = useState({ expanded, added: new Set<string>() as ReadonlySet<string> })
+  const [seen, setSeen] = useState({ expanded, added: new Set<string>() })
   if (seen.expanded === expanded) return seen.added
   const before = new Set(seen.expanded)
   const added = new Set(expanded.filter((id) => !before.has(id)))
@@ -91,8 +91,12 @@ function useFocusHead(
   useEffect(() => {
     if (id === undefined || position === undefined || position < 0) return undefined
     revealRow(position)
-    const frame = requestAnimationFrame(() => focusRow(id))
-    return () => cancelAnimationFrame(frame)
+    const frame = requestAnimationFrame(() => {
+      focusRow(id)
+    })
+    return () => {
+      cancelAnimationFrame(frame)
+    }
   }, [id, position])
 }
 
@@ -108,7 +112,9 @@ function useReachEnd(onReach: (() => unknown) | undefined, enabled: boolean) {
         { rootMargin: "200px 0px" },
       )
       observer.observe(node)
-      return () => observer.disconnect()
+      return () => {
+        observer.disconnect()
+      }
     },
     [onReach, enabled],
   )

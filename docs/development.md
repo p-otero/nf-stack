@@ -73,15 +73,15 @@ background tab). The project choice is kept in the URL with `history.replaceStat
 
 ### Components
 
-The components come from the public `p-otero/eskais-ui` registry pinned to the Eskais UI v0.2.19 tag
-(`refs/tags/v0.2.19`) in `packages/board/components.json`. They are installed with shadcn: `theme`,
+The components come from the public `p-otero/eskais-ui` registry pinned to the Eskais UI v0.5.0 tag
+(`refs/tags/v0.5.0`) in `packages/board/components.json`. They are installed with shadcn: `theme`,
 `theme-glass`, `font-geist`, `floating`, `card`, `liveness-indicator`, `appearance`,
 `agent-task-board`, `badge`, `chart`, `data-table`, `meter`, `stat`, `tabs`, `attachments`, `lightbox`,
 `stage-track`, `list-item`, `textarea`, `repository-select`, `commit-history`, `git-diff` and
 `git-tree`.
 
 The `shadcn` devDependency stays on the exact version that wrote them, and `@ui-sdk/*` on
-`0.1.0-beta.12`, the exact beta the board was checked against. `bun run board:install` re-installs from
+`0.1.0-beta.25`, the exact beta the board was checked against. `bun run board:install` re-installs from
 that shadcn and re-pins the betas. The component files are generated, so the repo formatter and linter
 skip them.
 

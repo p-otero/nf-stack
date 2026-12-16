@@ -91,7 +91,7 @@ type TableCellProps = PartProps<"td"> & {
 
 function titleIfTruncated(event: PointerEvent<HTMLTableCellElement>) {
   const cell = event.currentTarget
-  cell.title = cell.scrollWidth > cell.clientWidth ? (cell.textContent ?? "") : ""
+  cell.title = cell.scrollWidth > cell.clientWidth ? cell.textContent : ""
 }
 
 function TableCell({ className, render, wrap = false, onPointerEnter, ...props }: TableCellProps) {

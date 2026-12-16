@@ -42,7 +42,10 @@ function sourceOf(file: DiffViewFile, side: DiffSide): SideSource {
     parts.push(text)
     offset += text.length + 1
   }
-  if (full) full.forEach((text, index) => add(index + 1, text))
+  if (full)
+    full.forEach((text, index) => {
+      add(index + 1, text)
+    })
   else forEachHunkLineOfSide(file, side, add)
   return { text: parts.join("\n"), offsetByLineNumber, spans: new Map() }
 }
@@ -131,7 +134,9 @@ function createDiffSyntax(onReady: () => void): DiffSyntax {
       return
     }
     entry.parsing = true
-    parseInSlices(parser, entry, () => ready(file))
+    parseInSlices(parser, entry, () => {
+      ready(file)
+    })
   }
 
   function spans(file: DiffViewFile, line: DiffLine, side: DiffSide): readonly SyntaxSpan[] | null {

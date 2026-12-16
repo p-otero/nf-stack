@@ -6,6 +6,7 @@ import { AppWindowIcon } from "lucide-react"
 import type { AgentAvatars } from "@/components/ui/agent-avatar"
 import { AgentBadge } from "@/components/ui/agent-badge"
 import { agentDiffers, effectiveAgent, type AgentRef, type AttemptView, type ThreadRef } from "@/lib/agent-task-types"
+import { useTimeZone } from "@/lib/locale"
 import { formatInstant, toISO } from "@/lib/time"
 import { cn } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
@@ -56,7 +57,12 @@ function AttemptThread({
       }
       aria-label={label(thread.title ?? thread.id)}
       title={thread.id}
-      onClick={onOpenThread && (() => onOpenThread(thread))}
+      onClick={
+        onOpenThread &&
+        (() => {
+          onOpenThread(thread)
+        })
+      }
       className={inline ? "h-auto max-w-full p-0 whitespace-normal" : "h-control-sm self-start"}
     >
       {inline ? (
@@ -180,7 +186,8 @@ interface AttemptBlockerProps {
   className?: string
 }
 
-function AttemptBlocker({ blocker, labels, locale, timeZone, className }: AttemptBlockerProps) {
+function AttemptBlocker({ blocker, labels, locale, timeZone: timeZoneProp, className }: AttemptBlockerProps) {
+  const timeZone = useTimeZone(timeZoneProp)
   return (
     <div
       data-slot="attempt-blocker"
@@ -196,7 +203,9 @@ function AttemptBlocker({ blocker, labels, locale, timeZone, className }: Attemp
       {blocker.retryAt && (
         <span className="text-xs">
           {labels.retryAt}{" "}
-          <time dateTime={toISO(blocker.retryAt)}>{formatInstant(blocker.retryAt, { locale, timeZone })}</time>
+          <time dateTime={toISO(blocker.retryAt)} suppressHydrationWarning>
+            {formatInstant(blocker.retryAt, { locale, timeZone })}
+          </time>
         </span>
       )}
     </div>

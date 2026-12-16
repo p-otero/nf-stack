@@ -23,9 +23,14 @@ const rowClassNames = {
   card: "rounded-lg border bg-card/(--glass-opacity) text-card-foreground shadow-surface backdrop-surface hover:border-ring data-selected:border-ring data-selected:bg-accent data-selected:text-accent-foreground data-selected:ring-3 data-selected:ring-ring/25",
 } satisfies Record<ListVariant, string>
 
+const optionFocusClassNames = {
+  row: "focus-visible:item-highlight",
+  card: "focus-visible:ring-2 focus-visible:ring-ring",
+} satisfies Record<ListVariant, string>
+
 const stretchedClassNames = {
-  row: "after:rounded-control focus-visible:after:ring-inset",
-  card: "after:rounded-lg",
+  row: "after:rounded-control focus-visible:after:item-highlight",
+  card: "after:rounded-lg focus-visible:after:ring-2 focus-visible:after:ring-ring",
 } satisfies Record<ListVariant, string>
 
 type ListItemEmphasis = "muted" | "strong"
@@ -101,6 +106,8 @@ function followWithoutSelectingAgain(primary: HTMLElement) {
 type ListItemProps = {
   id: string
   title: string
+  /** Replaces the title while it's edited in place, like a field to rename the row; the row isn't pressable then. */
+  titleEditor?: ReactNode
   /** A control before the content, like a checkbox that selects the row; ignored in a selectable List. */
   control?: ReactNode
   leading?: ReactNode
@@ -123,14 +130,14 @@ type ListItemProps = {
   variant?: ListVariant
   /** `muted` fades the row's text, like a read message; `strong` sets it in a medium weight, like an unread one. */
   emphasis?: ListItemEmphasis
-  /** The checkbox's name in a list with `checkedIds`; English by default. */
-  checkLabel?: string
+  labels?: { /** The checkbox's name in a list with `checked`; `Select` and the title by default. */ check?: string }
   className?: string
 }
 
 function ListItem({
   id,
   title,
+  titleEditor,
   control,
   leading,
   subtitle,
@@ -143,7 +150,7 @@ function ListItem({
   onSelect,
   variant: variantProp,
   emphasis,
-  checkLabel,
+  labels,
   className,
 }: ListItemProps) {
   const context = useListContext()
@@ -179,7 +186,7 @@ function ListItem({
     "data-slot": "list-item-primary",
     "aria-current": selected && !gridSelects ? (href ? ("page" as const) : ("true" as const)) : undefined,
     className: cn(
-      "min-w-0 cursor-pointer text-start outline-none after:absolute after:inset-0 focus-visible:after:ring-2 focus-visible:after:ring-ring",
+      "min-w-0 cursor-pointer text-start outline-none after:absolute after:inset-0",
       stretchedClassNames[variant],
     ),
     onClick: (event: React.MouseEvent<HTMLElement>) => {
@@ -192,7 +199,7 @@ function ListItem({
         event.preventDefault()
         return
       }
-      if (gridSelects && grid) grid.api.setValue(id, { reason: "item-press", event: event.nativeEvent })
+      if (gridSelects) grid.api.setValue(id, { reason: "item-press", event: event.nativeEvent })
       if (!href) onSelect?.()
     },
     children: titleText,
@@ -204,7 +211,13 @@ function ListItem({
         render: (props: ComponentProps<"button">) => <button {...props} data-slot="list-item-primary" />,
       } as Record<string, unknown>)
   let heading: ReactNode = titleText
-  if (pressable) {
+  if (titleEditor !== undefined && titleEditor !== null) {
+    heading = (
+      <div data-slot="list-item-title-editor" className="relative z-10 flex min-w-0 flex-1">
+        {titleEditor}
+      </div>
+    )
+  } else if (pressable) {
     // Perf: tooltip content mounts only while the title is cut off.
     heading = (
       <Tooltip type="label" disabled={!truncated}>
@@ -222,9 +235,11 @@ function ListItem({
     <span className="relative z-10 flex min-h-lh shrink-0 items-center">
       <Checkbox
         render={(props) => <button {...props} tabIndex={-1} />}
-        aria-label={checkLabel ?? `Select ${title}`}
+        aria-label={labels?.check ?? `Select ${title}`}
         checked={checked.has(id)}
-        onCheckedChange={() => checked.toggle(id)}
+        onCheckedChange={() => {
+          checked.toggle(id)
+        }}
       >
         <CheckboxIndicator />
       </Checkbox>
@@ -240,7 +255,7 @@ function ListItem({
 
   const main = (
     <>
-      <div className="flex min-w-0 grow basis-60 items-start gap-items">
+      <div className={cn("flex min-w-0 grow items-start gap-items", trailing ? "basis-40" : "basis-60")}>
         {handle}
         {checkbox}
         {control && !option && <span className="relative z-10 flex min-h-lh shrink-0 items-center">{control}</span>}
@@ -254,7 +269,7 @@ function ListItem({
         )}
         <div className="flex min-w-0 flex-1 flex-col gap-inline">
           <div className="flex flex-wrap items-start gap-x-items gap-y-inline">
-            <div className="flex min-w-0 grow basis-48">{heading}</div>
+            <div className="flex min-w-0 grow basis-32">{heading}</div>
             {status && <div className="relative z-10 flex shrink-0 items-center">{status}</div>}
           </div>
           {subtitle && <div className="line-clamp-1 text-body-sm text-muted-foreground">{subtitle}</div>}
@@ -323,7 +338,7 @@ function ListItem({
         data-index={position?.index}
         data-item-id={id}
         data-variant={variant}
-        className={cn(rowClassName, "cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-ring")}
+        className={cn(rowClassName, "cursor-pointer outline-none", optionFocusClassNames[variant])}
       >
         {body}
       </ListboxItem>
@@ -333,7 +348,9 @@ function ListItem({
     return (
       <SortableItem
         value={id}
-        render={(part) => <li {...part} className={cn(part.className, rowClassName, "data-grabbed:bg-background")} />}
+        render={(part: { className?: string }) => (
+          <li {...part} className={cn(part.className, rowClassName, "data-grabbed:bg-background")} />
+        )}
         data-item-id={id}
         data-variant={variant}
         data-selected={selected ? "" : undefined}

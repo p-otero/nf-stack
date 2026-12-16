@@ -19,7 +19,7 @@ function SampleSizeBadge({ n, className }: SampleSizeBadgeProps) {
   const hint = `${n} of fewer than ${threshold}: the rate is ${level}`;
   return (
     <Badge
-      variant={level === "indicative" ? "warning" : "secondary"}
+      {...(level === "indicative" ? { tone: "warning" } : { variant: "secondary" })}
       title={hint}
       className={cn("shrink-0 font-normal", className)}
     >

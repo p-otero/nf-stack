@@ -78,8 +78,11 @@ const sizeAt = (estimate: RowsProps["estimate"], index: number) =>
 
 type Row = { index: number; key: string; size?: number; stop?: () => void }
 
-const boxHeight = (entry: ResizeObserverEntry) =>
-  entry.borderBoxSize?.[0]?.blockSize ?? entry.target.getBoundingClientRect().height
+// Workaround: Safari before 15.4 has no `borderBoxSize`, which the DOM types always give.
+function boxHeight(entry: ResizeObserverEntry) {
+  const sizes = entry.borderBoxSize as readonly ResizeObserverSize[] | undefined
+  return sizes?.[0]?.blockSize ?? entry.target.getBoundingClientRect().height
+}
 
 type VirtualRowsActions = {
   /** Renders a row now, wherever the list is scrolled, like one an agent is about to activate. */
@@ -184,7 +187,11 @@ function createRows(initial: RowsProps, overscan: number) {
     else if (pending === 0 && typeof requestAnimationFrame === "function" && covered(virtualizer.items())) {
       const at = ++published
       pending = at
-      requestAnimationFrame(() => setTimeout(() => pending === at && publish()))
+      requestAnimationFrame(() =>
+        setTimeout(() => {
+          if (pending === at) publish()
+        }),
+      )
     } else if (pending === 0 || !covered(virtualizer.items())) publish()
   })
   const rendering: RowsRendering = {
@@ -222,19 +229,19 @@ function createRows(initial: RowsProps, overscan: number) {
     findable,
     virtualizer,
     ...rendering,
-    subscribe(listener: () => void) {
+    subscribe: (listener: () => void) => {
       listeners.add(listener)
       return () => void listeners.delete(listener)
     },
     size: () => shownSize,
-    update(next: RowsProps) {
+    update: (next: RowsProps) => {
       props = next
       virtualizer.refresh()
     },
-    pin(index: number | undefined) {
+    pin: (index: number | undefined) => {
       pinned = index
     },
-    measure(index: number, el: HTMLElement) {
+    measure: (index: number, el: HTMLElement) => {
       const row: Row = { index, key: props.getKey(index) }
       joining.set(el, row)
       if (sizes) sizes.observe(el)
@@ -255,7 +262,9 @@ function connectRows(rows: ReturnType<typeof createRows>, scroller: Scroller) {
   const view = element
     ? { top: () => element.scrollTop, height: () => element.clientHeight }
     : { top: () => globalThis.scrollY, height: () => globalThis.innerHeight }
-  const onScroll = () => rows.follow(view)
+  const onScroll = () => {
+    rows.follow(view)
+  }
   onScroll()
   target.addEventListener("scroll", onScroll, { passive: true })
   if (element) {
@@ -268,7 +277,9 @@ function connectRows(rows: ReturnType<typeof createRows>, scroller: Scroller) {
     }
   }
   const disconnect = rows.virtualizer.connect(windowScroller(globalThis.window), options)
-  const onResize = () => rows.virtualizer.refresh()
+  const onResize = () => {
+    rows.virtualizer.refresh()
+  }
   globalThis.addEventListener("resize", onResize)
   return () => {
     disconnect()
@@ -354,12 +365,19 @@ function useVirtualRows({
     },
     [enabled, rows],
   )
-  const pin = useCallback((index: number | undefined) => rows.pin(index), [rows])
+  const pin = useCallback(
+    (index: number | undefined) => {
+      rows.pin(index)
+    },
+    [rows],
+  )
   const renderNow = useCallback(
     (index: number) => {
       if (!enabled) return
       rows.pin(index)
-      flushSync(() => rows.refreshNow())
+      flushSync(() => {
+        rows.refreshNow()
+      })
     },
     [enabled, rows],
   )

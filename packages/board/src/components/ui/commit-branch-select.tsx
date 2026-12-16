@@ -47,9 +47,11 @@ const CommitBranchSelect = memo(function CommitBranchSelect({
   locale,
 }: CommitBranchSelectProps) {
   return (
-    <Select<string>
+    <Select
       value={focused ?? ALL}
-      onValueChange={(value) => onFocus(typeof value === "string" && value !== ALL ? value : null)}
+      onValueChange={(value) => {
+        onFocus(typeof value === "string" && value !== ALL ? value : null)
+      }}
     >
       <SelectTrigger aria-label={labels.branchFilter} size="sm" className={triggerClassName}>
         <SelectValueIcon className="inline-flex shrink-0" />

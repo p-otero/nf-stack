@@ -107,7 +107,9 @@ function createDiffDocument(context: DocumentContext) {
     syntaxVersion++
     publish()
   })
-  context.onDestroy(() => syntax.dispose())
+  context.onDestroy(() => {
+    syntax.dispose()
+  })
 
   let snapshot = makeSnapshot()
   function makeSnapshot(): DiffSnapshot {
@@ -132,7 +134,9 @@ function createDiffDocument(context: DocumentContext) {
     files: () => files,
     layout: () => context.store.get().layout,
     selected: () => context.store.get().selected,
-    setSelected: (keys) => context.store.set({ selected: keys }),
+    setSelected: (keys) => {
+      context.store.set({ selected: keys })
+    },
   })
 
   function rebuild() {
@@ -214,7 +218,7 @@ function createDiffDocument(context: DocumentContext) {
     if (!target) return
     virtual.scrollToIndex(row, { align: "center" })
     const cell = { row, col: preferredCol(target) }
-    const focused = globalThis.document?.activeElement
+    const focused = viewport?.ownerDocument.activeElement
     const inside = Boolean(viewport && focused && viewport.contains(focused))
     if (grid && (event || inside)) grid.focus(cell, { reason: "imperative" })
     else context.store.set({ active: cell })
@@ -229,7 +233,7 @@ function createDiffDocument(context: DocumentContext) {
   }
 
   return {
-    subscribe(listener: () => void) {
+    subscribe: (listener: () => void) => {
       listeners.add(listener)
       return () => {
         listeners.delete(listener)
@@ -251,7 +255,7 @@ function createDiffDocument(context: DocumentContext) {
     currentFile: () => currentFile,
     select: selection.select,
     moved: selection.moved,
-    connect(el: HTMLElement) {
+    connect: (el: HTMLElement) => {
       viewport = el
       const next = readMetrics(el)
       if (!sameMetrics(next, metrics)) {
@@ -264,9 +268,9 @@ function createDiffDocument(context: DocumentContext) {
       })
       scroll = connection.scroll
       setCurrent(fileInView(), "scroll")
-      const resize = new ResizeObserver(() =>
-        el.style.setProperty("--diff-viewport-width", `${String(el.clientWidth)}px`),
-      )
+      const resize = new ResizeObserver(() => {
+        el.style.setProperty("--diff-viewport-width", `${String(el.clientWidth)}px`)
+      })
       resize.observe(el)
       return () => {
         resize.disconnect()
@@ -294,7 +298,9 @@ function createDiffDocument(context: DocumentContext) {
       if (row?.kind === "pair") return Boolean(cell.col === 0 ? row.left : row.right)
       return false
     },
-    reveal: (row: number) => virtual.scrollToIndex(row),
+    reveal: (row: number) => {
+      virtual.scrollToIndex(row)
+    },
     pageSize: () => (scroll ? Math.max(1, Math.floor(scroll.height() / metrics.line) - 1) : 10),
     activate(cell: GridCell, event: KeyboardEvent) {
       const row = doc.rows[cell.row]
