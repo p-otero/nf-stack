@@ -1,7 +1,13 @@
 import { errorText } from "@nf/core";
-import { readPrivate, writePrivate } from "./serve-state.ts";
+import {
+  clearPublishedPort,
+  readPrivate,
+  readPublishedPort,
+  writePrivate,
+  writePublishedPort,
+} from "./serve-state.ts";
 import { ensurePublished, tailnetIdentity, withdraw } from "./serve-tailscale.ts";
-import type { TailscaleOptions } from "./serve-tailscale.ts";
+import type { ServeEntry, TailscaleOptions } from "./serve-tailscale.ts";
 
 /** Removing the entry delays a stopping board at most this long. */
 const RELEASE_MS = 15_000;
@@ -9,10 +15,37 @@ const RELEASE_MS = 15_000;
 export const privateUrl = (record: { readonly host: string; readonly port: number }): string =>
   `http://${record.host}:${String(record.port)}/`;
 
+export const removalFailed = (port: number, reason: string): string =>
+  `could not remove the Tailscale entry on port ${String(port)}: ${reason}; remove it with 'tailscale serve --http=${String(port)} off'`;
+
+/** Adds nf's entry and remembers the port, so a later stop removes it even with private access off. */
+export async function publishBoard(
+  home: string,
+  options: TailscaleOptions,
+  host: string,
+  port: number,
+): Promise<void> {
+  await ensurePublished(options, host, port);
+  writePublishedPort(home, port);
+}
+
+/** Removes nf's entry on the port, and only nf's. */
+export async function withdrawBoard(
+  home: string,
+  options: TailscaleOptions,
+  host: string,
+  port: number,
+): Promise<ServeEntry> {
+  const entry = await withdraw(options, host, port);
+  if (readPublishedPort(home) === port) clearPublishedPort(home);
+  return entry;
+}
+
 /**
  * Publishes the tailnet address for a board that just bound `port`. A background board takes the
- * address to its port when that changed; a terminal board only serves the recorded port. Returns the
- * line to note, or null when private access is off or not this board's.
+ * address to its port when that changed; a terminal board only serves the recorded port. Private
+ * access turned off while it published takes the entry away again. Returns the line to note, or null
+ * when private access is off or not this board's.
  */
 export async function claimEntry(
   home: string,
@@ -24,51 +57,59 @@ export async function claimEntry(
   if (before === null || (!background && before.port !== port)) return null;
   try {
     const { host } = await tailnetIdentity(options);
-    await ensurePublished(options, host, port);
-    if (before.port !== port) await withdraw(options, host, before.port);
+    await publishBoard(home, options, host, port);
+    if (readPrivate(home) === null) {
+      await withdrawBoard(home, options, host, port);
+      return null;
+    }
     const record = { host, port };
-    if (readPrivate(home) !== null) writePrivate(home, record);
+    writePrivate(home, record);
+    if (before.port !== port) await withdrawBoard(home, options, host, before.port);
     return `private access at ${privateUrl(record)}`;
   } catch (error) {
     return `private access is not available: ${errorText(error)}`;
   }
 }
 
+/** Whether nf may have an entry on the port: private access names it, or nf added one there. */
+const mayHoldEntry = (home: string, port: number): boolean =>
+  readPrivate(home)?.port === port || readPublishedPort(home) === port;
+
 /**
- * Removes the board's entry on `port` while no board answers there, so nothing else that takes the
- * port is reachable from the tailnet. Returns the line to note, or null when there was nothing to do.
+ * Removes nf's entry on `port` while no board answers there, so nothing else that takes the port is
+ * reachable from the tailnet. Returns the line to note, or null when there was nothing to do.
  */
 export async function releaseEntry(
   home: string,
   options: TailscaleOptions,
   port: number,
 ): Promise<string | null> {
-  const record = readPrivate(home);
-  if (record === null || record.port !== port) return null;
+  if (!mayHoldEntry(home, port)) return null;
   const released = tailnetIdentity(options)
-    .then(({ host }) => withdraw(options, host, port))
+    .then(({ host }) => withdrawBoard(home, options, host, port))
     .then(
-      (entry) =>
-        entry === "ours" || entry === "renamed"
-          ? "private access paused until the board starts again"
-          : null,
-      (error: unknown) =>
-        `could not remove the Tailscale entry on port ${String(port)}: ${errorText(error)}; remove it with 'tailscale serve --http=${String(port)} off'`,
+      (entry) => {
+        if (entry !== "ours" && entry !== "renamed") return null;
+        return readPrivate(home) === null
+          ? `removed nf's Tailscale entry on port ${String(port)}; private access is off`
+          : "private access paused until the board starts again";
+      },
+      (error: unknown) => removalFailed(port, errorText(error)),
     );
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timedOut = new Promise<string>((resume) => {
-    timer = setTimeout(
-      () =>
-        resume(
-          `tailscale did not answer; remove its entry with 'tailscale serve --http=${String(port)} off'`,
-        ),
-      RELEASE_MS,
-    );
+    timer = setTimeout(() => resume(removalFailed(port, "tailscale did not answer")), RELEASE_MS);
   });
   const line = await Promise.race([released, timedOut]);
   clearTimeout(timer);
   return line;
 }
+
+/** The ports `nf serve stop` cleans: the board's, and one nf published on before a port change. */
+export const portsToRelease = (home: string, recorded: number): readonly number[] => {
+  const published = readPublishedPort(home);
+  return published === null || published === recorded ? [recorded] : [recorded, published];
+};
 
 /** The board's entry follows its server: added once it listens, removed before it closes. */
 export function boardEntry(

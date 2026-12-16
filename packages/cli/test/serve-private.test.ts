@@ -22,6 +22,7 @@ import {
 } from "./fake-tailscale.ts";
 import type { FakeTailscale } from "./fake-tailscale.ts";
 import { ensurePublished } from "../src/commands/serve-tailscale.ts";
+import { boardEntry } from "../src/commands/serve-tailnet.ts";
 
 const NODE = process.env["NF_TEST_NODE"] ?? "node";
 const BIN = join(import.meta.dir, "..", "bin", "nf.js");
@@ -388,6 +389,7 @@ describe("nf serve with private access", () => {
     const at = await newHome();
     expect((await nf(at, ["serve", "--private", "on"])).code).toBe(0);
     await serveInTerminal(at);
+    await until(() => sameJson(at.tailscale.serveConfig(), ours(at.port)));
 
     expect((await call(at.port, "/", viaTailnet(at.port, OWNER_LOGIN))).status).toBe(200);
     for (const login of [GUEST_LOGIN, null, OWNER_LOGIN.toUpperCase()]) {
@@ -414,6 +416,7 @@ describe("nf serve with private access", () => {
     const at = await newHome();
     expect((await nf(at, ["serve", "--private", "on"])).code).toBe(0);
     await serveInTerminal(at);
+    await until(() => sameJson(at.tailscale.serveConfig(), ours(at.port)));
     const page = await call(at.port, "/", viaTailnet(at.port, OWNER_LOGIN));
     const token = pageToken(page.body);
     const sync = (headers: Record<string, string>) =>
@@ -474,5 +477,128 @@ describe("nf serve with private access", () => {
     expect(log).toContain(`private access at ${privateOrigin(moved)}/`);
     expect(log).toContain("private access paused until the board starts again");
     expect(log).not.toContain(OWNER_LOGIN);
+  });
+});
+
+const OLD_HOST = "oldbox.example-tailnet.ts.net";
+
+const underOldName = (port: number) => ({
+  TCP: { [String(port)]: { HTTP: true } },
+  Web: { [`${OLD_HOST}:${port}`]: { Handlers: { "/": { Proxy: `http://127.0.0.1:${port}` } } } },
+});
+
+const inertOldName = (port: number) => ({ TCP: {}, Web: underOldName(port).Web });
+
+const writeState = (at: At, name: string, value: unknown) =>
+  writeFileSync(join(at.home, "serve", name), JSON.stringify(value));
+
+const sameJson = (left: unknown, right: unknown) => JSON.stringify(left) === JSON.stringify(right);
+
+describe("nf's Tailscale entry and the board's lifecycle", () => {
+  test("--private on while the board runs publishes, and puts the choice back when that fails", async () => {
+    const at = await newHome();
+    backgroundHomes.push(at.home);
+    expect((await nf(at, ["serve", "--background"])).code).toBe(0);
+    const on = await nf(at, ["serve", "--private", "on"]);
+    expect(on.code).toBe(0);
+    expect(on.out).not.toContain("nothing is published yet");
+    expect(at.tailscale.serveConfig()).toEqual(ours(at.port));
+    expect((await call(at.port, "/", viaTailnet(at.port, OWNER_LOGIN))).status).toBe(200);
+
+    const previous = { host: OLD_HOST, port: at.port };
+    writeState(at, "private.json", previous);
+    at.tailscale.set({ denied: true });
+    const failed = await nf(at, ["serve", "--private", "on"]);
+    expect(failed.code).toBe(1);
+    expect(failed.err).toContain("Access denied");
+    expect(privateRecord(at)).toEqual(previous);
+  });
+
+  test("a terminal board adds the entry once it listens and removes it when it closes", async () => {
+    const at = await newHome();
+    expect((await nf(at, ["serve", "--private", "on"])).code).toBe(0);
+    await serveInTerminal(at);
+    await until(() => sameJson(at.tailscale.serveConfig(), ours(at.port)));
+    for (const child of children.splice(0)) {
+      child.kill();
+      if (child.exitCode === null) await new Promise((resume) => child.once("exit", resume));
+    }
+
+    const notes: string[] = [];
+    const options = { env: { ...process.env, ...at.tailscale.env } };
+    const entry = boardEntry(at.home, options, false, (line) => notes.push(line));
+    entry.claim(at.port);
+    await entry.release();
+    expect(at.tailscale.serveConfig()).toEqual({ TCP: {}, Web: {} });
+    expect(notes).toEqual([
+      `private access at ${privateOrigin(at.port)}/`,
+      "private access paused until the board starts again",
+    ]);
+  });
+
+  test("--private off while the board publishes leaves no entry behind", async () => {
+    const at = await newHome();
+    backgroundHomes.push(at.home);
+    expect((await nf(at, ["serve", "--private", "on"])).code).toBe(0);
+    at.tailscale.set({ bgDelayMs: 15_000 });
+    expect((await nf(at, ["serve", "--background"])).code).toBe(0);
+    await until(() => at.tailscale.calls().some((argv) => argv.includes("--bg")));
+    expect((await nf(at, ["serve", "--private", "off"])).code).toBe(0);
+    expect(at.tailscale.serveConfig()).toEqual({});
+
+    await until(() =>
+      at.tailscale.calls().some((argv) => sameJson(argv, ["serve", `--http=${at.port}`, "off"])),
+    );
+    expect(at.tailscale.serveConfig()).toEqual({ TCP: {}, Web: {} });
+    expect(existsSync(join(at.home, "serve", "tailnet.json"))).toBe(false);
+    expect(privateRecord(at)).toBeNull();
+  });
+
+  test("nf serve stop removes an entry nf added even with private access off", async () => {
+    const at = await newHome();
+    writeState(at, "tailnet.json", { port: at.port });
+    at.tailscale.set({ serve: ours(at.port) });
+    const stop = await nf(at, ["serve", "stop"]);
+    expect(stop.code).toBe(0);
+    expect(stop.err).toContain(
+      `removed nf's Tailscale entry on port ${at.port}; private access is off`,
+    );
+    expect(at.tailscale.serveConfig()).toEqual({ TCP: {}, Web: {} });
+
+    at.tailscale.set({ serve: ours(at.port) });
+    const untouched = await nf(at, ["serve", "stop"]);
+    expect(untouched.err).toBe("");
+    expect(at.tailscale.calls()).toEqual([]);
+  });
+
+  test("--private on with the board down says when it cannot remove a leftover entry", async () => {
+    const at = await newHome();
+    at.tailscale.set({ serve: ours(at.port), denied: true });
+    const on = await nf(at, ["serve", "--private", "on"]);
+    expect(on.code).toBe(0);
+    expect(on.err).toContain(`could not remove the Tailscale entry on port ${at.port}`);
+    expect(on.err).toContain(`remove it with 'tailscale serve --http=${at.port} off'`);
+  });
+
+  test("a rename is handled when the board starts and by nf serve stop", async () => {
+    const at = await newHome();
+    backgroundHomes.push(at.home);
+    writeState(at, "private.json", { host: OLD_HOST, port: at.port });
+    at.tailscale.set({ serve: underOldName(at.port) });
+    expect((await nf(at, ["serve", "--background"])).code).toBe(0);
+    await until(() => (privateRecord(at) as { host?: string } | null)?.host === TAILNET_HOST);
+    expect(at.tailscale.serveConfig()).toEqual({
+      TCP: ours(at.port).TCP,
+      Web: { ...underOldName(at.port).Web, ...ours(at.port).Web },
+    });
+    expect((await call(at.port, "/", viaTailnet(at.port, OWNER_LOGIN))).status).toBe(200);
+    expect((await nf(at, ["serve", "stop"])).code).toBe(0);
+    expect(at.tailscale.serveConfig()).toEqual(inertOldName(at.port));
+
+    writeState(at, "private.json", { host: OLD_HOST, port: at.port });
+    at.tailscale.set({ serve: underOldName(at.port) });
+    const stop = await nf(at, ["serve", "stop"]);
+    expect(stop.err).toContain("private access paused until the board starts again");
+    expect(at.tailscale.serveConfig()).toEqual(inertOldName(at.port));
   });
 });

@@ -411,9 +411,11 @@ taken costs one loopback connection, about 2 ms, and a launch about 15 ms; neith
 from the server.
 
 Private access (`nf serve --private on|off|status`, `serve-private.ts`) never changes the bind. The
-command records the tailnet host and port in `$NF_HOME/serve/private.json`, the one state file with
-two writers: the command, and a background server that moves the entry to its new port after it
-binds. The Tailscale entry, `tailscale serve --bg --http=<port>` to `http://127.0.0.1:<port>`, lives
+command records the tailnet host and port in `$NF_HOME/serve/private.json`, which a background server
+also rewrites when it moves the entry to its new port, and `tailnet.json` records the port nf last
+published on until the entry is removed, so `nf serve stop` and a board's release remove it even after
+private access was turned off. A board that publishes reads `private.json` again and takes the entry
+away if `--private off` ran meanwhile. The Tailscale entry, `tailscale serve --bg --http=<port>` to `http://127.0.0.1:<port>`, lives
 only while a board answers on that port (`serve-tailnet.ts`): a server adds it once it listens and
 removes it before it closes the port, so a successor that binds next adds it after the removal;
 `nf serve stop` removes one a killed server left, and `--private on` publishes only when the board

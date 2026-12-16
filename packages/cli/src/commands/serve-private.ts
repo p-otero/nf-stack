@@ -11,16 +11,9 @@ import {
   recordedPort,
   writePrivate,
 } from "./serve-state.ts";
-import {
-  TailscaleUnavailable,
-  checkPort,
-  ensurePublished,
-  serveEntry,
-  tailnetIdentity,
-  withdraw,
-} from "./serve-tailscale.ts";
+import { TailscaleUnavailable, checkPort, serveEntry, tailnetIdentity } from "./serve-tailscale.ts";
 import type { ServeEntry, TailscaleOptions } from "./serve-tailscale.ts";
-import { privateUrl } from "./serve-tailnet.ts";
+import { privateUrl, publishBoard, removalFailed, withdrawBoard } from "./serve-tailnet.ts";
 
 const PRIVATE_MODES = ["on", "off", "status"] as const;
 type PrivateMode = (typeof PRIVATE_MODES)[number];
@@ -51,11 +44,25 @@ const BOARD_DOWN =
   "the board is not running, so nothing is published yet; the address works once it starts ('nf serve --background')";
 
 /** Removes the board's entry on the port under this machine's current name. */
-const withdrawNow = (options: TailscaleOptions, port: number) =>
+const withdrawNow = (home: string, options: TailscaleOptions, port: number) =>
   asked(async () => {
     const { host } = await tailnetIdentity(options);
-    return withdraw(options, host, port);
+    return withdrawBoard(home, options, host, port);
   });
+
+/** Removes a leftover entry of nf's, and says so when it cannot. */
+const cleanUp = Effect.fn("cli.serve.private.cleanUp")(function* (
+  home: string,
+  options: TailscaleOptions,
+  port: number,
+) {
+  const cli = yield* Cli;
+  yield* withdrawNow(home, options, port).pipe(
+    Effect.catch((error) =>
+      Effect.sync(() => cli.io.err(`note: ${removalFailed(port, error.message)}\n`)),
+    ),
+  );
+});
 
 /**
  * Records the wish and makes Tailscale match the board: published while it runs, nothing while it
@@ -75,17 +82,17 @@ const turnOn = Effect.fn("cli.serve.private.on")(function* () {
     writePrivate(home, record);
   });
   if (previous !== null && previous.port !== port) {
-    yield* withdrawNow(options, previous.port).pipe(Effect.ignore);
+    yield* cleanUp(home, options, previous.port);
   }
   const running = yield* boardAnswers(home, port);
   if (running) {
-    yield* asked(() => ensurePublished(options, host, port)).pipe(
+    yield* asked(() => publishBoard(home, options, host, port)).pipe(
       Effect.tapError(() =>
         Effect.sync(() => (previous === null ? clearPrivate(home) : writePrivate(home, previous))),
       ),
     );
   } else {
-    yield* withdrawNow(options, port).pipe(Effect.ignore);
+    yield* cleanUp(home, options, port);
   }
   const url = privateUrl(record);
   return yield* cli.emit({ private: true, url, port, running }, () =>
@@ -109,7 +116,7 @@ const turnOff = Effect.fn("cli.serve.private.off")(function* () {
       () => "nf serve: private access off",
     );
   }
-  const outcome = yield* withdrawNow(tailscaleOptions(cli), record.port).pipe(
+  const outcome = yield* withdrawNow(home, tailscaleOptions(cli), record.port).pipe(
     Effect.map((entry) => ({ entry, problem: null })),
     Effect.catch((error) => Effect.succeed({ entry: null, problem: error.message })),
   );

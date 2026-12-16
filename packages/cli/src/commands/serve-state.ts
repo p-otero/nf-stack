@@ -34,15 +34,19 @@ const PrivateRecord = Schema.Struct({ host: Schema.String, port: Schema.Int });
 export type PrivateRecord = typeof PrivateRecord.Type;
 const decodePrivate = Schema.decodeUnknownOption(Schema.fromJsonString(PrivateRecord));
 
+/** The port nf added a Tailscale entry for and has not removed yet, whatever private access says. */
+const PublishedRecord = Schema.Struct({ port: Schema.Int });
+const decodePublished = Schema.decodeUnknownOption(Schema.fromJsonString(PublishedRecord));
+
 /**
  * `$NF_HOME/serve`. Each file has one kind of writer, so no two processes overwrite each other's
  * news: servers write `server.json`, the stop and start commands `stopped`, launchers `starting`.
- * `private.json` is the exception: `nf serve --private` writes it, and so does a background server
- * that moves the tailnet address to its new port.
+ * Except `private.json` (the private commands, a board that moves it) and `tailnet.json` (whoever
+ * adds or removes nf's Tailscale entry).
  */
 const file = (
   home: string,
-  name: "server.json" | "stopped" | "starting" | "serve.log" | "private.json",
+  name: "server.json" | "stopped" | "starting" | "serve.log" | "private.json" | "tailnet.json",
 ) => join(home, "serve", name);
 
 export const logFile = (home: string): string => file(home, "serve.log");
@@ -92,6 +96,25 @@ export const writePrivate = (home: string, record: PrivateRecord): void => {
 
 export const clearPrivate = (home: string): void => {
   removeFile(file(home, "private.json"));
+};
+
+export function readPublishedPort(home: string): number | null {
+  try {
+    return (
+      Option.getOrNull(decodePublished(readFileSync(file(home, "tailnet.json"), "utf8")))?.port ??
+      null
+    );
+  } catch {
+    return null;
+  }
+}
+
+export const writePublishedPort = (home: string, port: number): void => {
+  writeFileSync(file(home, "tailnet.json"), JSON.stringify({ port }));
+};
+
+export const clearPublishedPort = (home: string): void => {
+  removeFile(file(home, "tailnet.json"));
 };
 
 /**

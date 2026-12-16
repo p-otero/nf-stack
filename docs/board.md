@@ -161,7 +161,11 @@ How it works:
   while the board is down only records the choice. The background board keeps that choice after a
   restart, an update or a port change, and on a new port it moves the entry there.
 - `--private off` removes nf's own entry and never one that someone else added. nf knows its entry by
-  its target, `http://127.0.0.1:<port>`, so it still finds it after the machine is renamed.
+  its target, `http://127.0.0.1:<port>`, so it still finds it after the machine is renamed. Tailscale
+  can only remove an entry through the machine's current name, so the one under the old name stays in
+  `tailscale serve status` with nothing listening behind it, and comes back whenever the board publishes
+  again; the board refuses that old address. `tailscale serve reset` clears it, along with every other
+  serve entry of the machine.
 - When Tailscale is missing, stopped or signed out, `--private on` says what to do. The local board
   never waits for Tailscale. nf looks for the `tailscale` command on `PATH` and where the installers
   put it (`C:\Program Files\Tailscale\tailscale.exe` on Windows); `NF_TAILSCALE_CLI` names another
