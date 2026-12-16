@@ -33,7 +33,8 @@ import {
   startInBackground,
 } from "./serve-background.ts";
 import { admit, privateAccess } from "./serve-access.ts";
-import { keepPublished, privateCommand } from "./serve-private.ts";
+import { privateCommand } from "./serve-private.ts";
+import { boardEntry } from "./serve-tailnet.ts";
 import { bind, bindInBackground } from "./serve-bind.ts";
 import { serveGit } from "./serve-git.ts";
 import {
@@ -352,11 +353,6 @@ export const serve = Effect.fn("cli.serve")(function* (argv: string[]) {
   });
   if (background) endStart(cli.home);
   guard.port = bound.port;
-  if (background && bound.running === null) {
-    void keepPublished(home, tailscale, bound.port).then((line) => {
-      if (line !== null) logLine(home, line);
-    });
-  }
   const url = boardUrl(bound.port);
   if (bound.running !== null) {
     if (!sameHome(bound.running.nfHome, cli.home)) {
@@ -372,12 +368,17 @@ export const serve = Effect.fn("cli.serve")(function* (argv: string[]) {
     { url, port: bound.port, reused: false },
     () => `nf serve: ${url} (live board with review actions and telemetry sync, ${HOST} only)`,
   );
+  const entry = boardEntry(home, tailscale, background, (line) =>
+    background ? logLine(home, line) : cli.io.err(`note: ${line}\n`),
+  );
+  entry.claim(bound.port);
   const ended = yield* Effect.scoped(
     Effect.gen(function* () {
       yield* scheduler.start;
       const reason = yield* background
         ? Effect.raceFirst(waitForSignal, backgroundEnd(cli.home, loaded))
         : waitForSignal;
+      yield* Effect.promise(entry.release);
       yield* close(server);
       return reason;
     }),

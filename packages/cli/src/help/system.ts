@@ -29,7 +29,7 @@ export const SYSTEM_HELP: readonly HelpEntry[] = [
     notes: [
       "Read-only, with review actions and telemetry sync. It reuses an nf serve already on that port when it reads the same NF_HOME, and refuses one that reads another.",
       "nf attempt start, task add, task deliver and coordinator register start it in the background when it is not running. serve.autoStart: false in $NF_HOME/config.yaml turns that off; with NF_HOME set it is off unless that file says true.",
-      "--private on publishes the board's port inside your tailnet with tailscale serve (plain HTTP, never Funnel) and prints the address to open on your phone. The server still listens on 127.0.0.1 only and answers that address only for the Tailscale login that owns this machine. The background board keeps it across restarts, updates and port changes; --private off removes nf's own entry and nothing else.",
+      "--private on publishes the board's port inside your tailnet with tailscale serve (plain HTTP, never Funnel) and prints the address to open on your phone. The server still listens on 127.0.0.1 only and answers that address only for the Tailscale login that owns this machine. The Tailscale entry exists only while the board runs: the board adds it when it starts and removes it when it stops, and --private on while it is down only records the choice, which the background board keeps across restarts, updates and port changes. --private off removes nf's own entry and nothing else.",
     ],
   },
   {

@@ -22,6 +22,7 @@ import {
 } from "./serve-health.ts";
 import type { Health } from "./serve-health.ts";
 import { launchServer, startWithoutWaiting } from "./serve-launch.ts";
+import { releaseEntry } from "./serve-tailnet.ts";
 import type { LaunchOptions } from "./serve-launch.ts";
 import {
   claimStart,
@@ -331,6 +332,10 @@ const stop = Effect.fn("cli.serve.stop")(function* (argv: string[]) {
       message: `the nf serve at ${boardUrl(running.port)}${pidText(running.health)} was told to stop and still answers`,
     });
   }
+  const released = yield* Effect.promise(() =>
+    releaseEntry(home, { env: cli.env }, recordedPort(home)),
+  );
+  if (released !== null) cli.io.err(`note: ${released}\n`);
   return yield* cli.emit(
     { stopped: running !== null, port: running?.port ?? null, pid: running?.health.pid ?? null },
     () =>

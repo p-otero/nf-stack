@@ -224,26 +224,44 @@ const ServeConfig = Schema.NullOr(
 type ServeLayer = typeof ServeLayer.Type;
 const decodeServeConfig = Schema.decodeUnknownOption(Schema.fromJsonString(ServeConfig));
 
-/** What Tailscale serves on the board's port: nothing, the board, someone else's entry, or Funnel. */
-export type ServeEntry = "free" | "ours" | "foreign" | "funnel";
+/**
+ * What Tailscale serves on the board's port: nothing, the board under this machine's name, the board
+ * only under a name the machine had before a rename, someone else's entry, or Funnel.
+ */
+export type ServeEntry = "free" | "ours" | "renamed" | "foreign" | "funnel";
 
 export const proxyTarget = (port: number): string => `http://${HOST}:${String(port)}`;
 
-const isOurs = (layer: ServeLayer, hostPort: string, port: number): boolean => {
-  const tcp = layer.TCP?.[String(port)];
-  const handlers = Object.entries(layer.Web?.[hostPort]?.Handlers ?? {});
+const onPort = (key: string, port: number): boolean => key.endsWith(`:${String(port)}`);
+
+const isBoardProxy = (server: typeof WebServer.Type, port: number): boolean => {
+  const handlers = Object.entries(server.Handlers ?? {});
   return (
-    tcp?.HTTP === true &&
-    tcp.HTTPS !== true &&
-    tcp.TCPForward === undefined &&
-    handlers.length === 1 &&
-    handlers[0]?.[0] === "/" &&
-    handlers[0][1].Proxy === proxyTarget(port)
+    handlers.length === 1 && handlers[0]?.[0] === "/" && handlers[0][1].Proxy === proxyTarget(port)
   );
 };
 
-const usesPort = (layer: ServeLayer, hostPort: string, port: number): boolean =>
-  layer.TCP?.[String(port)] !== undefined || layer.Web?.[hostPort] !== undefined;
+const usesPort = (layer: ServeLayer, port: number): boolean =>
+  layer.TCP?.[String(port)] !== undefined ||
+  Object.keys(layer.Web ?? {}).some((key) => onPort(key, port));
+
+const allowsFunnel = (layer: ServeLayer, port: number): boolean =>
+  Object.entries(layer.AllowFunnel ?? {}).some(([key, on]) => on && onPort(key, port));
+
+/**
+ * The board's entry is told apart by what it does, plain HTTP on the port proxied to the board's
+ * loopback address, not by the host name, which changes when the machine is renamed. A web entry
+ * without its TCP listener is inert: Tailscale no longer listens on that port.
+ */
+function entryOf(layer: ServeLayer, host: string, port: number): ServeEntry {
+  const tcp = layer.TCP?.[String(port)];
+  if (tcp === undefined) return "free";
+  const servers = Object.entries(layer.Web ?? {}).filter(([key]) => onPort(key, port));
+  const httpOnly = tcp.HTTP === true && tcp.HTTPS !== true && tcp.TCPForward === undefined;
+  if (!httpOnly || servers.length === 0) return "foreign";
+  if (!servers.every(([, server]) => isBoardProxy(server, port))) return "foreign";
+  return servers.some(([key]) => key === `${host}:${String(port)}`) ? "ours" : "renamed";
+}
 
 /** `tailscale serve status --json`, which only reads. */
 export async function serveEntry(
@@ -259,14 +277,10 @@ export async function serveEntry(
     );
   }
   const config = decoded.value ?? {};
-  const hostPort = `${host}:${String(port)}`;
-  const layers = [config, ...Object.values(config.Foreground ?? {})];
-  if (layers.some((layer) => layer.AllowFunnel?.[hostPort] === true)) return "funnel";
-  const background = usesPort(config, hostPort, port);
-  const foreground = layers.slice(1).some((layer) => usesPort(layer, hostPort, port));
-  if (foreground) return "foreign";
-  if (!background) return "free";
-  return isOurs(config, hostPort, port) ? "ours" : "foreign";
+  const foreground = Object.values(config.Foreground ?? {});
+  if ([config, ...foreground].some((layer) => allowsFunnel(layer, port))) return "funnel";
+  if (foreground.some((layer) => usesPort(layer, port))) return "foreign";
+  return entryOf(config, host, port);
 }
 
 const changeFailure = (ran: Ran, platform: NodeJS.Platform): TailscaleUnavailable => {
@@ -287,8 +301,57 @@ async function change(options: TailscaleOptions, args: readonly string[]): Promi
 }
 
 /** Tailnet-only plain HTTP on the board's port, proxied to its loopback address. Never Funnel. */
-export const publish = (options: TailscaleOptions, port: number): Promise<void> =>
+const publish = (options: TailscaleOptions, port: number): Promise<void> =>
   change(options, ["serve", "--bg", `--http=${String(port)}`, proxyTarget(port)]);
 
-export const unpublish = (options: TailscaleOptions, port: number): Promise<void> =>
+/** Removes this machine's name on the port, and with it the port's listener. */
+const unpublish = (options: TailscaleOptions, port: number): Promise<void> =>
   change(options, ["serve", `--http=${String(port)}`, "off"]);
+
+const funnelRefusal = (port: number) =>
+  new TailscaleUnavailable(
+    `port ${String(port)} is published to the internet with Tailscale Funnel; nf never serves the board there. Turn Funnel off for that port ('tailscale serve status' shows it) or move the board with 'nf serve stop' and 'nf serve --background --port <n>'`,
+  );
+
+const foreignRefusal = (port: number) =>
+  new TailscaleUnavailable(
+    `Tailscale already serves another target on port ${String(port)} ('tailscale serve status' shows it) and nf leaves it alone; remove it, or move the board with 'nf serve stop' and 'nf serve --background --port <n>'`,
+  );
+
+/** Refuses a port nf must not take: published with Funnel, or by someone else. */
+export async function checkPort(
+  options: TailscaleOptions,
+  host: string,
+  port: number,
+): Promise<ServeEntry> {
+  const entry = await serveEntry(options, host, port);
+  if (entry === "funnel") throw funnelRefusal(port);
+  if (entry === "foreign") throw foreignRefusal(port);
+  return entry;
+}
+
+/** Publishes the board under this machine's name unless it already is; never takes another entry. */
+export async function ensurePublished(
+  options: TailscaleOptions,
+  host: string,
+  port: number,
+): Promise<void> {
+  const entry = await checkPort(options, host, port);
+  if (entry !== "ours") await publish(options, port);
+}
+
+/**
+ * Removes the board's entry, and only the board's. An entry left under an old name can only be
+ * removed through the current one, so it is published under that name first: removing it drops the
+ * port's listener, which leaves the old name inert.
+ */
+export async function withdraw(
+  options: TailscaleOptions,
+  host: string,
+  port: number,
+): Promise<ServeEntry> {
+  const entry = await serveEntry(options, host, port);
+  if (entry === "renamed") await publish(options, port);
+  if (entry === "ours" || entry === "renamed") await unpublish(options, port);
+  return entry;
+}

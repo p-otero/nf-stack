@@ -136,15 +136,16 @@ signed in to the same account, with MagicDNS on (the tailnet default).
 
 1. Run `nf serve --private on`. It prints an address such as
    `http://my-pc.example-tailnet.ts.net:4646/`.
-2. Make sure the board runs: `nf serve status`, or `nf serve --background`.
+2. Make sure the board runs: `nf serve status`, or `nf serve --background`. The address works only
+   while it does.
 3. Open that address on the phone, with Tailscale connected. Approve and Reject work there as on the
    computer.
 
 How it works:
 
-- The server still listens on `127.0.0.1` only. `--private on` runs
-  `tailscale serve --bg --http=<port> http://127.0.0.1:<port>`, so Tailscale forwards the board's port
-  inside the tailnet. Nothing listens on the LAN and nothing reaches the internet: nf never uses
+- The server still listens on `127.0.0.1` only. While the board runs, nf keeps a
+  `tailscale serve --bg --http=<port> http://127.0.0.1:<port>` entry, so Tailscale forwards the
+  board's port inside the tailnet. Nothing listens on the LAN and nothing reaches the internet: nf never uses
   `tailscale funnel`, and refuses to turn on when the port is already published with Funnel.
 - It is plain HTTP inside the tailnet. WireGuard already encrypts the traffic, and an HTTPS
   certificate would write the machine's name in the public certificate logs. The page works without
@@ -154,8 +155,13 @@ How it works:
   when that login is the one that owns this machine. Anyone else on the tailnet, a user you shared
   the machine with, or a tagged device gets 403. Writes also need the page's token and its own
   origin.
-- The background board keeps it after a restart, an update or a port change; on a new port it moves
-  nf's entry there. `--private off` removes nf's own entry and never one that someone else added.
+- The entry lives only while the board runs, so no other program that takes the port while the board
+  is down is reachable from the tailnet. The board adds it once it listens and removes it before it
+  closes; `nf serve stop` also removes one a board left behind when it was killed. `--private on`
+  while the board is down only records the choice. The background board keeps that choice after a
+  restart, an update or a port change, and on a new port it moves the entry there.
+- `--private off` removes nf's own entry and never one that someone else added. nf knows its entry by
+  its target, `http://127.0.0.1:<port>`, so it still finds it after the machine is renamed.
 - When Tailscale is missing, stopped or signed out, `--private on` says what to do. The local board
   never waits for Tailscale. nf looks for the `tailscale` command on `PATH` and where the installers
   put it (`C:\Program Files\Tailscale\tailscale.exe` on Windows); `NF_TAILSCALE_CLI` names another

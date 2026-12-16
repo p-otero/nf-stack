@@ -31,9 +31,9 @@ merged, `nf task accept`.
   on the new version. [Details](docs/board.md#in-the-background). (NF-138)
 - `nf serve --private on` opens the live board on your phone through Tailscale: it publishes the
   board's port inside your tailnet with `tailscale serve` (plain HTTP, never Funnel) and prints the
-  address to open. Only the Tailscale login that owns the machine gets in. The background board keeps
-  it across restarts, updates and port changes; `--private off` removes it and `--private status` shows
-  it. Off by default. [Details](docs/board.md#on-your-phone). (NF-143)
+  address to open. Only the Tailscale login that owns the machine gets in. The address is published
+  only while the board runs, and the background board keeps the choice across restarts, updates and
+  port changes; `--private off` removes it and `--private status` shows it. Off by default. [Details](docs/board.md#on-your-phone). (NF-143)
 
 ### Changed
 

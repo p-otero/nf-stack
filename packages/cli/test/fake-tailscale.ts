@@ -37,6 +37,7 @@ if (command === "status --json") {
   writeFileSync(statePath, JSON.stringify(state));
 } else if (argv[0] === "serve" && httpPort(argv[1]) && argv[2] === "off" && argv.length === 3) {
   const port = httpPort(argv[1]);
+  if (state.serve.Web?.[host + ":" + port] === undefined) fail("error: failed to remove web serve: handler does not exist");
   delete state.serve.TCP[port];
   delete state.serve.Web[host + ":" + port];
   writeFileSync(statePath, JSON.stringify(state));
@@ -53,12 +54,17 @@ export const GUEST_LOGIN = "guest@example.test";
 const OWNER_ID = "9007199254740993";
 const GUEST_ID = "9007199254740992";
 
-export const statusJson = (backendState = "Running", tags: readonly string[] | null = null) =>
-  `{"BackendState":"${backendState}","Self":{"ID":"n1","DNSName":"${TAILNET_HOST}.","UserID":${OWNER_ID},"Tags":${JSON.stringify(tags)}},` +
+export const statusJson = (
+  backendState = "Running",
+  tags: readonly string[] | null = null,
+  host = TAILNET_HOST,
+) =>
+  `{"BackendState":"${backendState}","Self":{"ID":"n1","DNSName":"${host}.","UserID":${OWNER_ID},"Tags":${JSON.stringify(tags)}},` +
   `"User":{"${GUEST_ID}":{"ID":${GUEST_ID},"LoginName":"${GUEST_LOGIN}"},"${OWNER_ID}":{"ID":${OWNER_ID},"LoginName":"${OWNER_LOGIN}"}},` +
   `"CurrentTailnet":{"Name":"example-tailnet","MagicDNSEnabled":true}}`;
 
 export interface FakeTailscaleState {
+  readonly host?: string;
   readonly status?: string;
   readonly daemon?: "up" | "down";
   readonly denied?: boolean;
@@ -93,8 +99,8 @@ export function fakeTailscale(): FakeTailscale {
     writeFileSync(
       statePath,
       JSON.stringify({
-        host: TAILNET_HOST,
-        status: state.status ?? statusJson(),
+        host: state.host ?? TAILNET_HOST,
+        status: state.status ?? statusJson("Running", null, state.host),
         daemon: state.daemon ?? "up",
         denied: state.denied ?? false,
         serve: state.serve ?? {},

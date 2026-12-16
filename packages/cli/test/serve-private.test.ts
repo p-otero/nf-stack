@@ -21,7 +21,7 @@ import {
   statusJson,
 } from "./fake-tailscale.ts";
 import type { FakeTailscale } from "./fake-tailscale.ts";
-import { publish } from "../src/commands/serve-tailscale.ts";
+import { ensurePublished } from "../src/commands/serve-tailscale.ts";
 
 const NODE = process.env["NF_TEST_NODE"] ?? "node";
 const BIN = join(import.meta.dir, "..", "bin", "nf.js");
@@ -221,31 +221,37 @@ describe("nf serve --private", () => {
     expect((await nf(at, ["serve", "--private", "on", "--port", "5"])).code).toBe(2);
   });
 
-  test("on publishes the board's port inside the tailnet once and never prints the login", async () => {
+  test("on while the board is down records the wish and publishes nothing", async () => {
     const at = await newHome();
     const on = await nf(at, ["serve", "--private", "on"]);
     expect(on.code).toBe(0);
     expect(on.out).toContain(`private access on at ${privateOrigin(at.port)}/`);
-    expect(on.out).toContain("the board is not running: start it with 'nf serve --background'");
-    expect(at.tailscale.calls()).toEqual([
-      ["status", "--json"],
-      ["serve", "status", "--json"],
-      ["serve", "--bg", `--http=${at.port}`, `http://127.0.0.1:${at.port}`],
-    ]);
-    expect(at.tailscale.serveConfig()).toEqual(ours(at.port));
+    expect(on.out).toContain("the board is not running, so nothing is published yet");
+    expect(at.tailscale.calls().some((argv) => argv.includes("--bg"))).toBe(false);
+    expect(at.tailscale.serveConfig()).toEqual({});
     expect(privateRecord(at)).toEqual({ host: TAILNET_HOST, port: at.port });
 
-    const again = await nf(at, ["serve", "--private", "on", "--json"]);
-    expect(again.code).toBe(0);
-    expect(JSON.parse(again.out)).toMatchObject({ private: true, port: at.port });
-    expect(at.tailscale.calls().filter((argv) => argv.includes("--bg"))).toHaveLength(1);
-
     const status = await nf(at, ["serve", "--private", "status"]);
-    expect(status.out).toContain("published, tailnet only");
-    for (const run of [on, again, status]) {
+    expect(status.out).toContain("none while the board is down");
+    for (const run of [on, status]) {
       expect(run.out + run.err).not.toContain(OWNER_LOGIN);
       expect(run.out + run.err).not.toContain(GUEST_LOGIN);
     }
+  });
+
+  test("removes an entry the board left behind when it did not stop cleanly", async () => {
+    const at = await newHome();
+    expect((await nf(at, ["serve", "--private", "on"])).code).toBe(0);
+    at.tailscale.set({ serve: ours(at.port) });
+    expect((await nf(at, ["serve", "--private", "on"])).code).toBe(0);
+    expect(at.tailscale.calls().at(-1)).toEqual(["serve", `--http=${at.port}`, "off"]);
+    expect(at.tailscale.serveConfig()).toEqual({ TCP: {}, Web: {} });
+
+    at.tailscale.set({ serve: ours(at.port) });
+    const stop = await nf(at, ["serve", "stop"]);
+    expect(stop.code).toBe(0);
+    expect(stop.err).toContain("private access paused until the board starts again");
+    expect(at.tailscale.serveConfig()).toEqual({ TCP: {}, Web: {} });
   });
 
   test("refuses a port published with Funnel or by someone else and changes nothing", async () => {
@@ -260,7 +266,7 @@ describe("nf serve --private", () => {
     };
     for (const [serve, words] of [
       [funnel, "Tailscale Funnel; nf never serves the board there"],
-      [foreign, "already serves something else"],
+      [foreign, "already serves another target"],
     ] as const) {
       at.tailscale.set({ serve });
       const on = await nf(at, ["serve", "--private", "on"]);
@@ -275,6 +281,7 @@ describe("nf serve --private", () => {
   test("off removes only nf's own entry", async () => {
     const at = await newHome();
     expect((await nf(at, ["serve", "--private", "on"])).code).toBe(0);
+    at.tailscale.set({ serve: ours(at.port) });
     const off = await nf(at, ["serve", "--private", "off"]);
     expect(off.code).toBe(0);
     expect(off.out).toBe("nf serve: private access off\n");
@@ -293,6 +300,37 @@ describe("nf serve --private", () => {
     expect(left.out).toContain("is not the board's, so nf left it");
     expect(at.tailscale.serveConfig()).toEqual(replaced);
     expect(at.tailscale.calls().some((argv) => argv.includes("off"))).toBe(false);
+  });
+
+  test("recognises its own entry after the machine is renamed", async () => {
+    const at = await newHome();
+    const oldHost = "oldbox.example-tailnet.ts.net";
+    const oldEntry = {
+      TCP: { [String(at.port)]: { HTTP: true } },
+      Web: {
+        [`${oldHost}:${at.port}`]: { Handlers: { "/": { Proxy: `http://127.0.0.1:${at.port}` } } },
+      },
+    };
+    const inert = { TCP: {}, Web: oldEntry.Web };
+    at.tailscale.set({ host: oldHost });
+    expect((await nf(at, ["serve", "--private", "on"])).code).toBe(0);
+    expect(privateRecord(at)).toEqual({ host: oldHost, port: at.port });
+
+    at.tailscale.set({ serve: oldEntry });
+    const status = await nf(at, ["serve", "--private", "status"]);
+    expect(status.out).toContain("this machine has another tailnet name now");
+    expect(status.out).toContain("left under the machine's old name");
+    const on = await nf(at, ["serve", "--private", "on"]);
+    expect(on.code).toBe(0);
+    expect(on.out).toContain(`private access on at ${privateOrigin(at.port)}/`);
+    expect(privateRecord(at)).toEqual({ host: TAILNET_HOST, port: at.port });
+    expect(at.tailscale.serveConfig()).toEqual(inert);
+
+    at.tailscale.set({ serve: oldEntry });
+    const off = await nf(at, ["serve", "--private", "off"]);
+    expect(off.code).toBe(0);
+    expect(off.out).toBe("nf serve: private access off\n");
+    expect(at.tailscale.serveConfig()).toEqual(inert);
   });
 
   test("explains a missing, stopped or signed-out Tailscale and keeps the board local", async () => {
@@ -333,12 +371,15 @@ describe("tailscale serve", () => {
     dirs.push(tailscale.dir);
     tailscale.set({ denied: true });
     const options = { env: { ...process.env, ...tailscale.env }, platform: "linux" as const };
-    const failure = await publish(options, 4747).then(
+    const failure = await ensurePublished(options, TAILNET_HOST, 4747).then(
       () => "published",
       (error: unknown) => String(error),
     );
     expect(failure).toContain("run 'sudo tailscale set --operator=$USER' once, then try again");
-    expect(tailscale.calls()).toEqual([["serve", "--bg", "--http=4747", "http://127.0.0.1:4747"]]);
+    expect(tailscale.calls()).toEqual([
+      ["serve", "status", "--json"],
+      ["serve", "--bg", "--http=4747", "http://127.0.0.1:4747"],
+    ]);
   });
 });
 
@@ -405,30 +446,33 @@ describe("nf serve with private access", () => {
     expect(local.status).not.toBe(403);
   });
 
-  test("the background board keeps the address across a restart and a port change", async () => {
+  test("the entry lives only while the background board runs, across restarts and a port change", async () => {
     const at = await newHome();
     backgroundHomes.push(at.home);
     expect((await nf(at, ["serve", "--private", "on"])).code).toBe(0);
     const restart = async () => {
       expect((await nf(at, ["serve", "--background"])).code).toBe(0);
+      await until(
+        () => JSON.stringify(at.tailscale.serveConfig()) === JSON.stringify(ours(at.port)),
+      );
       expect((await call(at.port, "/", viaTailnet(at.port, OWNER_LOGIN))).status).toBe(200);
       expect((await nf(at, ["serve", "stop"])).code).toBe(0);
+      expect(at.tailscale.serveConfig()).toEqual({ TCP: {}, Web: {} });
     };
     await restart();
     await restart();
-    expect(at.tailscale.calls().filter((argv) => argv.includes("--bg"))).toHaveLength(1);
 
     const moved = await freePort();
     expect((await nf(at, ["serve", "--background", "--port", String(moved)])).code).toBe(0);
     await until(() => (privateRecord(at) as { port?: number } | null)?.port === moved);
-    expect(at.tailscale.serveConfig()).toEqual({
-      TCP: ours(moved).TCP,
-      Web: ours(moved).Web,
-    });
+    expect(at.tailscale.serveConfig()).toEqual(ours(moved));
     expect((await call(moved, "/", viaTailnet(moved, OWNER_LOGIN))).status).toBe(200);
     expect((await call(moved, "/", viaTailnet(moved, GUEST_LOGIN))).status).toBe(403);
+    expect((await nf(at, ["serve", "stop"])).code).toBe(0);
+    expect(at.tailscale.serveConfig()).toEqual({ TCP: {}, Web: {} });
     const log = readFileSync(join(at.home, "serve", "serve.log"), "utf8");
     expect(log).toContain(`private access at ${privateOrigin(moved)}/`);
+    expect(log).toContain("private access paused until the board starts again");
     expect(log).not.toContain(OWNER_LOGIN);
   });
 });

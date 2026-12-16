@@ -11,15 +11,16 @@ import {
   recordedPort,
   writePrivate,
 } from "./serve-state.ts";
-import type { PrivateRecord } from "./serve-state.ts";
 import {
   TailscaleUnavailable,
-  publish,
+  checkPort,
+  ensurePublished,
   serveEntry,
   tailnetIdentity,
-  unpublish,
+  withdraw,
 } from "./serve-tailscale.ts";
 import type { ServeEntry, TailscaleOptions } from "./serve-tailscale.ts";
+import { privateUrl } from "./serve-tailnet.ts";
 
 const PRIVATE_MODES = ["on", "off", "status"] as const;
 type PrivateMode = (typeof PRIVATE_MODES)[number];
@@ -27,57 +28,6 @@ const PROBE_MS = 1_500;
 
 const isPrivateMode = (value: string): value is PrivateMode =>
   PRIVATE_MODES.some((mode) => mode === value);
-
-const privateUrl = (record: PrivateRecord): string =>
-  `http://${record.host}:${String(record.port)}/`;
-
-const funnelRefusal = (port: number) =>
-  new TailscaleUnavailable(
-    `port ${String(port)} is published to the internet with Tailscale Funnel; nf never serves the board there. Turn Funnel off for that port ('tailscale serve status' shows it) or move the board with 'nf serve stop' and 'nf serve --background --port <n>'`,
-  );
-
-const foreignRefusal = (port: number) =>
-  new TailscaleUnavailable(
-    `Tailscale already serves something else on port ${String(port)} ('tailscale serve status' shows it) and nf leaves it alone; remove it, or move the board with 'nf serve stop' and 'nf serve --background --port <n>'`,
-  );
-
-/** Publishes the port on the tailnet unless the board already is; never takes over another entry. */
-async function ensurePublished(options: TailscaleOptions, record: PrivateRecord): Promise<void> {
-  const entry = await serveEntry(options, record.host, record.port);
-  if (entry === "funnel") throw funnelRefusal(record.port);
-  if (entry === "foreign") throw foreignRefusal(record.port);
-  if (entry === "free") await publish(options, record.port);
-}
-
-/** Removes the board's entry, and only the board's. */
-async function withdraw(options: TailscaleOptions, record: PrivateRecord): Promise<ServeEntry> {
-  const entry = await serveEntry(options, record.host, record.port);
-  if (entry === "ours") await unpublish(options, record.port);
-  return entry;
-}
-
-/**
- * Restores the tailnet address for a background server, on its own port when that changed. It runs
- * after the board answers locally and returns the line for the server's log.
- */
-export async function keepPublished(
-  home: string,
-  options: TailscaleOptions,
-  port: number,
-): Promise<string | null> {
-  const before = readPrivate(home);
-  if (before === null) return null;
-  try {
-    const { host } = await tailnetIdentity(options);
-    const record = { host, port };
-    await ensurePublished(options, record);
-    if (before.port !== port && before.host === host) await withdraw(options, before);
-    if (readPrivate(home) !== null) writePrivate(home, record);
-    return `private access at ${privateUrl(record)}`;
-  } catch (error) {
-    return `private access is not available: ${errorText(error)}`;
-  }
-}
 
 const tailscaleOptions = (cli: Cli["Service"]): TailscaleOptions => ({ env: cli.env });
 
@@ -97,8 +47,20 @@ const boardAnswers = (home: string, port: number) =>
     Effect.map((holder) => holder.kind === "nf" && sameHome(holder.health.nfHome, home)),
   );
 
-const BOARD_DOWN = "the board is not running: start it with 'nf serve --background'";
+const BOARD_DOWN =
+  "the board is not running, so nothing is published yet; the address works once it starts ('nf serve --background')";
 
+/** Removes the board's entry on the port under this machine's current name. */
+const withdrawNow = (options: TailscaleOptions, port: number) =>
+  asked(async () => {
+    const { host } = await tailnetIdentity(options);
+    return withdraw(options, host, port);
+  });
+
+/**
+ * Records the wish and makes Tailscale match the board: published while it runs, nothing while it
+ * is down, since another program could take the port then.
+ */
 const turnOn = Effect.fn("cli.serve.private.on")(function* () {
   const cli = yield* Cli;
   const home = homeOf(cli);
@@ -106,16 +68,25 @@ const turnOn = Effect.fn("cli.serve.private.on")(function* () {
   const port = recordedPort(home);
   const previous = readPrivate(home);
   const { host } = yield* asked(() => tailnetIdentity(options));
+  yield* asked(() => checkPort(options, host, port));
   const record = { host, port };
-  yield* asked(() => ensurePublished(options, record));
-  if (previous !== null && previous.host === host && previous.port !== port) {
-    yield* asked(() => withdraw(options, previous)).pipe(Effect.ignore);
-  }
   yield* Effect.sync(() => {
     prepareState(home);
     writePrivate(home, record);
   });
+  if (previous !== null && previous.port !== port) {
+    yield* withdrawNow(options, previous.port).pipe(Effect.ignore);
+  }
   const running = yield* boardAnswers(home, port);
+  if (running) {
+    yield* asked(() => ensurePublished(options, host, port)).pipe(
+      Effect.tapError(() =>
+        Effect.sync(() => (previous === null ? clearPrivate(home) : writePrivate(home, previous))),
+      ),
+    );
+  } else {
+    yield* withdrawNow(options, port).pipe(Effect.ignore);
+  }
   const url = privateUrl(record);
   return yield* cli.emit({ private: true, url, port, running }, () =>
     [
@@ -138,7 +109,7 @@ const turnOff = Effect.fn("cli.serve.private.off")(function* () {
       () => "nf serve: private access off",
     );
   }
-  const outcome = yield* asked(() => withdraw(tailscaleOptions(cli), record)).pipe(
+  const outcome = yield* withdrawNow(tailscaleOptions(cli), record.port).pipe(
     Effect.map((entry) => ({ entry, problem: null })),
     Effect.catch((error) => Effect.succeed({ entry: null, problem: error.message })),
   );
@@ -150,16 +121,24 @@ const turnOff = Effect.fn("cli.serve.private.off")(function* () {
         ? `the Tailscale entry on port ${port} is not the board's, so nf left it`
         : null;
   return yield* cli.emit(
-    { private: false, removed: outcome.entry === "ours", note },
+    { private: false, removed: outcome.entry === "ours" || outcome.entry === "renamed", note },
     () => `nf serve: private access off${note === null ? "" : `; ${note}`}`,
   );
 });
 
-const ENTRY_TEXT: Readonly<Record<ServeEntry, string>> = {
-  ours: "published, tailnet only",
-  free: "missing: 'nf serve --private on' publishes it again",
-  foreign: "taken by another Tailscale serve entry",
-  funnel: "published to the internet with Funnel: the board refuses it",
+const entryText = (entry: ServeEntry, running: boolean): string => {
+  if (entry === "ours")
+    return running
+      ? "published, tailnet only"
+      : "published while the board is down: 'nf serve --private on' removes it";
+  if (entry === "renamed")
+    return "left under the machine's old name: 'nf serve --private on' moves it";
+  if (entry === "free")
+    return running
+      ? "missing: 'nf serve --private on' publishes it again"
+      : "none while the board is down";
+  if (entry === "foreign") return "taken by another Tailscale serve target";
+  return "published to the internet with Funnel: the board refuses it";
 };
 
 const row = (label: string, text: string) => `  ${label.padEnd(12)}${text}`;
@@ -177,7 +156,7 @@ const showStatus = Effect.fn("cli.serve.private.status")(function* () {
   const options = tailscaleOptions(cli);
   const checked = yield* asked(async () => {
     const identity = await tailnetIdentity(options);
-    const entry = await serveEntry(options, record.host, record.port);
+    const entry = await serveEntry(options, identity.host, record.port);
     return { renamed: identity.host !== record.host, entry };
   }).pipe(
     Effect.map((found) => ({ ...found, problem: null })),
@@ -205,8 +184,8 @@ const showStatus = Effect.fn("cli.serve.private.status")(function* () {
       [
         `nf serve: private access on at ${url}`,
         row("tailscale", tailscale),
-        row("entry", checked.entry === null ? "unknown" : ENTRY_TEXT[checked.entry]),
-        row("board", running ? "running" : BOARD_DOWN),
+        row("entry", checked.entry === null ? "unknown" : entryText(checked.entry, running)),
+        row("board", running ? "running" : "not running: start it with 'nf serve --background'"),
         row("who", "only the Tailscale login that owns this machine"),
       ].join("\n"),
   );

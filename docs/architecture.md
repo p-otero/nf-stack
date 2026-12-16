@@ -410,12 +410,17 @@ leaves and starts its successor. A write that finds the port
 taken costs one loopback connection, about 2 ms, and a launch about 15 ms; neither waits for an answer
 from the server.
 
-Private access (`nf serve --private on|off|status`, `serve-private.ts`) never changes the bind. It
-runs `tailscale serve --bg --http=<port>` to `http://127.0.0.1:<port>` (`serve-tailscale.ts`, which
-only reads `tailscale status --json` and `tailscale serve status --json` otherwise, decodes both with
-Schema and keeps 64-bit user ids as text), and records the tailnet host and port in
-`$NF_HOME/serve/private.json`, the one state file with two writers: the command, and a background
-server that moves the entry to its new port after it binds. `serve-access.ts` admits every request
+Private access (`nf serve --private on|off|status`, `serve-private.ts`) never changes the bind. The
+command records the tailnet host and port in `$NF_HOME/serve/private.json`, the one state file with
+two writers: the command, and a background server that moves the entry to its new port after it
+binds. The Tailscale entry, `tailscale serve --bg --http=<port>` to `http://127.0.0.1:<port>`, lives
+only while a board answers on that port (`serve-tailnet.ts`): a server adds it once it listens and
+removes it before it closes the port, so a successor that binds next adds it after the removal;
+`nf serve stop` removes one a killed server left, and `--private on` publishes only when the board
+answers. `serve-tailscale.ts` only reads `tailscale status --json` and `tailscale serve status
+--json` otherwise, decodes both with Schema, keeps 64-bit user ids as text and tells nf's entry by
+its target rather than its host name, which a rename changes. An entry left under an old name is
+removed by adding and removing one under the current name, which drops the port's listener. `serve-access.ts` admits every request
 before routing: a loopback `Host` on the server's port, or the recorded tailnet host and port with a
 `Tailscale-User-Login` equal to the machine owner's login, which it asks Tailscale for and keeps a
 minute. `tailscale serve` strips that header from client requests and sets it from the peer's
