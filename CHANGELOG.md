@@ -33,6 +33,13 @@ merged, `nf task accept`.
   Dark), the density (Comfortable or Compact) and Liquid glass. Each choice applies at once and is kept
   in the browser, so the board opens in it with no flash. The live board and a snapshot file each keep
   their own. [Details](docs/board.md#appearance). (NF-144)
+- `nf clean` lists what NF no longer needs on this machine and the space each item frees: attachments
+  of closed tasks unchanged for more than 30 days and with no unfinished attempt, store backups past
+  the newest 5, board snapshots past the newest 10 per project, and worktree folders git no longer
+  knows. `nf clean --yes` builds that list again with the same rules, deletes it, except the worktree
+  folders, which it only lists, prints what it deleted and detaches the deleted attachments so the
+  board no longer links them. `--older-than`, `--keep-backups`, `--keep-boards` and `--json` adjust
+  it. [Details](docs/tasks.md#cleaning-up). (NF-145)
 
 ### Changed
 

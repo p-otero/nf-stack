@@ -61,6 +61,29 @@ export const SYSTEM_HELP: readonly HelpEntry[] = [
     notes: ["Snapshots to $NF_HOME/backups/ and keeps the newest NF_BACKUP_KEEP (default 10)."],
   },
   {
+    path: "clean",
+    summary: "list, then delete, what NF no longer needs on this machine",
+    usage:
+      "nf clean [--older-than <days>] [--keep-backups <n>] [--keep-boards <n>] [--yes] [--json]",
+    flags: [
+      [
+        "--older-than <days>",
+        "attachments of tasks last changed more than this many days ago (default 30)",
+      ],
+      ["--keep-backups <n>", "the newest store backups to keep (default 5, at least 1)"],
+      [
+        "--keep-boards <n>",
+        "the newest board snapshots to keep per project, one per timestamp (default 10)",
+      ],
+      ["--yes", "build the list again with the same rules, delete it and print what it deleted"],
+    ],
+    notes: [
+      "Without --yes it only lists each item and the space it frees, with a total. It covers the screenshots and files in $NF_HOME/artifacts/<project>/<task> of done or cancelled tasks, store backups past the newest (a .db with its -shm and -wal), board snapshots past the newest per project, and worktree folders git no longer knows.",
+      "A task's last change is its newest event, a new attempt or attachment included. Attachments of open tasks, of tasks changed within --older-than days and of tasks with an unfinished attempt are never touched, and worktree folders are only listed.",
+      "--yes does not reuse an earlier dry run: an item that crossed a limit since then is deleted too, and every deleted item is printed. It deletes only files whose real path, with links and junctions resolved, lies inside $NF_HOME, and detaches the deleted attachments from their attempts, so the board stops linking them. Nothing runs it on a schedule.",
+    ],
+  },
+  {
     path: "skills",
     summary: "link the packaged agent skills",
     usage: "nf skills <subcommand> [options]",
