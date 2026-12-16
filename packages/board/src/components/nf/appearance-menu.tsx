@@ -66,20 +66,13 @@ function ChoiceRow<Value extends string>({
   );
 }
 
-/** Colours, density and Liquid for this browser; each choice applies at once and is kept. */
-function AppearanceMenu({
-  appearance,
-  defaultOpen = false,
-}: {
-  appearance: BoardAppearance;
-  defaultOpen?: boolean;
-}) {
+function AppearanceMenu({ appearance }: { appearance: BoardAppearance }) {
   const scheme = usePreference(appearance.colorScheme).value;
   const density = usePreference(appearance.density).value;
   const theme = usePreference(appearance.theme).value;
   const current = SCHEMES.find((item) => item.value === scheme) ?? SCHEMES[0];
   return (
-    <Popover defaultOpen={defaultOpen}>
+    <Popover>
       <PopoverTrigger variant="ghost" size="icon" aria-label="Appearance">
         {current.icon}
       </PopoverTrigger>

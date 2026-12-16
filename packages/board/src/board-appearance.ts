@@ -4,7 +4,6 @@ import { createAppearance } from "@/lib/appearance-state";
 
 const BOARD_THEMES = ["glass", "liquid"] as const;
 
-/** The board's look, kept in this browser: each origin, so the live board and a snapshot file each keep their own. */
 export const createBoardAppearance = () =>
   createAppearance({
     colorScheme: "system",
