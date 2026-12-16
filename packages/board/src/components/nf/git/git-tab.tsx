@@ -342,7 +342,7 @@ function GitTab({
       }
       upstreamHead={upstreamHeadOf(reads.history.commits, repo.upstream)}
       selected={chosen}
-      onSelect={select}
+      onSelectedChange={select}
       hasMore={reads.history.query.hasNextPage}
       loadingMore={reads.history.query.isFetchingNextPage}
       onLoadMore={() => void reads.history.query.fetchNextPage()}

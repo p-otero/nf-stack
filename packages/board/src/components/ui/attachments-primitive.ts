@@ -27,7 +27,7 @@ type AttachmentsOptions = {
   open?: (attachment: Attachment, event: Event | undefined) => void
 }
 
-function reasonOf(options: unknown): { reason: AttachmentOpenReason; event?: Event } {
+function refusalReason(options: unknown): { reason: AttachmentOpenReason; event?: Event } {
   if (typeof options !== "object" || options === null) return { reason: "imperative" }
   const { reason = "imperative", event } = options as ChangeOptions<AttachmentOpenReason>
   return { reason, event: event instanceof Event ? event : undefined }
@@ -47,7 +47,7 @@ const attachments = definePrimitive({
           const ids = list().map((candidate) => candidate.id)
           throw new RangeError(`No attachment "${String(id)}". Attachments: ${ids.join(", ")}.`)
         }
-        const details = reasonOf(options)
+        const details = refusalReason(options)
         if (dispatch(context, "onOpen", attachment, details)) return settled(false, "openAttachment", details)
         context.options().open?.(attachment, details.event)
         return true

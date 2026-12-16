@@ -19,7 +19,7 @@ type GitTreeOptions = {
   onOpenFile?: (path: string, details: ChangeDetails<GitTreeChangeReason>) => void
 }
 
-function reasonOf(options: unknown): { reason: GitTreeChangeReason; event?: Event } {
+function refusalReason(options: unknown): { reason: GitTreeChangeReason; event?: Event } {
   if (typeof options !== "object" || options === null) return { reason: "imperative" }
   const { reason = "imperative", event } = options as ChangeOptions<GitTreeChangeReason>
   return { reason, event: event instanceof Event ? event : undefined }
@@ -46,7 +46,7 @@ const gitTree = definePrimitive({
       return path
     }
     const setExpanded = (next: string[], options?: unknown, action = "setExpanded") =>
-      settled(change("expanded", next, reasonOf(options)), action, reasonOf(options))
+      settled(change("expanded", next, refusalReason(options)), action, refusalReason(options))
     const api = {
       setExpanded(expanded: readonly string[], options?: ChangeOptions<GitTreeChangeReason>) {
         return setExpanded([...expanded], options)
@@ -60,7 +60,7 @@ const gitTree = definePrimitive({
         const missing = parentsOf(target).filter((folder) => !expanded.includes(folder))
         if (missing.length > 0 && !setExpanded([...expanded, ...missing], options, "open")) return false
         if (!context.options().onOpenFile) throw new Error("This tree doesn't open files.")
-        return settled(!dispatch(context, "onOpenFile", target, reasonOf(options)), "open", reasonOf(options))
+        return settled(!dispatch(context, "onOpenFile", target, refusalReason(options)), "open", refusalReason(options))
       },
       expand(path: string, options?: ChangeOptions<GitTreeChangeReason>) {
         const folder = requireTreePath(path, "folder")

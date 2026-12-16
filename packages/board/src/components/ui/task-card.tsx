@@ -112,7 +112,7 @@ function TaskCardComponent({
       data-selected={selected ? "" : undefined}
       ref={setArticle}
       className={cn(
-        "relative flex flex-col gap-inline rounded-lg border bg-card/(--glass-opacity) px-inset-item py-inset-item text-sm text-card-foreground backdrop-surface hover:border-ring data-selected:border-primary data-selected:ring-1 data-selected:ring-primary",
+        "relative flex flex-col gap-inline rounded-lg border bg-card/(--glass-opacity) px-inset-item py-inset-item text-sm text-card-foreground backdrop-surface hover:border-ring data-selected:border-primary data-selected:item-highlight",
         className,
       )}
       {...props}
@@ -126,7 +126,12 @@ function TaskCardComponent({
           <PullRequestLink
             link={pullRequest}
             label={text.openPullRequest(pullRequest.label)}
-            onOpenLink={onOpenLink && ((link) => onOpenLink(link, task))}
+            onOpenLink={
+              onOpenLink &&
+              ((link) => {
+                onOpenLink(link, task)
+              })
+            }
             className="relative z-10 ms-auto"
           />
         )}
@@ -160,7 +165,7 @@ function TaskCardComponent({
               aria-current={selected ? "true" : undefined}
               title={task.title}
               onClick={() => onSelectTask?.(task.id)}
-              className="min-w-0 cursor-pointer text-start leading-snug font-medium outline-none after:absolute after:inset-0 after:rounded-lg focus-visible:after:ring-2 focus-visible:after:ring-ring focus-visible:after:ring-offset-2 focus-visible:after:ring-offset-background"
+              className="min-w-0 cursor-pointer text-start leading-snug font-medium outline-none after:absolute after:inset-0 after:rounded-lg focus-visible:after:item-highlight"
             >
               <span className="line-clamp-2">{task.title}</span>
             </Button>
@@ -180,7 +185,8 @@ function TaskCardComponent({
       />
       <div data-slot="task-card-footer" className="flex items-center gap-items text-xs text-muted-foreground">
         <span className="min-w-0 truncate">
-          {text.updated}{" "}
+          {/* Perf: one text node, not two: UI SDK reads every text node of a card for each of its controls. */}
+          {`${text.updated} `}
           <RelativeTime value={task.updatedAt} now={now} locale={locale} timeZone={timeZone} formatStyle="short" />
         </span>
         {attempts > 0 && <span className="ms-auto shrink-0">{text.attempts(attempts)}</span>}

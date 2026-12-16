@@ -21,10 +21,6 @@ const badgeVariants = cva(
         default: "border-transparent bg-primary text-primary-foreground",
         secondary: "border-transparent bg-secondary text-secondary-foreground",
         outline: "text-foreground",
-        success: toneClassNames.success,
-        warning: toneClassNames.warning,
-        info: toneClassNames.info,
-        destructive: toneClassNames.destructive,
       },
       tone: toneClassNames,
     },
@@ -32,32 +28,21 @@ const badgeVariants = cva(
   },
 )
 
-type BadgeLook = "default" | "secondary" | "outline"
-type DeprecatedBadgeTone = Exclude<Tone, "neutral" | "violet">
-
 type BadgeProps = PartProps<"span"> & {
   /** What the badge means; takes precedence over `variant`. */
   tone?: Tone
-  /**
-   * The look of a badge without a tone. `success`, `warning`, `info` and `destructive` still work but are
-   * deprecated: use `tone`.
-   */
-  variant?: BadgeLook | DeprecatedBadgeTone
-}
-
-function isLook(variant: BadgeProps["variant"]): variant is BadgeLook {
-  return variant === undefined || variant === "default" || variant === "secondary" || variant === "outline"
+  /** The look of a badge without a tone. */
+  variant?: "default" | "secondary" | "outline"
 }
 
 function Badge({ className, variant, tone, render, ...props }: BadgeProps) {
-  const resolvedTone = tone ?? (isLook(variant) ? undefined : variant)
   return renderElement(
     "span",
     {
       "data-slot": "badge",
       "data-variant": variant ?? "default",
-      "data-tone": resolvedTone,
-      className: cn(badgeVariants(resolvedTone ? { variant: null, tone: resolvedTone } : { variant }), className),
+      "data-tone": tone,
+      className: cn(badgeVariants(tone ? { variant: null, tone } : { variant }), className),
       ...props,
     },
     render,

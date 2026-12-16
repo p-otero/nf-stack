@@ -60,7 +60,8 @@ function CacheChart({
       {rows.length === 0 ? (
         <p className="text-xs text-muted-foreground">No cached input recorded yet.</p>
       ) : (
-        <div className="max-h-[20rem] overflow-y-auto">
+        // The scroll box would clip the focus outline, which the chart draws 4px outside itself.
+        <div className="-m-1 max-h-[20rem] overflow-y-auto p-1">
           <ChartContainer
             config={cacheConfig}
             aria-label={`Cache read share per ${cacheBy === "contexts" ? "context mode" : "model"}`}

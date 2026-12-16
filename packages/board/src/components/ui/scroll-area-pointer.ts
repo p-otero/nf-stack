@@ -174,7 +174,9 @@ function createScrollbarInput(host: ScrollbarHost) {
       onMove: (sample) => {
         point = trackPoint(el, axis, sample.event)
       },
-      onEnd: () => view.clearTimeout(timer),
+      onEnd: () => {
+        view.clearTimeout(timer)
+      },
     })
   }
 

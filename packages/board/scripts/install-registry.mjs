@@ -33,7 +33,7 @@ const ITEMS = [
   "@eskais/git-diff",
   "@eskais/git-tree",
 ];
-const PINNED = { "@ui-sdk/core": "0.1.0-beta.12", "@ui-sdk/react": "0.1.0-beta.12" };
+const PINNED = { "@ui-sdk/core": "0.1.0-beta.25", "@ui-sdk/react": "0.1.0-beta.25" };
 
 function readManifest() {
   return JSON.parse(readFileSync(manifestPath, "utf8"));

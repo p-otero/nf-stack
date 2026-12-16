@@ -104,7 +104,7 @@ function AttachmentStrip({
                 attachment={attachment}
                 size={size}
                 locale={locale}
-                openLabel={labels.open}
+                labels={{ open: labels.open }}
                 onOpen={(_, event) => {
                   const opened = handle.api.openAttachment(attachment.id, {
                     reason: "item-press",
@@ -121,7 +121,9 @@ function AttachmentStrip({
                 render={(part) => <button {...part} data-slot="attachment-more" />}
                 aria-label={labels.more(hidden)}
                 onClick={() => {
-                  flushSync(() => setExpanded(true))
+                  flushSync(() => {
+                    setExpanded(true)
+                  })
                   const first = attachments[max ?? 0]
                   listViewport.current
                     ?.querySelector<HTMLElement>(`[data-attachment-id="${CSS.escape(first?.id ?? "")}"]`)
@@ -144,9 +146,13 @@ function AttachmentStrip({
         <Lightbox
           items={images}
           index={viewer.index}
-          onIndexChange={(index) => setViewer((current) => ({ ...current, index }))}
+          onIndexChange={(index) => {
+            setViewer((current) => ({ ...current, index }))
+          }}
           open={viewer.open}
-          onOpenChange={(open) => setViewer((current) => ({ ...current, open }))}
+          onOpenChange={(open) => {
+            setViewer((current) => ({ ...current, open }))
+          }}
           finalFocus={() =>
             listViewport.current?.querySelector<HTMLElement>(`[data-attachment-id="${CSS.escape(viewer.id)}"]`) ??
             undefined

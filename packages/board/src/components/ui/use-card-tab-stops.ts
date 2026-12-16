@@ -30,7 +30,9 @@ function useCardTabStops(card: RefObject<HTMLElement | null>, primary: string, s
   const sync = useEffectEvent(() => {
     if (card.current) applyTabStops(card.current, primary, !stop || stop.holds())
   })
-  useLayoutEffect(() => sync())
+  useLayoutEffect(() => {
+    sync()
+  })
   useEffect(() => {
     const root = card.current
     if (!root || !stop) return undefined

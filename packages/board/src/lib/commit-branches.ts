@@ -153,5 +153,5 @@ function headTagOf(model: BranchModel) {
   return (commit: Commit) => model.byHead.get(commit.id)?.[0]?.tag
 }
 
-export { createBranchModel, headTagOf, TONES as branchTones }
+export { createBranchModel, headTagOf }
 export type { BranchInfo, BranchModel, BranchModelOptions, BranchState, CommitBranch }

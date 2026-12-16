@@ -6,11 +6,23 @@ function pageLocale(): string | undefined {
   return document.documentElement.lang || undefined
 }
 
+const langListeners = new Set<() => void>()
+let langObserver: MutationObserver | undefined
+
+// Perf: one observer for every component that follows the page's language, not one each: a board of 200 cards
+// created about 300 of them on mount. It stays once made, idle without listeners.
 function subscribe(notify: () => void) {
-  if (typeof MutationObserver === "undefined" || typeof document === "undefined") return () => {}
-  const observer = new MutationObserver(notify)
-  observer.observe(document.documentElement, { attributes: true, attributeFilter: ["lang"] })
-  return () => observer.disconnect()
+  if (typeof MutationObserver === "undefined") return () => {}
+  if (!langObserver) {
+    langObserver = new MutationObserver(() => {
+      for (const listener of langListeners) listener()
+    })
+    langObserver.observe(document.documentElement, { attributeFilter: ["lang"] })
+  }
+  langListeners.add(notify)
+  return () => {
+    langListeners.delete(notify)
+  }
 }
 
 const onServer = () => undefined
@@ -25,4 +37,30 @@ function useLocale(locale?: string): string | undefined {
   return locale ?? page
 }
 
-export { pageLocale, useLocale }
+const neverChanges = () => () => {}
+const browserLocale = () => navigator.language
+const typedOnServer = () => "en"
+
+/**
+ * The locale to read typed numbers in: `locale` when given, else the page's `<html lang>`, else the browser's. English
+ * until hydrated, so the server's markup matches, as UI SDK's NumberInput does.
+ */
+function useTypingLocale(locale?: string): string {
+  const page = useLocale(locale)
+  const browser = useSyncExternalStore(neverChanges, browserLocale, typedOnServer)
+  return page ?? browser
+}
+
+const browserTimeZone = () => undefined
+const hydrationTimeZone = () => "UTC"
+
+/**
+ * The time zone to format instants in: `timeZone` when given, else the browser's, as undefined, which `Intl` reads as
+ * the runtime's own. The server and the first client render use UTC, so hydration matches whatever the server's zone.
+ */
+function useTimeZone(timeZone?: string): string | undefined {
+  const page = useSyncExternalStore(neverChanges, browserTimeZone, hydrationTimeZone)
+  return timeZone ?? page
+}
+
+export { pageLocale, useLocale, useTimeZone, useTypingLocale }

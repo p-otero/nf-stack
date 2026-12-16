@@ -1,3 +1,4 @@
+import { prefersReducedMotion } from "@/components/ui/use-media-query"
 import { assumeType } from "@/lib/narrow"
 type Axis = "x" | "y"
 type Metrics = { position: number; client: number; scroll: number }
@@ -140,9 +141,6 @@ const names = {
 const mainAxis = (state: Pick<ScrollAreaModel, "overflowX" | "overflowY">): Axis =>
   state.overflowX && !state.overflowY ? "x" : "y"
 
-const prefersReducedMotion = () =>
-  typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches
-
 // Perf: written on the root on every scroll; inherited, they would restyle the whole content each time.
 const frameVariables = /* @__PURE__ */ axes.flatMap((axis) => [
   names[axis].before,
@@ -185,7 +183,7 @@ function scrollbarShown(state: ScrollAreaModel, axis: Axis) {
 function createStyleWriter() {
   const written = new WeakMap<HTMLElement, Record<string, number>>()
   return {
-    write(el: HTMLElement, property: string, value: number, unit = "px") {
+    write: (el: HTMLElement, property: string, value: number, unit = "px") => {
       let values = written.get(el)
       if (!values) written.set(el, (values = {}))
       const rounded = Math.round(value * 100) / 100
@@ -193,7 +191,7 @@ function createStyleWriter() {
       values[property] = rounded
       el.style.setProperty(property, `${String(rounded)}${unit}`)
     },
-    clear(el: HTMLElement) {
+    clear: (el: HTMLElement) => {
       for (const property in written.get(el)) el.style.removeProperty(property)
       written.delete(el)
     },
@@ -204,7 +202,9 @@ function createStyleWriter() {
 function focusViewport(el: HTMLElement) {
   if (!el.hasAttribute("tabindex")) {
     el.setAttribute("tabindex", "-1")
-    const restore = () => el.getAttribute("tabindex") === "-1" && el.removeAttribute("tabindex")
+    const restore = () => {
+      if (el.getAttribute("tabindex") === "-1") el.removeAttribute("tabindex")
+    }
     el.addEventListener("blur", restore, { once: true })
   }
   el.focus({ preventScroll: true })

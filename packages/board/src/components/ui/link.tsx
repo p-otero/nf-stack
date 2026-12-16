@@ -37,9 +37,9 @@ type LinkProps = Omit<PartProps<"a">, "children"> & {
   variant?: LinkVariant
   /** Adds a trailing icon and `rel="noopener noreferrer"`; opens in the same tab unless `newTab`. */
   external?: boolean
-  /** `target="_blank"`, announced to screen readers with `newTabLabel`. */
+  /** `target="_blank"`, announced to screen readers with `labels.newTab`. */
   newTab?: boolean
-  newTabLabel?: string
+  labels?: { /** "(opens in a new tab)" by default. */ newTab?: string }
   /** `true` is `aria-current="page"`; a string is another `aria-current` token. */
   current?: boolean | Exclude<AriaAttributes["aria-current"], boolean | "true" | "false">
   /** Takes over a plain click (modified clicks stay native) and gives agents a `follow` action; without it agents don't see the link. */
@@ -63,7 +63,7 @@ function linkProps({
   variant = "inline",
   external = false,
   newTab = false,
-  newTabLabel = "(opens in a new tab)",
+  labels,
   current,
   className,
   children,
@@ -88,7 +88,7 @@ function linkProps({
             className="ms-px inline-block size-3 shrink-0 align-baseline rtl:-scale-x-100"
           />
         )}
-        {newTab && <span className="sr-only"> {newTabLabel}</span>}
+        {newTab && <span className="sr-only"> {labels?.newTab ?? "(opens in a new tab)"}</span>}
       </>
     ),
     ...props,
@@ -115,7 +115,11 @@ function PlainLink({ render, fast = true, onNavigate, onIntent, ...props }: Omit
   const clickMayRouteOrCancel = Boolean(render) || (onNavigate === undefined && Boolean(props.onClick))
   const ref = useFastLink<HTMLAnchorElement>({
     enabled: fast && !props.external && !clickMayRouteOrCancel,
-    onFollow: onNavigate ? (href, { event }) => onNavigate(href, event) : undefined,
+    onFollow: onNavigate
+      ? (href, { event }) => {
+          onNavigate(href, event)
+        }
+      : undefined,
   })
   const intent = useLinkIntent(props.href, onIntent)
   const route = onNavigate && {

@@ -179,7 +179,9 @@ function CommitDetails({ commit, context, id }: { commit: Commit; context: Commi
       <p className="flex flex-wrap items-center gap-inline">
         {author && <span className="font-medium text-foreground">{author}</span>}
         {author && <span aria-hidden="true">·</span>}
-        <time dateTime={toISO(commit.date)}>{formatInstant(commit.date, { locale, timeZone })}</time>
+        <time dateTime={toISO(commit.date)} suppressHydrationWarning>
+          {formatInstant(commit.date, { locale, timeZone })}
+        </time>
       </p>
       <p className="flex flex-wrap items-center gap-inline">
         <span className="font-mono text-foreground">{hash}</span>
@@ -189,7 +191,9 @@ function CommitDetails({ commit, context, id }: { commit: Commit; context: Commi
           aria-label={copied ? labels.copied : labels.copyHash}
           data-agent-hidden=""
           className="size-6 text-muted-foreground [&_svg]:size-3.5"
-          onClick={(event) => context.copyHash(commit.id, event.nativeEvent)}
+          onClick={(event) => {
+            context.copyHash(commit.id, event.nativeEvent)
+          }}
           onKeyDown={(event) => {
             if (event.key === "Enter" || event.key === " ") event.stopPropagation()
           }}
@@ -224,7 +228,12 @@ function useMountedWhileClosing(open: boolean) {
     setWasOpen(open)
     setClosing(!open)
   }
-  return { mounted: open || closing, done: () => setClosing(false) }
+  return {
+    mounted: open || closing,
+    done: () => {
+      setClosing(false)
+    },
+  }
 }
 
 function useJustFinished(status: Commit["status"]) {
@@ -245,7 +254,7 @@ const lineIndent = "ps-[calc(var(--commit-lane)*var(--indent)+var(--gap-inline))
 const detailsIndent = "ps-[calc(var(--commit-lane)*var(--indent-below)+var(--gap-inline))]"
 // oxlint-disable-next-line shadcn/no-arbitrary-values -- the details' height animates as a grid row, 0fr to 1fr
 const detailsRows = "grid-rows-[0fr] data-open:grid-rows-[1fr] data-open:starting:grid-rows-[0fr]"
-// oxlint-disable-next-line shadcn/no-arbitrary-values -- grid-template-rows isn't in the transition utilities
+// oxlint-disable-next-line shadcn/no-arbitrary-values, eskais/no-layout-transition -- the details open on a press, moving the rows below by design; grid-template-rows isn't in the transition utilities
 const detailsTransition = "transition-[grid-template-rows]"
 const focusModeQuietRow =
   "group-data-focus-mode/history:not-data-details-open:not-data-selected:not-hover:not-focus-within:text-muted-foreground"
@@ -316,7 +325,7 @@ const CommitRow = memo(function CommitRow({
       <span
         aria-hidden="true"
         className={cn(
-          "pointer-events-none absolute inset-x-0 top-0 h-(--commit-line) rounded-control transition-colors duration-micro ease-standard group-hover/commit:bg-accent [:focus-visible>&]:bg-accent [:focus-visible>&]:ring-2 [:focus-visible>&]:ring-ring group-data-details-open/commit:bg-accent",
+          "pointer-events-none absolute inset-x-0 top-0 h-(--commit-line) rounded-control transition-colors duration-micro ease-standard group-hover/commit:bg-accent [:focus-visible>&]:item-highlight group-data-details-open/commit:bg-accent",
           selectedLine,
         )}
       />
@@ -344,7 +353,7 @@ const CommitRow = memo(function CommitRow({
             ))}
           </span>
           {merge && (
-            <TreeItemIndicator className="inline-flex shrink-0 text-muted-foreground transition-transform duration-micro ease-standard data-expanded:rotate-90 rtl:-scale-x-100 [&_svg]:size-3.5">
+            <TreeItemIndicator className="inline-flex shrink-0 text-muted-foreground transition-transform duration-micro ease-standard data-expanded:rotate-90 rtl:-scale-x-100 rtl:data-expanded:-rotate-90 [&_svg]:size-3.5">
               <ChevronRightIcon />
             </TreeItemIndicator>
           )}

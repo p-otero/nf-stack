@@ -28,8 +28,7 @@ type InputProps = ComponentProps<typeof InputPrimitive> & {
   sensitive?: boolean
   /** With `sensitive`: a toggle that shows and hides the value; it hides again on submit and when the page is hidden. */
   revealable?: boolean
-  /** Names the toggle; "Show" by default. */
-  revealLabel?: string
+  labels?: { /** Names the `revealable` toggle; "Show" by default. */ reveal?: string }
   /** With `sensitive`: reads, clears and focuses the field from anywhere; `createPasswordInputController()`. */
   sensitiveController?: PasswordInputController
 }
@@ -41,7 +40,7 @@ const passwordManagerOptOut = {
   "data-form-type": "other",
 }
 
-const sensitiveRootClassName = `${fieldSurfaceClassName} flex h-field-control w-full min-w-0 items-center gap-inline rounded-control ps-control-x text-entry has-aria-invalid:border-destructive has-[input:focus-visible]:ring-2 has-[input:focus-visible]:ring-ring`
+const sensitiveRootClassName = `${fieldSurfaceClassName} flex h-field-control w-full min-w-0 items-center gap-inline rounded-control ps-control-x text-entry has-aria-invalid:border-destructive has-[input:focus-visible]:ring-1 has-[input:focus-visible]:ring-ring`
 
 type AttributeValue = string | number | boolean | undefined
 
@@ -67,7 +66,7 @@ function SensitiveInput({
   className,
   style,
   revealable = false,
-  revealLabel = "Show",
+  labels,
   sensitiveController,
   autoComplete = "new-password",
   value,
@@ -95,6 +94,7 @@ function SensitiveInput({
   ref,
   ...rest
 }: InputProps) {
+  const reveal = labels?.reveal ?? "Show"
   if (value !== undefined || defaultValue !== undefined) {
     throw new Error("A sensitive Input is uncontrolled: drop value and defaultValue, and read it on submit.")
   }
@@ -136,9 +136,9 @@ function SensitiveInput({
         className="h-full w-full min-w-0 bg-transparent font-mono outline-none placeholder:font-sans placeholder:text-muted-foreground data-disabled:cursor-not-allowed"
       />
       {revealable ? (
-        <ControlTooltip label={revealLabel}>
+        <ControlTooltip label={reveal}>
           <PasswordInputTogglePrimitive
-            aria-label={revealLabel}
+            aria-label={reveal}
             className="touch-target inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-control text-muted-foreground outline-none hover:bg-accent hover:text-accent-foreground focus-visible:ring-2 focus-visible:ring-ring data-disabled:cursor-not-allowed data-disabled:hover:bg-transparent [&_svg]:size-4"
           >
             {(state) => (state.visible ? <EyeOffIcon /> : <EyeIcon />)}
@@ -149,13 +149,13 @@ function SensitiveInput({
   )
 }
 
-function Input({ className, sensitive = false, revealable, revealLabel, sensitiveController, ...props }: InputProps) {
+function Input({ className, sensitive = false, revealable, labels, sensitiveController, ...props }: InputProps) {
   if (sensitive) {
     return (
       <SensitiveInput
         className={className}
         revealable={revealable}
-        revealLabel={revealLabel}
+        labels={labels}
         sensitiveController={sensitiveController}
         {...props}
       />
@@ -164,7 +164,7 @@ function Input({ className, sensitive = false, revealable, revealLabel, sensitiv
   return (
     <InputPrimitive
       className={cnState(
-        `${fieldSurfaceClassName} h-field-control w-full rounded-control min-w-0 px-control-x text-entry outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring in-data-[slot=input-group]:h-auto in-data-[slot=input-group]:border-0 in-data-[slot=input-group]:bg-transparent in-data-[slot=input-group]:px-0 in-data-[slot=input-group]:shadow-none in-data-[slot=input-group]:focus-visible:ring-0`,
+        `${fieldSurfaceClassName} h-field-control w-full rounded-control min-w-0 px-control-x text-entry outline-none placeholder:text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring in-data-[slot=input-group]:h-auto in-data-[slot=input-group]:border-0 in-data-[slot=input-group]:bg-transparent in-data-[slot=input-group]:px-0 in-data-[slot=input-group]:shadow-none in-data-[slot=input-group]:focus-visible:ring-0`,
         className,
       )}
       {...props}
@@ -176,7 +176,7 @@ function InputGroup({ className, ...props }: ComponentProps<typeof InputGroupPri
   return (
     <InputGroupPrimitive
       className={cnState(
-        `${fieldSurfaceClassName} flex h-field-control rounded-control w-full items-center gap-inline px-control-x text-entry has-[input:focus-visible]:ring-2 has-[input:focus-visible]:ring-ring has-aria-invalid:border-destructive [&>svg]:size-4 [&>svg]:shrink-0 [&>svg]:text-muted-foreground`,
+        `${fieldSurfaceClassName} flex h-field-control rounded-control w-full items-center gap-inline px-control-x text-entry has-[input:focus-visible]:ring-1 has-[input:focus-visible]:ring-ring has-aria-invalid:border-destructive [&>svg]:size-4 [&>svg]:shrink-0 [&>svg]:text-muted-foreground`,
         className,
       )}
       {...props}

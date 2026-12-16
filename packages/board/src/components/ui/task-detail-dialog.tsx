@@ -8,6 +8,7 @@ import type { TaskView } from "@/lib/agent-task-types"
 import { cn } from "@/lib/utils"
 import { agentTaskBoardLabels } from "@/components/ui/agent-task-labels"
 import { Dialog, DialogBackdrop, DialogBody, DialogClose, DialogContent, DialogTitle } from "@/components/ui/dialog"
+import { dialogControlsClearance, frameProps, type DialogFrameProps } from "@/components/ui/dialog-window"
 import { Drawer, DrawerBackdrop, DrawerClose, DrawerContent, DrawerTitle } from "@/components/ui/drawer"
 import { ScrollArea, ScrollAreaScrollbar, ScrollAreaViewport } from "@/components/ui/scroll-area"
 import { TaskDetailContent, type TaskDetailContentProps } from "@/components/ui/task-detail-content"
@@ -28,7 +29,7 @@ type TaskDetailDialogProps = Omit<TaskDetailContentProps, "task" | "headingLevel
   /** In the scrolling body, after the task's sections. */
   renderAfterBody?: (task: TaskView) => ReactNode
   className?: string
-}
+} & DialogFrameProps
 
 const parts = {
   dialog: {
@@ -53,7 +54,7 @@ function DrawerBody({ className, ...props }: ComponentProps<"div">) {
   return (
     <ScrollArea className="flex min-h-0 flex-1 flex-col">
       <ScrollAreaViewport
-        render={(viewport) => (
+        render={(viewport: { className?: string }) => (
           <div
             {...mergeProps(viewport, props)}
             className={cn(viewport.className, "flex h-auto min-h-0 flex-1 flex-col overscroll-contain", className)}
@@ -84,6 +85,12 @@ function TaskDetailDialog({
   renderAfterBody,
   className,
   labels = agentTaskBoardLabels,
+  closeButton,
+  maximizable,
+  maximized,
+  defaultMaximized,
+  onMaximizedChange,
+  dialogLabels,
   ...content
 }: TaskDetailDialogProps) {
   const [shown, setShown] = useState(task)
@@ -106,7 +113,19 @@ function TaskDetailDialog({
         data-task-id={current?.id}
         initialFocus="content"
         finalFocus={finalFocus}
-        {...(presentation === "dialog" ? { size: "xl" as const } : {})}
+        {...(presentation === "dialog"
+          ? {
+              size: "xl" as const,
+              ...frameProps({
+                closeButton,
+                maximizable,
+                maximized,
+                defaultMaximized,
+                onMaximizedChange,
+                dialogLabels: { close: labels.panel.close, ...dialogLabels },
+              }),
+            }
+          : {})}
         className={cn("flex flex-col", shapes[presentation], className)}
       >
         {current && (
@@ -115,13 +134,15 @@ function TaskDetailDialog({
               data-slot="task-detail-header"
               className="flex shrink-0 flex-col gap-items border-b px-inset-surface py-group"
             >
-              <div className="flex items-start gap-items">
+              <div className={cn("flex items-start gap-items", dialogControlsClearance)}>
                 <Title data-slot="task-detail-title" className="min-w-0 flex-1 text-title-sm leading-snug">
                   <span className="font-mono text-muted-foreground">{current.id}</span> {current.title}
                 </Title>
-                <Close variant="ghost" size="icon" aria-label={labels.panel.close}>
-                  <XIcon />
-                </Close>
+                {presentation === "drawer" && (
+                  <Close variant="ghost" size="icon" aria-label={labels.panel.close}>
+                    <XIcon />
+                  </Close>
+                )}
               </div>
               {renderHeader?.(current)}
             </div>

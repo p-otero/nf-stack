@@ -13,7 +13,7 @@ type AsyncDiffOptions = DiffOptions & {
   workerThreshold?: number
 }
 
-type Pending = { resolve: (diff: TextDiff) => void; reject: (error: unknown) => void }
+type Pending = { resolve: (diff: TextDiff) => void; reject: (error: Error) => void }
 
 const WORKER_THRESHOLD = 200_000
 
@@ -39,7 +39,7 @@ function workerSource() {
   ].join("\n")
 }
 
-function failAll(error: unknown) {
+function failAll(error: Error) {
   for (const entry of pending.values()) entry.reject(error)
   pending.clear()
 }

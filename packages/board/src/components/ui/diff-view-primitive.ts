@@ -110,7 +110,7 @@ const diffView = definePrimitive({
     findable: "boolean",
   },
   state: (options: DiffViewOptions) => ({
-    layout: options.layout ?? options.defaultLayout ?? ("unified" as DiffLayout),
+    layout: options.layout ?? options.defaultLayout ?? "unified",
     wrap: options.wrap ?? options.defaultWrap ?? false,
     viewed: options.viewed ?? options.defaultViewed ?? ([] as readonly string[]),
     collapsed: options.defaultCollapsed ?? ([] as readonly string[]),
@@ -132,9 +132,13 @@ const diffView = definePrimitive({
       rows: () => document.rows().length,
       cols: () => (context.store.get().layout === "split" ? 2 : 1),
       disabled: (cell) => !document.focusable(cell),
-      reveal: (cell) => document.reveal(cell.row),
+      reveal: (cell) => {
+        document.reveal(cell.row)
+      },
       pageSize: () => document.pageSize(),
-      onMove: (cell, { from, shift, reason, event }) => document.moved(cell, from, shift, reason, event),
+      onMove: (cell, { from, shift, reason, event }) => {
+        document.moved(cell, from, shift, reason, event)
+      },
     })
     document.attachGrid(grid)
     document.onSelect((selection, reason, event) => dispatch(context, "onLineSelect", selection, { reason, event }))
@@ -182,7 +186,9 @@ const diffView = definePrimitive({
       /** Read-only; the index counts from 0 within the file. */
       getHunk: (path: unknown, hunkIndexInFile: unknown) => document.hunk(path, hunkIndexInFile),
       expandGap: (path: unknown, gap: unknown) => document.expand(path, gap),
-      clearSelection: () => document.select(null, null, false, "imperative"),
+      clearSelection: () => {
+        document.select(null, null, false, "imperative")
+      },
       currentFile: () => document.currentFile(),
       keydown(event: KeyboardEvent) {
         if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || typing(event.target)) return
@@ -219,7 +225,11 @@ const diffView = definePrimitive({
         "data-layout": state.layout,
         "data-wrap": state.wrap ? "" : undefined,
       }),
-      on: { keydown: (event, { api }) => api.keydown(event as KeyboardEvent) },
+      on: {
+        keydown: (event, { api }) => {
+          api.keydown(event)
+        },
+      },
     }),
     viewport: slot({
       selects: selects({}),
@@ -260,9 +270,11 @@ const diffView = definePrimitive({
         "aria-selected": state.selected.includes(props.value) ? "true" : undefined,
       }),
       on: {
-        keydown: (event, { api, props }) => api.cellKeydown(event as KeyboardEvent, props),
+        keydown: (event, { api, props }) => {
+          api.cellKeydown(event, props)
+        },
         pointerdown: (event, { api, props }) => {
-          const pointer = event as PointerEvent
+          const pointer = event
           if (pointer.button !== 0) return
           api.grid.focus(props, { reason: "item-press", event, shift: pointer.shiftKey })
         },

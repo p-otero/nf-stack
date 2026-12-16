@@ -23,7 +23,7 @@ createRoot(root).render(
   <QueryClientProvider client={queryClient}>
     <Appearance appearance={appearance}>
       <ColorSchemeProvider appearance={appearance}>
-        <main className="flex flex-col gap-surface bg-background p-surface text-foreground">
+        <main className="flex flex-col gap-inset-surface bg-background p-inset-surface text-foreground">
           <BoardPage session={session} />
         </main>
       </ColorSchemeProvider>

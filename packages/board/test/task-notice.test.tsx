@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, setDefaultTimeout, test } from "bun:test";
-import type { TaskNotice } from "../src/lib/agent-task-types";
+import type { TaskNoticeView as Notice } from "@nf/contracts";
 import { registerDom, unregisterDom } from "./dom";
 
 setDefaultTimeout(15_000);
@@ -12,7 +12,7 @@ const { createRoot } = await import("react-dom/client");
 const { TaskNotice: TaskNoticeView } = await import("../src/components/nf/task-notice");
 afterAll(unregisterDom);
 
-const notice = (over: Partial<TaskNotice>): TaskNotice => ({
+const notice = (over: Partial<Notice>): Notice => ({
   id: "notice-1",
   state: "sent",
   delivery: "started",
@@ -25,11 +25,11 @@ const channel = {
   onDecided: () => {},
 };
 
-async function mount(shown: TaskNotice, live: typeof channel | null = channel) {
+async function mount(shown: Notice, live: typeof channel | null = channel) {
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
-  const render = (next: TaskNotice) =>
+  const render = (next: Notice) =>
     act(async () =>
       root.render(
         createElement(TaskNoticeView, {
@@ -96,7 +96,9 @@ describe("the task's notice state", () => {
 
   test("no coordinator names the command that registers one", async () => {
     const view = await mount(notice({ state: "no_coordinator", delivery: null }));
-    expect(view.line()).toBe("Not notified: no coordinator registered — run `nf coordinator register`");
+    expect(view.line()).toBe(
+      "Not notified: no coordinator registered — run `nf coordinator register`",
+    );
     expect(view.button()).toBeUndefined();
     await view.unmount();
   });

@@ -12,7 +12,7 @@ import {
   createDrawerController,
 } from "@ui-sdk/react/drawer"
 import { renderElement, type PartProps } from "@ui-sdk/react/primitive"
-import type { ComponentProps, Ref } from "react"
+import type { ComponentProps } from "react"
 
 import { buttonVariants, type ButtonLookProps } from "@/components/ui/button"
 import { ControlTooltip } from "@/components/ui/tooltip"
@@ -30,8 +30,8 @@ const drawerContentClassName = [
   "data-[side=left]:h-full data-[side=left]:w-[calc(100%-2rem)] data-[side=left]:max-w-sm data-[side=left]:rounded-r-surface data-[side=left]:border-l-0",
 ].join(" ")
 
-// Workaround: UI SDK beta.12 lays the drawer's viewport out from `--keyboard-inset` against innerHeight, which iOS 26 can
-// leave stale, so the viewport takes the visible viewport box instead, as DialogContent does.
+// Workaround: UI SDK (0.1.0-beta.25) lays the drawer's viewport out from `--keyboard-inset` against innerHeight, which
+// iOS 26 can leave stale, so the viewport takes the visible viewport box instead, as DialogContent does.
 const drawerViewportClassName =
   "top-[clamp(0px,var(--dialog-viewport-top,0px),100%-var(--dialog-viewport-height,100%))]! [--keyboard-inset:max(0px,100%-var(--dialog-viewport-bottom,100%))]!"
 
@@ -64,7 +64,7 @@ function DrawerContent({
     attach,
     finalFocus: returnFocus,
     wrap,
-  } = useFocusReturn(finalFocus, ref as Ref<HTMLElement> | undefined, {
+  } = useFocusReturn(finalFocus, ref, {
     viewportParentClassName: drawerViewportClassName,
   })
   return (

@@ -50,7 +50,7 @@ Eskais components and hooks compile with `babel-plugin-react-compiler`. Keep you
 - Keep it on small chrome: popovers, menus, toasts, a sidebar, cards in the `glass` theme. `surface-floating` and `backdrop-floating` blur by default; `backdrop-surface` blurs only under `data-theme="glass"`.
 - A `backdrop-surface` inside another one doesn't blur again, so cards in a glass board column or panel cost one blur between them, not one each. Keep your own glass containers on `backdrop-surface` for that, rather than a `backdrop-blur-*` per item.
 - Never put `backdrop-floating`, `backdrop-surface` or your own `backdrop-blur-*` on a large surface that animates, scrolls over moving content or covers most of the viewport. Dialogs and drawers are opaque in every theme for this reason, and for contrast.
-- `data-elevation="flat"` on `<html>` or any ancestor drops the floating shadow, blur and translucency, also inside a glass scope: use it for a dense data screen or a low-end device.
+- `data-elevation="flat"` on `<html>` or any ancestor drops the shadow, blur, sheen and translucency of floating UI and in-page surfaces (cards, panels, settings sections), also inside a glass or liquid scope: use it for a dense data screen or a low-end device.
 
 ## Links
 
@@ -69,11 +69,19 @@ Eskais components and hooks compile with `babel-plugin-react-compiler`. Keep you
 Content that moves while the page loads (Cumulative Layout Shift) makes people press the wrong thing. Eskais's own blocks and server-data components load at a CLS of 0.01 or less; keep yours there.
 
 - Give every image its size: `width` and `height` (its own pixels) on an `<img>` or `ThemedImage`, or an `aspect-*` box. The theme's `height: auto` then reserves the box at that ratio before the image arrives. In Markdown, write the size after a `|` in the alt text (`A chart|640x360`, as Obsidian does), or answer `MarkdownView imageSize(src, alt)`. A `Carousel` slide, a card cover or a hero image of unknown size gets an `aspect-*` box.
-- Keep a loading state the size of what replaces it. `DataTable` placeholder rows are one text line high; `ServerDataTable` and `ServerList` show as many placeholders as push their footer out of view, so the first page lands without moving it. In your own `DataState loading`, `Suspense fallback` or skeleton, match the content's height, or make it tall enough that nothing below it is in view.
+- Keep a loading state the size of what replaces it. `DataTable` placeholder rows are one text line high; `ServerDataTable` and `ServerList` show as many placeholders as push their footer out of view, so the first page lands without moving it. `DataState` shows placeholder lines in a panel or a page (a spinner only at `size="inline"`): set `loadingRows` to the lines the content usually has, or pass a `loading` of its size. In your own `Suspense fallback` or skeleton, match the content's height, or make it tall enough that nothing below it is in view.
+- A placeholder for a line of text is `SkeletonLine` (one line box high at the text size it inherits, or a `text-*` class), not `Skeleton className="h-4"`, which is shorter than the line that replaces it; `eskais/skeleton-line-height` flags that.
+- Text that changes in place keeps its width: `tabular-nums` on any number that updates (counters, timers, prices, a `RelativeTime`), and `ButtonLabel alternatives` for a button whose label changes (Copy and Copied, Locate and Locating), so the button and its neighbours stay put. A weight that changes on hover or focus moves its neighbours (`eskais/no-hover-font-weight`).
+- An error that appears on blur or submit pushes everything below it: give `FormField` or `Field` `reserveError` where fields stack above the submit button, or show a summary above the form.
+- A saved density, radius, theme or sidebar width that applies after the page shows moves all of it. On a server-rendered or prerendered page, `<Appearance>` renders `appearanceScript(appearance)` in the server's HTML (or put it in `<head>` and pass `script={false}`), and `<html>` takes `suppressHydrationWarning`. Keep a sidebar's collapsed state in `createCookieStorage("sidebar", { cookie })` (`useSidebarState({ storage })`, `Shell sidebarStorage`), so the server renders it; localStorage only reaches the first client render.
+- Never `if (!mounted) return null` (`eskais/no-mount-gate`): the server's HTML is empty there and the content pushes the page in after hydration. Render the server-safe version at the same size, and read browser-only values with `useSyncExternalStore` and a server snapshot.
+- Animate with translate, scale and opacity: a width, height, inset or margin transition lays the page out on every frame and pushes its neighbours (`eskais/no-layout-transition`). Height is fine where a person asked for it (an accordion opening). Use `100dvh` for an app shell and `100svh` for a section, never `100vh` or `100vw` (`eskais/viewport-units`).
+- Give the web font a fallback with the same metrics, so text doesn't reflow when it arrives: shadcn can't write an `@font-face` from an item, so paste the faces under "Font fallbacks" below into your stylesheet. Preload the one or two font files above the fold (`<link rel="preload" as="font" type="font/woff2" crossorigin>`).
 - Put what sits below lazily loaded content inside the same `Suspense` boundary, so it appears with the content instead of under the spinner. A pager, a footer or the next section under a fallback moves when the content arrives.
 - Don't wait for everything to show the top: render the title at once and let the part that needs the loaded code wait, behind a fallback as tall as the viewport. Making a whole docs page wait for its example cost 330 ms of LCP; this costs none.
 - Prefer real size over `content-visibility: auto`. Measured on Eskais: 1,000 list rows mounted 2.2× slower with it; settings sections, dashboard cards and docs sections showed no gain; a long MarkdownView mounted 13–20% faster but scrolling to a heading landed 136 px off, as blocks above rendered at their real height. Use it only on a few large, independent blocks you never scroll to programmatically, and measure.
-- Reserve space for content that arrives after load, like a banner or an ad: a `min-h-*` box, or insert it below the fold.
+- Reserve space for content that arrives after load, like a banner or an ad: a `min-h-*` box, or insert it below the fold. A toast, a cookie notice or a "new version" bar floats over the page (`Toast` does) instead of pushing it.
+- Test on a cold, throttled load (Slow 4G, cache off) at a phone and a desktop width, with a classic scrollbar showing: a warm cache and an overlay scrollbar hide most shifts. `scrollbar-gutter: stable` on `html` keeps the page from moving 15px when it becomes scrollable; dialogs and menus already keep the gutter while they lock the scroll.
 
 Eskais holds these per key press in CI, as exact counts on a production build: components React renders (the most any of 20 presses caused) and forced layouts (style or layout computed inside a script). Keep your screens in the same range, and treat a count that grows with the number of rows as a bug.
 
@@ -102,3 +110,60 @@ In your own project, measure a production build the same way (a development buil
 3. **Rendering tools.** In Chrome DevTools, Rendering: "Paint flashing" shows what repaints while you scroll or animate, and "Layer borders" shows composited layers; a blurred surface that flashes on every frame is a `backdrop-filter` to remove.
 
 Compare before and after on the same machine and build, and keep the change only if the numbers move.
+
+## Font fallbacks
+
+Measured against Arial (Liberation Sans or Arimo where Arial is missing), regular at 400 and bold at 600, so a line keeps its width and height when the web font replaces the fallback:
+
+```css
+@font-face {
+  font-family: "Geist Fallback";
+  src: local("Arial"), local("Liberation Sans"), local("Arimo");
+  font-weight: 100 549;
+  size-adjust: 102.2%;
+  ascent-override: 98.3%;
+  descent-override: 28.9%;
+  line-gap-override: 0%;
+}
+@font-face {
+  font-family: "Geist Fallback";
+  src: local("Arial Bold"), local("Liberation Sans Bold"), local("Arimo Bold");
+  font-weight: 550 900;
+  size-adjust: 99.4%;
+  ascent-override: 101.1%;
+  descent-override: 29.7%;
+  line-gap-override: 0%;
+}
+@font-face {
+  font-family: "Geist Mono Fallback";
+  src: local("Courier New"), local("Liberation Mono"), local("DejaVu Sans Mono"), local("Droid Sans Mono");
+  size-adjust: 100%;
+  ascent-override: 100.5%;
+  descent-override: 29.5%;
+  line-gap-override: 0%;
+}
+@font-face {
+  font-family: "Inter Fallback";
+  src: local("Arial"), local("Liberation Sans"), local("Arimo");
+  font-weight: 100 549;
+  size-adjust: 106.3%;
+  ascent-override: 91.1%;
+  descent-override: 22.7%;
+  line-gap-override: 0%;
+}
+@font-face {
+  font-family: "Inter Fallback";
+  src: local("Arial Bold"), local("Liberation Sans Bold"), local("Arimo Bold");
+  font-weight: 550 900;
+  size-adjust: 100.8%;
+  ascent-override: 96.1%;
+  descent-override: 23.9%;
+  line-gap-override: 0%;
+}
+@theme inline {
+  --font-sans: "Geist Variable", "Geist Fallback", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "Geist Mono Variable", "Geist Mono Fallback", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+```
+
+With `font-inter`, `--font-sans` is `"Inter Variable", "Inter Fallback", ui-sans-serif, system-ui, sans-serif`.

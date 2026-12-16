@@ -95,16 +95,28 @@ function StatValue({ value, format, locale, labels, className, render, children,
   )
 }
 
-type StatGroupProps = Omit<PartProps<"ul">, "children"> & { children?: ReactNode }
+/** How a `StatGroup` shows on a phone-sized screen: `cards` (default), or `rows` of one card, label and change beside the value. */
+const StatGroupNarrow = { cards: "cards", rows: "rows" } as const
+type StatGroupNarrow = (typeof StatGroupNarrow)[keyof typeof StatGroupNarrow]
 
-function StatGroup({ className, render, children, ...props }: StatGroupProps) {
+const narrowRowsClassName = [
+  "narrow:flex-col narrow:gap-0 narrow:divide-y narrow:rounded-surface narrow:border narrow:bg-card/(--glass-opacity) narrow:backdrop-surface",
+  "narrow:[&_[data-slot=stat]]:grid narrow:[&_[data-slot=stat]]:grid-cols-[minmax(0,1fr)_auto] narrow:[&_[data-slot=stat]]:items-center narrow:[&_[data-slot=stat]]:gap-x-group",
+  "narrow:[&_[data-slot=stat]]:rounded-none narrow:[&_[data-slot=stat]]:border-0 narrow:[&_[data-slot=stat]]:bg-transparent narrow:[&_[data-slot=stat]]:px-group narrow:[&_[data-slot=stat]]:py-items",
+  "narrow:[&_[data-slot=stat-value]]:col-start-2 narrow:[&_[data-slot=stat-value]]:row-span-2 narrow:[&_[data-slot=stat-value]]:row-start-1 narrow:[&_[data-slot=stat-value]]:text-title",
+  "narrow:[&_[data-slot=stat-media]]:hidden",
+].join(" ")
+
+type StatGroupProps = Omit<PartProps<"ul">, "children"> & { children?: ReactNode; narrow?: StatGroupNarrow }
+
+function StatGroup({ narrow = StatGroupNarrow.cards, className, render, children, ...props }: StatGroupProps) {
   return renderElement(
     "ul",
     {
       "data-slot": "stat-group",
       // Workaround: Safari drops list semantics under Preflight's `list-style: none` unless the role is explicit.
       role: "list",
-      className: cn("flex flex-wrap gap-section", className),
+      className: cn("flex flex-wrap gap-section", narrow === StatGroupNarrow.rows && narrowRowsClassName, className),
       ...props,
       children: Children.map(children, (child) =>
         isValidElement(child) ? (
@@ -120,5 +132,5 @@ function StatGroup({ className, render, children, ...props }: StatGroupProps) {
   )
 }
 
-export { Stat, StatDelta, statDeltaLabels, StatGroup, StatHint, StatLabel, StatMedia, StatValue }
+export { Stat, StatDelta, statDeltaLabels, StatGroup, StatGroupNarrow, StatHint, StatLabel, StatMedia, StatValue }
 export type { StatDeltaDirection, StatDeltaLabels, StatDeltaProps, StatGroupProps, StatMediaProps, StatValueProps }

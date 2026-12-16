@@ -13,7 +13,7 @@ type LightboxOptions = {
   entries?: readonly { value: string; label: string }[]
 }
 
-function reasonOf(options: unknown): { reason: LightboxIndexChangeReason; event?: Event } {
+function refusalReason(options: unknown): { reason: LightboxIndexChangeReason; event?: Event } {
   if (typeof options !== "object" || options === null) return { reason: "imperative" }
   const { reason = "imperative", event } = options as ChangeOptions<LightboxIndexChangeReason>
   return { reason, event: event instanceof Event ? event : undefined }
@@ -37,9 +37,9 @@ const lightbox = definePrimitive({
     const move = (index: number, action: string, options: unknown) => {
       const { count, index: current } = context.store.get()
       if (index === current) return true
-      if (index < 0) return unavailable(action, "isn't available on the first item", reasonOf(options))
-      if (index >= count) return unavailable(action, "isn't available on the last item", reasonOf(options))
-      return settled(change("index", index, reasonOf(options)), action, reasonOf(options))
+      if (index < 0) return unavailable(action, "isn't available on the first item", refusalReason(options))
+      if (index >= count) return unavailable(action, "isn't available on the last item", refusalReason(options))
+      return settled(change("index", index, refusalReason(options)), action, refusalReason(options))
     }
     return {
       goTo(indexOrText: unknown, options?: ChangeOptions<LightboxIndexChangeReason>) {
@@ -66,7 +66,7 @@ const lightbox = definePrimitive({
       }),
       on: {
         keydown: (event, { api }) => {
-          const keyboard = event as KeyboardEvent
+          const keyboard = event
           if (keyboard.defaultPrevented || keyboard.altKey || keyboard.ctrlKey || keyboard.metaKey) return
           if (keyboard.key !== "ArrowLeft" && keyboard.key !== "ArrowRight") return
           const target = keyboard.currentTarget

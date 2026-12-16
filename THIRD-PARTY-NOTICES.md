@@ -26,8 +26,8 @@ this tree resolves and the copyright line its own package states; the license te
 - `@reduxjs/toolkit` 2.14.0 — MIT — Copyright (c) 2018 Mark Erikson
 - `@tanstack/query-core` 5.107.1 — MIT — Copyright (c) 2021-present Tanner Linsley
 - `@tanstack/react-query` 5.107.1 — MIT — Copyright (c) 2021-present Tanner Linsley
-- `@ui-sdk/core` 0.1.0-beta.12 — Apache-2.0 — Copyright 2026 Vercel, Inc.
-- `@ui-sdk/react` 0.1.0-beta.12 — Apache-2.0 — Copyright 2026 Vercel, Inc.
+- `@ui-sdk/core` 0.1.0-beta.25 — Apache-2.0 — Copyright 2026 Vercel, Inc.
+- `@ui-sdk/react` 0.1.0-beta.25 — Apache-2.0 — Copyright 2026 Vercel, Inc.
 - `class-variance-authority` 0.7.1 — Apache-2.0 — Copyright 2022 Joe Bell
 - `clsx` 2.1.1 — MIT — Copyright (c) Luke Edwards <luke.edwards05@gmail.com> (lukeed.com)
 - `d3-array` 3.2.5 — ISC — Copyright 2010-2026 Mike Bostock
@@ -70,7 +70,7 @@ The board inlines the Geist and Geist Mono variable fonts from `@fontsource-vari
 
 ### `.agents/skills/ui-sdk`
 
-The `ui-sdk` skill is a copy of the skill `@ui-sdk/core` 0.1.0-beta.12 ships, Apache-2.0 —
+The `ui-sdk` skill is a copy of the skill `@ui-sdk/core` 0.1.0-beta.25 ships, Apache-2.0 —
 Copyright 2026 Vercel, Inc.
 
 ## Installed but not bundled
