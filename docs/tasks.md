@@ -167,3 +167,31 @@ made before a migration are pruned to the newest 10 files. `NF_BACKUP_KEEP=n` ke
 a value that is not a positive integer keeps 10.
 
 To restore a backup, copy it to `$NF_HOME/nf.db` while no `nf` command runs.
+
+### Cleaning up
+
+```sh
+nf clean
+nf clean --yes
+```
+
+`nf clean` lists what NF no longer needs on this machine, with the space each item frees and a total,
+and deletes nothing. `nf clean --yes` deletes exactly what that list shows. Nothing runs it on a
+schedule. It covers:
+
+| What | Removed | Flag |
+| --- | --- | --- |
+| Screenshots and files in `$NF_HOME/artifacts/<project>/<task>` | Of tasks done or cancelled more than 30 days ago | `--older-than <days>` |
+| Store backups in `$NF_HOME/backups` | All but the newest 5; a `.db` goes with its `-shm` and `-wal` | `--keep-backups <n>` (at least 1) |
+| Board snapshots in `$NF_HOME/boards` | All but the newest 10 of each project | `--keep-boards <n>` |
+| Worktree folders git no longer knows | Never: they are only listed | |
+
+Attachments of open tasks, and of tasks closed within `--older-than` days, are never touched. A task
+counts as closed from the last time it changed. When its files go, `nf clean --yes` also detaches them
+from their attempts and records an `attachment_detached` event, so the board no longer links them.
+Files are only ever deleted inside `$NF_HOME`, and folders of tasks the store does not know stay.
+
+A worktree folder is listed when it sits next to the project's worktrees, or an attempt recorded it,
+and `git worktree list` no longer names it: its `.git` still points into the repository, or, with
+`.git` gone, it still holds a good part of the repository's top-level files. Check it and remove it
+yourself. `--json` prints the list, the total and, with `--yes`, what was freed.

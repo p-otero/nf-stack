@@ -29,6 +29,12 @@ merged, `nf task accept`.
   runs, and `nf serve stop` stops it and keeps it off. `serve.autoStart: false` in `~/.nf/config.yaml`
   turns the automatic start off; with `NF_HOME` set it is off by default. After an update it restarts
   on the new version. [Details](docs/board.md#in-the-background). (NF-138)
+- `nf clean` lists what NF no longer needs on this machine and the space each item frees: attachments
+  of tasks closed more than 30 days ago, store backups past the newest 5, board snapshots past the
+  newest 10 per project, and worktree folders git no longer knows. `nf clean --yes` deletes exactly
+  that list, except the worktree folders, which it only lists, and detaches the deleted attachments so
+  the board no longer links them. `--older-than`, `--keep-backups`, `--keep-boards` and `--json` adjust
+  it. [Details](docs/tasks.md#cleaning-up). (NF-145)
 
 ### Changed
 
