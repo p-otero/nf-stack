@@ -44,7 +44,7 @@ type BoardTransferOptions = {
   agentMoves?: boolean
 }
 
-const textOf = (el: Element | null | undefined) => el?.textContent?.replaceAll(/\s+/g, " ").trim() || undefined
+const textOf = (el: Element | null | undefined) => el?.textContent.replaceAll(/\s+/g, " ").trim() || undefined
 
 function copyLists(lists: TransferLists | undefined): TransferLists {
   return Object.fromEntries(Object.entries(lists ?? {}).map(([list, keys]) => [list, [...keys]]))
@@ -53,7 +53,7 @@ function copyLists(lists: TransferLists | undefined): TransferLists {
 function renderedStateOf(options: BoardTransferOptions) {
   return {
     handle: options.handle ?? false,
-    handleFocus: options.handleFocus ?? ("roving" as "roving" | "card"),
+    handleFocus: options.handleFocus ?? "roving",
     agentMoves: options.agentMoves ?? true,
     disabledKeys: options.disabledKeys ?? ([] as readonly string[]),
     labels: { ...transferLabels, ...options.labels },
@@ -206,7 +206,11 @@ const boardTransfer = definePrimitive({
       },
       bind: (el, part) => {
         const cleanups = [part.api.focus.bind(el, part), part.api.transfer.bindItem(el, part.key)]
-        return () => cleanups.forEach((cleanup) => cleanup())
+        return () => {
+          cleanups.forEach((cleanup) => {
+            cleanup()
+          })
+        }
       },
     }),
     handle: slot<{ value: string }>({

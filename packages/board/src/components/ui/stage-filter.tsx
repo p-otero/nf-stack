@@ -47,12 +47,7 @@ function StageFilter({
       : []),
   ]
   return (
-    <ToggleGroup<string>
-      multiple={multiple}
-      data-slot="stage-filter"
-      className={cnState("flex-wrap", className)}
-      {...props}
-    >
+    <ToggleGroup multiple={multiple} data-slot="stage-filter" className={cnState("flex-wrap", className)} {...props}>
       {options.map((option) => {
         const count = counts?.[option.value]
         return (

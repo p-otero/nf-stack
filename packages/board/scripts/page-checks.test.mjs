@@ -7,7 +7,9 @@ const page = (body) =>
 
 describe("page checks", () => {
   test("accepts a self-contained page that takes its height from its content", () => {
-    expect(pageProblems(page('<main class="bg-background p-surface">board</main>'))).toEqual([]);
+    expect(pageProblems(page('<main class="bg-background p-inset-surface">board</main>'))).toEqual(
+      [],
+    );
   });
 
   test("rejects a page that sizes itself against the viewport", () => {

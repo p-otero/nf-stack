@@ -80,7 +80,7 @@ function AgentTaskBoard(props: AgentTaskBoardProps) {
   const [view, setView] = useControllable(props.view, props.defaultView ?? "board")
   const [filters, setFilters] = useControllable(props.filters, props.defaultFilters ?? NO_FILTERS)
   const [columns, setColumns] = useControllable(props.columns, NO_COLUMNS)
-  const [selectedId, setSelectedId] = useControllable(props.selectedTaskId, props.defaultSelectedTaskId ?? null)
+  const [selectedId, setSelectedId] = useControllable(props.selected, props.defaultSelected ?? null)
 
   const options = useMemo(() => filterOptions(tasks), [tasks])
   const ids = useMemo(() => new Set(tasks.map((task) => task.id)), [tasks])
@@ -158,6 +158,16 @@ function AgentTaskBoard(props: AgentTaskBoardProps) {
     ],
   )
 
+  const { onColumnsChange } = props
+  const collapseColumn = useCallback(
+    (status: TaskStatus, collapsed: boolean) => {
+      const next = withColumn(columns, status, { collapsed })
+      setColumns(next)
+      onColumnsChange?.(next)
+    },
+    [columns, setColumns, onColumnsChange],
+  )
+
   const clearFilters = () => controller.filter(clearedFilters(filterControls), { reason: "clear-press" })
 
   let content: ReactNode
@@ -171,12 +181,12 @@ function AgentTaskBoard(props: AgentTaskBoardProps) {
       />
     )
   } else if (view === "table") {
-    content = <AgentTaskBoardTable tasks={filtered} selectedTaskId={selectedId} display={display} />
+    content = <AgentTaskBoardTable tasks={filtered} selected={selectedId} display={display} />
   } else if (view === "backlog") {
     content = (
       <AgentTaskBoardBacklog
         tasks={filtered}
-        selectedTaskId={selectedId}
+        selected={selectedId}
         display={display}
         renderActions={renderBacklogActions}
       />
@@ -185,17 +195,13 @@ function AgentTaskBoard(props: AgentTaskBoardProps) {
     content = (
       <AgentTaskBoardColumns
         columns={grouped}
-        selectedTaskId={selectedId}
+        selected={selectedId}
         display={display}
         tones={columnAccent === "tint" ? tones : undefined}
         renderCardActions={renderCardActions}
         onMoveTask={onMoveTask}
         canMoveTask={canMoveTask}
-        onCollapsedChange={(status, collapsed) => {
-          const next = withColumn(columns, status, { collapsed })
-          setColumns(next)
-          props.onColumnsChange?.(next)
-        }}
+        onCollapsedChange={collapseColumn}
       />
     )
   }
@@ -203,7 +209,6 @@ function AgentTaskBoard(props: AgentTaskBoardProps) {
   return (
     <AgentTaskBoardRoot
       aria-label={labels.board}
-      data-slot="agent-task-board"
       data-mode={mode}
       controller={controller}
       tasks={tasks}
@@ -219,12 +224,17 @@ function AgentTaskBoard(props: AgentTaskBoardProps) {
         setFilters(next)
         props.onFiltersChange?.(next)
       }}
-      selectedTaskId={selectedId}
-      onSelectTask={(id) => {
+      selected={selectedId}
+      onSelectedChange={(id) => {
         setSelectedId(id)
-        props.onSelectTask?.(id)
+        props.onSelectedChange?.(id)
       }}
-      onOpenThread={onOpenThread && ((thread) => onOpenThread(thread))}
+      onOpenThread={
+        onOpenThread &&
+        ((thread) => {
+          onOpenThread(thread)
+        })
+      }
       onOpenLink={
         onOpenLink &&
         ((link, details) => {
@@ -235,6 +245,26 @@ function AgentTaskBoard(props: AgentTaskBoardProps) {
       className={cn("@container/agent-task-board min-w-0", props.className)}
     >
       <div data-slot="agent-task-board-density" data-board-density={density} className="flex flex-col gap-section">
+        <AgentTaskProposalsRoot
+          aria-label={labels.proposals.group}
+          className="sr-only"
+          tasks={tasks}
+          mode={mode}
+          agentApproval={agentApproval}
+          agentConfirm={labels.proposals.agentConfirm}
+          onApproveProposal={live && onApproveProposal ? (id) => onApproveProposal(id) : undefined}
+          onRejectProposal={live && onRejectProposal ? (id) => onRejectProposal(id) : undefined}
+        />
+        <AgentTaskMovesRoot
+          aria-label={labels.moves.group}
+          className="sr-only"
+          tasks={filtered}
+          statuses={view === "board" ? movableStatuses : undefined}
+          canMove={canMoveTask}
+          agentApproval={agentApproval}
+          agentConfirm={labels.moves.agentConfirm}
+          onMoveTask={onMoveTask}
+        />
         <AgentTaskBoardDetail
           header={
             <>
@@ -274,26 +304,6 @@ function AgentTaskBoard(props: AgentTaskBoardProps) {
         >
           {content}
         </AgentTaskBoardDetail>
-        <AgentTaskProposalsRoot
-          aria-label={labels.proposals.group}
-          className="sr-only"
-          tasks={tasks}
-          mode={mode}
-          agentApproval={agentApproval}
-          agentConfirm={labels.proposals.agentConfirm}
-          onApproveProposal={live && onApproveProposal ? (id) => onApproveProposal(id) : undefined}
-          onRejectProposal={live && onRejectProposal ? (id) => onRejectProposal(id) : undefined}
-        />
-        <AgentTaskMovesRoot
-          aria-label={labels.moves.group}
-          className="sr-only"
-          tasks={filtered}
-          statuses={view === "board" ? movableStatuses : undefined}
-          canMove={canMoveTask}
-          agentApproval={agentApproval}
-          agentConfirm={labels.moves.agentConfirm}
-          onMoveTask={onMoveTask}
-        />
       </div>
     </AgentTaskBoardRoot>
   )

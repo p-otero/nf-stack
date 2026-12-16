@@ -34,6 +34,17 @@ function isQuantity(value: unknown): value is Quantity {
   return typeof value === "object" && value !== null && "quality" in value && "value" in value
 }
 
+const numberFormats = new Map<string, Intl.NumberFormat>()
+
+function defaultFormat(locale: string | undefined) {
+  let format = numberFormats.get(locale ?? "")
+  if (!format) {
+    format = new Intl.NumberFormat(locale)
+    numberFormats.set(locale ?? "", format)
+  }
+  return format
+}
+
 function formatQuantity(quantity: Quantity, options: FormatQuantityOptions = {}): FormattedQuantity {
   const labels = { ...defaultQuantityLabels, ...options.labels }
   const { value, source } = quantity
@@ -43,8 +54,7 @@ function formatQuantity(quantity: Quantity, options: FormatQuantityOptions = {})
 
   if (!known) return { text: UNKNOWN_TEXT, srText: labels.unknown, title, quality }
 
-  const format = options.format ?? new Intl.NumberFormat(options.locale).format
-  const number = format(value)
+  const number = options.format ? options.format(value) : defaultFormat(options.locale).format(value)
   if (quality === "estimated") return { text: `~${number}`, srText: `${number} (${labels.estimated})`, title, quality }
   return { text: number, srText: number, title, quality }
 }

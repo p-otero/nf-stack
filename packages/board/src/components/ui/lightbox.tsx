@@ -27,6 +27,9 @@ type LightboxItem = {
   name?: string
   /** The original to open in a new tab; `src` when absent. */
   href?: string
+  /** The image's own size in pixels, so its box is reserved before it loads. */
+  width?: number
+  height?: number
 }
 
 type LightboxLabels = {
@@ -114,7 +117,9 @@ function LightboxView({ items, index, onIndexChange, labels }: ViewProps) {
           size="icon"
           aria-label={labels.actualSize}
           pressed={actual}
-          onPressedChange={(pressed) => setZoom({ id: item.id, actual: pressed })}
+          onPressedChange={(pressed) => {
+            setZoom({ id: item.id, actual: pressed })
+          }}
         >
           <ZoomInIcon />
         </Toggle>
@@ -149,6 +154,8 @@ function LightboxView({ items, index, onIndexChange, labels }: ViewProps) {
               src={item.src}
               srcDark={item.srcDark}
               alt={item.alt}
+              width={item.width}
+              height={item.height}
               decoding="async"
               className={cn("rounded-control", actual ? "max-w-none" : "max-h-full max-w-full object-contain")}
             />

@@ -34,10 +34,14 @@ function whenIdle(run: () => void) {
   const cancelIdle = globalThis.cancelIdleCallback as typeof cancelIdleCallback | undefined
   if (idle && cancelIdle) {
     const handle = idle(run, { timeout: 2000 })
-    return () => cancelIdle(handle)
+    return () => {
+      cancelIdle(handle)
+    }
   }
   const timer = setTimeout(run, 200)
-  return () => clearTimeout(timer)
+  return () => {
+    clearTimeout(timer)
+  }
 }
 
 function createRows(initial: Latest) {
@@ -53,7 +57,13 @@ function createRows(initial: Latest) {
   })
   return {
     virtual,
-    update(next: Latest) {
+    // Workaround: UI SDK's virtualizer types its closures as methods; these pass them on as functions.
+    subscribe: (listener: () => void) => virtual.subscribe(listener),
+    items: () => virtual.items(),
+    size: () => virtual.size(),
+    measure: (...args: Parameters<typeof virtual.measure>) => virtual.measure(...args),
+    findableText: (...args: Parameters<typeof virtual.findableText>) => virtual.findableText(...args),
+    update: (next: Latest) => {
       const same =
         latest.count === next.count &&
         latest.getKey === next.getKey &&
@@ -64,7 +74,7 @@ function createRows(initial: Latest) {
       virtual.refresh()
     },
     // Perf: refreshing here would render the list on every focus move.
-    pin(index: number | undefined) {
+    pin: (index: number | undefined) => {
       if (keep[0] !== index) keep = index === undefined ? noKeep : [index]
     },
   }
@@ -88,7 +98,10 @@ function useFindableRows({ count, estimate, getKey, text, findable }: FindableRo
   useEffect(() => {
     if (!scroller || !enabled) return undefined
     let disconnect = virtual.connect(scroller)
-    if (!findable) return () => disconnect()
+    if (!findable)
+      return () => {
+        disconnect()
+      }
     let restore = () => {}
     const cancel = whenIdle(() => {
       disconnect()
@@ -102,10 +115,15 @@ function useFindableRows({ count, estimate, getKey, text, findable }: FindableRo
     }
   }, [virtual, scroller, enabled, findable])
 
-  const items = useSyncExternalStore(virtual.subscribe, virtual.items, virtual.items)
-  const size = useSyncExternalStore(virtual.subscribe, virtual.size, virtual.size)
+  const items = useSyncExternalStore(rows.subscribe, rows.items, rows.items)
+  const size = useSyncExternalStore(rows.subscribe, rows.size, rows.size)
 
-  const pin = useCallback((index: number | undefined) => rows.pin(index), [rows])
+  const pin = useCallback(
+    (index: number | undefined) => {
+      rows.pin(index)
+    },
+    [rows],
+  )
   const scrollToIndex = useCallback(
     (index: number) => {
       if (enabled) virtual.scrollToIndex(index)
@@ -118,8 +136,8 @@ function useFindableRows({ count, estimate, getKey, text, findable }: FindableRo
     enabled,
     items,
     size,
-    measure: virtual.measure,
-    findableText: virtual.findableText,
+    measure: rows.measure,
+    findableText: rows.findableText,
     ...handles,
     scrollToIndex,
   }

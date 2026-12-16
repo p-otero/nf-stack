@@ -19,10 +19,10 @@ import { parseActionRefusal } from "@/lib/action-refusal"
 
 const result = await agent.act({ steps: [{ ref: "Voice input", action: "start" }] })
 expect(parseActionRefusal(result.error)).toMatchObject({ action: "start", kind: "refused" })
-// { action: "start", kind: "refused", text: "start was refused by the app." }
+// { action: "start", kind: "refused", text: "start was refused by the app.", reason: undefined }
 ```
 
-It takes the step's `error`, its `message` or the error itself, and returns `null` for any other failure (no such component, a bad argument, a plain `Error`, a redacted step). The tag stays at the end even when the bridge prefixes the message (`start on Voice input (c2) failed: …`). Assert on the parsed `action` and `kind` rather than the words, which may change. `ActionRefusedError` also has `text`, the sentence without the tag.
+It takes the step's `error`, its `message` or the error itself, and returns `null` for any other failure (no such component, a bad argument, a plain `Error`, a redacted step). The tag stays at the end even when the bridge prefixes the message (`start on Voice input (c2) failed: …`). Assert on the parsed `action` and `kind` rather than the words, which may change and follow the app's language: App SDK's blocks word a refusal with the catalog's `refusal` group, so a Spanish app reads `orders.markPaid no está disponible: Tu rol solo puede consultar. [unavailable:orders.markPaid]`. `ActionRefusedError` (and App SDK's `AppActionRefusedError`) also has `text`, the sentence without the tag, and `refusal`, `{ action, code, reason }` in fields, which `toJSON()` includes; `parseActionRefusal` given the error itself fills `reason` from it. Over the bridge only the message travels, so there `reason` is `undefined`.
 
 - Refuse an agent while people keep the control: `if (details.source === "agent") details.cancel()` in the change or event callback. The agent's step fails with "refused by the app" and nothing changes; a person's press still works.
 - Actions that name an end state (`open`, `close`, `expand`, `collapse`, `setCollapsed`, `goTo` the current index) succeed when it's already there; actions that move (`start`, `confirm`, `next`, `previous`, `nextHunk`, `undo`, `loadOlder`) fail when there's nowhere to go.

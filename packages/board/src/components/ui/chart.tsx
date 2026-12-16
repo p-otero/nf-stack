@@ -28,7 +28,7 @@ const rechartsThemeClassName = [
   "[&_.recharts-dot[stroke='#fff']]:stroke-transparent",
   "[&_.recharts-sector]:outline-hidden [&_.recharts-layer]:outline-hidden",
   "[&_.recharts-surface]:rounded-sm [&_.recharts-surface]:outline-hidden",
-  "[&_.recharts-surface:focus-visible]:outline-2 [&_.recharts-surface:focus-visible]:outline-offset-2 [&_.recharts-surface:focus-visible]:outline-ring",
+  "[&_.recharts-surface:focus-visible]:outline-2 [&_.recharts-surface:focus-visible]:outline-offset-2 [&_.recharts-surface:focus-visible]:outline-ring [&_.recharts-surface:focus-visible]:outline-solid",
 ].join(" ")
 
 type ChartContainerProps = Omit<ComponentProps<"figure">, "children" | "aria-label" | "aria-labelledby"> &

@@ -19,8 +19,8 @@ type ListSortableRowsProps = {
   ids: string[]
   indexOf: ReadonlyMap<string, number>
   textAt: (index: number) => string
-  checkedIds?: readonly string[]
-  onCheckedIdsChange?: (ids: string[]) => void
+  checked?: readonly string[]
+  onCheckedChange?: (ids: string[]) => void
   onReorder?: (ids: string[], details: ChangeDetails<SortableReason>) => void
   labels?: Partial<SortableLabels>
   renderRow: (index: number) => ReactNode
@@ -32,8 +32,8 @@ function ListSortableRows({
   ids,
   indexOf,
   textAt,
-  checkedIds,
-  onCheckedIdsChange,
+  checked,
+  onCheckedChange,
   onReorder,
   labels,
   renderRow,
@@ -46,8 +46,13 @@ function ListSortableRows({
       orientation={grid ? "grid" : "vertical"}
       value={ids}
       onValueChange={(next, details) => onReorder?.(next, details)}
-      selected={checkedIds}
-      onSelectedChange={onCheckedIdsChange && ((next) => onCheckedIdsChange(next))}
+      selected={checked}
+      onSelectedChange={
+        onCheckedChange &&
+        ((next) => {
+          onCheckedChange(next)
+        })
+      }
       itemLabel={(id) => {
         const index = indexOf.get(id)
         return index === undefined ? undefined : textAt(index)

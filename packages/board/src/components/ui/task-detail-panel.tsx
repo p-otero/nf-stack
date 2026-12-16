@@ -93,7 +93,7 @@ function TaskDetailPanel({
       {...props}
     >
       <ScrollArea className="flex min-h-0 flex-1 flex-col">
-        <ScrollAreaViewport className="flex h-auto min-h-0 flex-1 flex-col gap-surface overscroll-contain p-inset-surface">
+        <ScrollAreaViewport className="flex h-auto min-h-0 flex-1 flex-col gap-inset-surface overscroll-contain p-inset-surface">
           <header className="flex items-start gap-items">
             <div className="flex min-w-0 flex-1 flex-col gap-inline">
               <TaskDetailMeta task={task} labels={labels} />
@@ -111,7 +111,9 @@ function TaskDetailPanel({
                 variant="ghost"
                 size="icon"
                 aria-label={labels.panel.close}
-                onClick={() => onClose("close-press")}
+                onClick={() => {
+                  onClose("close-press")
+                }}
               >
                 <XIcon />
               </Button>

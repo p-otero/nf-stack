@@ -76,7 +76,7 @@ const COPIED_FOR = 2000
 /** The id of the working-tree row, for `selected`, `onSelect` and `select`. No commit id can take it. */
 const WORKING_TREE = "working-tree"
 
-function reasonOf(options: unknown): { reason: CommitHistoryChangeReason; event?: Event } {
+function refusalReason(options: unknown): { reason: CommitHistoryChangeReason; event?: Event } {
   if (typeof options !== "object" || options === null) return { reason: "imperative" }
   const { reason = "imperative", event } = options as ChangeOptions<CommitHistoryChangeReason>
   return { reason, event: event instanceof Event ? event : undefined }
@@ -127,7 +127,9 @@ const commitHistory = definePrimitive({
   api: (context) => {
     const change = createChange(context)
     let timer: ReturnType<typeof setTimeout> | undefined
-    context.onDestroy(() => clearTimeout(timer))
+    context.onDestroy(() => {
+      clearTimeout(timer)
+    })
 
     const find = (ref: unknown) => {
       const entry = typeof ref === "string" ? context.options().lookup?.find(ref) : undefined
@@ -140,7 +142,7 @@ const commitHistory = definePrimitive({
       return entry
     }
     const changeKey = (key: "expanded" | "details", next: string[], action: string, options?: unknown) =>
-      settled(change(key, next, reasonOf(options)), action, reasonOf(options))
+      settled(change(key, next, refusalReason(options)), action, refusalReason(options))
     const setExpanded = (next: string[], options?: unknown, action = "setExpanded") =>
       changeKey("expanded", next, action, options)
     const setDetails = (next: string[], options?: unknown, action = "setDetails") =>
@@ -158,7 +160,7 @@ const commitHistory = definePrimitive({
         const id =
           ref === null ? null : ref === WORKING_TREE && context.options().workingTree ? WORKING_TREE : find(ref).id
         if (context.store.get().selected === id) return true
-        return settled(change("selected", id, reasonOf(options)), "select", reasonOf(options))
+        return settled(change("selected", id, refusalReason(options)), "select", refusalReason(options))
       },
       setExpanded(expanded: readonly string[], options?: ChangeOptions<CommitHistoryChangeReason>) {
         return setExpanded([...expanded], options)
@@ -213,7 +215,11 @@ const commitHistory = definePrimitive({
       openCommit(ref: string, options?: ChangeOptions<CommitHistoryChangeReason>) {
         const { id } = find(ref)
         if (!context.options().onOpenCommit) throw new Error("This history doesn't open commits; use expandDetails.")
-        return settled(!dispatch(context, "onOpenCommit", id, reasonOf(options)), "openCommit", reasonOf(options))
+        return settled(
+          !dispatch(context, "onOpenCommit", id, refusalReason(options)),
+          "openCommit",
+          refusalReason(options),
+        )
       },
       /** Returns the hash even where the page has no clipboard access. */
       async copyHash(ref: string, event?: Event) {
@@ -231,7 +237,9 @@ const commitHistory = definePrimitive({
         if (copied) {
           clearTimeout(timer)
           context.store.set({ copied: id })
-          timer = setTimeout(() => context.store.set({ copied: null }), COPIED_FOR)
+          timer = setTimeout(() => {
+            context.store.set({ copied: null })
+          }, COPIED_FOR)
           dispatch(context, "onCopyHash", hash, { reason: "copy", event, id })
         }
         return hash
@@ -240,18 +248,18 @@ const commitHistory = definePrimitive({
         const { branches = [], onBranchChange } = context.options()
         if (!onBranchChange) throw new Error("This history shows one branch.")
         if (typeof name !== "string" || !branches.includes(name)) {
-          throw new RangeError(`No branch "${String(name)}". Branches: ${branches.join(", ")}.`)
+          throw new RangeError(`No branch "${name}". Branches: ${branches.join(", ")}.`)
         }
-        return settled(change("branch", name, reasonOf(options)), "selectBranch", reasonOf(options))
+        return settled(change("branch", name, refusalReason(options)), "selectBranch", refusalReason(options))
       },
       /** Works in the branches view; `null` lets go of the branch. */
       focusBranch(name: string | null, options?: ChangeOptions<CommitHistoryChangeReason>) {
         const branches = context.options().lookup?.branches?.() ?? []
         if (name !== null && !branches.some((branch) => branch.name === name)) {
           const names = branches.map((branch) => branch.name).join(", ") || "none"
-          throw new RangeError(`No branch "${String(name)}" in the overview. Branches: ${names}.`)
+          throw new RangeError(`No branch "${name}" in the overview. Branches: ${names}.`)
         }
-        return settled(change("focusedBranch", name, reasonOf(options)), "focusBranch", reasonOf(options))
+        return settled(change("focusedBranch", name, refusalReason(options)), "focusBranch", refusalReason(options))
       },
       /** Reads only. */
       listBranches() {

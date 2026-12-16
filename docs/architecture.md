@@ -80,7 +80,7 @@ placeholder instead of a broken image. A UI task also carries the `UI` label. Th
 snapshot embeds a 320 px JPEG thumbnail as a data URI (at most 8 MiB per board) and keeps the
 full-size image a `file://` link; the live board serves the full image over `/artifacts`. The
 registry pinned in
-`packages/board/components.json` (Eskais UI v0.2.1, `7d38f15`) builds the attachments, stages and backlog into its
+`packages/board/components.json` (Eskais UI v0.5.0, `b6ae4ec`) builds the attachments, stages and backlog into its
 `agent-task-board`, so NF only supplies `TaskView.attachments`, `stages` and `TaskView.location`:
 `AttachmentStrip` (and its lightbox) renders in the task detail and the paperclip count on the
 card, `StagePill`/`StageTrack` show the location, `filters.stage` drives the toolbar's

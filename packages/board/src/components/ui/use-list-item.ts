@@ -11,11 +11,15 @@ function useTruncated(node: HTMLElement | null) {
   const [truncated, setTruncated] = useState(false)
   useEffect(() => {
     if (!node || typeof ResizeObserver === "undefined") return
-    const measure = () => setTruncated(node.scrollHeight - node.clientHeight > 1)
+    const measure = () => {
+      setTruncated(node.scrollHeight - node.clientHeight > 1)
+    }
     const observer = new ResizeObserver(measure)
     observer.observe(node)
     measure()
-    return () => observer.disconnect()
+    return () => {
+      observer.disconnect()
+    }
   }, [node])
   return truncated
 }

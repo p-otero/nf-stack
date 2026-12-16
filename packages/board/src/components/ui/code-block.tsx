@@ -69,10 +69,14 @@ const toneClassNames = {
   punctuation: "text-syntax-punctuation",
 } satisfies Record<SyntaxTone, string>
 
+// Spec: the HTML may come from another process, so hydration can't depend on which parsers have loaded here: it starts
+// plain, like the server, and highlights right after.
+const noParser = () => null
+
 function useHighlightedLines(code: string, language: CodeLanguage) {
   const subscribe = useCallback((onLoad: () => void) => watchParser(language, onLoad), [language])
-  const current = () => parserFor(language)
-  const parser = useSyncExternalStore(subscribe, current, current)
+  const current = () => parserFor(language) ?? null
+  const parser = useSyncExternalStore(subscribe, current, noParser)
   return useMemo(() => highlight(code, language, parser), [code, language, parser])
 }
 

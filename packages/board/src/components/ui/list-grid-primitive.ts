@@ -8,6 +8,7 @@ import {
   type RovingFocusMoveContext,
 } from "@ui-sdk/core"
 
+import { stringOf } from "@/lib/narrow"
 import { settled } from "@/lib/action-refusal"
 import { rowsPerPage } from "@/components/ui/row-navigation-primitive"
 
@@ -40,7 +41,7 @@ function parseCell(key: string) {
   return { col: Number(key.slice(0, at)), id: key.slice(at + 1) }
 }
 
-function reasonOf(options: unknown): { reason: ListGridValueChangeReason; event?: Event } {
+function refusalReason(options: unknown): { reason: ListGridValueChangeReason; event?: Event } {
   if (typeof options !== "object" || options === null) return { reason: "imperative" }
   const { reason = "imperative", event } = options as ChangeOptions<ListGridValueChangeReason>
   return { reason, event: event instanceof Event ? event : undefined }
@@ -149,19 +150,19 @@ const listGrid = definePrimitive({
     })
 
     const setValue = (id: unknown, options?: ChangeOptions<ListGridValueChangeReason>) => {
-      const details = reasonOf(options)
+      const details = refusalReason(options)
       if (!context.store.get().selectable) {
         throw new Error("Rows of this list can't be selected; open one through its own link or button.")
       }
       if (id !== null && (typeof id !== "string" || !entries().some((entry) => entry.value === id))) {
         throw new RangeError(
-          `No row "${String(id)}". Rows: ${entries()
+          `No row "${stringOf(id)}". Rows: ${entries()
             .map((entry) => entry.value)
             .join(", ")}.`,
         )
       }
       if (context.store.get().value === id) return true
-      return settled(change("value", id as string | null, details), "setValue", details)
+      return settled(change("value", id, details), "select", details)
     }
 
     return {
@@ -188,8 +189,9 @@ const listGrid = definePrimitive({
           onToggle(id, event)
         }
       },
-      focus: (id: string, col = 0) => roving.focus(cellKey(id, col)),
-      items: () => entries(),
+      focus: (id: string, col = 0) => {
+        roving.focus(cellKey(id, col))
+      },
     }
   },
   slots: (slot) => ({
@@ -233,7 +235,7 @@ const listGrid = definePrimitive({
       bind: (el, part) => part.api.roving.bind(el, part),
     }),
   }),
-  agent: { actions: ["setValue"], items: (api) => api.items(), shown: (state) => state.selectable },
+  agent: { actions: [], shown: () => false },
 })
 
 export { cellKey, listGrid }

@@ -2,8 +2,8 @@
 
 import type { ChangeDetails } from "@ui-sdk/core"
 import { createListboxController, Listbox, type ListboxValueChangeReason } from "@ui-sdk/react/listbox"
-import { usePart, usePrimitive, type PartProps, type RenderProp } from "@ui-sdk/react/primitive"
-import { memo, useCallback, useMemo, useRef, useState, type FocusEvent, type ReactElement, type ReactNode } from "react"
+import { usePart, usePrimitive, type PartProps } from "@ui-sdk/react/primitive"
+import { memo, useCallback, useMemo, useRef, useState, type FocusEvent, type ReactNode, type Ref } from "react"
 
 import {
   containerClassNames,
@@ -37,6 +37,7 @@ import {
   listboxKeyDown,
   renderChild,
 } from "@/components/ui/list-rows"
+import { unavailable } from "@/lib/action-refusal"
 import { assumeType } from "@/lib/narrow"
 import { cn } from "@/lib/utils"
 
@@ -60,8 +61,8 @@ type ListProps<Item = unknown> = Omit<PartProps<"div">, "children" | "onSelect" 
   /** A row's estimated height in px before it is measured. */
   estimateSize?: number
   /** Rows checked for a bulk action: Space or `x` on a row toggles it, and each row shows a checkbox. */
-  checkedIds?: readonly string[]
-  onCheckedIdsChange?: (ids: string[]) => void
+  checked?: readonly string[]
+  onCheckedChange?: (ids: string[]) => void
   /** Rows reorder by a handle (drag, or Space and arrows). Needs data rows and no `value`; never virtualizes. */
   sortable?: boolean
   /** The new order of the row ids; pass `items` back in it. `details.cancel()` keeps the old one. */
@@ -96,7 +97,8 @@ type ItemFunctions = {
   renderItem?: (item: unknown, index: number) => ReactNode
 }
 
-type PartRenderProps = Parameters<Exclude<RenderProp, ReactElement>>[0]
+// Workaround: UI SDK types a render function's props as `Record<string, any>`; this names what it reads.
+type PartRenderProps = { ref?: Ref<HTMLDivElement> }
 
 type ListRowProps<Item> = {
   item: Item
@@ -130,8 +132,8 @@ function List<Item = unknown>({
   itemText: itemTextProp = defaultText,
   virtualize = "auto",
   estimateSize,
-  checkedIds,
-  onCheckedIdsChange,
+  checked,
+  onCheckedChange,
   sortable = false,
   onReorder,
   sortableLabels,
@@ -146,7 +148,7 @@ function List<Item = unknown>({
   const selectable = value !== undefined || defaultValue !== undefined || onValueChange !== undefined
   const handles = useRef(new Map<string, ItemHandle>())
   const [registered, setRegistered] = useState<ListEntry[]>([])
-  const [listbox] = useState(() => createListboxController<string>())
+  const [listbox] = useState(() => createListboxController())
 
   const childRows = useMemo(
     () => (items === undefined && variant === "row" ? childRowsOf(children) : undefined),
@@ -199,26 +201,26 @@ function List<Item = unknown>({
     onSelect,
     activate: (id) => {
       if (grid && selectable) return gridHandle.api.setValue(id)
-      if (selectable) return listbox.setValue(id)
+      if (selectable) return listbox.getValue() === id || listbox.setValue(id)
       const index = indexOf.get(id)
       if (!handles.current.has(id) && index !== undefined) virtual.renderNow(index)
-      return handles.current.get(id)?.activate() ?? false
+      if (handles.current.get(id)?.activate() || onSelect) return true
+      return unavailable("select", "isn't available: this row opens nothing")
     },
   })
 
-  const checkedSet = useMemo(() => new Set(checkedIds), [checkedIds])
-  const checked = useMemo(
+  const checkedSet = useMemo(() => new Set(checked), [checked])
+  const checks = useMemo(
     () =>
-      onCheckedIdsChange && checkedIds
+      onCheckedChange && checked
         ? {
             has: (id: string) => checkedSet.has(id),
-            toggle: (id: string) =>
-              onCheckedIdsChange(
-                checkedSet.has(id) ? checkedIds.filter((checkedId) => checkedId !== id) : [...checkedIds, id],
-              ),
+            toggle: (id: string) => {
+              onCheckedChange(checkedSet.has(id) ? checked.filter((checkedId) => checkedId !== id) : [...checked, id])
+            },
           }
         : undefined,
-    [checkedIds, checkedSet, onCheckedIdsChange],
+    [checked, checkedSet, onCheckedChange],
   )
 
   const gridHandle = useListGridInstance({
@@ -229,7 +231,11 @@ function List<Item = unknown>({
     defaultValue,
     onValueChange,
     entries,
-    onToggle: checked ? (id) => checked.toggle(id) : undefined,
+    onToggle: checks
+      ? (id) => {
+          checks.toggle(id)
+        }
+      : undefined,
     reveal: (id) => {
       const index = indexOf.get(id)
       if (index !== undefined) virtual.scrollToIndex(index)
@@ -240,7 +246,11 @@ function List<Item = unknown>({
 
   const navigation = useRowNavigation({
     ids,
-    onToggle: checked ? (id) => checked.toggle(id) : undefined,
+    onToggle: checks
+      ? (id) => {
+          checks.toggle(id)
+        }
+      : undefined,
     reveal: (id) => {
       const index = indexOf.get(id)
       if (index !== undefined) virtual.scrollToIndex(index)
@@ -253,7 +263,7 @@ function List<Item = unknown>({
       variant,
       selectable,
       grid,
-      checked,
+      checked: checks,
       sortable: sortableContext,
       register: (id, item) => {
         handles.current.set(id, item)
@@ -265,11 +275,11 @@ function List<Item = unknown>({
       },
       select: (id, event) => handle.api.select(id, { reason: "item-press", event }),
     }),
-    [variant, selectable, grid, checked, sortableContext, refresh, handle],
+    [variant, selectable, grid, checks, sortableContext, refresh, handle],
   )
 
   let rows: ReactNode = children
-  if (sorting && data && renderItem && ids) {
+  if (sorting && ids) {
     rows = (
       <ListSortableRows
         label={label}
@@ -277,8 +287,8 @@ function List<Item = unknown>({
         ids={ids}
         indexOf={indexOf}
         textAt={textAt}
-        checkedIds={checkedIds}
-        onCheckedIdsChange={onCheckedIdsChange}
+        checked={checked}
+        onCheckedChange={onCheckedChange}
         onReorder={onReorder}
         labels={sortableLabels}
         renderRow={(index) => {
@@ -344,7 +354,7 @@ function List<Item = unknown>({
           className: cn(rootProps.className, "outline-none"),
           children: listChildren,
           render: ({ ref, ...part }: PartRenderProps) => (
-            <Listbox<string>
+            <Listbox
               {...part}
               ref={ref}
               render={(listboxProps) => <div {...listboxProps} data-slot="list" />}
@@ -355,7 +365,9 @@ function List<Item = unknown>({
               onHighlight={(_value, details) => {
                 if (virtual.enabled && details.index >= 0) virtual.scrollToIndex(details.index)
               }}
-              onKeyDownCapture={(event) => listboxKeyDown(event, (id) => listbox.setValue(id))}
+              onKeyDownCapture={(event) => {
+                listboxKeyDown(event, (id) => listbox.setValue(id))
+              }}
             />
           ),
         }
@@ -376,11 +388,12 @@ function List<Item = unknown>({
   const tag: "div" | "ul" = selectable || sorting || grid ? "div" : "ul"
   const root = usePart(handle, "root", {}, partProps, tag)
   if (!actions.roots) return root
-  // Spec: a grid or list owns only rows, so the action roots render outside it.
+  // Spec: a grid or list owns only rows, so the action roots render outside it, and before it: UI SDK's snapshot
+  // lists the first 100 components in page order, which a long list's rows can fill.
   return (
     <>
-      {root}
       {actions.roots}
+      {root}
     </>
   )
 }

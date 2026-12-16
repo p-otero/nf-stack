@@ -46,7 +46,8 @@ function CostToAcceptanceChart({
       {rows.length === 0 ? (
         <p className="text-xs text-muted-foreground">No task cost recorded for this grouping.</p>
       ) : (
-        <div className="max-h-[26rem] overflow-y-auto">
+        // The scroll box would clip the focus outline, which the chart draws 4px outside itself.
+        <div className="-m-1 max-h-[26rem] overflow-y-auto p-1">
           <ChartContainer
             config={costConfig}
             aria-label={`Cost to acceptance per ${entity}`}

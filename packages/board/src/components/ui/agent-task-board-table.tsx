@@ -1,7 +1,7 @@
 "use client"
 
 import { Button } from "@ui-sdk/react/button"
-import { useMemo, useState } from "react"
+import { memo, useMemo, useState } from "react"
 import { ChevronDownIcon, ChevronUpIcon, ChevronsUpDownIcon } from "lucide-react"
 
 import {
@@ -26,7 +26,7 @@ import { usageFormatter } from "@/components/ui/usage"
 
 type AgentTaskBoardTableProps = {
   tasks: TaskView[]
-  selectedTaskId: string | null
+  selected: string | null
   display: TaskDisplayOptions & { labels: AgentTaskBoardLabels }
 }
 
@@ -50,15 +50,77 @@ function SortIcon({ direction }: { direction?: SortDirection }) {
   return <ChevronsUpDownIcon />
 }
 
-function AgentTaskBoardTable({ tasks, selectedTaskId, display }: AgentTaskBoardTableProps) {
-  const { labels, onSelectTask, now, locale, timeZone, formatCurrency, agentAvatars } = display
+type TaskTableRowProps = {
+  task: TaskView
+  selected: boolean
+  display: TaskDisplayOptions & { labels: AgentTaskBoardLabels }
+  formatCost: (value: number) => string
+}
+
+// Perf: selecting a task renders the two rows whose selection changed, not every row.
+const TaskTableRow = memo(function TaskTableRow({ task, selected, display, formatCost }: TaskTableRowProps) {
+  const { labels, onSelectTask, now, locale, timeZone, agentAvatars } = display
+  const attempt = activeAttempt(task)
+  return (
+    <TableRow data-task-id={task.id} data-selected={selected ? "" : undefined} className="data-selected:bg-muted">
+      <TableCell className="font-mono text-xs text-muted-foreground">{task.id}</TableCell>
+      <TableCell className="max-w-96">
+        <NavigableRow
+          id={task.id}
+          render={
+            <Button
+              data-task-select=""
+              data-task-id={task.id}
+              aria-label={labels.card.open(task.id, task.title)}
+              aria-current={selected ? "true" : undefined}
+              title={task.title}
+              onClick={() => onSelectTask?.(task.id)}
+              className="max-w-full cursor-pointer truncate rounded-control text-start font-medium underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              {task.title}
+            </Button>
+          }
+        />
+      </TableCell>
+      <TableCell>
+        <span className="inline-flex items-center gap-inline">
+          <TaskStatusIcon status={task.status} tone={display.statusTones?.[task.status]} />
+          <TaskStatusPill status={task.status} labels={labels.components.taskStatus} />
+        </span>
+      </TableCell>
+      <TableCell className="text-muted-foreground">{task.profile ?? "—"}</TableCell>
+      <TableCell className="max-w-56">
+        {attempt ? (
+          <AgentBadge
+            agent={effectiveAgent(attempt)}
+            requested={attempt.configured}
+            labels={labels.components.agentBadge}
+            avatars={agentAvatars}
+          />
+        ) : (
+          "—"
+        )}
+      </TableCell>
+      <TableCell className="text-end tabular-nums">{attemptCount(task)}</TableCell>
+      <TableCell className="text-end">
+        <QuantityValue value={taskCost(task)} format={formatCost} labels={labels.components.usage?.quantity} />
+      </TableCell>
+      <TableCell className="text-muted-foreground">
+        <RelativeTime value={task.updatedAt} now={now} locale={locale} timeZone={timeZone} />
+      </TableCell>
+    </TableRow>
+  )
+})
+
+function AgentTaskBoardTable({ tasks, selected, display }: AgentTaskBoardTableProps) {
+  const { labels, locale, formatCurrency } = display
   const [sort, setSort] = useState<{ key: SortKey; direction: SortDirection }>({
     key: "status",
     direction: "ascending",
   })
   const rows = useMemo(() => sortTasks(tasks, sort.key, sort.direction), [tasks, sort])
   const navigation = useRowNavigation({ ids: rows.map((task) => task.id) })
-  const formatCost = usageFormatter("cost", { locale, formatCurrency })
+  const formatCost = useMemo(() => usageFormatter("cost", { locale, formatCurrency }), [locale, formatCurrency])
   const text = labels.table
 
   function toggle(key: SortKey) {
@@ -86,7 +148,9 @@ function AgentTaskBoardTable({ tasks, selectedTaskId, display }: AgentTaskBoardT
                   <Button
                     aria-label={text.sortBy(label)}
                     className={headerButtonClassName}
-                    onClick={() => column.sort && toggle(column.sort)}
+                    onClick={() => {
+                      if (column.sort) toggle(column.sort)
+                    }}
                   >
                     {label}
                     <SortIcon direction={sorted} />
@@ -101,68 +165,15 @@ function AgentTaskBoardTable({ tasks, selectedTaskId, display }: AgentTaskBoardT
       </TableHeader>
       <TableBody>
         <RowNavigationProvider handle={navigation}>
-          {rows.map((task) => {
-            const attempt = activeAttempt(task)
-            const selected = task.id === selectedTaskId
-            return (
-              <TableRow
-                key={task.id}
-                data-task-id={task.id}
-                data-selected={selected ? "" : undefined}
-                className="data-selected:bg-muted"
-              >
-                <TableCell className="font-mono text-xs text-muted-foreground">{task.id}</TableCell>
-                <TableCell className="max-w-96">
-                  <NavigableRow
-                    id={task.id}
-                    render={
-                      <Button
-                        data-task-select=""
-                        data-task-id={task.id}
-                        aria-label={labels.card.open(task.id, task.title)}
-                        aria-current={selected ? "true" : undefined}
-                        title={task.title}
-                        onClick={() => onSelectTask?.(task.id)}
-                        className="max-w-full cursor-pointer truncate rounded-control text-start font-medium underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
-                      >
-                        {task.title}
-                      </Button>
-                    }
-                  />
-                </TableCell>
-                <TableCell>
-                  <span className="inline-flex items-center gap-inline">
-                    <TaskStatusIcon status={task.status} tone={display.statusTones?.[task.status]} />
-                    <TaskStatusPill status={task.status} labels={labels.components.taskStatus} />
-                  </span>
-                </TableCell>
-                <TableCell className="text-muted-foreground">{task.profile ?? "—"}</TableCell>
-                <TableCell className="max-w-56">
-                  {attempt ? (
-                    <AgentBadge
-                      agent={effectiveAgent(attempt)}
-                      requested={attempt.configured}
-                      labels={labels.components.agentBadge}
-                      avatars={agentAvatars}
-                    />
-                  ) : (
-                    "—"
-                  )}
-                </TableCell>
-                <TableCell className="text-end tabular-nums">{attemptCount(task)}</TableCell>
-                <TableCell className="text-end">
-                  <QuantityValue
-                    value={taskCost(task)}
-                    format={formatCost}
-                    labels={labels.components.usage?.quantity}
-                  />
-                </TableCell>
-                <TableCell className="text-muted-foreground">
-                  <RelativeTime value={task.updatedAt} now={now} locale={locale} timeZone={timeZone} />
-                </TableCell>
-              </TableRow>
-            )
-          })}
+          {rows.map((task) => (
+            <TaskTableRow
+              key={task.id}
+              task={task}
+              selected={task.id === selected}
+              display={display}
+              formatCost={formatCost}
+            />
+          ))}
         </RowNavigationProvider>
       </TableBody>
     </Table>

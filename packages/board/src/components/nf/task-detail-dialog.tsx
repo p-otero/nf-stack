@@ -9,7 +9,7 @@ import { TaskChangesSection } from "@/components/nf/task-changes-section";
 import { branchHistoryHref, projectOfTask } from "@/components/nf/task-git-data";
 import { TaskGitLine } from "@/components/nf/task-git-line";
 import { useBranchState, useChanges } from "@/components/nf/task-git-state";
-import { TaskNotice } from "@/components/nf/task-notice";
+import { TaskNotice, noticeOf } from "@/components/nf/task-notice";
 import type { ReviewLive } from "@/components/nf/review-actions";
 import { TaskStatsStrip } from "@/components/nf/task-stats-strip";
 
@@ -51,19 +51,17 @@ function NfTaskDetailDialog({ task, live, review, onClose, ...props }: NfTaskDet
           <TaskGitLine state={state} changes={changes} onOpenHistory={openHistory} />
         </>
       )}
-      renderBeforeBody={(shownTask) => (
-        <>
-          {shownTask.notice === undefined ? null : (
-            <TaskNotice
-              taskId={shownTask.id}
-              notice={shownTask.notice}
-              live={review}
-              variant="line"
-            />
-          )}
-          <TaskChangesSection state={state} changes={changes} project={project} now={now} />
-        </>
-      )}
+      renderBeforeBody={(shownTask) => {
+        const notice = noticeOf(shownTask);
+        return (
+          <>
+            {notice === undefined ? null : (
+              <TaskNotice taskId={shownTask.id} notice={notice} live={review} variant="line" />
+            )}
+            <TaskChangesSection state={state} changes={changes} project={project} now={now} />
+          </>
+        );
+      }}
     />
   );
 }

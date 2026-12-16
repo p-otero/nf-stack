@@ -35,7 +35,7 @@ const searchField = definePrimitive({
       attrs: (state) => ({ "data-searchable": state.searchable ? "" : undefined }),
       on: {
         keydown: (event, { api }) => {
-          const keyboard = event as KeyboardEvent
+          const keyboard = event
           if (!(keyboard.target instanceof HTMLInputElement)) return
           if (keyboard.key === "Escape") {
             if (api.clear()) {

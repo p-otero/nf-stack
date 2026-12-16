@@ -52,7 +52,7 @@ function Items({
         <TreeItem key={item.value} value={item.value} className="outline-none">
           <TreeItemLabel
             data-group=""
-            className="flex cursor-pointer items-center gap-inline rounded-control px-inline py-inset-item text-body-sm font-medium hover:bg-accent hover:text-accent-foreground [:focus-visible>&]:outline-2 [:focus-visible>&]:outline-ring"
+            className="flex cursor-pointer items-center gap-inline rounded-control px-inline py-inset-item text-body-sm font-medium hover:bg-accent hover:text-accent-foreground [:focus-visible>&]:item-highlight"
           >
             <TreeItemIndicator className="inline-flex data-expanded:rotate-90 rtl:rotate-180 rtl:data-expanded:rotate-90">
               <ChevronRightIcon aria-hidden="true" className="size-3.5" />
@@ -76,7 +76,7 @@ function Items({
           className={cn(
             // oxlint-disable-next-line shadcn/no-arbitrary-values -- indents each level by a group gap, from the tree's --tree-level
             "flex cursor-pointer items-center gap-inline rounded-control py-inset-item pe-inline ps-[calc(var(--tree-level)*var(--gap-group)-var(--gap-inline))] text-body-sm",
-            "hover:bg-accent hover:text-accent-foreground [:focus-visible>&]:outline-2 [:focus-visible>&]:outline-ring data-selected:bg-accent data-selected:text-accent-foreground",
+            "hover:bg-accent hover:text-accent-foreground [:focus-visible>&]:item-highlight data-selected:bg-accent data-selected:text-accent-foreground",
           )}
         >
           {item.children ? (

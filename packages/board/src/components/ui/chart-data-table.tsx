@@ -2,6 +2,7 @@
 
 import { use, type ReactNode } from "react"
 
+import { stringOf } from "@/lib/narrow"
 import { useLocale } from "@/lib/locale"
 import { formatChartValue, type ChartConfig, type ChartFormatOptions, type ChartName } from "@/lib/chart-config"
 import { ChartContext } from "@/components/ui/chart-context"
@@ -59,7 +60,7 @@ function ChartDataTable<TRow extends ChartRow>({
       </TableHeader>
       <TableBody>
         {data.map((row) => {
-          const category = String(cell(row, labelKey) ?? "")
+          const category = stringOf(cell(row, labelKey) ?? "")
           return (
             <TableRow key={category}>
               <TableHead scope="row">{config[category]?.label ?? category}</TableHead>

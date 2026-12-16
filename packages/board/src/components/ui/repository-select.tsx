@@ -62,7 +62,7 @@ type RepositorySelectProps = {
   onValueChange?: (value: string | null, details: ChangeDetails<SelectValueChangeReason>) => void
   open?: boolean
   defaultOpen?: boolean
-  onOpenChange?: SelectProps<string>["onOpenChange"]
+  onOpenChange?: SelectProps["onOpenChange"]
   disabled?: boolean
   name?: string
   repositories: readonly Repository[]
@@ -132,7 +132,7 @@ function RepositorySelect({
     disabled: repository.disabled,
   }))
   return (
-    <Select<string> {...props} items={items}>
+    <Select {...props} items={items}>
       <SelectTrigger aria-label={label} size={size} {...triggerProps}>
         <SelectValue />
       </SelectTrigger>

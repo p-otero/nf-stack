@@ -8,8 +8,9 @@ const darkOnlyClassName =
   "hidden [:where(.dark)_&]:block [@media(prefers-color-scheme:dark)]:[:root:not(.light,[data-color-scheme=light])_&]:block"
 
 /**
- * Pass `width` and `height` (the image's own size, in pixels): with the theme's `height: auto` the box is reserved at
- * that ratio before the image loads, so nothing below it moves when it arrives.
+ * Pass `width` and `height` (the image's own size, in pixels), or size it with an `aspect-*` or `size-*` class: with the
+ * theme's `height: auto` the box is reserved at that ratio before the image loads, so nothing below it moves when it
+ * arrives. `eskais/image-size` flags one that has neither.
  */
 type ThemedImageProps = Omit<ImgHTMLAttributes<HTMLImageElement>, "src"> & {
   src: string
