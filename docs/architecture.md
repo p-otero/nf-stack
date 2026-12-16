@@ -410,6 +410,18 @@ leaves and starts its successor. A write that finds the port
 taken costs one loopback connection, about 2 ms, and a launch about 15 ms; neither waits for an answer
 from the server.
 
+Private access (`nf serve --private on|off|status`, `serve-private.ts`) never changes the bind. It
+runs `tailscale serve --bg --http=<port>` to `http://127.0.0.1:<port>` (`serve-tailscale.ts`, which
+only reads `tailscale status --json` and `tailscale serve status --json` otherwise, decodes both with
+Schema and keeps 64-bit user ids as text), and records the tailnet host and port in
+`$NF_HOME/serve/private.json`, the one state file with two writers: the command, and a background
+server that moves the entry to its new port after it binds. `serve-access.ts` admits every request
+before routing: a loopback `Host` on the server's port, or the recorded tailnet host and port with a
+`Tailscale-User-Login` equal to the machine owner's login, which it asks Tailscale for and keeps a
+minute. `tailscale serve` strips that header from client requests and sets it from the peer's
+identity, over HTTP as over HTTPS, and only a loopback process can reach the server without it. The
+write guard accepts that tailnet origin as the page's own while `private.json` names this port.
+
 `serve-git.ts` adds the read-only git API for the board's Git tab and task dialog, all `GET`:
 `/api/git/repos?project=`, `/api/git/worktrees`, `/api/git/branches`, `/api/git/log` (`branch`,
 `all`, `cursor`, `limit`), `/api/git/commit?sha=`, `/api/git/compare?base=&head=`,

@@ -1,0 +1,434 @@
+import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { spawn } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { createServer, request } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  GUEST_LOGIN,
+  OWNER_LOGIN,
+  TAILNET_HOST,
+  fakeTailscale,
+  statusJson,
+} from "./fake-tailscale.ts";
+import type { FakeTailscale } from "./fake-tailscale.ts";
+import { publish } from "../src/commands/serve-tailscale.ts";
+
+const NODE = process.env["NF_TEST_NODE"] ?? "node";
+const BIN = join(import.meta.dir, "..", "bin", "nf.js");
+
+setDefaultTimeout(120_000);
+
+const dirs: string[] = [];
+const children: ChildProcess[] = [];
+const backgroundHomes: string[] = [];
+
+interface Run {
+  code: number;
+  out: string;
+  err: string;
+}
+
+interface At {
+  readonly home: string;
+  readonly port: number;
+  readonly tailscale: FakeTailscale;
+  readonly env: NodeJS.ProcessEnv;
+}
+
+function tmp(prefix: string): string {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)));
+  dirs.push(dir);
+  return dir;
+}
+
+function freePort(): Promise<number> {
+  const server = createServer();
+  return new Promise((resume) =>
+    server.listen(0, "127.0.0.1", () => {
+      const { port } = server.address() as { port: number };
+      server.close(() => resume(port));
+    }),
+  );
+}
+
+const writeServerRecord = (home: string, port: number) =>
+  writeFileSync(
+    join(home, "serve", "server.json"),
+    JSON.stringify({ port, pid: 0, version: "99.0.0" }),
+  );
+
+async function newHome(): Promise<At> {
+  const home = tmp("nf-private-home-");
+  const port = await freePort();
+  mkdirSync(join(home, "serve"));
+  writeServerRecord(home, port);
+  const tailscale = fakeTailscale();
+  dirs.push(tailscale.dir);
+  const env = {
+    ...process.env,
+    NF_HOME: home,
+    NF_OFFLINE: "1",
+    NF_T3_STATE: join(home, "absent.sqlite"),
+    NF_PI_SESSIONS: join(home, "pi"),
+    NF_PRICES: join(home, "absent-rates.json"),
+    NF_T3_CLI: join(home, "absent-t3"),
+    ...tailscale.env,
+  };
+  return { home, port, tailscale, env };
+}
+
+function nf(at: At, args: readonly string[], env: NodeJS.ProcessEnv = at.env): Promise<Run> {
+  return new Promise((resume) => {
+    const child = spawn(NODE, [BIN, ...args], {
+      cwd: at.home,
+      env,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let out = "";
+    let err = "";
+    child.stdout.setEncoding("utf8").on("data", (chunk: string) => (out += chunk));
+    child.stderr.setEncoding("utf8").on("data", (chunk: string) => (err += chunk));
+    child.on("close", (code) => resume({ code: code ?? -1, out, err }));
+  });
+}
+
+/** A terminal `nf serve` on the home's port, ready once it prints its URL. */
+function serveInTerminal(at: At): Promise<void> {
+  const child = spawn(NODE, [BIN, "serve", "--port", String(at.port)], {
+    cwd: at.home,
+    env: at.env,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  children.push(child);
+  return new Promise((resume, reject) => {
+    let out = "";
+    child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+      out += chunk;
+      if (out.includes("nf serve: http://localhost:")) resume();
+    });
+    child.once("exit", () => reject(new Error(`nf serve ended: ${out}`)));
+  });
+}
+
+interface Answer {
+  readonly status: number;
+  readonly body: string;
+}
+
+/** A request with the Host and Tailscale headers a test cannot set through fetch. */
+function call(
+  port: number,
+  path: string,
+  headers: Record<string, string>,
+  method = "GET",
+  body = "",
+): Promise<Answer> {
+  return new Promise((resume, reject) => {
+    const req = request(
+      {
+        host: "127.0.0.1",
+        port,
+        path,
+        method,
+        agent: false,
+        headers: { ...headers, "Content-Length": Buffer.byteLength(body) },
+      },
+      (res) => {
+        let text = "";
+        res.setEncoding("utf8");
+        res.on("data", (chunk: string) => (text += chunk));
+        res.on("end", () => resume({ status: res.statusCode ?? 0, body: text }));
+      },
+    );
+    req.on("error", reject);
+    req.end(body);
+  });
+}
+
+const privateHost = (port: number) => `${TAILNET_HOST}:${String(port)}`;
+const privateOrigin = (port: number) => `http://${privateHost(port)}`;
+const viaTailnet = (port: number, login: string | null): Record<string, string> => ({
+  Host: privateHost(port),
+  ...(login === null ? {} : { "Tailscale-User-Login": login }),
+});
+
+const ours = (port: number) => ({
+  TCP: { [String(port)]: { HTTP: true } },
+  Web: { [privateHost(port)]: { Handlers: { "/": { Proxy: `http://127.0.0.1:${port}` } } } },
+});
+
+const privateRecord = (at: At): unknown => {
+  const path = join(at.home, "serve", "private.json");
+  return existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : null;
+};
+
+const pageToken = (html: string): string =>
+  (
+    JSON.parse(
+      /<script type="application\/json" id="board-source">([\s\S]*?)<\/script>/.exec(html)?.[1] ??
+        "{}",
+    ) as { token: string }
+  ).token;
+
+const pause = (ms: number) => new Promise<void>((resume) => setTimeout(resume, ms));
+
+async function until(check: () => boolean | Promise<boolean>, ms = 60_000): Promise<void> {
+  const deadline = Date.now() + ms;
+  while (Date.now() < deadline) {
+    if (await check()) return;
+    await pause(100);
+  }
+  throw new Error("timed out");
+}
+
+afterEach(async () => {
+  for (const child of children.splice(0)) {
+    child.kill();
+    if (child.exitCode === null) await new Promise((resume) => child.once("exit", resume));
+  }
+  for (const home of backgroundHomes.splice(0)) {
+    await new Promise((resume) =>
+      spawn(NODE, [BIN, "serve", "stop"], {
+        cwd: home,
+        env: { ...process.env, NF_HOME: home },
+        stdio: "ignore",
+      }).on("close", resume),
+    );
+  }
+  for (const dir of dirs.splice(0)) {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+describe("nf serve --private", () => {
+  test("is off by default and says how to turn it on", async () => {
+    const at = await newHome();
+    const status = await nf(at, ["serve", "--private", "status"]);
+    expect(status.code).toBe(0);
+    expect(status.out).toContain("private access off; 'nf serve --private on'");
+    expect(at.tailscale.calls()).toEqual([]);
+    expect((await nf(at, ["serve", "--private", "maybe"])).code).toBe(2);
+    expect((await nf(at, ["serve", "--private", "on", "--port", "5"])).code).toBe(2);
+  });
+
+  test("on publishes the board's port inside the tailnet once and never prints the login", async () => {
+    const at = await newHome();
+    const on = await nf(at, ["serve", "--private", "on"]);
+    expect(on.code).toBe(0);
+    expect(on.out).toContain(`private access on at ${privateOrigin(at.port)}/`);
+    expect(on.out).toContain("the board is not running: start it with 'nf serve --background'");
+    expect(at.tailscale.calls()).toEqual([
+      ["status", "--json"],
+      ["serve", "status", "--json"],
+      ["serve", "--bg", `--http=${at.port}`, `http://127.0.0.1:${at.port}`],
+    ]);
+    expect(at.tailscale.serveConfig()).toEqual(ours(at.port));
+    expect(privateRecord(at)).toEqual({ host: TAILNET_HOST, port: at.port });
+
+    const again = await nf(at, ["serve", "--private", "on", "--json"]);
+    expect(again.code).toBe(0);
+    expect(JSON.parse(again.out)).toMatchObject({ private: true, port: at.port });
+    expect(at.tailscale.calls().filter((argv) => argv.includes("--bg"))).toHaveLength(1);
+
+    const status = await nf(at, ["serve", "--private", "status"]);
+    expect(status.out).toContain("published, tailnet only");
+    for (const run of [on, again, status]) {
+      expect(run.out + run.err).not.toContain(OWNER_LOGIN);
+      expect(run.out + run.err).not.toContain(GUEST_LOGIN);
+    }
+  });
+
+  test("refuses a port published with Funnel or by someone else and changes nothing", async () => {
+    const at = await newHome();
+    const funnel = {
+      ...ours(at.port),
+      AllowFunnel: { [privateHost(at.port)]: true },
+    };
+    const foreign = {
+      TCP: { [String(at.port)]: { HTTP: true } },
+      Web: { [privateHost(at.port)]: { Handlers: { "/": { Proxy: "http://127.0.0.1:9" } } } },
+    };
+    for (const [serve, words] of [
+      [funnel, "Tailscale Funnel; nf never serves the board there"],
+      [foreign, "already serves something else"],
+    ] as const) {
+      at.tailscale.set({ serve });
+      const on = await nf(at, ["serve", "--private", "on"]);
+      expect(on.code).toBe(1);
+      expect(on.err).toContain(words);
+      expect(at.tailscale.serveConfig()).toEqual(serve);
+      expect(at.tailscale.calls().some((argv) => argv.includes("--bg"))).toBe(false);
+      expect(privateRecord(at)).toBeNull();
+    }
+  });
+
+  test("off removes only nf's own entry", async () => {
+    const at = await newHome();
+    expect((await nf(at, ["serve", "--private", "on"])).code).toBe(0);
+    const off = await nf(at, ["serve", "--private", "off"]);
+    expect(off.code).toBe(0);
+    expect(off.out).toBe("nf serve: private access off\n");
+    expect(at.tailscale.calls().at(-1)).toEqual(["serve", `--http=${at.port}`, "off"]);
+    expect(at.tailscale.serveConfig()).toEqual({ TCP: {}, Web: {} });
+    expect(privateRecord(at)).toBeNull();
+
+    expect((await nf(at, ["serve", "--private", "on"])).code).toBe(0);
+    const replaced = {
+      TCP: { [String(at.port)]: { HTTPS: true } },
+      Web: { [privateHost(at.port)]: { Handlers: { "/": { Proxy: "http://127.0.0.1:9" } } } },
+    };
+    at.tailscale.set({ serve: replaced });
+    const left = await nf(at, ["serve", "--private", "off"]);
+    expect(left.code).toBe(0);
+    expect(left.out).toContain("is not the board's, so nf left it");
+    expect(at.tailscale.serveConfig()).toEqual(replaced);
+    expect(at.tailscale.calls().some((argv) => argv.includes("off"))).toBe(false);
+  });
+
+  test("explains a missing, stopped or signed-out Tailscale and keeps the board local", async () => {
+    const at = await newHome();
+    const absent = { ...at.env, NF_TAILSCALE_CLI: join(at.home, "no-tailscale") };
+    const missing = await nf(at, ["serve", "--private", "on"], absent);
+    expect(missing.code).toBe(1);
+    expect(missing.err).toContain("Tailscale is not installed or nf cannot find it");
+    expect(privateRecord(at)).toBeNull();
+
+    at.tailscale.set({ daemon: "down" });
+    expect((await nf(at, ["serve", "--private", "on"])).err).toContain(
+      "Tailscale is not running on this machine",
+    );
+    at.tailscale.set({ status: statusJson("NeedsLogin") });
+    expect((await nf(at, ["serve", "--private", "on"])).err).toContain(
+      "Tailscale is signed out on this machine",
+    );
+    at.tailscale.set({ status: statusJson("Running", ["tag:server"]) });
+    expect((await nf(at, ["serve", "--private", "on"])).err).toContain("tagged Tailscale device");
+    expect(privateRecord(at)).toBeNull();
+
+    at.tailscale.set({});
+    expect((await nf(at, ["serve", "--private", "on"])).code).toBe(0);
+    const offline = await nf(at, ["serve", "--private", "off"], absent);
+    expect(offline.code).toBe(0);
+    expect(offline.out).toContain(`remove it later with 'tailscale serve --http=${at.port} off'`);
+    expect(privateRecord(at)).toBeNull();
+
+    await serveInTerminal({ ...at, env: absent });
+    expect((await call(at.port, "/api/health", { Host: `localhost:${at.port}` })).status).toBe(200);
+  });
+});
+
+describe("tailscale serve", () => {
+  test("gives the exact operator command when Linux denies it, without sudo", async () => {
+    const tailscale = fakeTailscale();
+    dirs.push(tailscale.dir);
+    tailscale.set({ denied: true });
+    const options = { env: { ...process.env, ...tailscale.env }, platform: "linux" as const };
+    const failure = await publish(options, 4747).then(
+      () => "published",
+      (error: unknown) => String(error),
+    );
+    expect(failure).toContain("run 'sudo tailscale set --operator=$USER' once, then try again");
+    expect(tailscale.calls()).toEqual([["serve", "--bg", "--http=4747", "http://127.0.0.1:4747"]]);
+  });
+});
+
+describe("nf serve with private access", () => {
+  test("serves the tailnet address only to the login that owns the machine", async () => {
+    const at = await newHome();
+    expect((await nf(at, ["serve", "--private", "on"])).code).toBe(0);
+    await serveInTerminal(at);
+
+    expect((await call(at.port, "/", viaTailnet(at.port, OWNER_LOGIN))).status).toBe(200);
+    for (const login of [GUEST_LOGIN, null, OWNER_LOGIN.toUpperCase()]) {
+      expect((await call(at.port, "/api/board", viaTailnet(at.port, login))).status).toBe(403);
+    }
+    const funneled = { ...viaTailnet(at.port, OWNER_LOGIN), "Tailscale-Funnel-Request": "?1" };
+    expect((await call(at.port, "/", funneled)).status).toBe(403);
+
+    expect((await call(at.port, "/api/health", { Host: `127.0.0.1:${at.port}` })).status).toBe(200);
+    expect((await call(at.port, "/api/health", { Host: `localhost:${at.port}` })).status).toBe(200);
+    for (const host of ["evil.example", `evil.example:${at.port}`, `${TAILNET_HOST}:1`]) {
+      const read = await call(at.port, "/api/board", {
+        Host: host,
+        "Tailscale-User-Login": OWNER_LOGIN,
+      });
+      expect(read.status).toBe(403);
+    }
+
+    expect((await nf(at, ["serve", "--private", "off"])).code).toBe(0);
+    expect((await call(at.port, "/", viaTailnet(at.port, OWNER_LOGIN))).status).toBe(403);
+  });
+
+  test("lets the owner's page write from the tailnet address and nobody else", async () => {
+    const at = await newHome();
+    expect((await nf(at, ["serve", "--private", "on"])).code).toBe(0);
+    await serveInTerminal(at);
+    const page = await call(at.port, "/", viaTailnet(at.port, OWNER_LOGIN));
+    const token = pageToken(page.body);
+    const sync = (headers: Record<string, string>) =>
+      call(at.port, "/api/sync", { "X-NF-Board-Token": token, ...headers }, "POST");
+
+    const owner = await sync({
+      ...viaTailnet(at.port, OWNER_LOGIN),
+      Origin: privateOrigin(at.port),
+    });
+    expect(owner.status).not.toBe(403);
+    const guest = await sync({
+      ...viaTailnet(at.port, GUEST_LOGIN),
+      Origin: privateOrigin(at.port),
+    });
+    expect(guest.status).toBe(403);
+    const localOrigin = await sync({
+      ...viaTailnet(at.port, OWNER_LOGIN),
+      Origin: `http://localhost:${at.port}`,
+    });
+    expect(localOrigin.status).toBe(403);
+    const foreignHost = await sync({
+      Host: `evil.example:${at.port}`,
+      Origin: privateOrigin(at.port),
+    });
+    expect(foreignHost.status).toBe(403);
+    const local = await sync({
+      Host: `localhost:${at.port}`,
+      Origin: `http://localhost:${at.port}`,
+    });
+    expect(local.status).not.toBe(403);
+  });
+
+  test("the background board keeps the address across a restart and a port change", async () => {
+    const at = await newHome();
+    backgroundHomes.push(at.home);
+    expect((await nf(at, ["serve", "--private", "on"])).code).toBe(0);
+    const restart = async () => {
+      expect((await nf(at, ["serve", "--background"])).code).toBe(0);
+      expect((await call(at.port, "/", viaTailnet(at.port, OWNER_LOGIN))).status).toBe(200);
+      expect((await nf(at, ["serve", "stop"])).code).toBe(0);
+    };
+    await restart();
+    await restart();
+    expect(at.tailscale.calls().filter((argv) => argv.includes("--bg"))).toHaveLength(1);
+
+    const moved = await freePort();
+    expect((await nf(at, ["serve", "--background", "--port", String(moved)])).code).toBe(0);
+    await until(() => (privateRecord(at) as { port?: number } | null)?.port === moved);
+    expect(at.tailscale.serveConfig()).toEqual({
+      TCP: ours(moved).TCP,
+      Web: ours(moved).Web,
+    });
+    expect((await call(moved, "/", viaTailnet(moved, OWNER_LOGIN))).status).toBe(200);
+    expect((await call(moved, "/", viaTailnet(moved, GUEST_LOGIN))).status).toBe(403);
+    const log = readFileSync(join(at.home, "serve", "serve.log"), "utf8");
+    expect(log).toContain(`private access at ${privateOrigin(moved)}/`);
+    expect(log).not.toContain(OWNER_LOGIN);
+  });
+});

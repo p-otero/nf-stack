@@ -122,6 +122,46 @@ don't wait for it, and they never fail because of it. Commands that only read ne
 Its files are in `$NF_HOME/serve`. The log keeps the starts, the stops and the errors, up to about
 128 KiB.
 
+### On your phone
+
+```sh
+nf serve --private on
+nf serve --private status
+nf serve --private off
+```
+
+Private access opens the board to your own devices through [Tailscale](https://tailscale.com), and to
+nobody else. It is off until you turn it on. You need Tailscale on this machine and on the phone,
+signed in to the same account, with MagicDNS on (the tailnet default).
+
+1. Run `nf serve --private on`. It prints an address such as
+   `http://my-pc.example-tailnet.ts.net:4646/`.
+2. Make sure the board runs: `nf serve status`, or `nf serve --background`.
+3. Open that address on the phone, with Tailscale connected. Approve and Reject work there as on the
+   computer.
+
+How it works:
+
+- The server still listens on `127.0.0.1` only. `--private on` runs
+  `tailscale serve --bg --http=<port> http://127.0.0.1:<port>`, so Tailscale forwards the board's port
+  inside the tailnet. Nothing listens on the LAN and nothing reaches the internet: nf never uses
+  `tailscale funnel`, and refuses to turn on when the port is already published with Funnel.
+- It is plain HTTP inside the tailnet. WireGuard already encrypts the traffic, and an HTTPS
+  certificate would write the machine's name in the public certificate logs. The page works without
+  a secure context; only its copy buttons do nothing there.
+- Tailscale tells the server who is asking: `tailscale serve` adds the `Tailscale-User-Login` header
+  and removes any copy a client sent. The board answers its tailnet address, reads included, only
+  when that login is the one that owns this machine. Anyone else on the tailnet, a user you shared
+  the machine with, or a tagged device gets 403. Writes also need the page's token and its own
+  origin.
+- The background board keeps it after a restart, an update or a port change; on a new port it moves
+  nf's entry there. `--private off` removes nf's own entry and never one that someone else added.
+- When Tailscale is missing, stopped or signed out, `--private on` says what to do. The local board
+  never waits for Tailscale. nf looks for the `tailscale` command on `PATH` and where the installers
+  put it (`C:\Program Files\Tailscale\tailscale.exe` on Windows); `NF_TAILSCALE_CLI` names another
+  path. On Linux, `tailscale serve` may need operator rights: run
+  `sudo tailscale set --operator=$USER` once.
+
 ### Review decisions
 
 A live page can record a review decision. Approve runs the same checks as `nf task accept
@@ -192,11 +232,17 @@ The routes exist for the page alone and are not a public API.
 ### Writes
 
 `nf serve` makes a random token per run, embeds it in the served HTML and requires it in
-`X-NF-Board-Token` on every `POST`. The request's `Origin` and `Host` must be this server's own origin,
+`X-NF-Board-Token` on every `POST`. The request's `Origin` and `Host` must be this server's own origin
+(`localhost` or `127.0.0.1` on its port, or its tailnet address while [private access](#on-your-phone)
+is on),
 the body must be JSON of at most 16 KiB, and no CORS header is ever sent. Approve and Reject answer the
 gate's own message with 409 when it refuses.
 
 ### Reads
+
+Every request, reads included, must name the server in its `Host`: `localhost` or `127.0.0.1` with its
+port, or its tailnet address with the owner's login. Anything else gets 403, which keeps DNS
+rebinding out.
 
 `GET /api/board` answers `tasks` (for one project, exactly what `nf board --json-only` writes),
 `stages`, `telemetry`, `sync`, `project` (`null` for every project), `projects`, `generatedAt` and

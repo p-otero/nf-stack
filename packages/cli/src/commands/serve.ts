@@ -19,7 +19,7 @@ import {
   usageSyncScheduler,
 } from "@nf/core";
 import type { BoardPageData, LocationCache, SyncReport, SyncScheduler } from "@nf/core";
-import { parse, portValue } from "../args.ts";
+import { UsageError, parse, portValue } from "../args.ts";
 import { boardTemplate } from "../board-page.ts";
 import { COMMAND_SPECS } from "../command-specs.ts";
 import { Cli } from "../context.ts";
@@ -29,8 +29,11 @@ import {
   SERVE_COMMANDS,
   afterBackgroundEnd,
   backgroundEnd,
+  homeOf,
   startInBackground,
 } from "./serve-background.ts";
+import { admit, privateAccess } from "./serve-access.ts";
+import { keepPublished, privateCommand } from "./serve-private.ts";
 import { bind, bindInBackground } from "./serve-bind.ts";
 import { serveGit } from "./serve-git.ts";
 import {
@@ -45,7 +48,7 @@ import {
 import type { Health } from "./serve-health.ts";
 import { ifNoneMatch, json, notModified, send, sendJson } from "./serve-http.ts";
 import { BACKGROUND_SERVER_FLAG } from "./serve-launch.ts";
-import { endStart, reportCrashes } from "./serve-state.ts";
+import { endStart, logLine, reportCrashes } from "./serve-state.ts";
 import { SYNC_PATH, serveSync } from "./serve-sync.ts";
 import {
   NOTICE_RETRY_PATH,
@@ -190,6 +193,8 @@ async function answer(
   req: IncomingMessage,
   res: ServerResponse,
 ): Promise<void> {
+  const admission = await admit(guard.access, guard.port, req);
+  if (!admission.admitted) return sendJson(res, admission.status, { error: admission.error });
   const url = new URL(req.url ?? "/", `http://${HOST}`);
   if (url.pathname === SYNC_PATH) {
     if (req.method !== "POST") {
@@ -287,6 +292,15 @@ export const serve = Effect.fn("cli.serve")(function* (argv: string[]) {
   const [first = "", ...rest] = argv;
   if (first === "status" || first === "stop") return yield* SERVE_COMMANDS[first](rest);
   const a = yield* parse(argv, COMMAND_SPECS.serve, 0);
+  const privateMode = a.str("private");
+  if (privateMode !== undefined) {
+    if (a.has("port") || a.bool("background")) {
+      return yield* new UsageError({
+        message: "--private takes no --port or --background: it follows the board's port",
+      });
+    }
+    return yield* privateCommand(privateMode);
+  }
   const port = yield* portValue(a.str("port"), DEFAULT_BOARD_PORT, 0);
   if (a.bool("background")) {
     return yield* startInBackground(a.has("port") ? port : null, a.bool("unless-stopped"));
@@ -320,11 +334,17 @@ export const serve = Effect.fn("cli.serve")(function* (argv: string[]) {
     scheduler,
     deliverNotice: notices.deliverNotice,
   };
-  const guard = writeGuard(token, port);
+  const home = homeOf(cli);
+  const tailscale = { env: cli.env };
+  const guard = writeGuard(token, port, privateAccess(home, tailscale));
   const server = createServer((req, res) => {
     void answer(context, guard, req, res)
       .catch((error: unknown) => failResponse(res, error))
       .then(() => refreshLocations(context.locations));
+  });
+  server.on("listening", () => {
+    const address = server.address();
+    if (typeof address === "object" && address !== null) guard.port = address.port;
   });
   const bound = yield* Effect.tryPromise({
     try: () => (background ? bindInBackground(server, port, health) : bind(server, port)),
@@ -332,6 +352,11 @@ export const serve = Effect.fn("cli.serve")(function* (argv: string[]) {
   });
   if (background) endStart(cli.home);
   guard.port = bound.port;
+  if (background && bound.running === null) {
+    void keepPublished(home, tailscale, bound.port).then((line) => {
+      if (line !== null) logLine(home, line);
+    });
+  }
   const url = boardUrl(bound.port);
   if (bound.running !== null) {
     if (!sameHome(bound.running.nfHome, cli.home)) {

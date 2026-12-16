@@ -14,7 +14,7 @@ import { errorText, removeFile } from "@nf/core";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import type { Io } from "../context.ts";
-import { errnoCode } from "./serve-health.ts";
+import { DEFAULT_BOARD_PORT, errnoCode } from "./serve-health.ts";
 
 const MAX_LOG_BYTES = 128 * 1024;
 /** A start that has not finished after this long failed, so the next write may try again. */
@@ -29,12 +29,21 @@ const ServerRecord = Schema.Struct({
 export type ServerRecord = typeof ServerRecord.Type;
 const decodeRecord = Schema.decodeUnknownOption(Schema.fromJsonString(ServerRecord));
 
+/** The tailnet address `nf serve --private on` published for this home's board. */
+const PrivateRecord = Schema.Struct({ host: Schema.String, port: Schema.Int });
+export type PrivateRecord = typeof PrivateRecord.Type;
+const decodePrivate = Schema.decodeUnknownOption(Schema.fromJsonString(PrivateRecord));
+
 /**
  * `$NF_HOME/serve`. Each file has one kind of writer, so no two processes overwrite each other's
  * news: servers write `server.json`, the stop and start commands `stopped`, launchers `starting`.
+ * `private.json` is the exception: `nf serve --private` writes it, and so does a background server
+ * that moves the tailnet address to its new port.
  */
-const file = (home: string, name: "server.json" | "stopped" | "starting" | "serve.log") =>
-  join(home, "serve", name);
+const file = (
+  home: string,
+  name: "server.json" | "stopped" | "starting" | "serve.log" | "private.json",
+) => join(home, "serve", name);
 
 export const logFile = (home: string): string => file(home, "serve.log");
 
@@ -49,6 +58,8 @@ export function readRecord(home: string): ServerRecord | null {
     return null;
   }
 }
+
+export const recordedPort = (home: string): number => readRecord(home)?.port ?? DEFAULT_BOARD_PORT;
 
 export const writeRecord = (home: string, record: ServerRecord): void => {
   writeFileSync(file(home, "server.json"), JSON.stringify(record));
@@ -65,6 +76,22 @@ export const isStopped = (home: string): boolean => existsSync(file(home, "stopp
 export const setStopped = (home: string, stopped: boolean): void => {
   if (stopped) writeFileSync(file(home, "stopped"), "");
   else removeFile(file(home, "stopped"));
+};
+
+export function readPrivate(home: string): PrivateRecord | null {
+  try {
+    return Option.getOrNull(decodePrivate(readFileSync(file(home, "private.json"), "utf8")));
+  } catch {
+    return null;
+  }
+}
+
+export const writePrivate = (home: string, record: PrivateRecord): void => {
+  writeFileSync(file(home, "private.json"), JSON.stringify(record));
+};
+
+export const clearPrivate = (home: string): void => {
+  removeFile(file(home, "private.json"));
 };
 
 /**

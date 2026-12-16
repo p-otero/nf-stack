@@ -29,6 +29,11 @@ merged, `nf task accept`.
   runs, and `nf serve stop` stops it and keeps it off. `serve.autoStart: false` in `~/.nf/config.yaml`
   turns the automatic start off; with `NF_HOME` set it is off by default. After an update it restarts
   on the new version. [Details](docs/board.md#in-the-background). (NF-138)
+- `nf serve --private on` opens the live board on your phone through Tailscale: it publishes the
+  board's port inside your tailnet with `tailscale serve` (plain HTTP, never Funnel) and prints the
+  address to open. Only the Tailscale login that owns the machine gets in. The background board keeps
+  it across restarts, updates and port changes; `--private off` removes it and `--private status` shows
+  it. Off by default. [Details](docs/board.md#on-your-phone). (NF-143)
 
 ### Changed
 
@@ -55,6 +60,9 @@ merged, `nf task accept`.
 
 ### Fixed
 
+- The live board answers only requests addressed to its own host, reads included, so a page on
+  another site cannot read it through DNS rebinding. The copy buttons no longer throw where the page
+  has no clipboard access. (NF-143)
 - A background board that crashes writes its error to `$NF_HOME/serve/serve.log`, and a start that
   failed is retried two minutes later instead of ten. (NF-141)
 - `nf` no longer ends with an error when Node prints a warning other than the one for `node:sqlite`.
