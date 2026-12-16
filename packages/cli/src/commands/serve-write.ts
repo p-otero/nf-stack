@@ -20,6 +20,8 @@ import {
 } from "@nf/core";
 import type { CoordinatorNotice, CoordinatorNoticeState, StoreError } from "@nf/core";
 import type { Cli } from "../context.ts";
+import { localOrigins } from "./serve-access.ts";
+import type { PrivateAccess } from "./serve-access.ts";
 import { sendJson } from "./serve-http.ts";
 
 const TASK_ACTION_PATH = /^\/api\/tasks\/([A-Za-z0-9]+-[0-9]+)\/(accept|reject)$/;
@@ -28,8 +30,6 @@ const TOKEN_HEADER = "x-nf-board-token";
 const MAX_ACTION_BODY_BYTES = 16 * 1024;
 /** The response waits this long for the first send; the sender keeps going after it. */
 const INLINE_SEND_MS = 5_000;
-/** The page and its API share one origin; both ways of naming this loopback host are it. */
-const OWN_HOSTS = ["localhost", "127.0.0.1"] as const;
 
 const TaskActionBody = Schema.Struct({ comment: Schema.optionalKey(Schema.String) });
 const decodeTaskActionBody = Schema.decodeUnknownOption(Schema.fromJsonString(TaskActionBody));
@@ -40,6 +40,8 @@ interface WriteGuard {
   readonly tokenDigest: Buffer;
   /** The port the server bound, known once listening. */
   port: number;
+  /** The tailnet address the page may also be opened at, once its owner was checked. */
+  readonly access: PrivateAccess;
 }
 
 /** What a review action needs from the running server. */
@@ -56,13 +58,17 @@ class BodyTooLarge extends Error {}
 
 const digest = (text: string): Buffer => createHash("sha256").update(text).digest();
 
-const writeGuard = (token: string, port: number): WriteGuard => ({
+const writeGuard = (token: string, port: number, access: PrivateAccess): WriteGuard => ({
   tokenDigest: digest(token),
   port,
+  access,
 });
 
-const sameOrigin = (port: number): readonly string[] =>
-  OWN_HOSTS.map((host) => `http://${host}:${port}`);
+/** The page and its API share one origin: the loopback names, or the tailnet address while on. */
+const sameOrigin = (guard: WriteGuard): readonly string[] => {
+  const tailnet = guard.access.origin(guard.port);
+  return [...localOrigins(guard.port), ...(tailnet === null ? [] : [tailnet])];
+};
 
 const givenToken = (req: IncomingMessage): string | undefined => {
   const value = req.headers[TOKEN_HEADER];
@@ -75,10 +81,10 @@ const pageMayWrite = (guard: WriteGuard, req: IncomingMessage): boolean => {
   const origin = req.headers.origin;
   const host = req.headers.host;
   if (token === undefined || origin === undefined || host === undefined) return false;
-  const origins = sameOrigin(guard.port);
+  const origins = sameOrigin(guard);
   return (
     origins.includes(origin) &&
-    origins.includes(`http://${host}`) &&
+    origin === `http://${host.toLowerCase()}` &&
     timingSafeEqual(digest(token), guard.tokenDigest)
   );
 };

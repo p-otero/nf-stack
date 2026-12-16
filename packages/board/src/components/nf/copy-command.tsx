@@ -42,7 +42,7 @@ function CopyCommand({ command }: { command: string }) {
   const [copied, setCopied] = useState(false);
   const copy = () => {
     void navigator.clipboard
-      .writeText(command)
+      ?.writeText(command)
       .then(() => {
         setCopied(true);
         globalThis.setTimeout(() => setCopied(false), FEEDBACK_MS);
