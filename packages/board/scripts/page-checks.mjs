@@ -25,8 +25,9 @@ export function pageProblems(page) {
     [markup, /<script[^>]+src=/i, "an external script"],
     [markup, /<link[^>]+rel="?(stylesheet|preload|modulepreload)/i, "an external stylesheet"],
     // Fonts and images ship as inlined bytes; any other URL would be a file:// request. The
-    // lookahead reads through the optional quote, so url("data:...") does not match.
-    [styles, /url\((?!\s*["']?data:)/i, "an asset that is not inlined"],
+    // lookahead reads through the optional quote, so url("data:...") and an in-page
+    // url("#filter") do not match.
+    [styles, /url\((?!\s*["']?(data:|#))/i, "an asset that is not inlined"],
   ]
     .filter(([text, pattern]) => pattern.test(text))
     .map(([, pattern, what]) => `still loads ${what} (${pattern})`);

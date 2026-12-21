@@ -36,10 +36,18 @@ describe("page checks", () => {
       '<style>@font-face { font-family: "Geist Variable"; src: url("data:font/woff2;base64,d09GMg") format("woff2") }</style>',
     );
     expect(pageProblems(inlined)).toEqual([]);
-    const rule = String(/url\((?!\s*["']?data:)/i);
+    const rule = String(/url\((?!\s*["']?(data:|#))/i);
     expect(
       pageProblems(page("<style>@font-face { src: url(./files/geist.woff2) }</style>")),
     ).toEqual([`still loads an asset that is not inlined (${rule})`]);
+  });
+
+  test("accepts a filter that points at an element of the page", () => {
+    expect(
+      pageProblems(
+        page('<style>a { backdrop-filter: url("#eskais-liquid-lens") blur(9px) }</style>'),
+      ),
+    ).toEqual([]);
   });
 
   test("finds the React DevTools banner only in a development bundle", () => {

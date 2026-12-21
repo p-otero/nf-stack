@@ -6,13 +6,7 @@
     <title>NF board</title>
     <link rel="icon" href="data:," />
     <!-- nf-board-style -->
-    <!-- Dark before the first paint when the system prefers it; the board's Appearance takes over from there. -->
-    <script>
-      document.documentElement.classList.toggle(
-        "dark",
-        matchMedia("(prefers-color-scheme: dark)").matches,
-      );
-    </script>
+    <!-- nf-board-appearance -->
   </head>
   <body>
     <div id="root"></div>

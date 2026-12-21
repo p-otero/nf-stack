@@ -27,6 +27,18 @@ and says so.
 Liveness comes from the T3 reading of [`nf attempt reconcile`](attempts.md#liveness) when the state
 database is readable, and from the recorded attempt status and usage timestamps otherwise.
 
+### Appearance
+
+The button in the top-right corner opens three settings: **Colours** (System, Light or Dark),
+**Density** (Comfortable or Compact) and **Liquid** (Off or On, a thicker glass with pill-shaped
+controls). On the live board the button sits beside the project selector; in a snapshot, at the end
+of the tab row.
+
+Each choice applies at once and is kept in this browser's local storage. The page paints with it
+before anything shows, so a reload never flashes the other colours. The storage belongs to the page's
+address: the live board (`http://127.0.0.1:<port>`) and snapshot files (`file://`) each keep their
+own choice, and so does a live board on another port.
+
 ### Attachments
 
 The dialog shows the latest attempt with attachments and collapses the earlier attempts' strips under
