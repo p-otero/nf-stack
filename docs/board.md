@@ -173,7 +173,10 @@ How it works:
   when that login is the one that owns this machine. Anyone else on the tailnet, a user you shared
   the machine with, or a tagged device gets 403. Writes also need the page's token and its own
   origin.
-- The board adds the entry once it listens and removes it before it closes. Tailscale keeps the
+- The board adds the entry once it listens and removes it before it closes. `nf serve stop` removes
+  the entry and its `tailnet.json` record, keeping the private-access choice in `private.json`; the
+  next `nf serve --background` publishes it again before the command returns, and `--private status`
+  then reports it. Tailscale keeps the
   entry when the board does not close cleanly: it crashes, is killed or the machine restarts. Until nf
   runs again, any other program that takes the port then is reachable from the tailnet, with no check
   of who asks. The next `nf serve status`, `nf serve stop`, `nf serve --private on` or command that

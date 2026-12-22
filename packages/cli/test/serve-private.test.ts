@@ -545,10 +545,11 @@ describe("nf's Tailscale entry and the board's lifecycle", () => {
     backgroundHomes.push(at.home);
     expect((await nf(at, ["serve", "--private", "on"])).code).toBe(0);
     at.tailscale.set({ bgDelayMs: 15_000 });
-    expect((await nf(at, ["serve", "--background"])).code).toBe(0);
+    const started = nf(at, ["serve", "--background"]);
     await until(() => at.tailscale.calls().some((argv) => argv.includes("--bg")));
     expect((await nf(at, ["serve", "--private", "off"])).code).toBe(0);
     expect(at.tailscale.serveConfig()).toEqual({});
+    expect((await started).code).toBe(0);
 
     await until(
       () =>
@@ -559,6 +560,52 @@ describe("nf's Tailscale entry and the board's lifecycle", () => {
     );
     expect(at.tailscale.serveConfig()).toEqual({ TCP: {}, Web: {} });
     expect(privateRecord(at)).toBeNull();
+  });
+
+  test("after stop, --background republishes private access before it returns", async () => {
+    const at = await newHome();
+    backgroundHomes.push(at.home);
+    expect((await nf(at, ["serve", "--private", "on"])).code).toBe(0);
+    expect((await nf(at, ["serve", "--background"])).code).toBe(0);
+    await until(() => sameJson(at.tailscale.serveConfig(), ours(at.port)));
+    expect((await nf(at, ["serve", "stop"])).code).toBe(0);
+    expect(at.tailscale.serveConfig()).toEqual({ TCP: {}, Web: {} });
+    expect(existsSync(join(at.home, "serve", "tailnet.json"))).toBe(false);
+
+    at.tailscale.set({ bgDelayMs: 1_500 });
+    expect((await nf(at, ["serve", "--background"])).code).toBe(0);
+    expect(at.tailscale.serveConfig()).toEqual(ours(at.port));
+    expect((await nf(at, ["serve", "--private", "status"])).out).toContain(
+      "published, tailnet only",
+    );
+
+    expect((await nf(at, ["serve", "stop"])).code).toBe(0);
+    const moved = await freePort();
+    at.tailscale.set({ bgDelayMs: 1_500 });
+    expect((await nf(at, ["serve", "--background", "--port", String(moved)])).code).toBe(0);
+    expect(at.tailscale.serveConfig()).toEqual(ours(moved));
+    const status = await nf(at, ["serve", "--private", "status"]);
+    expect(status.out).toContain("published, tailnet only");
+    expect(status.out).toContain(`private access on at ${privateOrigin(moved)}/`);
+  });
+
+  test("--private off followed by stop and start publishes nothing", async () => {
+    const at = await newHome();
+    backgroundHomes.push(at.home);
+    expect((await nf(at, ["serve", "--private", "on"])).code).toBe(0);
+    expect((await nf(at, ["serve", "--background"])).code).toBe(0);
+    expect(at.tailscale.serveConfig()).toEqual(ours(at.port));
+    expect((await nf(at, ["serve", "--private", "off"])).code).toBe(0);
+    expect(at.tailscale.serveConfig()).toEqual({ TCP: {}, Web: {} });
+    expect((await nf(at, ["serve", "stop"])).code).toBe(0);
+
+    const before = at.tailscale.calls().length;
+    expect((await nf(at, ["serve", "--background"])).code).toBe(0);
+    const calls = at.tailscale.calls().slice(before);
+    expect(calls.some((argv) => argv.includes("--bg"))).toBe(false);
+    expect(at.tailscale.serveConfig()).toEqual({ TCP: {}, Web: {} });
+    const status = await nf(at, ["serve", "--private", "status"]);
+    expect(status.out).toContain("private access off");
   });
 
   test("nf serve stop removes an entry nf added even with private access off", async () => {

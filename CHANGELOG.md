@@ -51,6 +51,10 @@ What changed for people who use `nf`, newest first. How to update is in
   task is accepted, which kept a reopened task out of `nf task next`. (NF-156)
 - `nf attempt start` no longer leaves a live attempt on a task that was accepted at the same moment.
   (NF-156)
+- Restarting the background board with `nf serve stop` and `nf serve --background` publishes its
+  private Tailscale entry before `--background` returns, so `nf serve --private status` right after
+  it says published instead of missing. A port change on restart moves the entry to the new port.
+  (NF-153)
 
 ## 0.7.0 (2026-12-22)
 

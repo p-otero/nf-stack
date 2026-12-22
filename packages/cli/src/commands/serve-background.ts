@@ -34,6 +34,7 @@ import {
   logLine,
   namesThisProcess,
   prepareState,
+  readPrivate,
   readPublishedPort,
   readRecord,
   recordWrittenAt,
@@ -169,6 +170,17 @@ export function ownBoard(home: string, port: number, holder: Holder): Running | 
 const ownServer = async (home: string, port: number): Promise<Running | null> =>
   ownBoard(home, port, await portHolder(port, ASKED_PROBE_MS));
 
+/* oxlint-disable no-await-in-loop -- waits for another process */
+async function waitForClaim(home: string, pid: number | null, before: string): Promise<void> {
+  for (const deadline = Date.now() + START_MS; Date.now() < deadline;) {
+    if (readPrivate(home) === null || (pid !== null && !isAlive(pid))) return;
+    const line = lastLogLine(home);
+    if (line !== before && /private access (?:at |is not available:)/.test(line)) return;
+    await delay(POLL_MS);
+  }
+}
+/* oxlint-enable no-await-in-loop */
+
 /** A server being started counts once it answers, so a busy one it replaces is not taken for it. */
 async function answering(home: string, port: number): Promise<Running | null> {
   const running = await ownServer(home, port);
@@ -264,8 +276,12 @@ async function start(
     }
   }
   claimStart(home);
+  const logBefore = lastLogLine(home);
   const launched = await launchServer(launchOptions(cli, port));
   const running = await waitUntilRunning(home, port, launched, replaced);
+  if (running.health.background === true && readPrivate(home) !== null) {
+    await waitForClaim(home, running.health.pid ?? null, logBefore);
+  }
   return { ...running, reused: false };
 }
 
