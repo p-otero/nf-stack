@@ -71,6 +71,7 @@ const deliverWith = (f: Fixture, t3: FakeT3, state: string, timeoutMs?: number) 
   };
 
 const OTHER_MACHINE = "machine-of-the-laptop";
+const NOT_RUNNING = "No running T3 Code server uses C:\\t3. Start T3 Code, then retry.";
 
 const drainWith = (f: Fixture, t3: FakeT3, state: string) =>
   f.run(
@@ -348,7 +349,7 @@ describe("delivering answers", () => {
   test("a message never expires: days later and after many failed tries it is still sent", async () => {
     const f = await fixture();
     const t3 = fakeT3();
-    t3.configure({ stderr: "no running T3 Code server", exitCode: 1 });
+    t3.configure({ stderr: NOT_RUNNING, exitCode: 1 });
     const state = t3State();
     const question = await ask(f);
     const { messages } = await f.run(answerOnBoard([{ question: question.id, option: "o1" }]));
@@ -410,6 +411,49 @@ describe("delivering answers", () => {
       state: COORDINATOR_MESSAGE_STATE.SENT,
       t3_message_id: "message-landed",
       t3_run_id: "run-landed",
+    });
+  });
+
+  test("a timeout, then a stopped server, then the first try landing: the answers go once", async () => {
+    const f = await fixture();
+    const t3 = sentT3();
+    const state = t3State();
+    const question = await ask(f);
+    const { messages } = await f.run(answerOnBoard([{ question: question.id, option: "o1" }]));
+    const message = messages[0];
+    if (message === undefined) throw new Error("expected one message");
+    t3.configure({ delayMs: 800 });
+    expect((await deliverWith(f, t3, state.file, 300)(message))?.error_kind).toBe(
+      NOTICE_ERROR_KIND.UNREACHABLE,
+    );
+
+    const deliver = deliverWith(f, t3, state.file);
+    t3.configure({
+      stderr: "No running T3 Code server uses C:\\t3. Start T3 Code, then retry.",
+      exitCode: 1,
+    });
+    expect(await deliver((await f.run(findMessage(message.id))) ?? message)).toMatchObject({
+      state: COORDINATOR_MESSAGE_STATE.FAILED,
+      error_kind: NOTICE_ERROR_KIND.SERVER_NOT_RUNNING,
+      tries: 2,
+    });
+    const calls = t3.calls().length;
+    userMessage(state.db, {
+      id: "message-first-try",
+      thread: CHECKOUT,
+      run: "run-first-try",
+      text: message.text,
+      createdAt: message.created_at,
+    });
+    t3.configure({ json: { threadId: CHECKOUT, messageId: "message-twice", delivery: "started" } });
+
+    const third = await deliver((await f.run(findMessage(message.id))) ?? message);
+
+    expect(t3.calls()).toHaveLength(calls);
+    expect(third).toMatchObject({
+      state: COORDINATOR_MESSAGE_STATE.SENT,
+      t3_message_id: "message-first-try",
+      tries: 3,
     });
   });
 
@@ -530,7 +574,7 @@ describe("the inbox view", () => {
     const gone = await ask(f);
     await f.run(answerOnBoard([{ question: gone.id, text: "yes" }]));
     await drainWith(f, t3, state.file);
-    t3.configure({ stderr: "no running T3 Code server", exitCode: 1 });
+    t3.configure({ stderr: NOT_RUNNING, exitCode: 1 });
     const offline = await ask(f, { threadId: SEARCH, title: "Which engine?" });
     await f.run(answerOnBoard([{ question: offline.id, text: "the database" }]));
     await drainWith(f, t3, state.file);
@@ -549,7 +593,7 @@ describe("the inbox view", () => {
     expect(view.waiting).toEqual({ T: 1 });
     expect(view.messages.map((message) => [message.thread, message.reason])).toEqual([
       [CHECKOUT, `Thread '${CHECKOUT}' was not found.`],
-      [SEARCH, "no running T3 Code server"],
+      [SEARCH, NOT_RUNNING],
     ]);
   });
 });

@@ -35,13 +35,17 @@ const SendResult = Schema.Struct({
 });
 const decodeSendResult = Schema.decodeUnknownOption(Schema.fromJsonString(SendResult));
 
-/** The one stderr line a failure is reported with, and the kind that decides its retry. */
+/**
+ * The lines `t3 thread send` prints on stderr, as its bundled CLI and server word them, and the kind
+ * each one decides. Only a definite refusal of this message or thread is `rejected`: anything else,
+ * "Connection refused" included, may pass and is retried as `unreachable`.
+ */
 const FAILURE_KINDS: readonly (readonly [RegExp, NoticeErrorKind])[] = [
-  [/no running t3 code server/i, NOTICE_ERROR_KIND.SERVER_NOT_RUNNING],
-  [/could not reach the t3 code server/i, NOTICE_ERROR_KIND.UNREACHABLE],
-  [/was not found/i, NOTICE_ERROR_KIND.THREAD_NOT_FOUND],
+  [/^No running T3 Code server uses /m, NOTICE_ERROR_KIND.SERVER_NOT_RUNNING],
+  [/^Could not reach the T3 Code server /m, NOTICE_ERROR_KIND.UNREACHABLE],
+  [/^Thread \S+ (?:was not found|is deleted)\b/im, NOTICE_ERROR_KIND.THREAD_NOT_FOUND],
   [
-    /\bis empty\b|\binvalid\b|\bnot allowed\b|\bforbidden\b|\brefused\b|\barchived\b|\btoo (long|large)\b|^usage:/im,
+    /^(?:The message is empty\.|'[^']*' is not a thread id\.|Thread \S+ is archived\b|Thread \S+ is waiting on |The server refused the (?:arguments|request): |This T3 Code server has no \S+ tool\.)/m,
     NOTICE_ERROR_KIND.REJECTED,
   ],
 ];
@@ -254,19 +258,15 @@ const make = Effect.fn("CoordinatorNotifier.make")(function* (options: Coordinat
   const platform = options.platform ?? process.platform;
 
   /**
-   * A try that left the row `sending` or broke off `unreachable` may have reached T3, so the
-   * message it left behind decides before another send. A person's Notify again clears the error
-   * but keeps the tries, so a retried row is checked too. Only `t3_missing` and
-   * `server_not_running`, which never reached the server, skip the check.
+   * Any earlier try may have reached T3, even one whose last failure says it never could: a try
+   * that timed out can land after a later one found T3 stopped. So every row tried before, or
+   * left `sending`, looks for its message before another send; the check only reads.
    */
   const landed = Effect.fnUntraced(function* (row: Outbound) {
-    const neverReached =
-      row.error_kind === NOTICE_ERROR_KIND.T3_MISSING ||
-      row.error_kind === NOTICE_ERROR_KIND.SERVER_NOT_RUNNING;
     const uncertain =
       row.state === COORDINATOR_NOTICE_STATE.SENDING ||
       row.error_kind === NOTICE_ERROR_KIND.UNREACHABLE ||
-      (row.tries > 0 && !neverReached);
+      row.tries > 0;
     if (!uncertain || row.thread_id === null) return null;
     const query = { threadId: row.thread_id, text: row.text, since: row.created_at };
     return yield* findLandedMessage(options.t3State, query).pipe(

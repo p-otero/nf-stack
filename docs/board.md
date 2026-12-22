@@ -223,8 +223,9 @@ only its own answers:
 The message goes through `t3 thread send` like a review notice, with its retries and landed check, but
 it never expires: one not delivered is retried on every sync pass, with the notices' backoff, until it
 arrives. It stops only when T3 says the thread is gone or refuses the message; an error `t3` prints
-that NF does not recognise is retried. **Notify again** sends it at once, after checking that an
-earlier try did not land, so a send that timed out but arrived is not sent twice. A message to a
+that NF does not recognise is retried. **Notify again** sends it at once. Every send after the first,
+automatic or not, first checks whether an earlier try landed, so a send that timed out but arrived is
+not sent twice. A message to a
 thread that is gone stays listed but leaves the count.
 
 A question is answered and delivered only on the machine it was asked on: the board refuses an answer
