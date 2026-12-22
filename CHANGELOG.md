@@ -3,7 +3,18 @@
 What changed for people who use `nf`, newest first. How to update is in
 [Upgrading](docs/upgrading.md). The data in `~/.nf` migrates by itself, after a backup.
 
-## 0.7.0 (unreleased)
+## 0.7.0 (2026-12-22)
+
+### What you must do
+
+- **The first 0.7.0 command migrates the store to schema v16:** it first writes a backup,
+  `$NF_HOME/backups/nf-pre-v15-<timestamp>.db`; after that, 0.6.0 cannot open the store. Going back
+  to 0.6.0 needs the backup and loses questions, answers and any task changes made since the
+  upgrade. [Details](docs/upgrading.md#upgrading-from-060).
+- **If your scripts pass a value starting with one dash after an option that takes a value:** it is
+  now taken as that value. `nf task add --title -x` creates a task titled "-x", where 0.6.0 refused
+  it; `--opt --word` still fails as "ambiguous".
+  [Details](docs/upgrading.md#upgrading-from-060).
 
 ### Changed
 
@@ -30,11 +41,11 @@ What changed for people who use `nf`, newest first. How to update is in
   board's new **Inbox** tab shows the waiting questions with a count, grouped by the coordinator that
   asked. You pick an option or write an answer in place, and one **Send** gives each coordinator a
   single message with only its own answers, through the same `t3 thread send` delivery as review
-  notices. An answer that is not delivered stays saved and is retried until it arrives or its thread
-  is gone; it never expires. `nf question withdraw` and `nf question answered` close a question the
-  coordinator no longer needs or that you answered in chat, and `nf question list` shows them.
-  Inside a T3 thread only the thread that asked closes its question, unless `--force <reason>`.
-  [Details](docs/board.md#inbox). (NF-137)
+  notices. An answer that is not delivered stays saved and is retried until the message arrives, when
+  its thread is gone, or when T3 refuses it; it never expires. `nf question withdraw` and
+  `nf question answered` close a question the coordinator no longer needs or that you answered in
+  chat, and `nf question list` shows them. Inside a T3 thread only the thread that asked closes its
+  question, unless `--force <reason>`. [Details](docs/board.md#inbox). (NF-137)
 
 ### Fixed
 
@@ -46,11 +57,11 @@ What changed for people who use `nf`, newest first. How to update is in
   Commands that start the board wait about a second for its answer, and `nf serve status` up to 10 s.
   `nf serve stop` on a busy board waits up to 30 s for it to leave and fails with `serve_stuck` if it
   is still busy. (NF-148)
-- `-h` right after an option that takes a value is that value: `nf task intervene NF-001 --note -h`
-  records the note `-h`. Where an option name stands, `-h` and `--help` still print the help.
-  `--help` right after such an option is now taken as its value and refused:
-  `nf task add --title --help` fails with "Option '--title' argument is ambiguous" instead of
-  printing the help. (NF-148)
+- A value starting with one dash, placed after an option that takes a value, is that value:
+  `nf task intervene NF-001 --note -h` records the note `-h`, and `nf task add --title -x` titles the
+  task `-x`. Where an option name stands, `-h` and `--help` still print the help. `--help` right
+  after such an option is now taken as its value and refused: `nf task add --title --help` fails
+  with "Option '--title' argument is ambiguous" instead of printing the help. (NF-148)
 - The Git tab asks git for its version again after that failed, instead of using the slower
   per-branch reads until nf restarts. (NF-148)
 

@@ -396,7 +396,7 @@ const stop = Effect.fn("cli.serve.stop")(function* (argv: string[]) {
   if (running !== null && !(yield* asked(() => waitUntilGone(running)))) {
     return yield* new NfError({
       code: "serve_stuck",
-      message: `the nf serve at ${boardUrl(running.port)}${pidText(running.health)} was told to stop and still answers`,
+      message: `the nf serve at ${boardUrl(running.port)}${pidText(running.health)} was told to stop and is still running`,
     });
   }
   for (const port of portsToRelease(home, recordedPort(home))) {

@@ -25,6 +25,28 @@ The store records its schema version in SQLite's `user_version`. If a newer nf h
 older nf refuses it before opening it: it prints the store's version, its own latest version and the
 commands that update a checkout (`git pull && bun install`), and touches nothing.
 
+## Upgrading from 0.6.0
+
+### The store moves to schema v16
+
+The first 0.7.0 command moves the store to schema v16 and first writes a backup,
+`$NF_HOME/backups/nf-pre-v15-<timestamp>.db`. After that, 0.6.0 cannot open the store.
+
+To go back to 0.6.0:
+
+1. `nf serve stop`;
+2. `npm i -g @p.otero/nf-stack@0.6.0`;
+3. delete `$NF_HOME/nf.db-wal` and `$NF_HOME/nf.db-shm`;
+4. copy the backup over `$NF_HOME/nf.db`.
+
+Going back loses questions, answers and any task changes made since the upgrade.
+
+### A value starting with one dash
+
+Any value that starts with one dash, placed after an option that takes a value, is now taken as that
+value. For example, `nf task add --title -x` creates a task titled "-x", where 0.6.0 refused it.
+`--opt --word` still fails as "ambiguous".
+
 ## Upgrading from 0.5.0
 
 ### `nf task list --json` prints a summary

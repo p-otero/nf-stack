@@ -67,7 +67,7 @@ Split work by vertical slice (one user-visible path end to end), not by layer. L
 
 `<KEY> approved on the board.`, `<KEY> approved on the board: <comment>` or `<KEY> rejected on the board: <comment>`: re-read `nf task show <KEY>` first. Rejected: start the repair attempt quoting the comment. Approved: continue with the next ready task.
 
-`N answers from the board.` lists `<title> (<Q>) → <answer>`, with `Note:` lines: act on each as the user's decision for the tasks it blocks, in the order given.
+`1 answer from the board.` or `N answers from the board.` lists `<title> (<Q>) → <answer>`, with `Note:` lines: act on each as the user's decision for the tasks it blocks, in the order given.
 
 ## Accept
 

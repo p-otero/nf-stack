@@ -167,7 +167,9 @@ This writes a consistent snapshot to `$NF_HOME/backups/nf-<UTC timestamp>.db`. T
 made before a migration are pruned to the newest 10 files. `NF_BACKUP_KEEP=n` keeps another number;
 a value that is not a positive integer keeps 10.
 
-To restore a backup, copy it to `$NF_HOME/nf.db` while no `nf` command runs.
+To restore a backup, stop the board and delete `$NF_HOME/nf.db-wal` and `$NF_HOME/nf.db-shm`, then
+copy the backup to `$NF_HOME/nf.db` while no `nf` command runs. Otherwise the restored store can read
+as malformed.
 
 ### Cleaning up
 
