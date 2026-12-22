@@ -46,7 +46,7 @@ export const TASK_HELP: readonly HelpEntry[] = [
       ["--full", "--json prints the whole task record instead of the summary"],
     ],
     notes: [
-      "--json prints one summary per task: key, title, status, kind, profile, strategy, ui, parents, needs, the acceptance item count and how many pass, and updated_at.",
+      "--json prints one summary per task: key, title, status, kind, profile, strategy, ui, parents, needs, the acceptance item count and how many pass, blocker, decision_needed (null when empty) and updated_at.",
     ],
   },
   {

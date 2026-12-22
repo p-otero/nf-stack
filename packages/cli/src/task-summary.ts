@@ -14,6 +14,8 @@ export interface TaskSummary {
   readonly parents: readonly string[];
   readonly needs: readonly string[];
   readonly acceptance: { readonly total: number; readonly pass: number };
+  readonly blocker: unknown;
+  readonly decision_needed: string | null;
   readonly updated_at: string;
 }
 
@@ -33,6 +35,15 @@ export function taskSummary(t: Task, project?: string): TaskSummary {
       total: t.acceptance.length,
       pass: t.acceptance.filter((item) => item.result === ACCEPTANCE_RESULT.PASS).length,
     },
+    blocker: isEmpty(t.blocker) ? null : t.blocker,
+    decision_needed: isEmpty(t.decision_needed) ? null : t.decision_needed,
     updated_at: t.updated_at,
   };
+}
+
+function isEmpty(value: unknown): boolean {
+  if (value === null || value === undefined) return true;
+  if (typeof value === "string") return value.trim() === "";
+  if (Array.isArray(value)) return value.length === 0;
+  return typeof value === "object" && Object.keys(value).length === 0;
 }
