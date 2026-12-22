@@ -52,9 +52,11 @@ What changed for people who use `nf`, newest first. How to update is in
 - `nf attempt start` no longer leaves a live attempt on a task that was accepted at the same moment.
   (NF-156)
 - Restarting the background board with `nf serve stop` and `nf serve --background` publishes its
-  private Tailscale entry before `--background` returns, so `nf serve --private status` right after
-  it says published instead of missing. A port change on restart moves the entry to the new port.
-  (NF-153)
+  private Tailscale entry again, and a port change moves it to the new port. `nf serve --background`
+  waits a few seconds for the first claim and then returns saying publishing continues in the
+  background, rather than hanging. When Tailscale does not answer, the board retries with backoff
+  (30 s, 1 min, 2 min, then every 5 min), logs every try, and `nf serve --private status` shows the
+  retry; definite Tailscale refusals are not retried. (NF-153)
 
 ## 0.7.0 (2026-12-22)
 

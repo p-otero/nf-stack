@@ -38,15 +38,27 @@ const decodePrivate = Schema.decodeUnknownOption(Schema.fromJsonString(PrivateRe
 const PublishedRecord = Schema.Struct({ port: Schema.Int });
 const decodePublished = Schema.decodeUnknownOption(Schema.fromJsonString(PublishedRecord));
 
+/** A background board waiting to retry a private entry claim Tailscale did not answer. */
+const PrivateRetryRecord = Schema.Struct({ port: Schema.Int, reason: Schema.String });
+export type PrivateRetryRecord = typeof PrivateRetryRecord.Type;
+const decodePrivateRetry = Schema.decodeUnknownOption(Schema.fromJsonString(PrivateRetryRecord));
+
 /**
  * `$NF_HOME/serve`. Each file has one kind of writer, so no two processes overwrite each other's
  * news: servers write `server.json`, the stop and start commands `stopped`, launchers `starting`.
- * Except `private.json` (the private commands, a board that moves it) and `tailnet.json` (whoever
- * adds or removes nf's Tailscale entry).
+ * Except `private.json` (the private commands, a board that moves it), `tailnet.json` (whoever
+ * adds or removes nf's Tailscale entry) and `private-retry.json` (the board and the private commands).
  */
 const file = (
   home: string,
-  name: "server.json" | "stopped" | "starting" | "serve.log" | "private.json" | "tailnet.json",
+  name:
+    | "server.json"
+    | "stopped"
+    | "starting"
+    | "serve.log"
+    | "private.json"
+    | "tailnet.json"
+    | "private-retry.json",
 ) => join(home, "serve", name);
 
 export const logFile = (home: string): string => file(home, "serve.log");
@@ -105,6 +117,24 @@ export const writePrivate = (home: string, record: PrivateRecord): void => {
 
 export const clearPrivate = (home: string): void => {
   removeFile(file(home, "private.json"));
+};
+
+export function readPrivateRetry(home: string): PrivateRetryRecord | null {
+  try {
+    return Option.getOrNull(
+      decodePrivateRetry(readFileSync(file(home, "private-retry.json"), "utf8")),
+    );
+  } catch {
+    return null;
+  }
+}
+
+export const writePrivateRetry = (home: string, record: PrivateRetryRecord): void => {
+  writeFileSync(file(home, "private-retry.json"), JSON.stringify(record));
+};
+
+export const clearPrivateRetry = (home: string): void => {
+  removeFile(file(home, "private-retry.json"));
 };
 
 export function readPublishedPort(home: string): number | null {

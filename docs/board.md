@@ -175,8 +175,13 @@ How it works:
   origin.
 - The board adds the entry once it listens and removes it before it closes. `nf serve stop` removes
   the entry and its `tailnet.json` record, keeping the private-access choice in `private.json`; the
-  next `nf serve --background` publishes it again before the command returns, and `--private status`
-  then reports it. Tailscale keeps the
+  next `nf serve --background` publishes it again. The command waits a few seconds for the first
+  claim, then returns and says publishing continues in the background if Tailscale has not answered.
+  A background board whose claim timed out retries with backoff after 30 s, 1 min, 2 min and 5 min,
+  then every 5 min while private access is chosen and the board runs; every try is logged to
+  `serve.log`, and `nf serve --private status` shows `missing, retrying (tailscale did not answer)`.
+  A definite answer, such as Tailscale being signed out, Funnel or another owner, is not retried.
+  Tailscale keeps the
   entry when the board does not close cleanly: it crashes, is killed or the machine restarts. Until nf
   runs again, any other program that takes the port then is reachable from the tailnet, with no check
   of who asks. The next `nf serve status`, `nf serve stop`, `nf serve --private on` or command that
@@ -196,7 +201,7 @@ How it works:
   again; the board refuses that old address. `tailscale serve reset` clears it, along with every other
   serve entry of the machine.
 - When Tailscale is missing, stopped or signed out, `--private on` says what to do. The local board
-  never waits for Tailscale. nf looks for the `tailscale` command on `PATH` and where the installers
+  serves without waiting for Tailscale. nf looks for the `tailscale` command on `PATH` and where the installers
   put it (`C:\Program Files\Tailscale\tailscale.exe` on Windows); `NF_TAILSCALE_CLI` names another
   path. On Linux, `tailscale serve` may need operator rights: run
   `sudo tailscale set --operator=$USER` once.

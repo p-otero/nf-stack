@@ -23,7 +23,7 @@ import {
 } from "./serve-health.ts";
 import type { Health, Holder } from "./serve-health.ts";
 import { launchServer, startWithoutWaiting } from "./serve-launch.ts";
-import { portsToRelease, releaseEntry } from "./serve-tailnet.ts";
+import { awaitPrivateClaim, portsToRelease, releaseEntry } from "./serve-tailnet.ts";
 import type { LaunchOptions } from "./serve-launch.ts";
 import {
   claimStart,
@@ -34,7 +34,7 @@ import {
   logLine,
   namesThisProcess,
   prepareState,
-  readPrivate,
+  readPrivateRetry,
   readPublishedPort,
   readRecord,
   recordWrittenAt,
@@ -44,6 +44,7 @@ import {
 } from "./serve-state.ts";
 
 const ASKED_PROBE_MS = 5_000;
+const CLAIM_WAIT_MS = 5_000;
 const AUTO_PROBE_MS = 250;
 const AUTO_LEFTOVER_MS = 1_000;
 const START_MS = 60_000;
@@ -170,17 +171,6 @@ export function ownBoard(home: string, port: number, holder: Holder): Running | 
 const ownServer = async (home: string, port: number): Promise<Running | null> =>
   ownBoard(home, port, await portHolder(port, ASKED_PROBE_MS));
 
-/* oxlint-disable no-await-in-loop -- waits for another process */
-async function waitForClaim(home: string, pid: number | null, before: string): Promise<void> {
-  for (const deadline = Date.now() + START_MS; Date.now() < deadline;) {
-    if (readPrivate(home) === null || (pid !== null && !isAlive(pid))) return;
-    const line = lastLogLine(home);
-    if (line !== before && /private access (?:at |is not available:)/.test(line)) return;
-    await delay(POLL_MS);
-  }
-}
-/* oxlint-enable no-await-in-loop */
-
 /** A server being started counts once it answers, so a busy one it replaces is not taken for it. */
 async function answering(home: string, port: number): Promise<Running | null> {
   const running = await ownServer(home, port);
@@ -243,7 +233,7 @@ async function start(
   home: string,
   requested: number | null,
   unlessStopped: boolean,
-): Promise<(Running & { readonly reused: boolean }) | null> {
+): Promise<(Running & { readonly reused: boolean; readonly privatePending?: boolean }) | null> {
   if (!unlessStopped) setStopped(home, false);
   else if (isStopped(home)) return null;
   const recorded = recordedPort(home);
@@ -279,10 +269,12 @@ async function start(
   const logBefore = lastLogLine(home);
   const launched = await launchServer(launchOptions(cli, port));
   const running = await waitUntilRunning(home, port, launched, replaced);
-  if (running.health.background === true && readPrivate(home) !== null) {
-    await waitForClaim(home, running.health.pid ?? null, logBefore);
+  let privatePending = false;
+  if (running.health.background === true) {
+    const settled = await awaitPrivateClaim(home, logBefore, CLAIM_WAIT_MS);
+    privatePending = !settled || readPrivateRetry(home) !== null;
   }
-  return { ...running, reused: false };
+  return { ...running, reused: false, privatePending };
 }
 
 /** `nf serve --background`. */
@@ -295,13 +287,14 @@ export const startInBackground = Effect.fn("cli.serve.start")(function* (
   prepareState(home);
   const started = yield* asked(() => start(cli, home, requested, unlessStopped));
   if (started === null) return yield* Effect.void;
-  const { port, health, busy, reused } = started;
+  const { port, health, busy, reused, privatePending = false } = started;
   const url = boardUrl(port);
   return yield* cli.emit(
     { url, port, pid: health.pid ?? null, background: health.background === true, reused, busy },
     () =>
       `nf serve: ${reused ? "already running" : "running"} at ${url} ${placeText(health)}${pidText(health)}` +
       (busy ? ", slow to answer" : "") +
+      (privatePending ? "; private access is publishing in the background" : "") +
       (health.background === true ? "; stop it with 'nf serve stop'" : ""),
   );
 });

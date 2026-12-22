@@ -6,8 +6,10 @@ import { homeOf, ownBoard } from "./serve-background.ts";
 import { portHolder } from "./serve-health.ts";
 import {
   clearPrivate,
+  clearPrivateRetry,
   prepareState,
   readPrivate,
+  readPrivateRetry,
   recordedPort,
   writePrivate,
 } from "./serve-state.ts";
@@ -87,11 +89,13 @@ const turnOn = Effect.fn("cli.serve.private.on")(function* () {
   const running = yield* boardAnswers(home, port);
   if (running) {
     yield* asked(() => publishBoard(home, options, host, port)).pipe(
+      Effect.tap(() => Effect.sync(() => clearPrivateRetry(home))),
       Effect.tapError(() =>
         Effect.sync(() => (previous === null ? clearPrivate(home) : writePrivate(home, previous))),
       ),
     );
   } else {
+    yield* Effect.sync(() => clearPrivateRetry(home));
     yield* cleanUp(home, options, port);
   }
   const url = privateUrl(record);
@@ -109,7 +113,10 @@ const turnOff = Effect.fn("cli.serve.private.off")(function* () {
   const cli = yield* Cli;
   const home = homeOf(cli);
   const record = readPrivate(home);
-  yield* Effect.sync(() => clearPrivate(home));
+  yield* Effect.sync(() => {
+    clearPrivate(home);
+    clearPrivateRetry(home);
+  });
   if (record === null) {
     return yield* cli.emit(
       { private: false, removed: false },
@@ -133,7 +140,7 @@ const turnOff = Effect.fn("cli.serve.private.off")(function* () {
   );
 });
 
-const entryText = (entry: ServeEntry, running: boolean): string => {
+const entryText = (entry: ServeEntry, running: boolean, retrying: string | null): string => {
   if (entry === "ours")
     return running
       ? "published, tailnet only"
@@ -142,7 +149,9 @@ const entryText = (entry: ServeEntry, running: boolean): string => {
     return "left under the machine's old name: 'nf serve --private on' moves it";
   if (entry === "free")
     return running
-      ? "missing: 'nf serve --private on' publishes it again"
+      ? retrying === null
+        ? "missing: 'nf serve --private on' publishes it again"
+        : `missing, retrying (${retrying})`
       : "none while the board is down";
   if (entry === "foreign") return "taken by another Tailscale serve target";
   return "published to the internet with Funnel: the board refuses it";
@@ -172,6 +181,8 @@ const showStatus = Effect.fn("cli.serve.private.status")(function* () {
     ),
   );
   const running = yield* boardAnswers(home, record.port);
+  const retry = readPrivateRetry(home);
+  const retrying = retry !== null && retry.port === record.port && running ? retry.reason : null;
   const url = privateUrl(record);
   const tailscale =
     checked.problem ??
@@ -186,12 +197,16 @@ const showStatus = Effect.fn("cli.serve.private.status")(function* () {
       tailscale,
       entry: checked.entry,
       running,
+      retrying,
     },
     () =>
       [
         `nf serve: private access on at ${url}`,
         row("tailscale", tailscale),
-        row("entry", checked.entry === null ? "unknown" : entryText(checked.entry, running)),
+        row(
+          "entry",
+          checked.entry === null ? "unknown" : entryText(checked.entry, running, retrying),
+        ),
         row("board", running ? "running" : "not running: start it with 'nf serve --background'"),
         row("who", "only the Tailscale login that owns this machine"),
       ].join("\n"),
