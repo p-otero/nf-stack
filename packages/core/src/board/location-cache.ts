@@ -139,6 +139,12 @@ export function locationCache(options: LocationCacheOptions = {}): LocationCache
           (target) => Effect.asVoid(target.tags(pattern, commit)),
           generation.probe.tags(pattern, commit),
         ),
+      text: (args) =>
+        answer(
+          `text\u0000${args.join("\u0000")}`,
+          (target) => Effect.asVoid(target.text(args)),
+          generation.probe.text(args),
+        ),
     };
   };
 

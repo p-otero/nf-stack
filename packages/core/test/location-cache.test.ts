@@ -18,6 +18,7 @@ const NO_PROBES = (root: string): GitProbe => ({
   ref: () => Effect.succeed(null),
   contains: () => Effect.succeed(false),
   tags: () => Effect.succeed([]),
+  text: () => Effect.succeed(null),
 });
 
 /** Sources that name their own generation in every answer and record what each one was asked. */
@@ -132,6 +133,7 @@ describe("location cache", () => {
           ref: (name) => Effect.succeed(`${name}#${generation}`),
           contains: () => Effect.succeed(generation === 2),
           tags: () => Effect.succeed([]),
+          text: (args) => Effect.succeed(`${args.join(" ")}#${generation}`),
         };
       },
     });
@@ -141,9 +143,11 @@ describe("location cache", () => {
     now = 1_000;
     expect(await run(stale.ref("refs/heads/main"))).toBe("refs/heads/main#1");
     expect(await run(stale.contains("abc", "refs/heads/main"))).toBe(false);
+    expect(await run(stale.text(["diff", "a..b"]))).toBe("diff a..b#1");
     await run(cache.refresh);
     expect(probed).toEqual(["/repo", "/repo"]);
     expect(await run(cache.gitProbe("/repo").contains("abc", "refs/heads/main"))).toBe(true);
+    expect(await run(cache.gitProbe("/repo").text(["diff", "a..b"]))).toBe("diff a..b#2");
   });
 
   test("PR facts stay null when gh is missing, and a refresh never throws", async () => {
