@@ -28,6 +28,21 @@ if (command === "status --json") {
 } else if (command === "serve status --json") {
   process.stdout.write(JSON.stringify(state.serve));
 } else if (argv[0] === "serve" && argv[1] === "--bg" && httpPort(argv[2]) && argv.length === 4) {
+  if (state.hangBg > 0) {
+    state.hangBg -= 1;
+    writeFileSync(statePath, JSON.stringify(state));
+    const parent = process.ppid;
+    const until = Date.now() + 60_000;
+    while (Date.now() < until) {
+      await new Promise((resume) => setTimeout(resume, 100));
+      try {
+        process.kill(parent, 0);
+      } catch {
+        break;
+      }
+    }
+    process.exit(0);
+  }
   if (state.refusal) fail(state.refusal);
   if (state.bgDelayMs > 0) {
     await new Promise((resume) => setTimeout(resume, state.bgDelayMs));
@@ -76,6 +91,8 @@ export interface FakeTailscaleState {
   readonly refusal?: string;
   /** Holds `serve --bg` this long before it applies, as a slow tailscaled would. */
   readonly bgDelayMs?: number;
+  /** Number of `serve --bg` calls that hang past a lowered timeout without applying. */
+  readonly hangBg?: number;
   readonly serve?: unknown;
 }
 
@@ -112,6 +129,7 @@ export function fakeTailscale(): FakeTailscale {
         daemon: state.daemon ?? "up",
         refusal: state.refusal ?? null,
         bgDelayMs: state.bgDelayMs ?? 0,
+        hangBg: state.hangBg ?? 0,
         serve: state.serve ?? {},
       }),
     );

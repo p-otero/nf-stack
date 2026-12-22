@@ -8,6 +8,17 @@ import { HOST } from "./serve-health.ts";
 const STATUS_MS = 10_000;
 const CHANGE_MS = 30_000;
 const MAX_OUTPUT_CHARS = 1024 * 1024;
+const MAX_TIMER_MS = 2 ** 31 - 1;
+
+const overrideMs = (text: string | undefined, min: number): number | null => {
+  if (text === undefined) return null;
+  const value = Number(text);
+  if (!Number.isFinite(value) || value <= 0) return null;
+  return Math.min(MAX_TIMER_MS, Math.max(min, Math.floor(value)));
+};
+
+const timeoutOf = (options: TailscaleOptions, name: string, fallback: number): number =>
+  overrideMs(options.env[name], 1) ?? fallback;
 
 type Environment = Record<string, string | undefined>;
 
@@ -17,7 +28,14 @@ export interface TailscaleOptions {
 }
 
 /** Why the tailnet cannot carry the board right now, in words the person can act on. */
-export class TailscaleUnavailable extends Error {}
+export class TailscaleUnavailable extends Error {
+  readonly timedOut: boolean;
+
+  constructor(message: string, timedOut = false) {
+    super(message);
+    this.timedOut = timedOut;
+  }
+}
 
 interface Launcher {
   readonly path: string;
@@ -71,7 +89,7 @@ function findLauncher({ env, platform = process.platform }: TailscaleOptions): L
   return { path, batch: process.platform === "win32" && /\.(cmd|bat)$/i.test(path) };
 }
 
-function run(options: TailscaleOptions, args: readonly string[], timeoutMs: number): Promise<Ran> {
+function run(options: TailscaleOptions, args: readonly string[], limitMs: number): Promise<Ran> {
   const launcher = findLauncher(options);
   const [file, argv] = launcher.batch
     ? [
@@ -89,10 +107,21 @@ function run(options: TailscaleOptions, args: readonly string[], timeoutMs: numb
     let stdout = "";
     let stderr = "";
     let timedOut = false;
-    const timer = setTimeout(() => {
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const finish = (ran: Ran) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resume(ran);
+    };
+    timer = setTimeout(() => {
       timedOut = true;
       child.kill();
-    }, timeoutMs);
+      child.stdout.destroy();
+      child.stderr.destroy();
+      finish({ exitCode: null, timedOut: true, stdout, stderr });
+    }, limitMs);
     child.stdout.on("data", (chunk: Buffer) => {
       if (stdout.length < MAX_OUTPUT_CHARS) stdout += chunk.toString("utf8");
     });
@@ -100,12 +129,13 @@ function run(options: TailscaleOptions, args: readonly string[], timeoutMs: numb
       if (stderr.length < MAX_OUTPUT_CHARS) stderr += chunk.toString("utf8");
     });
     child.on("error", () => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
       reject(new TailscaleUnavailable(NOT_INSTALLED));
     });
     child.on("close", (exitCode) => {
-      clearTimeout(timer);
-      resume({ exitCode, timedOut, stdout, stderr });
+      finish({ exitCode, timedOut, stdout, stderr });
     });
   });
 }
@@ -196,8 +226,13 @@ function identityOf(ran: Ran): TailnetIdentity {
 
 /** `tailscale status --json`, which only reads. */
 export async function tailnetIdentity(options: TailscaleOptions): Promise<TailnetIdentity> {
-  const ran = await run(options, ["status", "--json"], STATUS_MS);
-  if (ran.timedOut) throw new TailscaleUnavailable(`${NOT_RUNNING} (tailscale did not answer)`);
+  const ran = await run(
+    options,
+    ["status", "--json"],
+    timeoutOf(options, "NF_TAILSCALE_STATUS_MS", STATUS_MS),
+  );
+  if (ran.timedOut)
+    throw new TailscaleUnavailable(`${NOT_RUNNING} (tailscale did not answer)`, true);
   return identityOf(ran);
 }
 
@@ -269,9 +304,19 @@ export async function serveEntry(
   host: string,
   port: number,
 ): Promise<ServeEntry> {
-  const ran = await run(options, ["serve", "status", "--json"], STATUS_MS);
+  const ran = await run(
+    options,
+    ["serve", "status", "--json"],
+    timeoutOf(options, "NF_TAILSCALE_STATUS_MS", STATUS_MS),
+  );
   const decoded = ran.exitCode === 0 ? decodeServeConfig(ran.stdout) : Option.none();
   if (Option.isNone(decoded)) {
+    if (ran.timedOut) {
+      throw new TailscaleUnavailable(
+        "tailscale serve status failed: tailscale did not answer",
+        true,
+      );
+    }
     throw new TailscaleUnavailable(
       `tailscale serve status failed: ${firstLine(ran.stderr) || "no readable answer"}`,
     );
@@ -290,11 +335,14 @@ const changeFailure = (ran: Ran, platform: NodeJS.Platform): TailscaleUnavailabl
     );
   }
   const detail = ran.timedOut ? "tailscale did not answer" : firstLine(ran.stderr);
-  return new TailscaleUnavailable(`tailscale serve failed: ${detail || "no reason given"}`);
+  return new TailscaleUnavailable(
+    `tailscale serve failed: ${detail || "no reason given"}`,
+    ran.timedOut,
+  );
 };
 
 async function change(options: TailscaleOptions, args: readonly string[]): Promise<void> {
-  const ran = await run(options, args, CHANGE_MS);
+  const ran = await run(options, args, timeoutOf(options, "NF_TAILSCALE_CHANGE_MS", CHANGE_MS));
   if (ran.exitCode !== 0 || ran.timedOut) {
     throw changeFailure(ran, options.platform ?? process.platform);
   }

@@ -106,8 +106,8 @@ function nf(at: At, args: readonly string[], env: NodeJS.ProcessEnv = at.env): P
 }
 
 /** A terminal `nf serve` on the home's port, ready once it prints its URL. */
-function serveInTerminal(at: At): Promise<void> {
-  const child = spawn(NODE, [BIN, "serve", "--port", String(at.port)], {
+function serveInTerminal(at: At, port = at.port): Promise<ChildProcess> {
+  const child = spawn(NODE, [BIN, "serve", "--port", String(port)], {
     cwd: at.home,
     env: at.env,
     stdio: ["ignore", "pipe", "pipe"],
@@ -117,7 +117,7 @@ function serveInTerminal(at: At): Promise<void> {
     let out = "";
     child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
       out += chunk;
-      if (out.includes("nf serve: http://localhost:")) resume();
+      if (out.includes("nf serve: http://localhost:")) resume(child);
     });
     child.once("exit", () => reject(new Error(`nf serve ended: ${out}`)));
   });
@@ -197,7 +197,9 @@ async function until(check: () => boolean | Promise<boolean>, ms = 60_000): Prom
 afterEach(async () => {
   for (const child of children.splice(0)) {
     child.kill();
-    if (child.exitCode === null) await new Promise((resume) => child.once("exit", resume));
+    if (child.exitCode === null && child.signalCode === null) {
+      await new Promise((resume) => child.once("exit", resume));
+    }
   }
   for (const home of backgroundHomes.splice(0)) {
     await new Promise((resume) =>
@@ -545,10 +547,11 @@ describe("nf's Tailscale entry and the board's lifecycle", () => {
     backgroundHomes.push(at.home);
     expect((await nf(at, ["serve", "--private", "on"])).code).toBe(0);
     at.tailscale.set({ bgDelayMs: 15_000 });
-    expect((await nf(at, ["serve", "--background"])).code).toBe(0);
+    const started = nf(at, ["serve", "--background"]);
     await until(() => at.tailscale.calls().some((argv) => argv.includes("--bg")));
     expect((await nf(at, ["serve", "--private", "off"])).code).toBe(0);
     expect(at.tailscale.serveConfig()).toEqual({});
+    expect((await started).code).toBe(0);
 
     await until(
       () =>
@@ -559,6 +562,185 @@ describe("nf's Tailscale entry and the board's lifecycle", () => {
     );
     expect(at.tailscale.serveConfig()).toEqual({ TCP: {}, Web: {} });
     expect(privateRecord(at)).toBeNull();
+  });
+
+  test("after stop, --background republishes private access before it returns", async () => {
+    const at = await newHome();
+    backgroundHomes.push(at.home);
+    expect((await nf(at, ["serve", "--private", "on"])).code).toBe(0);
+    expect((await nf(at, ["serve", "--background"])).code).toBe(0);
+    await until(() => sameJson(at.tailscale.serveConfig(), ours(at.port)));
+    expect((await nf(at, ["serve", "stop"])).code).toBe(0);
+    expect(at.tailscale.serveConfig()).toEqual({ TCP: {}, Web: {} });
+    expect(existsSync(join(at.home, "serve", "tailnet.json"))).toBe(false);
+
+    at.tailscale.set({ bgDelayMs: 1_500 });
+    expect((await nf(at, ["serve", "--background"])).code).toBe(0);
+    expect(at.tailscale.serveConfig()).toEqual(ours(at.port));
+    expect((await nf(at, ["serve", "--private", "status"])).out).toContain(
+      "published, tailnet only",
+    );
+
+    expect((await nf(at, ["serve", "stop"])).code).toBe(0);
+    const moved = await freePort();
+    at.tailscale.set({ bgDelayMs: 1_500 });
+    expect((await nf(at, ["serve", "--background", "--port", String(moved)])).code).toBe(0);
+    expect(at.tailscale.serveConfig()).toEqual(ours(moved));
+    const status = await nf(at, ["serve", "--private", "status"]);
+    expect(status.out).toContain("published, tailnet only");
+    expect(status.out).toContain(`private access on at ${privateOrigin(moved)}/`);
+  });
+
+  test("--private off followed by stop and start publishes nothing", async () => {
+    const at = await newHome();
+    backgroundHomes.push(at.home);
+    expect((await nf(at, ["serve", "--private", "on"])).code).toBe(0);
+    expect((await nf(at, ["serve", "--background"])).code).toBe(0);
+    expect(at.tailscale.serveConfig()).toEqual(ours(at.port));
+    expect((await nf(at, ["serve", "--private", "off"])).code).toBe(0);
+    expect(at.tailscale.serveConfig()).toEqual({ TCP: {}, Web: {} });
+    expect((await nf(at, ["serve", "stop"])).code).toBe(0);
+
+    const before = at.tailscale.calls().length;
+    expect((await nf(at, ["serve", "--background"])).code).toBe(0);
+    const calls = at.tailscale.calls().slice(before);
+    expect(calls.some((argv) => argv.includes("--bg"))).toBe(false);
+    expect(at.tailscale.serveConfig()).toEqual({ TCP: {}, Web: {} });
+    const status = await nf(at, ["serve", "--private", "status"]);
+    expect(status.out).toContain("private access off");
+  });
+
+  test("a claim Tailscale did not answer retries until it publishes", async () => {
+    const at = await newHome();
+    backgroundHomes.push(at.home);
+    const env = {
+      ...at.env,
+      NF_TAILSCALE_CHANGE_MS: "1000",
+      NF_TAILSCALE_RETRY_MS: "3000",
+    };
+    at.tailscale.set({ hangBg: 1 });
+    expect((await nf(at, ["serve", "--private", "on"], env)).code).toBe(0);
+    expect((await nf(at, ["serve", "--background"], env)).code).toBe(0);
+
+    const retrying = await nf(at, ["serve", "--private", "status"], env);
+    expect(retrying.out).toContain("missing, retrying (tailscale did not answer)");
+    expect(retrying.out).not.toContain("missing: 'nf serve --private on'");
+
+    await until(() => sameJson(at.tailscale.serveConfig(), ours(at.port)), 15_000);
+    const status = await nf(at, ["serve", "--private", "status"], env);
+    expect(status.out).toContain("published, tailnet only");
+    expect(existsSync(join(at.home, "serve", "private-retry.json"))).toBe(false);
+    expect(at.tailscale.calls().filter((argv) => argv[1] === "--bg")).toHaveLength(2);
+    const log = readFileSync(join(at.home, "serve", "serve.log"), "utf8");
+    expect(log).toContain("private access is not available:");
+    expect(log).toContain("tailscale did not answer");
+    expect(log).toContain(`private access at ${privateOrigin(at.port)}/`);
+  });
+
+  test("--background returns while a claim is still waiting", async () => {
+    const at = await newHome();
+    backgroundHomes.push(at.home);
+    const env = {
+      ...at.env,
+      NF_TAILSCALE_CHANGE_MS: "12000",
+      NF_TAILSCALE_RETRY_MS: "1000",
+    };
+    at.tailscale.set({ hangBg: 1 });
+    expect((await nf(at, ["serve", "--private", "on"], env)).code).toBe(0);
+    const startedAt = Date.now();
+    const started = await nf(at, ["serve", "--background"], env);
+    expect(started.code).toBe(0);
+    expect(started.out).toContain("private access is publishing in the background");
+    expect(Date.now() - startedAt).toBeLessThan(8_000);
+
+    await until(() => sameJson(at.tailscale.serveConfig(), ours(at.port)), 20_000);
+    const status = await nf(at, ["serve", "--private", "status"], env);
+    expect(status.out).toContain("published, tailnet only");
+  });
+
+  test("a terminal board on another port does not stop the background board's retry", async () => {
+    const at = await newHome();
+    backgroundHomes.push(at.home);
+    const env = {
+      ...at.env,
+      NF_TAILSCALE_CHANGE_MS: "1000",
+      NF_TAILSCALE_RETRY_MS: "6000",
+    };
+    at.tailscale.set({ hangBg: 1 });
+    expect((await nf(at, ["serve", "--private", "on"], env)).code).toBe(0);
+    expect((await nf(at, ["serve", "--background"], env)).code).toBe(0);
+    const retryFile = join(at.home, "serve", "private-retry.json");
+    expect(existsSync(retryFile)).toBe(true);
+
+    const other = await freePort();
+    const terminal = await serveInTerminal(at, other);
+    terminal.kill();
+    if (terminal.exitCode === null) {
+      await new Promise((resume) => terminal.once("exit", resume));
+    }
+    expect(existsSync(retryFile)).toBe(true);
+
+    await until(() => sameJson(at.tailscale.serveConfig(), ours(at.port)), 15_000);
+    const status = await nf(at, ["serve", "--private", "status"], env);
+    expect(status.out).toContain("published, tailnet only");
+    expect(existsSync(retryFile)).toBe(false);
+  });
+
+  test("timeout overrides are clamped and invalid ones ignored", async () => {
+    const at = await newHome();
+    backgroundHomes.push(at.home);
+    expect((await nf(at, ["serve", "--background"])).code).toBe(0);
+    at.tailscale.set({ bgDelayMs: 300 });
+    const env = {
+      ...at.env,
+      NF_TAILSCALE_CHANGE_MS: "9999999999999",
+      NF_TAILSCALE_STATUS_MS: "not-a-number",
+    };
+    const on = await nf(at, ["serve", "--private", "on"], env);
+    expect(on.code).toBe(0);
+    expect(at.tailscale.serveConfig()).toEqual(ours(at.port));
+  });
+
+  test("--private off during a retrying claim does not write retry state again", async () => {
+    const at = await newHome();
+    backgroundHomes.push(at.home);
+    const env = {
+      ...at.env,
+      NF_TAILSCALE_CHANGE_MS: "3000",
+      NF_TAILSCALE_RETRY_MS: "10",
+    };
+    at.tailscale.set({ hangBg: 2 });
+    expect((await nf(at, ["serve", "--private", "on"], env)).code).toBe(0);
+    expect((await nf(at, ["serve", "--background"], env)).code).toBe(0);
+    const retryFile = join(at.home, "serve", "private-retry.json");
+    expect(existsSync(retryFile)).toBe(true);
+    expect(at.tailscale.calls().filter((argv) => argv[1] === "--bg")).toHaveLength(1);
+    await pause(500);
+    expect(at.tailscale.calls().filter((argv) => argv[1] === "--bg")).toHaveLength(1);
+
+    await until(() => at.tailscale.calls().filter((argv) => argv[1] === "--bg").length >= 2, 5_000);
+    const off = await nf(at, ["serve", "--private", "off"], env);
+    expect(off.code).toBe(0);
+    expect(existsSync(retryFile)).toBe(false);
+    await pause(2_500);
+    expect(existsSync(retryFile)).toBe(false);
+  });
+
+  test("a definite claim failure is not retried", async () => {
+    const at = await newHome();
+    backgroundHomes.push(at.home);
+    const env = { ...at.env, NF_TAILSCALE_RETRY_MS: "1000" };
+    at.tailscale.set({ refusal: BUSY });
+    expect((await nf(at, ["serve", "--private", "on"], env)).code).toBe(0);
+    expect((await nf(at, ["serve", "--background"], env)).code).toBe(0);
+    await pause(1_500);
+    expect(at.tailscale.calls().filter((argv) => argv[1] === "--bg")).toHaveLength(1);
+    expect(existsSync(join(at.home, "serve", "private-retry.json"))).toBe(false);
+    const status = await nf(at, ["serve", "--private", "status"], env);
+    expect(status.out).not.toContain("retrying");
+    expect(status.out).toContain("missing: 'nf serve --private on' publishes it again");
+    const log = readFileSync(join(at.home, "serve", "serve.log"), "utf8");
+    expect(log.match(/private access is not available:/g)).toHaveLength(1);
   });
 
   test("nf serve stop removes an entry nf added even with private access off", async () => {

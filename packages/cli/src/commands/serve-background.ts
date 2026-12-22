@@ -23,7 +23,7 @@ import {
 } from "./serve-health.ts";
 import type { Health, Holder } from "./serve-health.ts";
 import { launchServer, startWithoutWaiting } from "./serve-launch.ts";
-import { portsToRelease, releaseEntry } from "./serve-tailnet.ts";
+import { awaitPrivateClaim, portsToRelease, releaseEntry } from "./serve-tailnet.ts";
 import type { LaunchOptions } from "./serve-launch.ts";
 import {
   claimStart,
@@ -43,6 +43,7 @@ import {
 } from "./serve-state.ts";
 
 const ASKED_PROBE_MS = 5_000;
+const CLAIM_WAIT_MS = 5_000;
 const AUTO_PROBE_MS = 250;
 const AUTO_LEFTOVER_MS = 1_000;
 const START_MS = 60_000;
@@ -231,7 +232,7 @@ async function start(
   home: string,
   requested: number | null,
   unlessStopped: boolean,
-): Promise<(Running & { readonly reused: boolean }) | null> {
+): Promise<(Running & { readonly reused: boolean; readonly privatePending?: boolean }) | null> {
   if (!unlessStopped) setStopped(home, false);
   else if (isStopped(home)) return null;
   const recorded = recordedPort(home);
@@ -266,7 +267,17 @@ async function start(
   claimStart(home);
   const launched = await launchServer(launchOptions(cli, port));
   const running = await waitUntilRunning(home, port, launched, replaced);
-  return { ...running, reused: false };
+  let privatePending = false;
+  if (running.health.background === true) {
+    const outcome = await awaitPrivateClaim(
+      home,
+      running.health.pid ?? null,
+      running.port,
+      CLAIM_WAIT_MS,
+    );
+    privatePending = outcome === "retrying" || outcome === "pending";
+  }
+  return { ...running, reused: false, privatePending };
 }
 
 /** `nf serve --background`. */
@@ -279,13 +290,14 @@ export const startInBackground = Effect.fn("cli.serve.start")(function* (
   prepareState(home);
   const started = yield* asked(() => start(cli, home, requested, unlessStopped));
   if (started === null) return yield* Effect.void;
-  const { port, health, busy, reused } = started;
+  const { port, health, busy, reused, privatePending = false } = started;
   const url = boardUrl(port);
   return yield* cli.emit(
     { url, port, pid: health.pid ?? null, background: health.background === true, reused, busy },
     () =>
       `nf serve: ${reused ? "already running" : "running"} at ${url} ${placeText(health)}${pidText(health)}` +
       (busy ? ", slow to answer" : "") +
+      (privatePending ? "; private access is publishing in the background" : "") +
       (health.background === true ? "; stop it with 'nf serve stop'" : ""),
   );
 });
