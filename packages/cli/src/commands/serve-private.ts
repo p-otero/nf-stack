@@ -2,8 +2,8 @@ import * as Effect from "effect/Effect";
 import { NfError, errorText } from "@nf/core";
 import { UsageError } from "../args.ts";
 import { Cli } from "../context.ts";
-import { homeOf } from "./serve-background.ts";
-import { portHolder, sameHome } from "./serve-health.ts";
+import { homeOf, ownBoard } from "./serve-background.ts";
+import { portHolder } from "./serve-health.ts";
 import {
   clearPrivate,
   prepareState,
@@ -34,10 +34,10 @@ const asked = <A>(run: () => Promise<A>) =>
       }),
   });
 
-/** Whether this home's board answers on the port, so the address opens something. */
+/** Whether this home's board holds the port, so the address opens something. */
 const boardAnswers = (home: string, port: number) =>
   Effect.promise(() => portHolder(port, PROBE_MS)).pipe(
-    Effect.map((holder) => holder.kind === "nf" && sameHome(holder.health.nfHome, home)),
+    Effect.map((holder) => ownBoard(home, port, holder) !== null),
   );
 
 const BOARD_DOWN =

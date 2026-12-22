@@ -63,6 +63,15 @@ export function readRecord(home: string): ServerRecord | null {
   }
 }
 
+/** When the home's server record was written, or null without one. */
+export function recordWrittenAt(home: string): number | null {
+  try {
+    return statSync(file(home, "server.json")).mtimeMs;
+  } catch {
+    return null;
+  }
+}
+
 export const recordedPort = (home: string): number => readRecord(home)?.port ?? DEFAULT_BOARD_PORT;
 
 export const writeRecord = (home: string, record: ServerRecord): void => {

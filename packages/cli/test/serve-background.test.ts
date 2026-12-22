@@ -461,6 +461,53 @@ describe("nf serve --background", () => {
   });
 });
 
+/** A home whose port a fake board holds without ever answering, as one busy building a page. */
+const busyHome = async (pid: number) => {
+  const at = await newHome(
+    null,
+    createServer(() => undefined),
+  );
+  writeFileSync(
+    state(at, "server.json"),
+    JSON.stringify({ port: at.port, pid, version: "99.0.0" }),
+  );
+  return at;
+};
+
+describe("a board too busy to answer its health check", () => {
+  test("is this home's board while its record names a live process", async () => {
+    const at = await busyHome(process.pid);
+    const url = `http://localhost:${at.port}/`;
+    const started = await nf(at.home, at.cwd, ["serve", "--background"]);
+    expect(started).toEqual({
+      code: 0,
+      out: `nf serve: already running at ${url} in the background (pid ${process.pid}), slow to answer; stop it with 'nf serve stop'\n`,
+      err: "",
+    });
+    expect(existsSync(state(at, "starting"))).toBe(false);
+    expect(existsSync(state(at, "serve.log"))).toBe(false);
+
+    const status = await nf(at.home, at.cwd, ["serve", "status"]);
+    expect(status.code).toBe(0);
+    expect(status.out).toStartWith(
+      `nf serve: running at ${url} in the background, slow to answer\n  pid         ${process.pid}\n`,
+    );
+    const json = await nf(at.home, at.cwd, ["serve", "status", "--json"]);
+    expect(JSON.parse(json.out)).toMatchObject({ running: true, busy: true, pid: process.pid });
+  });
+
+  test("is another process once that record names nothing alive", async () => {
+    const at = await busyHome(0);
+    const started = await nf(at.home, at.cwd, ["serve", "--background"]);
+    expect(started.code).toBe(1);
+    expect(started.err).toContain(`port ${at.port} is already in use by another process`);
+    const status = await nf(at.home, at.cwd, ["serve", "status"]);
+    expect(status.out).toStartWith(
+      `nf serve: not running; port ${at.port} is in use by a process that does not answer\n`,
+    );
+  });
+});
+
 describe("a coordinator's write", () => {
   test("starts one board even when two commands find it down", async () => {
     const at = await newHome(AUTO);

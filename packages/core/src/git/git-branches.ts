@@ -20,17 +20,15 @@ const BRANCH_FORMAT =
 export const gitSupportsAheadBehind = (version: string): boolean =>
   meetsMinimum(parseVersion(version), AHEAD_BEHIND_VERSION);
 
-let aheadBehindSupport: Effect.Effect<boolean> | null = null;
+let gitVersion: Effect.Effect<string | null> | null = null;
 
-const hasAheadBehind = Effect.fnUntraced(function* (cwd: string) {
-  if (aheadBehindSupport === null) {
-    aheadBehindSupport = yield* Effect.cached(
-      gitTextOrNull(cwd, ["--version"]).pipe(
-        Effect.map((version) => version !== null && gitSupportsAheadBehind(version)),
-      ),
-    );
-  }
-  return yield* aheadBehindSupport;
+/** Concurrent callers share one probe; a failed probe is forgotten, so the next call asks again. */
+export const gitHasAheadBehind = Effect.fnUntraced(function* (cwd: string) {
+  const probe = gitVersion ?? (yield* Effect.cached(gitTextOrNull(cwd, ["--version"])));
+  gitVersion = probe;
+  const version = yield* probe;
+  if (version === null && gitVersion === probe) gitVersion = null;
+  return version !== null && gitSupportsAheadBehind(version);
 });
 
 interface BranchRow {
@@ -180,7 +178,7 @@ export const listBranches = Effect.fn("GitHistory.listBranches")(function* (
   options: ListBranchesOptions = {},
 ) {
   const base = yield* defaultBranch(cwd, configuredBase);
-  const batched = options.aheadBehind ?? (yield* hasAheadBehind(cwd));
+  const batched = options.aheadBehind ?? (yield* gitHasAheadBehind(cwd));
   const branches = batched
     ? yield* listBranchesBatched(cwd, base)
     : yield* listBranchesPerBranch(cwd, base);

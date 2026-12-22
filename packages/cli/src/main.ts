@@ -3,7 +3,9 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
 import { errorText, isNfError, nfHome } from "@nf/core";
-import { ExitStatus, UsageError } from "./args.ts";
+import { ExitStatus, UsageError, readArgv } from "./args.ts";
+import type { Spec } from "./args.ts";
+import { COMMAND_SPECS } from "./command-specs.ts";
 import * as Cli from "./context.ts";
 import type { Io } from "./context.ts";
 import { isBackgroundServer } from "./commands/serve-launch.ts";
@@ -68,6 +70,16 @@ const helpCommand = (rest: readonly string[], io: Io): number => {
   return 0;
 };
 
+const SPECS: Readonly<Record<string, Spec>> = COMMAND_SPECS;
+
+/** `--help` or `-h` where an option name stands, never as the value of an option. */
+const asksForHelp = (command: string, rest: readonly string[]): boolean => {
+  const sub = `${command} ${rest[0] ?? ""}`;
+  const path = Object.hasOwn(SPECS, sub) ? sub : command;
+  const spec = (Object.hasOwn(SPECS, path) ? SPECS[path] : undefined) ?? {};
+  return readArgv(rest, spec).optionWords.some((word) => word === "--help" || word === "-h");
+};
+
 /** Run the CLI; resolves to the process exit code. */
 export async function main(
   argv: string[],
@@ -87,7 +99,7 @@ export async function main(
   if (command === "help" || command === "--help" || command === "-h") {
     return helpCommand(rest, io);
   }
-  if (rest.includes("--help") || rest.includes("-h")) {
+  if (asksForHelp(command, rest)) {
     return printHelp([command, ...rest.filter((arg) => arg !== "--help" && arg !== "-h")], io);
   }
   const entry = Object.hasOwn(COMMANDS, command) ? COMMANDS[command] : undefined;
