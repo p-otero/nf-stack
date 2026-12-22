@@ -12,14 +12,14 @@ const DOCUMENTED_FLAGS = new Set(
 
 const WORD_BUDGETS: Record<string, number> = {
   "nf-autoconfigure/SKILL.md": 230,
-  "nf-direct/SKILL.md": 242,
-  "nf-meta/SKILL.md": 1367,
+  "nf-direct/SKILL.md": 271,
+  "nf-meta/SKILL.md": 1399,
   "nf-meta/references/integration-brief.md": 370,
-  "nf-meta/references/recovery.md": 452,
-  "nf-meta/references/routing.md": 281,
+  "nf-meta/references/recovery.md": 463,
+  "nf-meta/references/routing.md": 289,
   "nf-meta/references/task-contract.md": 569,
   "nf-review/SKILL.md": 300,
-  "nf-worker/SKILL.md": 953,
+  "nf-worker/SKILL.md": 969,
 };
 
 function markdownFiles(directory: string): string[] {

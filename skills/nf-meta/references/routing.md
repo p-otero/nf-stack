@@ -16,6 +16,7 @@ Escalate bounded or lookup work to reasoning only after concrete uncertainty or 
 `nf policy resolve <profile>` (`--env <id>` for a linked environment) prints the first eligible candidate; `nf attempt start` records the same one for the task's profile (`--profile` overrides, `--environment-id` for a linked environment).
 
 - **Another candidate:** `--exclude provider:model` on resolve, then `--provider`, `--model`, `--options` and a one-line `--reason` on start. Do this when start refuses on `per_route`; on `max_writers` or `max_reviews`, wait. `--override --reason` only for a reason the user would accept.
+- **`probe due` in its output:** read `references/recovery.md`.
 - **Non-zero exit:** report its reasons per candidate; never substitute a model.
 - **Options:** only those in the catalog; raise effort only for concrete reasoning difficulty, within `max_options`.
 - **`frontier`:** only on the user's explicit request and approval (`--approved`); start needs its route named.

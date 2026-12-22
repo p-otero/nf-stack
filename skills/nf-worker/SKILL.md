@@ -16,33 +16,33 @@ Implement only the assigned brief. Host and project instructions take precedence
 
 ## Implement and verify
 
-1. Make the smallest coherent change: reproduce where practical, add behavioral tests, implement, run focused checks. For a `ui` task, attach one screenshot per project theme of every changed screen and state (`nf attempt attach`; a flow recording when interactive; `nf attempt detach` removes a wrong one). A `design` task delivers the artifact; only a person approves it.
+1. Make the smallest coherent change: reproduce where practical, add behavioral tests, implement, run focused checks. For a `ui` task, attach a screenshot of every changed screen and state once per project theme, again in a repair, on this attempt (`nf attempt attach`; a flow recording when interactive; `nf attempt detach` removes a wrong one). A `design` task delivers the artifact; only a person approves it.
 2. Keep changes within the brief. Do not modify design documents unless assigned. Report discovered dependencies and design contradictions instead of expanding scope. Name every change to shared config (ports, env, scripts) in the result.
 3. Verify observable acceptance at the relevant boundary, not just lint/build. Obey host browser/tool rules; request authorization or report missing UI evidence, never use prohibited automation.
 4. Keep changes in the assigned workspace. Commit only owned changes when authorized; otherwise provide a recoverable diff reference. Do not push, open/merge PRs, deploy, change production data or trackers, or spawn agents without explicit authorization.
 5. If `nf` is on PATH and the brief names an attempt, commit, then send one report from the assigned worktree with the "Return evidence" block on stdin (or `--file <path>`):
    `nf attempt report <ATTEMPT> --kind result --check "1=cmd: <command>" --check "2=<what you observed>"`
-   - One `--check` per acceptance item you verified, by its number, again in a repair; omit failed or unchecked items and name them in the block.
-   - It records worktree, branch and commits. If a `note:` on stderr says it did not, fix what it names and never pass `--branch` on an integration.
-   - Use `--kind checkpoint` only after a milestone that would be costly to redo.
+   - One `--check` per acceptance item you verified, by its number, again in a repair; omit failed or unchecked items and name them in the block. Evidence a command verifies starts with `cmd:`.
+   - It records worktree, branch and commits. If a `note:` on stderr says it did not, report again from the right checkout or run the `nf attempt update <ATTEMPT>` command it names (never `--branch` on an integration).
+   - Use `--kind checkpoint` only after a milestone costly to redo.
    - Besides these and `attach`/`detach`, run no `nf` command that writes, and never edit the task store or `.nf/tasks.json`. Without `nf`, report in the final message only.
-6. On a blocker, preserve commits and dirty work with an exact recovery location, last verified result and remaining work. Never delete the worktree, reset changes, retry an exhausted provider or start another writer to hide failure.
+6. On a blocker, preserve commits and dirty work with an exact recovery location, last verified result and remaining work. Never delete the worktree, reset changes, retry an exhausted provider or start another writer to hide failure. Never imply an unsaved checkpoint was saved.
 
 ## Stop when progress stalls
 
-A resolution cycle is one hypothesis, a change or experiment, and a check that supports or rejects it. Record hypotheses and outcomes for the failing acceptance, carrying prior cycles from the continuation checkpoint.
+A resolution cycle is one hypothesis, a change or experiment, and a check that supports or rejects it; commands, edits and reruns are not separate cycles. Record hypotheses and outcomes for the failing acceptance, carrying prior cycles from the continuation checkpoint.
 
 Progress is verifiable: isolating a reproduction, ruling out a cause with evidence, meeting part of acceptance without regressions or reducing relevant failures. Edits and identical reruns are not progress, and a new model, attempt or wording does not reset the count.
 
-Stop after two consecutive cycles without verified progress, immediately when repeating a rejected approach without new evidence or when a missing product decision exceeds the brief. Return `RESULT: BLOCKED` and `BLOCKER: reasoning_stalled` for a reasoning stall, else `environment` or `decision_needed`. Preserve a recoverable checkpoint and report `TRIED`, `LAST_VERIFIED`, `REMAINING`, `CHECKPOINT` and `NEEDS`. Never weaken acceptance, abandon checks, switch models or subdelegate to bypass this limit. The coordinator owns escalation.
+Stop after two consecutive cycles without verified progress, immediately when repeating a rejected approach without new evidence or when a missing product decision exceeds the brief. Return `RESULT: BLOCKED` and `BLOCKER: reasoning_stalled` for a reasoning stall, else `environment` or `decision_needed`. Preserve a recoverable checkpoint and append the blocker block below. Never weaken acceptance, abandon checks, switch models or subdelegate to bypass this limit.
 
-For a post-diagnosis implementation, follow the returned hypothesis and checks. If the same acceptance still fails after that solution and its verification, return blocked immediately, without a new repair loop.
+For a post-diagnosis implementation, follow the returned hypothesis and checks. If the same acceptance still fails after that solution and its verification, return blocked immediately.
 
 ## Integration and recovery assignments
 
 Accept integration only when the brief names input commits/artifacts, target checkout/base, scope and combined checks. Confirm the host binds this execution there and no other writer owns it; otherwise report blocked before editing. Integrate reviewed commits, resolve conflicts within scope and run the combined checks. Never copy whole worktrees; a conflict needing a product decision returns to the coordinator.
 
-A continuation receives the previous attempt's commits/dirty artifacts, last verified outcome and remaining work. Inspect the workspace and external effects before repeating actions; never assume the original session or uncommitted edits exist. Report effective target/base, input references, commits and exact combined checks. The coordinator does not finish missing implementation, tests or documentation.
+A continuation receives the previous attempt's commits/dirty artifacts, last verified outcome and remaining work. Inspect the workspace and external effects before repeating actions; never assume the original session or uncommitted edits exist. Report effective target/base, input references, commits and exact combined checks.
 
 ## Return evidence
 
