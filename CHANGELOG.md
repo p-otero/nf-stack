@@ -3,6 +3,14 @@
 What changed for people who use `nf`, newest first. How to update is in
 [Upgrading](docs/upgrading.md). The data in `~/.nf` migrates by itself, after a backup.
 
+## 0.7.1 (unreleased)
+
+### Changed
+
+- The skills teach the short path: the worker sends its result and checks in one `nf attempt report`,
+  and the coordinator closes with `nf task deliver` and `nf task accept`. nf-meta loads a third less
+  text, and reads its recovery rules only after a failure. (NF-155)
+
 ## 0.7.0 (2026-12-22)
 
 ### What you must do

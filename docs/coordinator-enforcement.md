@@ -78,7 +78,7 @@ level:
 | --- | --- |
 | Register the coordinator thread; no invented ids (invocation) | (c) status warns on live work with no registered coordinator; the T3 id comes from the host |
 | Read state only through `nf`; never edit the store or `.nf/tasks.json` (task-contract) | (f) store edits are undetectable; (c) warns when the project root tracks `.nf` |
-| `attempt reconcile` before recovery (invocation, routing) | (a) `live_writer` refusal names reconcile; (c) card lists unbound attempts |
+| `attempt reconcile` before recovery (recovery) | (a) `live_writer` refusal names reconcile; (c) card lists unbound attempts |
 | `policy status` exit 3 handled (invocation) | (c) card shows policy freshness |
 | Question → answer, no delegation (choose) | (f) |
 | Delegate analysis, design, implementation; never edit product code, tests or docs (choose) | (b) commits, (e) edits, (f) reads |
@@ -107,11 +107,11 @@ level:
 | Store writes only through `nf`; `.nf` untracked (task-contract) | (c) + (f), as above |
 | Schema discipline: real ids or null, ISO times, no tokens (task-contract) | (a) Schema at the boundaries, shipped |
 | Result contract and `NF-RESULT`; a superseded result moves nothing (task-contract) | (a) state effects; (f) text shape |
-| Classify before escalating; reconcile and `task_cancel` before replacing a worker (routing) | (a) one-writer; the T3-side cancel is (f) |
-| Block routes on quota/auth; record fallbacks; no repeats (routing) | (a) `route block`; (c) reminder and drift flag |
-| Repair and escalation budgets (routing) | (c) warning when a `repair_of` chain passes `max_repair_cycles` |
-| Context exhaustion → fresh attempt with a compact brief (routing) | (d) |
-| Never replace a worker with coordinator execution, weaken acceptance or skip checks (routing) | (b) execution, (a) skip-checks, (f) weakening |
+| Classify before escalating; reconcile and `task_cancel` before replacing a worker (routing, recovery) | (a) one-writer; the T3-side cancel is (f) |
+| Block routes on quota/auth; record fallbacks; no repeats (recovery) | (a) `route block`; (c) reminder and drift flag |
+| Repair and escalation budgets (recovery) | (c) warning when a `repair_of` chain passes `max_repair_cycles` |
+| Context exhaustion → fresh attempt with a compact brief (recovery) | (d) |
+| Never replace a worker with coordinator execution, weaken acceptance or skip checks (recovery) | (b) execution, (a) skip-checks, (f) weakening |
 | Stop at conflicts and shared-contract changes (integration-brief) | (f) worker-side rule |
 
 ## Follow-up tasks
