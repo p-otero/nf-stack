@@ -8,6 +8,7 @@ import * as Effect from "effect/Effect";
 import {
   NfError,
   artifactMimeType,
+  boardCache,
   boardData,
   errorText,
   isNfError,
@@ -18,7 +19,7 @@ import {
   t3StatePath,
   usageSyncScheduler,
 } from "@nf/core";
-import type { BoardPageData, LocationCache, SyncReport, SyncScheduler } from "@nf/core";
+import type { BoardCache, BoardPageData, LocationCache, SyncReport, SyncScheduler } from "@nf/core";
 import { UsageError, parse, portValue } from "../args.ts";
 import { boardTemplate } from "../board-page.ts";
 import { COMMAND_SPECS } from "../command-specs.ts";
@@ -83,6 +84,8 @@ interface ServeContext {
   readonly page: string;
   /** PR facts and git answers kept between polls, so only a cold board waits for them. */
   readonly locations: LocationCache;
+  /** Telemetry kept between polls while the store has not changed. */
+  readonly boardCache: BoardCache;
   /** The telemetry sync behind the board: its schedule, the refresh route and the tab's progress. */
   readonly scheduler: SyncScheduler;
   /** One send of a coordinator notice, through t3 on this machine. */
@@ -165,6 +168,7 @@ async function serveBoard(
         readPullRequest: context.locations.readPullRequest,
         gitProbe: context.locations.gitProbe,
         sync,
+        cache: context.boardCache,
       }),
     ),
   );
@@ -365,6 +369,7 @@ export const serve = Effect.fn("cli.serve")(function* (argv: string[]) {
     health,
     page,
     locations: locationCache(),
+    boardCache: boardCache(),
     scheduler,
     deliverNotice: notices.deliverNotice,
     deliverMessage: notices.deliverMessage,

@@ -3,10 +3,8 @@ import * as Schema from "effect/Schema";
 import {
   ATTEMPT_LIVENESS,
   ATTEMPT_STATUS,
-  COST_QUALITY,
   LIVENESS,
   NfError,
-  QUALITY,
   TASK_KIND,
   TASK_STATUS,
   TaskView,
@@ -19,10 +17,7 @@ import type {
   AttachmentView,
   Liveness,
   Project,
-  Quantity,
   Task,
-  TokenFields,
-  UsageSummary,
 } from "@nf/contracts";
 import { attemptLiveness } from "../attempts/attempt-liveness.ts";
 import { taskUiChange } from "../attempts/ui-change.ts";
@@ -33,15 +28,16 @@ import {
   threadHrefOf,
 } from "./attempt-presentation.ts";
 import { attachmentBudget, attemptAttachmentViews } from "./attachment-view.ts";
-import { codeEvidence, locationContext } from "./code-location.ts";
+import { codeEvidence, locationContext, probeReads } from "./code-location.ts";
 import type { CodeEvidence, GitProbe } from "./code-location.ts";
+import type { BoardCache } from "./board-cache.ts";
+import { projectRecords } from "./project-records.ts";
+import type { ProjectRecords, RecordedUsage } from "./project-records.ts";
 import type { PullRequestSource } from "./pull-request-source.ts";
 import { DEFAULT_PROJECT_CONFIG, loadProjectConfig } from "../system/project-config.ts";
-import { isAggregateSourceKey } from "../domain/usage.ts";
+import { GitTextReads } from "../git/git-read.ts";
 import { isLiveAttemptStatus } from "../domain/transitions.ts";
 import { TaskStore } from "../persistence/task-store.persistence.ts";
-import { selectStatsEvents } from "../persistence/usage-queries.persistence.ts";
-import type { StatsEventRow } from "../persistence/usage-queries.persistence.ts";
 
 const RUNNING_WINDOW_MS = 10 * 60 * 1000;
 const IDLE_WINDOW_MS = 6 * 60 * 60 * 1000;
@@ -53,50 +49,6 @@ const IDLE_WINDOW_MS = 6 * 60 * 60 * 1000;
 const LOCATION_CONCURRENCY = 8;
 
 const decodeTaskViews = Schema.decodeEffect(Schema.Array(TaskView));
-
-const unknown = (): Quantity => ({ value: null, quality: QUALITY.UNKNOWN });
-
-/** A token total is known only when some event reported it: no row means unknown, never zero. */
-function tokenQuantity(rows: readonly StatsEventRow[], key: keyof TokenFields): Quantity {
-  let value: number | null = null;
-  for (const row of rows) {
-    if (isAggregateSourceKey(row.source_key)) continue;
-    const tokens = row[key];
-    if (tokens !== null) value = (value ?? 0) + tokens;
-  }
-  return value === null ? unknown() : { value, quality: QUALITY.MEASURED };
-}
-
-/**
- * Pi reports what it charged (`reported`), LiteLLM prices the rest (`estimated`). T3 subagent
- * aggregates carry no price and stay out of the sum, as in `nf stats`. An unpriced event next to
- * priced ones makes the total a floor, so it is estimated rather than measured.
- */
-function costQuantity(rows: readonly StatsEventRow[]): Quantity {
-  const costed = rows.filter((row) => !isAggregateSourceKey(row.source_key));
-  const priced = costed.filter((row) => row.cost_usd !== null);
-  if (priced.length === 0) return unknown();
-  const value = Number(priced.reduce((total, row) => total + (row.cost_usd ?? 0), 0).toFixed(12));
-  const estimated = priced.some((row) => row.cost_quality === COST_QUALITY.ESTIMATED);
-  const unpriced = priced.length < costed.length;
-  return unpriced || estimated
-    ? { value, quality: QUALITY.ESTIMATED, source: "litellm" }
-    : { value, quality: QUALITY.MEASURED, source: "pi" };
-}
-
-function usageSummary(rows: readonly StatsEventRow[], durationMs?: number): UsageSummary {
-  return {
-    inputTokens: tokenQuantity(rows, "input_tokens"),
-    outputTokens: tokenQuantity(rows, "output_tokens"),
-    cacheReadTokens: tokenQuantity(rows, "cache_read_tokens"),
-    cacheWriteTokens: tokenQuantity(rows, "cache_write_tokens"),
-    reasoningTokens: tokenQuantity(rows, "reasoning_tokens"),
-    costUsd: costQuantity(rows),
-    ...(durationMs === undefined
-      ? {}
-      : { durationMs: { value: durationMs, quality: QUALITY.DERIVED } }),
-  };
-}
 
 /**
  * The store keeps no heartbeat: liveness follows the status and the newest usage event — dispatching
@@ -141,24 +93,6 @@ function attemptLivenessOf(
     : BOARD_LIVENESS[verdict.liveness];
 }
 
-function lastActivity(rows: readonly StatsEventRow[]): string | undefined {
-  let latest: number | null = null;
-  for (const row of rows) {
-    const ts = Date.parse(row.ts);
-    if (Number.isNaN(ts)) continue;
-    if (latest === null || ts > latest) latest = ts;
-  }
-  return latest === null ? undefined : new Date(latest).toISOString();
-}
-
-function duration(attempt: Attempt): number | undefined {
-  if (!attempt.ended_at) return undefined;
-  const start = Date.parse(attempt.started_at);
-  const end = Date.parse(attempt.ended_at);
-  if (Number.isNaN(start) || Number.isNaN(end) || end < start) return undefined;
-  return end - start;
-}
-
 function attemptBlocker(attempt: Attempt): AttemptView["blocker"] {
   const summary = attempt.failure_detail ?? attempt.outcome;
   if (attempt.status !== ATTEMPT_STATUS.FAILED || !summary) return undefined;
@@ -172,7 +106,7 @@ function attemptBlocker(attempt: Attempt): AttemptView["blocker"] {
 function toAttemptView(
   attempt: Attempt,
   taskProfile: string | null,
-  rows: readonly StatsEventRow[],
+  recorded: RecordedUsage | undefined,
   verdict: AttemptLivenessView | undefined,
   nowMs: number,
   threadHref: string | undefined,
@@ -180,10 +114,10 @@ function toAttemptView(
   const configured = configuredAgent(attempt);
   const executed = executedAgent(attempt, configured);
   const fallbackRoutes = attemptFallbacks(attempt);
-  const activity = verdict?.last_activity_at ?? lastActivity(rows);
+  const activity = verdict?.last_activity_at ?? recorded?.lastActivityAt;
   const profile = attempt.profile ?? taskProfile;
   const blocker = attemptBlocker(attempt);
-  const usage = rows.length === 0 ? undefined : usageSummary(rows, duration(attempt));
+  const usage = recorded?.usage;
   return {
     id: attempt.key,
     kind: attempt.kind,
@@ -233,7 +167,7 @@ function toTaskView(input: {
   attachments: readonly AttachmentView[];
   tasksByKey: ReadonlyMap<string, Task>;
   readyKeys: ReadonlySet<string>;
-  rowsByAttempt: ReadonlyMap<string, StatsEventRow[]>;
+  recorded: ProjectRecords;
   verdicts: ReadonlyMap<string, AttemptLivenessView>;
   nowMs: number;
   evidence: CodeEvidence;
@@ -247,16 +181,15 @@ function toTaskView(input: {
     attachments,
     tasksByKey,
     readyKeys,
-    rowsByAttempt,
+    recorded,
     verdicts,
     nowMs,
     evidence,
     deepLinks,
     uiChange,
   } = input;
-  const rows = attempts.flatMap((attempt) => rowsByAttempt.get(attempt.id) ?? []);
   const live = attempts.findLast((attempt) => isLiveAttemptStatus(attempt.status));
-  const usage = rows.length === 0 ? undefined : usageSummary(rows);
+  const usage = recorded.taskUsage.get(task.id);
   const design = task.kind === TASK_KIND.DESIGN;
   const labels = [...(task.ui ? ["UI"] : []), ...(design ? ["Design"] : [])];
   const awaitingApproval = task.status === TASK_STATUS.REVIEW && (task.ui || design);
@@ -284,7 +217,7 @@ function toTaskView(input: {
       toAttemptView(
         attempt,
         task.profile,
-        rowsByAttempt.get(attempt.id) ?? [],
+        recorded.attemptUsage.get(attempt.id),
         verdicts.get(attempt.key),
         nowMs,
         threadHrefOf(attempt, project, deepLinks),
@@ -321,6 +254,8 @@ export interface BoardOptions {
   gitProbe?: GitProbe | undefined;
   /** URL prefix (`/artifacts`) the page reads attachments from; without it images are inlined. */
   artifactBase?: string | undefined;
+  /** What a polling caller keeps between builds while the store is unchanged. */
+  cache?: BoardCache | undefined;
 }
 
 /** Live attempts' liveness from T3's projections by key; an unreadable source leaves it empty. */
@@ -365,11 +300,14 @@ export const boardViews = Effect.fn("Board.boardViews")(function* (
     ...(options.readPullRequest === undefined ? {} : { pullRequest: options.readPullRequest }),
     ...(options.gitProbe === undefined ? {} : { probe: options.gitProbe }),
   });
-  const tasks = yield* store.listTasks({ projectId });
-  const readyKeys = new Set((yield* store.readyTasks(projectId)).map((task) => task.key));
-  const attempts = yield* Effect.forEach(tasks, (task) => store.listAttempts(projectId, task.key));
+  const records = yield* projectRecords(projectId, options.cache);
+  const { tasks, readyKeys } = records;
+  const attempts = tasks.map((task) => records.attempts.get(task.id) ?? []);
+  const attachmentRows = attempts.map((taskAttempts) =>
+    taskAttempts.map((attempt) => records.attachments.get(attempt.id) ?? []),
+  );
   const budget = attachmentBudget();
-  const [evidence, attachmentRows, verdicts, rows, uiChanges] = yield* Effect.all(
+  const [evidence, verdicts, uiChanges] = yield* Effect.all(
     [
       Effect.forEach(
         tasks,
@@ -384,37 +322,23 @@ export const boardViews = Effect.fn("Board.boardViews")(function* (
           ),
         { concurrency: LOCATION_CONCURRENCY },
       ),
-      Effect.forEach(attempts, (taskAttempts) =>
-        Effect.forEach(taskAttempts, (attempt) => store.listAttachments(projectId, attempt.key)),
-      ),
       livenessVerdicts(projectId, options.t3State, nowMs),
-      selectStatsEvents({
-        kind: "attempts",
-        attemptIds: attempts.flat().map((attempt) => attempt.id),
-      }),
-      Effect.forEach(tasks, (task, index) =>
-        task.ui
-          ? Effect.gen(function* () {
-              const events = yield* store.listEvents(projectId, task.key);
-              return yield* taskUiChange({
+      Effect.forEach(
+        tasks,
+        (task, index) =>
+          task.ui
+            ? taskUiChange({
                 root: project.root_path,
                 attempts: attempts[index] ?? [],
                 review: config.uiReview,
-                events,
-              });
-            })
-          : Effect.succeed(null),
+                events: records.uiEvents.get(task.id) ?? [],
+              }).pipe(Effect.provideService(GitTextReads, probeReads(code.probe)))
+            : Effect.succeed(null),
+        { concurrency: LOCATION_CONCURRENCY },
       ),
     ] as const,
     { concurrency: 5 },
   );
-  const rowsByAttempt = new Map<string, StatsEventRow[]>();
-  for (const row of rows) {
-    if (row.attempt_id === null) continue;
-    const list = rowsByAttempt.get(row.attempt_id) ?? [];
-    list.push(row);
-    rowsByAttempt.set(row.attempt_id, list);
-  }
   const tasksByKey = new Map(tasks.map((task) => [task.key, task]));
   const views = yield* Effect.forEach(tasks, (task, index) =>
     Effect.gen(function* () {
@@ -431,7 +355,7 @@ export const boardViews = Effect.fn("Board.boardViews")(function* (
         attachments,
         tasksByKey,
         readyKeys,
-        rowsByAttempt,
+        recorded: records,
         verdicts,
         nowMs,
         deepLinks: config.t3DeepLinks,
