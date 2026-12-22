@@ -211,7 +211,11 @@ async function integratedChange(f: Fixture) {
   });
   await f.store.finishAttempt(f.projectId, impl.key, { status: "succeeded", outcome: "ok" });
   const review = await startImpl(f, task.key, { kind: "review", baseCommit: implHead });
-  await f.store.finishAttempt(f.projectId, review.key, { status: "succeeded" });
+  await f.store.finishAttempt(f.projectId, review.key, {
+    status: "succeeded",
+    verdict: "accept",
+    reviewed_head: implHead,
+  });
   const integration = await startImpl(f, task.key, {
     kind: "integration",
     baseCommit: base,
@@ -489,7 +493,11 @@ describe("nf review decide", () => {
       addCommits: [implHead],
     });
     const review = await startImpl(f, task.key, { kind: "review", baseCommit: implHead });
-    await f.store.finishAttempt(f.projectId, review.key, { status: "succeeded" });
+    await f.store.finishAttempt(f.projectId, review.key, {
+      status: "succeeded",
+      verdict: "accept",
+      reviewed_head: implHead,
+    });
     await startImpl(f, task.key, {
       kind: "integration",
       baseCommit: implHead,
@@ -1558,7 +1566,11 @@ describe("nf review decide", () => {
     });
     await f.store.finishAttempt(f.projectId, first.key, { status: "succeeded", outcome: "ok" });
     const review = await startImpl(f, task.key, { kind: "review", baseCommit: firstHead });
-    await f.store.finishAttempt(f.projectId, review.key, { status: "succeeded" });
+    await f.store.finishAttempt(f.projectId, review.key, {
+      status: "succeeded",
+      verdict: "accept",
+      reviewed_head: firstHead,
+    });
     git(f.root, ["merge", "-q", "--no-ff", "feature/gated", "-m", "integrate"]);
     const integrated = git(f.root, ["rev-parse", "HEAD"]);
     const integration = await startImpl(f, task.key, {

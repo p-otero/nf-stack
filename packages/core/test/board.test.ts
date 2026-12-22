@@ -105,10 +105,13 @@ describe("board views", () => {
     await f.store.finishAttempt(f.projectId, attempt.key, { status: "succeeded" });
     const repair = await startImpl(f, first.key, { repairOf: attempt.key });
     const review = await startImpl(f, first.key, { kind: "review" });
-    for (const key of [repair.key, review.key]) {
-      await f.store.finishAttempt(f.projectId, key, { status: "succeeded" });
-    }
-    await f.store.setStatus(f.projectId, first.key, "working");
+    await f.store.finishAttempt(f.projectId, repair.key, { status: "succeeded" });
+    await f.store.finishAttempt(f.projectId, review.key, {
+      status: "succeeded",
+      verdict: "accept",
+      reviewed_head: "abc1234",
+    });
+    await passAll(f, first.key);
     await f.store.setStatus(f.projectId, first.key, "review");
     await f.store.acceptTask(f.projectId, first.key);
     await f.store.intervene(f.projectId, first.key, "nudge");
@@ -127,8 +130,20 @@ describe("board views", () => {
     });
     expect(a?.ready).toBeUndefined();
     expect(a?.acceptance).toEqual([
-      { text: "it builds", result: "pass", evidence: "ok" },
-      { text: "it ships", result: "pass", evidence: "ok" },
+      {
+        text: "it builds",
+        result: "pass",
+        evidence: "ok",
+        attempt: repair.key,
+        checkedAt: expect.any(String),
+      },
+      {
+        text: "it ships",
+        result: "pass",
+        evidence: "ok",
+        attempt: repair.key,
+        checkedAt: expect.any(String),
+      },
     ]);
     expect(b?.dependsOn).toEqual([{ id: "T-001", title: "First", status: "done" }]);
     expect(b?.ready).toBe(true);

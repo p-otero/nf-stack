@@ -745,7 +745,7 @@ describe("nf serve", () => {
         "--title",
         "Not in review",
         "--status",
-        "proposed",
+        "todo",
         "--goal",
         "g",
         "--acceptance",
@@ -781,7 +781,7 @@ describe("nf serve", () => {
     );
     expect(notReview.status).toBe(409);
     expect(JSON.parse(notReview.body)).toMatchObject({
-      error: expect.stringContaining("proposed -> working is not allowed"),
+      error: "RJ-002 is todo; only a task in review can be rejected",
     });
 
     const comment = "The dialog overlaps the footer";

@@ -13,6 +13,7 @@ export function attemptOf(
   repairOf: string | null,
 ): Attempt {
   const fallbacks = fromJson(row.fallbacks);
+  const reviewedHead = row.reviewed_head ?? commits.at(-1) ?? null;
   const attempt: Attempt = {
     id: row.id,
     task_id: row.task_id,
@@ -48,6 +49,8 @@ export function attemptOf(
     commits,
     diff_location: row.diff_location,
     outcome: row.outcome,
+    ...(row.verdict === null ? {} : { verdict: row.verdict }),
+    ...(row.verdict === null || reviewedHead === null ? {} : { reviewed_head: reviewedHead }),
     failure_class: row.failure_class,
     failure_detail: row.failure_detail,
     retry_at: row.retry_at,

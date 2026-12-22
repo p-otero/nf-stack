@@ -14,6 +14,7 @@ import type {
   Strategy,
   TaskKind,
 } from "@nf/contracts";
+import { isStaleResult } from "./acceptance.ts";
 import { listPaths, matchesPathGlobs } from "./path-globs.ts";
 import { isRecord } from "./validate.ts";
 
@@ -127,9 +128,10 @@ export function moduleCollisions(headPaths: readonly string[]): ModuleCollision[
     .toSorted((a, b) => a.module.localeCompare(b.module));
 }
 
-/** An acceptance item is verified by command only when its evidence is one, prefixed `cmd:`. */
+/** An acceptance item is verified by command only when its evidence is one, prefixed `cmd:`, and
+ * still about the current work. */
 export function verifiedByCommand(item: AcceptanceItem): boolean {
-  return (item.evidence ?? "").trim().startsWith("cmd:");
+  return !isStaleResult(item) && (item.evidence ?? "").trim().startsWith("cmd:");
 }
 
 /** Stable per task key and platform: the first 32 bits of its SHA-256, in `[0, 1)`. */

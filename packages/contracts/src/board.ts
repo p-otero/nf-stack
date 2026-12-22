@@ -217,6 +217,11 @@ export const TaskView = Schema.Struct({
       text: Schema.String,
       result: AcceptanceResult,
       evidence: Schema.optionalKey(Schema.String),
+      attempt: Schema.optionalKey(Schema.String),
+      commit: Schema.optionalKey(Schema.String),
+      checkedAt: Schema.optionalKey(Schema.String),
+      /** The attempt that started after the check, which no longer proves the current work. */
+      staleSince: Schema.optionalKey(Schema.String),
     }),
   ),
   attempts: Schema.Array(AttemptView),

@@ -46,7 +46,7 @@ export const TASK_HELP: readonly HelpEntry[] = [
       ["--full", "--json prints the whole task record instead of the summary"],
     ],
     notes: [
-      "--json prints one summary per task: key, title, status, kind, profile, strategy, ui, parents, needs, the acceptance item count and how many pass, blocker, decision_needed (null when empty) and updated_at.",
+      "--json prints one summary per task: key, title, status, kind, profile, strategy, ui, parents, needs, the acceptance item count and how many pass and are not stale, blocker, decision_needed (null when empty) and updated_at.",
     ],
   },
   {
@@ -54,7 +54,10 @@ export const TASK_HELP: readonly HelpEntry[] = [
     summary: "one task with its attempts, and its events with --events",
     usage: "nf task show NF-001 [--events]",
     flags: [["--events", "include the task's event history"]],
-    notes: ["--json adds the attempt records, and the event history with --events."],
+    notes: [
+      "A result checked before the current implementation or repair started shows as stale, with the attempt it was checked on.",
+      "--json adds the attempt records, and the event history with --events.",
+    ],
   },
   {
     path: "task next",
@@ -89,7 +92,7 @@ export const TASK_HELP: readonly HelpEntry[] = [
     notes: [
       "A new or rewritten acceptance item returns to unverified; an unchanged one keeps its result.",
       "Changing the title, goal or acceptance of a done or cancelled task needs --reopen in the same call, which moves it back to todo; other fields do not.",
-      "Review needs every acceptance item checked (pass or fail), else it names the unverified ones; --override --reason records the bypass.",
+      "Review needs every acceptance item checked (pass or fail) on the current work, else it names the unverified or stale ones; --override --reason records the bypass.",
       "--status done runs the accept checks (children, design, UI evidence): a design task, and a ui change the user must approve, close with 'nf task accept --approved-by-user'; --override --reason bypasses open children and records it.",
       "--kind or --ui/--no-ui in the same call does not skip those checks, and neither does dropping an acceptance item that does not pass, so change it in a separate call.",
     ],

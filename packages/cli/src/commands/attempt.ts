@@ -207,6 +207,8 @@ const finish = Effect.fn("cli.attempt.finish")(function* (argv: string[]) {
   const done = yield* store.finishAttempt(project.id, yield* a.pos(0, "attempt"), {
     status: yield* a.need("status"),
     outcome: a.str("outcome"),
+    verdict: a.str("verdict"),
+    reviewed_head: a.str("reviewed-head"),
     failure_class: a.str("failure-class"),
     failure_detail: a.str("failure-detail"),
     retry_at: a.str("retry-at"),
@@ -216,6 +218,10 @@ const finish = Effect.fn("cli.attempt.finish")(function* (argv: string[]) {
     ...(override === undefined ? {} : { override: true, reason: override }),
   });
   if (done.reviewBlock !== null) cli.io.err(`note: ${done.reviewBlock}\n`);
+  if (done.attempt.verdict !== undefined && done.attempt.reviewed_head === undefined)
+    cli.io.err(
+      `note: ${done.attempt.key} names no reviewed commit, so it opens no integration; record it with 'nf attempt update ${done.attempt.key} --add-commit <sha>'\n`,
+    );
   yield* cli.withStore(
     autoBlockQuotaRoute({
       home: cli.home,

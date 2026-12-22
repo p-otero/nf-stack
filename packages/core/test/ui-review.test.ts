@@ -211,6 +211,7 @@ async function integratedScreen(f: Fixture): Promise<IntegratedScreen> {
     branch: "feature/ui",
     addCommits: [screen],
   });
+  await passAll(f, task.key);
   await f.store.finishAttempt(f.projectId, first.key, { status: "succeeded" });
   await reviewed(f, task.key);
   const merged = mergeFeature(f, "integrate the screen");
@@ -297,6 +298,7 @@ async function implemented(
     branch,
     addCommits: [head],
   });
+  await passAll(f, taskKey);
   await f.store.finishAttempt(f.projectId, attempt.key, { status: "succeeded" });
   return recorded;
 }
@@ -320,6 +322,7 @@ async function integrateBranch(
     const merge = git(f.root, ["rev-parse", "main"]);
     await f.store.updateAttempt(f.projectId, attempt.key, { addCommits: [merge] });
   }
+  await passAll(f, taskKey);
   await f.store.finishAttempt(f.projectId, attempt.key, { status: "succeeded" });
   await attachScreenshots(f, attempt.key);
   return attempt;
@@ -619,6 +622,7 @@ describe("accepting a UI change", () => {
       branch: "feature/ui",
       addCommits: [repairHead],
     });
+    await passAll(f, task.key);
     await f.store.finishAttempt(f.projectId, repair.key, { status: "succeeded" });
     await attachScreenshots(f, repair.key);
 
@@ -674,6 +678,7 @@ describe("accepting a UI change", () => {
       branch: "feature/ui",
       addCommits: [repairHead],
     });
+    await passAll(f, task.key);
     await f.store.finishAttempt(f.projectId, repair.key, { status: "succeeded" });
     await attachScreenshots(f, repair.key);
 
@@ -895,7 +900,9 @@ describe("accepting a UI change", () => {
       branch: "feature/ui",
       addCommits: [repaired],
     });
+    await passAll(f, setup.task.key);
     await f.store.finishAttempt(f.projectId, repair.key, { status: "succeeded" });
+    await reviewed(f, setup.task.key);
     await integrateMain(f, setup.task.key, setup.merged, "integrate the repair");
 
     const attempts = await f.store.listAttempts(f.projectId, setup.task.key);
@@ -940,6 +947,7 @@ describe("accepting a UI change", () => {
       branch: "feature/ui",
       addCommits: [head],
     });
+    await passAll(f, task.key);
     await f.store.finishAttempt(f.projectId, first.key, { status: "succeeded" });
     await reviewed(f, task.key);
     await integrateMain(f, task.key, base, "integrate six lines");
@@ -983,6 +991,7 @@ describe("accepting a UI change", () => {
       branch: "feature/second",
       addCommits: [head],
     });
+    await passAll(f, task.key);
     await f.store.finishAttempt(f.projectId, second.key, { status: "succeeded" });
     await attachScreenshots(f, second.key);
 
@@ -1017,6 +1026,7 @@ describe("accepting a UI change", () => {
       branch: "feature/ui",
       addCommits: [screen],
     });
+    await passAll(f, task.key);
     await f.store.finishAttempt(f.projectId, first.key, { status: "succeeded" });
     const second = await startImpl(f, task.key, { baseCommit: screen });
     const head = commitOn(
@@ -1029,6 +1039,7 @@ describe("accepting a UI change", () => {
       branch: "feature/ui",
       addCommits: [head],
     });
+    await passAll(f, task.key);
     await f.store.finishAttempt(f.projectId, second.key, { status: "succeeded" });
     await attachScreenshots(f, second.key);
 
@@ -1077,6 +1088,7 @@ describe("accepting a UI change", () => {
       branch: "feature/ui",
       addCommits: [repaired],
     });
+    await passAll(f, setup.task.key);
     await f.store.finishAttempt(f.projectId, repair.key, { status: "succeeded" });
     await attachScreenshots(f, repair.key);
 
@@ -1120,6 +1132,7 @@ describe("accepting a UI change", () => {
       branch: "feature/ui",
       addCommits: [head],
     });
+    await passAll(f, task.key);
     await f.store.finishAttempt(f.projectId, first.key, { status: "succeeded" });
     await reviewed(f, task.key);
     await integrateMain(f, task.key, base, "integrate six lines");
@@ -1141,7 +1154,9 @@ describe("accepting a UI change", () => {
       branch: "feature/ui",
       addCommits: [repaired],
     });
+    await passAll(f, task.key);
     await f.store.finishAttempt(f.projectId, repair.key, { status: "succeeded" });
+    await reviewed(f, task.key);
     await integrateMain(f, task.key, moved, "integrate the repair");
 
     const attempts = await f.store.listAttempts(f.projectId, task.key);
@@ -1172,6 +1187,7 @@ describe("accepting a UI change", () => {
       branch: "feature/ui",
       addCommits: [abandoned],
     });
+    await passAll(f, task.key);
     await f.store.finishAttempt(f.projectId, first.key, { status: "succeeded" });
     const gained = commit(
       f.root,
@@ -1190,6 +1206,7 @@ describe("accepting a UI change", () => {
       branch: "feature/takeover",
       addCommits: [head],
     });
+    await passAll(f, task.key);
     await f.store.finishAttempt(f.projectId, takeover.key, { status: "succeeded" });
     await attachScreenshots(f, takeover.key);
 
@@ -1364,6 +1381,7 @@ describe("a UI change over several integrations", () => {
     const small = await startImpl(f, key, { baseCommit: base });
     commitOn(f, "feature/ui", { [APP]: numbered(16) }, "six lines");
     await f.store.updateAttempt(f.projectId, small.key, { branch: "feature/ui" });
+    await passAll(f, key);
     await f.store.finishAttempt(f.projectId, small.key, { status: "succeeded" });
     await integrateBranch(f, key, "feature/ui");
     git(f.root, ["branch", "-q", "-D", "feature/ui"]);

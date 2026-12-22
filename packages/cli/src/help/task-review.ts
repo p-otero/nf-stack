@@ -34,6 +34,9 @@ export const TASK_REVIEW_HELP: readonly HelpEntry[] = [
     summary: "send a review back to working with a repair note",
     usage: "nf task reject NF-001 --comment <text>",
     flags: [["--comment <text>", "the repair note the task returns to working with"]],
+    notes: [
+      "Only a task in review can be rejected. The note is cleared when the repair reaches review.",
+    ],
   },
   {
     path: "task intervene",
@@ -50,7 +53,10 @@ export const TASK_REVIEW_HELP: readonly HelpEntry[] = [
       ["--result <result>", ACCEPTANCE_RESULT_VALUES],
       ["--evidence <text>", "start it with 'cmd: <command>' when a command verifies the item"],
     ],
-    notes: ["nf review decide counts 'cmd:' evidence."],
+    notes: [
+      "The result records the attempt it was checked on, its last commit and the time. An implementation or repair that starts later makes it stale until the item is checked again.",
+      "nf review decide counts 'cmd:' evidence.",
+    ],
   },
   {
     path: "task depend",
@@ -74,7 +80,7 @@ export const TASK_REVIEW_HELP: readonly HelpEntry[] = [
       ["--pr <number|url>", "the pull request to record; a number needs a GitHub origin remote"],
       [
         "--pass <1,2|all>",
-        `acceptance items to confirm with the evidence its reports proposed; ${PASS_ALL} is every unverified one`,
+        `acceptance items to confirm with the evidence its reports proposed; ${PASS_ALL} is every unverified or stale one`,
       ],
       [
         "--attempt <attempt>",
@@ -83,7 +89,7 @@ export const TASK_REVIEW_HELP: readonly HelpEntry[] = [
     ],
     notes: [
       "Finishes the live implementation attempt succeeded (or takes the latest succeeded one), records its pull request, marks the --pass items with the evidence its reports proposed and moves the task to review, then decides like 'nf review decide' and prints the next command.",
-      "An item without proposed evidence refuses the call and changes nothing; unverified items are listed and keep the task in working; when the decision cannot be computed the delivery stands and the 'nf review decide' to run is printed.",
+      "An item without proposed evidence refuses the call and changes nothing; unverified and stale items are listed and keep the task in working; when the decision cannot be computed the delivery stands and the 'nf review decide' to run is printed.",
     ],
   },
 ];

@@ -7,7 +7,7 @@ import {
   openStore,
   passAll,
   rejection,
-  reviewed,
+  implementedAndReviewed,
   startImpl,
 } from "./helpers.ts";
 import type { Fixture } from "./helpers.ts";
@@ -40,8 +40,8 @@ async function storedLoop(f: Fixture): Promise<void> {
 }
 
 async function closed(f: Fixture, taskKey: string): Promise<void> {
-  await passAll(f, taskKey);
   const attempt = await startImpl(f, taskKey);
+  await passAll(f, taskKey);
   await f.store.finishAttempt(f.projectId, attempt.key, { status: "succeeded" });
   await f.store.acceptTask(f.projectId, taskKey);
 }
@@ -139,7 +139,7 @@ describe("an edge that closes a parent and needs loop", () => {
   test("a parent already integrated does not hold the tasks that need it", async () => {
     const f = await fixture();
     await almostLoop(f);
-    await reviewed(f, "T-001");
+    await implementedAndReviewed(f, "T-001");
     const attempt = await startImpl(f, "T-001", { kind: "integration", branch: "main" });
     await f.store.finishAttempt(f.projectId, attempt.key, { status: "succeeded" });
     await depend(f, "T-003", "T-001");

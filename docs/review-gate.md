@@ -11,8 +11,8 @@ nf review decide OR-001 --base <sha> --head <sha>
 
 It applies the `review_gate` block of [`policy.yaml`](policy.md) to the task, its acceptance evidence
 and its diff, prints the decision with its rule and reason, and records it as a `review_decision`
-event. `nf attempt start --kind integration` then needs either a succeeded review attempt or a
-decision that skips the review. `nf stats --by review` groups the recorded decisions by the rule
+event. `nf attempt start --kind integration` then needs either
+[an accepted review](#the-review-an-integration-needs) or a decision that skips the review. `nf stats --by review` groups the recorded decisions by the rule
 that made them.
 
 A decision that skips the review covers the work as it was. It stops counting when the task starts
@@ -20,10 +20,40 @@ another implementation or repair attempt, or when one of them records any commit
 the decision compared, also together with it. `nf attempt start --kind integration` then refuses,
 names that attempt and asks for `nf review decide` again. Recording the same commit, a thread, a
 branch or a worktree keeps the decision, and so does a research, review or integration attempt. NF
-sees what the attempts record: a commit nobody recorded does not change a decision. A succeeded review
-attempt keeps counting after a repair.
+sees what the attempts record: a commit nobody recorded does not change a decision.
 
 Without a `review_gate`, every task is reviewed.
+
+## The review an integration needs
+
+A review attempt ends with its verdict and the commit it read:
+
+```sh
+nf attempt finish OR-001-A2 --status succeeded --verdict accept --reviewed-head <sha>
+nf attempt finish OR-001-A2 --status succeeded --verdict changes --reviewed-head <sha>
+```
+
+`--verdict` is required when a review ends as `succeeded`; a review that reached no conclusion ends as
+`failed` or `cancelled`. Without `--reviewed-head`, the last commit recorded on the review attempt
+answers (`nf attempt update OR-001-A2 --add-commit <sha>`, also after the finish).
+
+`nf attempt start --kind integration` opens only when the newest verdict on the current head is
+`accept`. The current head is the last commit recorded by the latest succeeded implementation or
+repair, else by the latest one. A SHA may be abbreviated. Otherwise it refuses and names the next
+command:
+
+| Refused because | Next |
+| --- | --- |
+| The review asked for changes on the current head | Repair it: `nf attempt start OR-001 --repair-of OR-001-A1` |
+| The review read another commit than the current head | Review it again: `nf attempt start OR-001 --kind review ...` |
+| The review names no commit, or the implementation recorded none | Record it: `nf attempt update <attempt> --add-commit <sha>` |
+
+A decision that skips the review also covers a head no review has read. It does not lift a request for
+changes on the current head, or one NF cannot compare because a commit is missing.
+`--override --reason "..."` starts the integration anyway and records it.
+
+Reviews that ended before 0.7.1 have no verdict. They keep opening the gate as before, whatever they
+said and also after a repair, until a review with a verdict ends on the task.
 
 ## Which commits it compares
 
@@ -99,7 +129,7 @@ review_gate:
   `manifest_changed`, `lockfile_changed`, `module_collision`, `diff_lines_over` and
   `unverified_acceptance`.
 - `never_when` takes `diff_lines_under` and `all_acceptance_by_command` (the evidence of every check
-  starts with `cmd:`).
+  starts with `cmd:`). A [stale](tasks.md#stale-results) check counts as not verified in both rules.
 - `lockfile_changed: true` fires for a lockfile that existed at the base. `created_too` also fires for
   one the change creates.
 - `module_collision` fires when one import specifier matches two files.

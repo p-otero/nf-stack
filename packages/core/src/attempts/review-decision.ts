@@ -1,5 +1,5 @@
 import * as Effect from "effect/Effect";
-import { ACTOR_ROLE, ATTEMPT_KIND, ATTEMPT_STATUS, NfError } from "@nf/contracts";
+import { ACTOR_ROLE, ATTEMPT_KIND, NfError } from "@nf/contracts";
 import type {
   ActorRole,
   Attempt,
@@ -19,7 +19,7 @@ import {
   touchedNotePaths,
   type ManifestChange,
 } from "../domain/review-gate.ts";
-import { deliversTaskChange } from "../domain/task-change.ts";
+import { reviewSubject } from "../domain/task-change.ts";
 import { generatedPaths } from "../git/git-attributes.ts";
 import { gitTextOrNull } from "../git/git-read.ts";
 import { TaskStore } from "../persistence/task-store.persistence.ts";
@@ -68,17 +68,6 @@ const NO_DIFF: GateDiff = {
   diff_lines: 0,
   base: null,
   head: null,
-};
-
-/** The newest succeeded implementation or repair, else the newest: the range's subject, so one
- * without a base asks for --base instead of falling back to an older attempt. */
-export const reviewSubject = (attempts: readonly Attempt[]): Attempt | null => {
-  const writers = attempts.filter(deliversTaskChange);
-  return (
-    writers.findLast((attempt) => attempt.status === ATTEMPT_STATUS.SUCCEEDED) ??
-    writers.at(-1) ??
-    null
-  );
 };
 
 const BASE_REQUIRED = "base_required";

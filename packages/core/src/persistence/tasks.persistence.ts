@@ -23,7 +23,6 @@ import { formatTaskKey, normalizeTaskKey } from "../domain/keys.ts";
 import { fromJson, oneOf, optText, taskKind, text, toJson } from "../domain/validate.ts";
 import type { UiChange } from "../domain/ui-change.ts";
 import {
-  decodeAcceptance,
   decodeEvent,
   decodeKey,
   decodeLiveAttempt,
@@ -39,6 +38,7 @@ import {
   type TaskRow,
 } from "./store-rows.ts";
 import type { ProjectStore } from "./projects.persistence.ts";
+import { taskAcceptance } from "./task-acceptance.persistence.ts";
 import { insertDependency, loadTaskDependencies } from "./task-dependencies.persistence.ts";
 
 export interface AddTaskInput {
@@ -86,7 +86,7 @@ export interface TransitionOptions {
   uiChange?: UiChange | null | undefined;
   /** Statuses the caller already validated for this target, beyond the task contract's table. */
   allowedFrom?: readonly TaskStatus[] | undefined;
-  /** Move to review anyway; the unverified items and `reason` are audited as an override. */
+  /** Move to review anyway; the unverified or stale items and `reason` are audited as an override. */
   override?: boolean | undefined;
   /** The user's approval of a `ui` task's change, as `task accept --approved-by-user` records it. */
   approvedByUser?: boolean | undefined;
@@ -165,9 +165,7 @@ export const taskStore = (ctx: StoreContext, projects: Pick<ProjectStore, "getPr
   });
 
   const loadTask = Effect.fnUntraced(function* (row: TaskRow) {
-    const acceptanceRows = yield* sql`SELECT position, text, result, evidence FROM task_acceptance
-        WHERE task_id = ${row.id} ORDER BY position`;
-    const acceptance: AcceptanceItem[] = acceptanceRows.map((item) => decodeAcceptance(item));
+    const acceptance: AcceptanceItem[] = yield* taskAcceptance(sql, row.id);
     const deps = yield* loadTaskDependencies(sql, row.id);
     const supersededRow =
       row.superseded_by === null

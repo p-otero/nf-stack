@@ -1,7 +1,14 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import type { PolicyLimits } from "@nf/contracts";
 import { NfError, attemptLiveness } from "../src/index.ts";
-import { addTask, cleanupAll, fixture, reviewed, startImpl, tempDir } from "./helpers.ts";
+import {
+  addTask,
+  cleanupAll,
+  fixture,
+  implementedAndReviewed,
+  startImpl,
+  tempDir,
+} from "./helpers.ts";
 import { t3State } from "./t3-state.ts";
 
 afterEach(cleanupAll);
@@ -102,7 +109,7 @@ describe("policy limits at attempt start", () => {
   test("an integration needs a branch and holds that branch alone", async () => {
     const f = await fixture();
     const [a, b, c, d] = [await addTask(f), await addTask(f), await addTask(f), await addTask(f)];
-    await reviewed(f, a.key);
+    await implementedAndReviewed(f, a.key);
     await rejects(
       () => startImpl(f, a.key, { kind: "integration" }),
       "branch_required",
@@ -110,13 +117,13 @@ describe("policy limits at attempt start", () => {
     );
     const main = await startImpl(f, a.key, { kind: "integration", branch: "main" });
     expect(main.branch).toBe("main");
-    expect(main.key).toBe("T-001-A2");
+    expect(main.key).toBe("T-001-A3");
     await rejects(
       () => startImpl(f, b.key, { kind: "integration", branch: "main" }),
       "integration_locked",
-      /main already has a live integration \(T-001-A2\)/,
+      /main already has a live integration \(T-001-A3\)/,
     );
-    await reviewed(f, b.key);
+    await implementedAndReviewed(f, b.key);
     await startImpl(f, b.key, { kind: "integration", branch: "release/x" });
     await rejects(
       () => startImpl(f, c.key, { kind: "integration", branch: "main" }),
@@ -178,8 +185,8 @@ describe("policy limits at attempt start", () => {
     const state = t3State();
     state.db.close();
     const [a, b, c] = [await addTask(f), await addTask(f), await addTask(f)];
-    await reviewed(f, a.key);
-    await reviewed(f, b.key);
+    await implementedAndReviewed(f, a.key);
+    await implementedAndReviewed(f, b.key);
     const cap: PolicyLimits = { max_writers: 1 };
     const held = await startImpl(f, a.key, { kind: "integration", branch: "main", limits: cap });
     await f.sql("UPDATE attempts SET started_at = ? WHERE key = ?", minutesAgo(30), held.key);

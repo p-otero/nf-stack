@@ -212,6 +212,10 @@ function toTaskView(input: {
       text: item.text,
       result: item.result,
       ...(item.evidence === null ? {} : { evidence: item.evidence }),
+      ...(item.attempt === undefined ? {} : { attempt: item.attempt }),
+      ...(item.commit === undefined ? {} : { commit: item.commit }),
+      ...(item.checked_at === undefined ? {} : { checkedAt: item.checked_at }),
+      ...(item.stale_since === undefined ? {} : { staleSince: item.stale_since }),
     })),
     attempts: attempts.map((attempt) =>
       toAttemptView(

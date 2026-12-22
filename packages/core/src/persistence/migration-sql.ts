@@ -348,6 +348,39 @@ CREATE TABLE question_files (
 CREATE INDEX question_files_question ON question_files (question_id, id);
 `;
 
+/**
+ * v17 ties each acceptance result to the attempt and commit it was checked on, marks it with the
+ * attempt that made it stale, and gives a review its verdict and the commit it reviewed. An
+ * existing result takes its time from the check event that wrote it and its attempt from what ran
+ * then: a live writer, else the latest succeeded one. Its commit stays unknown and it is not stale.
+ */
+const V17 = `
+ALTER TABLE task_acceptance ADD COLUMN attempt_id TEXT REFERENCES attempts (id);
+ALTER TABLE task_acceptance ADD COLUMN commit_sha TEXT;
+ALTER TABLE task_acceptance ADD COLUMN checked_at TEXT;
+ALTER TABLE task_acceptance ADD COLUMN stale_attempt_id TEXT REFERENCES attempts (id);
+ALTER TABLE attempts ADD COLUMN verdict TEXT CHECK (verdict IS NULL OR verdict IN ('accept','changes'));
+ALTER TABLE attempts ADD COLUMN reviewed_head TEXT;
+UPDATE task_acceptance SET checked_at = (
+  SELECT e.created_at FROM task_events e
+  WHERE e.task_id = task_acceptance.task_id AND e.kind = 'check'
+    AND rtrim(e.note, char(9, 10, 13, 32)) = '#' || task_acceptance.position || ' '
+      || task_acceptance.result || COALESCE(': ' || task_acceptance.evidence, '')
+  ORDER BY e.id DESC LIMIT 1)
+  WHERE result <> 'unverified';
+UPDATE task_acceptance SET attempt_id = checked.attempt_id FROM (
+  SELECT i.task_id, i.position, a.id AS attempt_id, row_number() OVER (
+    PARTITION BY i.task_id, i.position
+    ORDER BY a.kind IN ('implementation','integration') DESC,
+      CASE WHEN a.ended_at IS NULL OR a.ended_at >= i.checked_at THEN 0
+        WHEN a.status = 'succeeded' THEN 1 ELSE 2 END,
+      a.seq DESC) AS choice
+  FROM task_acceptance i JOIN attempts a ON a.task_id = i.task_id AND a.kind <> 'review'
+    AND a.started_at <= i.checked_at) AS checked
+  WHERE checked.choice = 1 AND checked.task_id = task_acceptance.task_id
+    AND checked.position = task_acceptance.position;
+`;
+
 /** Index i holds the migration that brings user_version from i to i + 1. */
 export const MIGRATIONS: readonly string[] = [
   V1,
@@ -366,5 +399,6 @@ export const MIGRATIONS: readonly string[] = [
   V14,
   V15,
   V16,
+  V17,
 ];
 export const LATEST_VERSION = MIGRATIONS.length;

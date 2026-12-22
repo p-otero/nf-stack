@@ -76,6 +76,15 @@ function snapshot(file: string): Record<string, unknown[]> {
   }
 }
 
+const V17_COLUMNS = [
+  "attempt_id",
+  "commit_sha",
+  "checked_at",
+  "stale_attempt_id",
+  "verdict",
+  "reviewed_head",
+];
+
 /**
  * Compare the v2 columns only: v4 inlines `strategy`, v5 `parent_attempt_id`, and v6 adds the
  * project prefix plus the re-keyed task and attempt keys.
@@ -95,6 +104,7 @@ function withoutNewColumns(byTable: Record<string, unknown[]>): Record<string, u
         delete rest["coordinator_model"];
         delete rest["prefix"];
         delete rest["key"];
+        for (const column of V17_COLUMNS) delete rest[column];
         return rest;
       }),
     ]),
@@ -122,8 +132,14 @@ function schema(file: string): unknown[] {
   }
 }
 
-/** Take a fresh store back before v16 by dropping the question inbox. */
-function dropQuestionInbox(raw: DatabaseSync): void {
+/** Take a fresh store back before v16, without the question inbox and the columns of v17. */
+function backToV15(raw: DatabaseSync): void {
+  for (const column of ["attempt_id", "commit_sha", "checked_at", "stale_attempt_id"]) {
+    raw.exec(`ALTER TABLE task_acceptance DROP COLUMN ${column}`);
+  }
+  for (const column of ["verdict", "reviewed_head"]) {
+    raw.exec(`ALTER TABLE attempts DROP COLUMN ${column}`);
+  }
   for (const table of ["question_files", "question_blocks", "questions", "coordinator_messages"]) {
     raw.exec(`DROP TABLE ${table}`);
   }
@@ -139,8 +155,8 @@ describe("v2 store compatibility", () => {
 
     const opened = await openStore(home);
     try {
-      expect((await opened.sql("PRAGMA user_version"))[0]).toEqual({ user_version: 16 });
-      expect(LATEST_VERSION).toBe(16);
+      expect((await opened.sql("PRAGMA user_version"))[0]).toEqual({ user_version: 17 });
+      expect(LATEST_VERSION).toBe(17);
       const project = await opened.store.resolveProject("demo");
       expect(project.prefix).toBe("DE");
       expect(opened.store.machine).toBe(project.machine_id);
@@ -193,7 +209,7 @@ describe("v2 store compatibility", () => {
     );
   });
 
-  test("a fresh store has the v2 physical schema plus the v3-v16 tables and columns", async () => {
+  test("a fresh store has the v2 physical schema plus the v3-v17 tables and columns", async () => {
     const home = tempDir("nf-fresh-");
     const opened = await openStore(home);
     await opened.close();
@@ -272,7 +288,7 @@ describe("v2 store compatibility", () => {
     // v4 and v5 are additive strategy and subagent columns; v6 the project prefix, v7 the UI
     // flag, v8 the attempt pull request, v9 its coordinator and the coordinator thread registry,
     // v10 the removal of the indexes no query reads, v11 the task kind, v12 the coordinator
-    // notices.
+    // notices, v17 the attempt behind each acceptance result and the verdict of a review.
     expect(added).toContainEqual({
       type: "index",
       name: "projects_prefix",
@@ -294,6 +310,7 @@ describe("v2 store compatibility", () => {
     expect(changed.map((o) => o.name)).toEqual([
       "attempts",
       "projects",
+      "task_acceptance",
       "task_deps",
       "tasks",
       "usage_events",
@@ -301,6 +318,7 @@ describe("v2 store compatibility", () => {
     expect(changed.map((o) => o.sql)).toEqual([
       expect.stringContaining("strategy TEXT"),
       expect.stringContaining("prefix TEXT"),
+      expect.stringContaining("stale_attempt_id TEXT"),
       expect.stringContaining("kind TEXT NOT NULL DEFAULT 'needs'"),
       expect.stringContaining("ui INTEGER NOT NULL DEFAULT 0"),
       expect.stringContaining("parent_attempt_id TEXT"),
@@ -328,7 +346,7 @@ describe("v2 store compatibility", () => {
       raw.exec("DROP TABLE coordinator_notices");
       raw.exec("DROP TABLE route_probes");
       raw.exec("ALTER TABLE task_deps DROP COLUMN kind");
-      dropQuestionInbox(raw);
+      backToV15(raw);
       raw.exec("PRAGMA user_version = 11");
     } finally {
       raw.close();
@@ -337,7 +355,7 @@ describe("v2 store compatibility", () => {
 
     const opened = await openStore(home);
     try {
-      expect((await opened.sql("PRAGMA user_version"))[0]).toEqual({ user_version: 16 });
+      expect((await opened.sql("PRAGMA user_version"))[0]).toEqual({ user_version: 17 });
       expect(await opened.sql("SELECT COUNT(*) AS n FROM coordinator_notices")).toEqual([{ n: 0 }]);
       expect((await opened.store.getTask(project.id, task.key)).title).toBe("before v12");
     } finally {
@@ -367,14 +385,14 @@ describe("v2 store compatibility", () => {
     const raw = new DatabaseSync(join(home, "nf.db"));
     try {
       raw.exec("ALTER TABLE task_deps DROP COLUMN kind");
-      dropQuestionInbox(raw);
+      backToV15(raw);
       raw.exec("PRAGMA user_version = 14");
     } finally {
       raw.close();
     }
     const opened = await openStore(home);
     try {
-      expect((await opened.sql("PRAGMA user_version"))[0]).toEqual({ user_version: 16 });
+      expect((await opened.sql("PRAGMA user_version"))[0]).toEqual({ user_version: 17 });
       expect((await opened.store.getTask(project.id, task.key)).dependencies).toEqual([
         { key: dependency.key, kind: "needs" },
       ]);
@@ -392,7 +410,7 @@ describe("v2 store compatibility", () => {
       raw.exec("DROP TABLE route_probes");
       raw.exec("ALTER TABLE route_blocks DROP COLUMN probe_after");
       raw.exec("ALTER TABLE task_deps DROP COLUMN kind");
-      dropQuestionInbox(raw);
+      backToV15(raw);
       raw.exec("PRAGMA user_version = 13");
       raw.exec(`INSERT INTO route_blocks (id, machine_id, provider_instance_id, model, reason,
         source, attempt_id, reset_at, ends_at, evidence, blocked_at, updated_at) VALUES
@@ -407,7 +425,7 @@ describe("v2 store compatibility", () => {
 
     const opened = await openStore(home);
     try {
-      expect((await opened.sql("PRAGMA user_version"))[0]).toEqual({ user_version: 16 });
+      expect((await opened.sql("PRAGMA user_version"))[0]).toEqual({ user_version: 17 });
       expect(await opened.sql("SELECT id, probe_after FROM route_blocks ORDER BY id")).toEqual([
         { id: "auth", probe_after: null },
         { id: "quota", probe_after: "2026-12-06T10:45:00.000Z" },
@@ -423,7 +441,7 @@ describe("v2 store compatibility", () => {
     expect(userVersion(join(home, "nf.db"))).toBe(3);
     const opened = await openStore(home);
     try {
-      expect((await opened.sql("PRAGMA user_version"))[0]).toEqual({ user_version: 16 });
+      expect((await opened.sql("PRAGMA user_version"))[0]).toEqual({ user_version: 17 });
       const project = await opened.store.resolveProject("demo");
       expect(project.prefix).toBe("DE");
       const tasks = await opened.store.listTasks({ projectId: project.id });
@@ -449,7 +467,7 @@ describe("v2 store compatibility", () => {
 
     const opened = await openStore(home);
     try {
-      expect((await opened.sql("PRAGMA user_version"))[0]).toEqual({ user_version: 16 });
+      expect((await opened.sql("PRAGMA user_version"))[0]).toEqual({ user_version: 17 });
       expect(await opened.sql("SELECT COUNT(*) AS n FROM subagent_spawns")).toEqual([{ n: 0 }]);
       expect(
         await opened.sql(

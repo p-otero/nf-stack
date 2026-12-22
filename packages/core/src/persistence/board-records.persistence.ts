@@ -21,6 +21,7 @@ import {
   decodeKey,
   decodeTask,
 } from "./store-rows.ts";
+import { acceptanceRows } from "./task-acceptance.persistence.ts";
 import { readyTask, taskOf } from "./tasks.persistence.ts";
 
 /** One project's tasks with everything the board shows of them, read in a fixed number of queries. */
@@ -56,9 +57,7 @@ export const selectBoardRecords = Effect.fn("TaskStore.boardRecords")(function* 
   const taskRows = (yield* sql`SELECT * FROM tasks WHERE project_id = ${projectId}
     ORDER BY project_id, seq`).map((row) => decodeTask(row));
   const acceptance = grouped(
-    (yield* sql`SELECT a.task_id, a.position, a.text, a.result, a.evidence
-      FROM task_acceptance a JOIN tasks t ON t.id = a.task_id
-      WHERE t.project_id = ${projectId} ORDER BY a.task_id, a.position`).map(
+    (yield* acceptanceRows(sql, sql`t.project_id = ${projectId}`)).map(
       (row): readonly [string, AcceptanceItem] => [idOf(row, "task_id"), decodeAcceptance(row)],
     ),
   );
