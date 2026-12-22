@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -32,16 +33,30 @@ export const userVersion = Effect.gen(function* () {
   return row === undefined ? 0 : decodeUserVersion(row).user_version;
 });
 
+const NPM_UPDATE = "npm i -g @p.otero/nf-stack@latest";
+const CHECKOUT_UPDATE = "git pull && bun install";
+const NODE_MODULES = /(?:^|[\\/])node_modules[\\/]/i;
+
+/** How to update the nf that is running this code, from an npm install or a checkout. */
+export function updateCommand(source: string = fileURLToPath(import.meta.url)): string {
+  return NODE_MODULES.test(source) ? NPM_UPDATE : CHECKOUT_UPDATE;
+}
+
 /** A store written by a newer nf: refuse it instead of reading or writing it. */
-export const refuseNewerStore = (current: number) =>
-  Effect.fail(
+export const refuseNewerStore = (
+  current: number,
+  source: string = fileURLToPath(import.meta.url),
+) => {
+  const npm = NODE_MODULES.test(source);
+  return Effect.fail(
     new NfError({
       code: "store_too_new",
       message:
         `store schema v${current} is newer than this nf (v${LATEST_VERSION}); ` +
-        `update nf with 'git pull && bun install' in its checkout`,
+        `update nf with '${updateCommand(source)}'${npm ? "" : " in its checkout"}`,
     }),
   );
+};
 
 /** Apply pending migrations, each in its own write transaction, tracked with `PRAGMA
  * user_version` exactly as earlier versions of nf did; a newer store is refused. Foreign keys are
