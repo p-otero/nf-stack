@@ -6,8 +6,8 @@ Start with the [README](../README.md) for what NF is and a first task.
 
 - [Getting started](getting-started.md): install from npm or a checkout, register a project, connect
   T3 Code.
-- [Upgrading](upgrading.md): updating NF, store migrations and
-  [upgrading from 0.4.0](upgrading.md#upgrading-from-040).
+- [Upgrading](upgrading.md): updating NF, store migrations and upgrading from
+  [0.5.0](upgrading.md#upgrading-from-050) and [0.4.0](upgrading.md#upgrading-from-040).
 - [Tasks and store](tasks.md): task keys, states, dependencies, acceptance, the store, its
   backups and cleaning up with `nf clean`.
 - [Attempts and liveness](attempts.md): starting attempts, the route they record, reusing a thread,
