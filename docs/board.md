@@ -167,10 +167,14 @@ How it works:
   when that login is the one that owns this machine. Anyone else on the tailnet, a user you shared
   the machine with, or a tagged device gets 403. Writes also need the page's token and its own
   origin.
-- The entry lives only while the board runs, so no other program that takes the port while the board
-  is down is reachable from the tailnet. The board adds it once it listens and removes it before it
-  closes; `nf serve stop` also removes one a board left behind when it was killed. `--private on`
-  while the board is down only records the choice. The background board keeps that choice after a
+- The board adds the entry once it listens and removes it before it closes. Tailscale keeps the
+  entry when the board does not close cleanly: it crashes, is killed or the machine restarts. Until nf
+  runs again, any other program that takes the port then is reachable from the tailnet, with no check
+  of who asks. The next `nf serve status`, `nf serve stop`, `nf serve --private on` or command that
+  starts the board in the background (`nf attempt start`, `nf task add`, `nf task deliver`,
+  `nf coordinator register`) removes that entry when no board of this NF home answers on the port.
+  To close the window at once after a crash, run `nf serve stop` or
+  `tailscale serve --http=<port> off`. `--private on` while the board is down only records the choice. The background board keeps that choice after a
   restart, an update or a port change, and on a new port it moves the entry there.
 - `--private off` removes nf's own entry and never one that someone else added. nf knows its entry by
   its target, `http://127.0.0.1:<port>`, so it still finds it after the machine is renamed. Tailscale

@@ -33,6 +33,7 @@ import {
   logLine,
   namesThisProcess,
   prepareState,
+  readPublishedPort,
   readRecord,
   recordedPort,
   setStopped,
@@ -258,11 +259,26 @@ const autoStart = Effect.fn("cli.serve.autoStartState")(function* (cli: CliServi
     : { on: true, why: null };
 });
 
+/**
+ * `tailscale serve --bg` outlives a board that crashed or a reboot. While no board of this home
+ * answers on the port nf published, its entry would forward the tailnet to whatever takes the port.
+ */
+const releaseLeftover = Effect.fn("cli.serve.releaseLeftover")(function* (cli: CliService) {
+  const home = homeOf(cli);
+  const port = readPublishedPort(home);
+  if (port === null) return;
+  const holder = yield* Effect.promise(() => portHolder(port, ASKED_PROBE_MS));
+  if (holder.kind === "nf" && sameHome(holder.health.nfHome, home)) return;
+  const line = yield* Effect.promise(() => releaseEntry(home, { env: cli.env }, port));
+  if (line !== null) cli.io.err(`note: ${line}\n`);
+});
+
 const row = (label: string, text: string) => `  ${label.padEnd(12)}${text}`;
 
 const status = Effect.fn("cli.serve.status")(function* (argv: string[]) {
   const cli = yield* Cli;
   yield* parse(argv, COMMAND_SPECS["serve status"], 0);
+  yield* releaseLeftover(cli);
   const home = homeOf(cli);
   const port = recordedPort(home);
   const auto = yield* autoStart(cli);
@@ -347,6 +363,7 @@ export const SERVE_COMMANDS = { status, stop };
 
 const startIfDown = Effect.gen(function* () {
   const cli = yield* Cli;
+  yield* Effect.ignoreCause(releaseLeftover(cli));
   if (!(yield* autoStart(cli)).on) return;
   const home = homeOf(cli);
   const record = readRecord(home);

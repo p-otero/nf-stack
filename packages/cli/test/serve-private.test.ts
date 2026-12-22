@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
 import {
   existsSync,
@@ -574,6 +574,61 @@ describe("nf's Tailscale entry and the board's lifecycle", () => {
     const untouched = await nf(at, ["serve", "stop"]);
     expect(untouched.err).toBe("");
     expect(at.tailscale.calls()).toEqual([]);
+  });
+
+  test("the next command removes an entry a crash left while another program holds the port", async () => {
+    const at = await newHome();
+    writeState(at, "private.json", { host: TAILNET_HOST, port: at.port });
+    writeState(at, "tailnet.json", { port: at.port });
+    at.tailscale.set({ serve: ours(at.port) });
+    const other = createServer((_req, res) => res.end("another program"));
+    await new Promise<void>((resume) => other.listen(at.port, "127.0.0.1", resume));
+    try {
+      const status = await nf(at, ["serve", "status"]);
+      expect(status.code).toBe(0);
+      expect(status.err).toContain("private access paused until the board starts again");
+      expect(at.tailscale.serveConfig()).toEqual({ TCP: {}, Web: {} });
+      expect(existsSync(join(at.home, "serve", "tailnet.json"))).toBe(false);
+      expect(privateRecord(at)).toEqual({ host: TAILNET_HOST, port: at.port });
+
+      at.tailscale.set({ serve: ours(at.port) });
+      expect((await nf(at, ["serve", "status"])).err).toBe("");
+      expect(at.tailscale.calls()).toEqual([]);
+
+      const repo = tmp("nf-private-repo-");
+      execFileSync("git", ["init", "-q", "-b", "main"], { cwd: repo });
+      const inRepo = { ...at, home: repo };
+      expect((await nf(inRepo, ["init", "--prefix", "PV"])).code).toBe(0);
+      writeState(at, "tailnet.json", { port: at.port });
+      const add = await nf(inRepo, [
+        "task",
+        "add",
+        "--title",
+        "Invented",
+        "--goal",
+        "g",
+        "--acceptance",
+        "a",
+      ]);
+      expect(add.code).toBe(0);
+      expect(add.err).toContain("private access paused until the board starts again");
+      expect(at.tailscale.serveConfig()).toEqual({ TCP: {}, Web: {} });
+    } finally {
+      await new Promise((resume) => other.close(resume));
+    }
+  });
+
+  test("the next command leaves the entry of a board of this home that runs", async () => {
+    const at = await newHome();
+    writeState(at, "private.json", { host: TAILNET_HOST, port: at.port });
+    await serveInTerminal(at);
+    await until(() => sameJson(at.tailscale.serveConfig(), ours(at.port)));
+    at.tailscale.set({ serve: ours(at.port) });
+    const status = await nf(at, ["serve", "status"]);
+    expect(status.code).toBe(0);
+    expect(status.err).toBe("");
+    expect(at.tailscale.calls()).toEqual([]);
+    expect(at.tailscale.serveConfig()).toEqual(ours(at.port));
   });
 
   test("--private on with the board down says when it cannot remove a leftover entry", async () => {
