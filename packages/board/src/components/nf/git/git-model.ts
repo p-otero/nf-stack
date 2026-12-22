@@ -21,7 +21,7 @@ export type GitTabLocation = {
   worktree: string | null;
 };
 
-export type BoardViewId = "tasks" | "telemetry" | "git";
+export type BoardViewId = "tasks" | "inbox" | "telemetry" | "git";
 
 const param = (params: URLSearchParams, name: string): string | null => {
   const value = params.get(name);
@@ -40,7 +40,7 @@ export const parseGitTabLocation = (search: string): GitTabLocation => {
 
 export const parseBoardView = (search: string): BoardViewId => {
   const view = new URLSearchParams(search).get("view");
-  return view === "git" || view === "telemetry" ? view : "tasks";
+  return view === "git" || view === "telemetry" || view === "inbox" ? view : "tasks";
 };
 
 const setParam = (url: URL, name: string, value: string | null): void => {

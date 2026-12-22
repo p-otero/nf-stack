@@ -4,11 +4,15 @@ import type { TaskFilters } from "@/lib/agent-task-board-model";
 import { Tabs, TabsList, TabsPanel, TabsTab } from "@/components/ui/tabs";
 import type { BoardView } from "@/components/ui/agent-task-board-primitive";
 import type { BoardAppearance } from "@/board-appearance";
-import type { BoardData, BoardProject } from "@/board-data";
+import type { AnswerChannel, BoardData, BoardProject } from "@/board-data";
+import { Badge } from "@/components/ui/badge";
+import { InboxTab } from "@/components/nf/inbox/inbox-tab";
+import { waitingCount } from "@/components/nf/inbox/inbox-model";
 import { AppearanceMenu } from "@/components/nf/appearance-menu";
 import { boardViewHref, parseBoardView, type BoardViewId } from "@/components/nf/git/git-model";
 import { GitTab } from "@/components/nf/git/git-tab";
 import { useGitLocation } from "@/components/nf/git/hooks/use-git-location";
+import { useDocumentTitle } from "@/components/nf/hooks/use-document-title";
 import { ProjectSelect } from "@/components/nf/project-select";
 import type { ReviewLive } from "@/components/nf/review-actions";
 import { TaskBoard } from "@/components/nf/task-board";
@@ -17,6 +21,7 @@ import { TelemetryTab } from "@/components/nf/telemetry-tab";
 /** The page's views: the board with its own board/table/backlog switch, and its telemetry. */
 const VIEWS = [
   { id: "tasks", label: "Tasks" },
+  { id: "inbox", label: "Inbox" },
   { id: "telemetry", label: "Telemetry" },
   { id: "git", label: "Git" },
 ] as const;
@@ -29,6 +34,7 @@ function BoardViews({
   live,
   api,
   review,
+  answers,
   onRefreshTelemetry,
   onProjectChange,
 }: {
@@ -41,6 +47,8 @@ function BoardViews({
   api?: string | undefined;
   /** Where a live board records a review decision; a snapshot has none. */
   review?: ReviewLive | undefined;
+  /** Where a live board sends the inbox's answers; a snapshot has none. */
+  answers?: AnswerChannel | undefined;
   /** Runs a telemetry sync through the server; a snapshot has none. */
   onRefreshTelemetry?: (() => Promise<void>) | undefined;
   /** Only a live board switches projects: it refetches, while a snapshot holds one project. */
@@ -55,6 +63,9 @@ function BoardViews({
   const [gitLocation, changeGitLocation] = useGitLocation(project);
   const [boardView, setBoardView] = useState<BoardView>("board");
   const [filters, setFilters] = useState<TaskFilters>({});
+
+  const waiting = waitingCount(data.inbox, project);
+  useDocumentTitle(waiting > 0 ? `(${waiting}) NF board` : "NF board");
 
   const changeView = (next: BoardViewId) => {
     history.replaceState(null, "", boardViewHref(window.location.href, next, gitLocation));
@@ -73,6 +84,11 @@ function BoardViews({
       {views.map((item) => (
         <TabsTab key={item.id} value={item.id}>
           {item.label}
+          {item.id === "inbox" && waiting > 0 ? (
+            <Badge variant="secondary" aria-label={`${waiting} waiting`}>
+              {waiting}
+            </Badge>
+          ) : null}
         </TabsTab>
       ))}
     </TabsList>
@@ -105,6 +121,18 @@ function BoardViews({
             timeZone={data.timeZone}
             live={live}
             review={review}
+          />
+        </TabsPanel>
+        <TabsPanel value="inbox" className="pt-group">
+          <InboxTab
+            inbox={data.inbox}
+            project={project}
+            projects={projects}
+            generatedAt={data.generatedAt}
+            api={api}
+            channel={answers}
+            onChanged={() => review?.onDecided()}
+            onProjectChange={onProjectChange}
           />
         </TabsPanel>
         <TabsPanel value="telemetry" className="pt-group">

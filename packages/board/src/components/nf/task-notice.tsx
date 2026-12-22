@@ -2,52 +2,22 @@ import { useCallback, useState } from "react";
 
 import type { TaskNoticeView, TaskView as NfTaskView } from "@nf/contracts";
 import { retryNotice } from "@/board-data";
-import type { Tone } from "@/lib/tone";
 import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import type { ReviewLive } from "@/components/nf/review-actions";
-
-const NOTIFIED = "Coordinator notified";
-const NOTIFIED_QUEUED = "Coordinator notified (queued after its current turn)";
-const NOTIFYING = "Notifying coordinator…";
-const NO_COORDINATOR = "no coordinator registered — run `nf coordinator register`";
-const MISSED_DEADLINE = "it was not delivered within 24 hours";
+import {
+  deliveryLineTone,
+  deliveryText,
+  deliveryTone,
+  isWaiting,
+  mayRetry,
+} from "@/components/nf/notice-wording";
 
 /** NF's `notice`; the board's own view type doesn't declare the field. */
 const noticeOf = (task: Pick<NfTaskView, "id" | "notice">): TaskNoticeView | undefined =>
   task.notice;
-
-const waiting = (notice: TaskNoticeView): boolean =>
-  notice.state === "pending" || notice.state === "sending";
-
-/** A failed or expired notice is the only one a person sends again; the rest are on their way. */
-const mayRetry = (notice: TaskNoticeView): boolean =>
-  notice.state === "failed" || notice.state === "expired";
-
-const notNotifiedReason = (notice: TaskNoticeView): string => {
-  if (notice.reason !== null) return notice.reason;
-  return notice.state === "no_coordinator" ? NO_COORDINATOR : MISSED_DEADLINE;
-};
-
-/** The one line the board shows for a notice, in the design's wording. */
-function noticeText(notice: TaskNoticeView): string {
-  if (notice.state === "sent") return notice.delivery === "queued" ? NOTIFIED_QUEUED : NOTIFIED;
-  if (waiting(notice)) return NOTIFYING;
-  return `Not notified: ${notNotifiedReason(notice)}`;
-}
-
-function noticeTone(notice: TaskNoticeView): Tone {
-  if (notice.state === "sent") return "success";
-  return waiting(notice) ? "info" : "warning";
-}
-
-/** The detail's line is plain text, so its state shows in the text's own colour. */
-const lineTone = (notice: TaskNoticeView): string | undefined => {
-  if (notice.state === "sent") return undefined;
-  return waiting(notice) ? "text-muted-foreground" : "text-warning";
-};
 
 const messageOf = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
@@ -136,7 +106,7 @@ function TaskNotice({
   className?: string;
 }) {
   const { shown, retryable, pressing, error, retry } = useNoticePress(taskId, notice, live);
-  const copy = noticeText(shown);
+  const copy = deliveryText(shown);
   return (
     <div
       data-slot="nf-task-notice"
@@ -144,13 +114,13 @@ function TaskNotice({
       className={cn("flex min-w-0 flex-wrap items-center gap-inline", className)}
     >
       {variant === "chip" ? (
-        <Badge tone={noticeTone(shown)} className="min-w-0 whitespace-normal">
-          {waiting(shown) && <Spinner size="sm" />}
+        <Badge tone={deliveryTone(shown)} className="min-w-0 whitespace-normal">
+          {isWaiting(shown) && <Spinner size="sm" />}
           {copy}
         </Badge>
       ) : (
-        <p className={cn("flex min-w-0 items-center gap-inline text-sm", lineTone(shown))}>
-          {waiting(shown) && <Spinner size="sm" />}
+        <p className={cn("flex min-w-0 items-center gap-inline text-sm", deliveryLineTone(shown))}>
+          {isWaiting(shown) && <Spinner size="sm" />}
           <span className="min-w-0">{copy}</span>
         </p>
       )}

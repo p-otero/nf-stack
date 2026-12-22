@@ -29,6 +29,7 @@ const ITEMS = [
   "@eskais/stage-track",
   "@eskais/list-item",
   "@eskais/textarea",
+  "@eskais/radio-group",
   "@eskais/repository-select",
   "@eskais/commit-history",
   "@eskais/git-diff",
