@@ -3,7 +3,7 @@
 What changed for people who use `nf`, newest first. How to update is in
 [Upgrading](docs/upgrading.md). The data in `~/.nf` migrates by itself, after a backup.
 
-## 0.6.0 (unreleased)
+## 0.6.0 (2026-12-22)
 
 Ordinary work now closes in three commands: `nf attempt start`, `nf task deliver` and, once the change is
 merged, `nf task accept`.
