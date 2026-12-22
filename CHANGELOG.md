@@ -3,7 +3,7 @@
 What changed for people who use `nf`, newest first. How to update is in
 [Upgrading](docs/upgrading.md). The data in `~/.nf` migrates by itself, after a backup.
 
-## 0.7.1 (unreleased)
+## 0.7.1 (2026-12-22)
 
 ### What you must do
 
@@ -13,6 +13,25 @@ What changed for people who use `nf`, newest first. How to update is in
 - **Finishing a review as succeeded now needs its verdict:**
   `nf attempt finish NF-001-A2 --status succeeded --verdict accept --reviewed-head <sha>`, or
   `--verdict changes`. Without `--verdict` the command is refused and says what to add. (NF-156)
+- **Name the reviewed commit:** a review finished with `--verdict accept` opens an integration only
+  for the commit it names. Pass `--reviewed-head <sha>`; without it, and without a commit recorded on
+  the review, the integration is refused until `nf attempt update <REVIEW> --add-commit <sha>`. (NF-156)
+- **After a repair, check every acceptance item again:** a repair or a new implementation makes the
+  results checked before it stale. `nf task deliver` keeps the task in `working` and `nf task accept`
+  refuses (`#1 stale pass`) until each item is checked on the new work: have the worker `--check`
+  every item again and deliver with `--pass all`, or run `nf task check`. (NF-156)
+- **A review that asked for changes blocks closing:** `nf task accept` and `nf task set --status done`
+  refuse while it stands and name the repair. Repair and review again, or pass
+  `--override --reason <text>`. (NF-156)
+- **`nf task reject` works only on a task in `review`:** it refuses `todo` and every other status
+  (`NF-001 is todo; only a task in review can be rejected`). Start work with `nf attempt start`. (NF-156)
+- **Scripts that call the board's API:** `POST /api/tasks/<KEY>/accept` and `/reject` need
+  `{"shown": {"attempt": …, "commit": …, "updatedAt": …}}`, the revision you looked at; without it
+  they answer 400, and on a task that changed since, 409 with `"code": "task_changed"`.
+  `POST /api/answers` answers 409 when it recorded none of the answers. [Details](docs/board.md). (NF-157)
+- **A proxy on this machine:** a request for `localhost` or `127.0.0.1` that carries
+  `X-Forwarded-For`, `X-Forwarded-Host` or any `Tailscale-*` header now gets 403. Point a local proxy
+  at the board without those headers, or use `nf serve --private on` for your other devices. (NF-157)
 
 ### Changed
 
@@ -40,6 +59,11 @@ What changed for people who use `nf`, newest first. How to update is in
 - **A task does not close while a review that asked for changes stands**, also when it was merged
   through a pull request without an integration attempt. A later repair, a later accepted review or
   `nf task accept --override --reason` closes it. [Details](docs/tasks.md#closing-a-task). (NF-156)
+- `nf task show` prints a stale result as `[stale pass]` with the attempt it was checked on, and
+  attempts show `verdict=`. With `--json`, acceptance items add `attempt`, `commit`, `checked_at` and
+  `stale_since`, review attempts add `verdict` and `reviewed_head`, `nf task deliver` adds `stale`
+  and `nf serve --private status` adds `retrying`. `nf task set --status review` refuses stale items
+  as it refuses unverified ones. (NF-153, NF-156)
 
 ### Fixed
 
