@@ -23,8 +23,9 @@ store stays at its old schema. A fresh store (no `nf.db` yet) needs no copy.
 
 The store records its schema version in SQLite's `user_version`. If a newer nf has migrated it, an
 older nf refuses it before opening it: it prints the store's version, its own latest version and the
-command that updates it (`npm i -g @p.otero/nf-stack@latest` from an npm install, or
-`git pull && bun install` from a checkout), and touches nothing.
+command that updates it, and touches nothing. From 0.7.1 on it names the command for your install
+(`npm i -g @p.otero/nf-stack@latest` from npm, `git pull && bun install` from a checkout); 0.7.0 and
+earlier always name the checkout command, so from npm run `npm i -g @p.otero/nf-stack@latest`.
 
 ## Upgrading from 0.7.0
 
@@ -44,6 +45,31 @@ check is in the task's history, and none becomes stale until another implementat
 `--verdict accept|changes`. Add `--reviewed-head <sha>`, the commit the reviewer read. Reviews that
 ended before the upgrade keep opening an integration as they did. See
 [Review gate](review-gate.md#the-review-an-integration-needs).
+
+### Rejecting, repairs and closing
+
+- `nf task reject` and the board's Reject work only on a task in `review`. Start a `todo` task with
+  `nf attempt start`.
+- A repair or a new implementation makes the acceptance results checked before it stale. Check each
+  item again (`--check` in the worker's report and `nf task deliver --pass all`, or `nf task check`):
+  until then the task stays in `working` and `nf task accept` refuses it.
+- `nf task accept` refuses while a review that asked for changes stands: repair and review again, or
+  pass `--override --reason <text>`.
+- A review finished with `--verdict accept` but no `--reviewed-head` and no recorded commit opens no
+  integration; add it with `nf attempt update <REVIEW> --add-commit <sha>`.
+
+### The board's API
+
+`POST /api/tasks/<KEY>/accept` and `/reject` need `shown`, the revision the caller looked at:
+`{"shown": {"attempt": "NF-001-A2", "commit": "<sha or null>", "updatedAt": "<task updated_at>"}}`.
+Without it they answer 400; when the task changed since, 409 with `"code": "task_changed"` and
+nothing is recorded. `POST /api/answers` answers 409 when it recorded none of the answers.
+
+### A proxy in front of the board
+
+A request for `localhost` or `127.0.0.1` that carries `X-Forwarded-For`, `X-Forwarded-Host` or a
+`Tailscale-*` header gets 403. A local reverse proxy must not add those headers; reach the board from
+other devices with `nf serve --private on`.
 
 ## Upgrading from 0.6.0
 
