@@ -10,6 +10,7 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const { act, createElement } = await import("react");
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { fireEvent, within } = await import("@testing-library/react");
+const { createRoot } = await import("react-dom/client");
 const { render, warmUp } = await import("./render");
 const { TaskBoard } = await import("../src/components/nf/task-board");
 
@@ -25,7 +26,7 @@ const notice: TaskNoticeView = {
 const task = {
   id: "SS-001",
   title: "Back off webhook retries exponentially",
-  status: "working" as const,
+  status: "working" as "review" | "working",
   dependsOn: [],
   acceptance: [],
   attempts: [],
@@ -55,7 +56,52 @@ const NOT_NOTIFIED = "Not notified: the coordinator's thread is archived";
 
 await warmUp(board);
 
+const liveBoard = (shown: typeof task & { status: string; awaitingApproval: boolean }) =>
+  createElement(
+    QueryClientProvider,
+    { client: new QueryClient() },
+    createElement(TaskBoard, {
+      tasks: [shown],
+      stages: [],
+      view: "board",
+      filters: {},
+      onViewChange: () => {},
+      onFiltersChange: () => {},
+      generatedAt: "2026-11-19T22:00:00Z",
+      timeZone: "UTC",
+      live: true,
+      review: {
+        channel: { actions: "/api/tasks", token: "board-token-123" },
+        onDecided: () => {},
+      },
+    }),
+  );
+
 describe("task board", () => {
+  test("a refetch that moves the task leaves the open Reject dialog and its comment", async () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    const show = (status: "review" | "working") =>
+      act(async () =>
+        root.render(liveBoard({ ...task, status, awaitingApproval: status === "review" })),
+      );
+    await show("review");
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Reject SS-001" }));
+    });
+    const comment = () => screen.getByRole("textbox", { name: "Comment" });
+    await act(async () => {
+      fireEvent.change(comment(), { target: { value: "The total is cut off" } });
+    });
+    await show("working");
+    expect(screen.queryByRole("button", { name: "Reject SS-001" })).toBeNull();
+    expect(comment()).toHaveProperty("value", "The total is cut off");
+    await act(async () => root.unmount());
+    container.remove();
+    localStorage.clear();
+  });
+
   test("a card shows its notice, and pressing it opens the task with the same notice", async () => {
     const unmount = await render(board);
     expect(screen.getByText(NOT_NOTIFIED)).toBeTruthy();

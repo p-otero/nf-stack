@@ -209,6 +209,8 @@ interface Payload {
     id: string;
     project: string;
     status: string;
+    updatedAt: string;
+    attempts: { id: string; commits?: string[] }[];
     awaitingApproval?: boolean;
     decisionNeeded?: string;
     labels?: string[];
@@ -244,6 +246,31 @@ async function payloadOf(origin: string, ref?: string): Promise<Payload> {
   expect(response.status).toBe(200);
   return (await response.json()) as Payload;
 }
+
+interface Shown {
+  readonly attempt: string | null;
+  readonly commit: string | null;
+  readonly updatedAt: string;
+}
+
+/** What a board opened now shows of a task, as its page sends it back with a decision. */
+async function shownOf(origin: string, key: string): Promise<Shown> {
+  const task = (await payloadOf(origin)).tasks.find((candidate) => candidate.id === key);
+  if (task === undefined) throw new Error(`${key} is not on the board`);
+  return {
+    attempt: task.attempts.at(-1)?.id ?? null,
+    commit:
+      task.attempts.findLast((attempt) => (attempt.commits ?? []).length > 0)?.commits?.at(-1) ??
+      null,
+    updatedAt: task.updatedAt,
+  };
+}
+
+const decision = async (origin: string, key: string, comment?: string): Promise<string> =>
+  JSON.stringify({
+    shown: await shownOf(origin, key),
+    ...(comment === undefined ? {} : { comment }),
+  });
 
 /** A 1x1 PNG; the board only needs an image extension and bytes. */
 const PNG = Buffer.from(
@@ -590,7 +617,7 @@ describe("nf serve", () => {
         "X-NF-Board-Token": source.token,
         Origin: served.origin,
       },
-      '{"comment":"Looks right"}',
+      await decision(served.origin, "AP-001", "Looks right"),
     );
     expect(accepted.status).toBe(200);
     expect(JSON.parse(accepted.body)).toEqual({
@@ -669,7 +696,7 @@ describe("nf serve", () => {
         "X-NF-Board-Token": source.token,
         Origin: served.origin,
       },
-      '{"comment":"The flow is right"}',
+      await decision(served.origin, "DG-001", "The flow is right"),
     );
     expect(accepted.status).toBe(200);
     expect(JSON.parse(accepted.body)).toEqual({
@@ -725,7 +752,7 @@ describe("nf serve", () => {
         "X-NF-Board-Token": source.token,
         Origin: served.origin,
       },
-      "{}",
+      await decision(served.origin, "DN-001"),
     );
     expect(refused.status).toBe(409);
     expect(JSON.parse(refused.body)).toMatchObject({
@@ -760,7 +787,12 @@ describe("nf serve", () => {
       Origin: served.origin,
     };
 
-    const withoutComment = await post(served.origin, "/api/tasks/RJ-001/reject", headers, "{}");
+    const withoutComment = await post(
+      served.origin,
+      "/api/tasks/RJ-001/reject",
+      headers,
+      await decision(served.origin, "RJ-001"),
+    );
     expect(withoutComment.status).toBe(400);
     expect(JSON.parse(withoutComment.body)).toEqual({
       error: "rejection comment must not be empty",
@@ -769,7 +801,7 @@ describe("nf serve", () => {
       served.origin,
       "/api/tasks/RJ-001/reject",
       headers,
-      '{"comment":"   "}',
+      await decision(served.origin, "RJ-001", "   "),
     );
     expect(blankComment.status).toBe(400);
 
@@ -777,7 +809,7 @@ describe("nf serve", () => {
       served.origin,
       "/api/tasks/RJ-002/reject",
       headers,
-      '{"comment":"x"}',
+      await decision(served.origin, "RJ-002", "x"),
     );
     expect(notReview.status).toBe(409);
     expect(JSON.parse(notReview.body)).toMatchObject({
@@ -789,7 +821,7 @@ describe("nf serve", () => {
       served.origin,
       "/api/tasks/RJ-001/reject",
       headers,
-      JSON.stringify({ comment }),
+      await decision(served.origin, "RJ-001", comment),
     );
     expect(rejected.status).toBe(200);
     expect(JSON.parse(rejected.body)).toEqual({
@@ -815,6 +847,159 @@ describe("nf serve", () => {
     });
   });
 
+  test("refuses a decision on an attempt the page never showed, and changes nothing", async () => {
+    const home = tmp("nf-serve-home-");
+    const cwd = project(home, "stale", "ST", "A screen");
+    uiReview(home, cwd, "ST-001", { themes: ["light", "dark"], passing: true });
+    const served = await serve(home);
+    const source = await pageSource(served.origin);
+    const headers = writeHeaders(served.origin, source.token);
+    const shown = await shownOf(served.origin, "ST-001");
+    expect(shown.attempt).toBe("ST-001-A1");
+
+    expect(nf(home, cwd, ["task", "reject", "ST-001", "--comment", "move it"]).code).toBe(0);
+    uiReview(home, cwd, "ST-001", { themes: ["light", "dark"], passing: true });
+    const before = storedTask(home, "ST-001");
+    expect(before.task.status).toBe("review");
+
+    for (const action of ["accept", "reject"]) {
+      const refused = await post(
+        served.origin,
+        `/api/tasks/ST-001/${action}`,
+        headers,
+        JSON.stringify({ shown, comment: "as shown" }),
+      );
+      expect(refused.status).toBe(409);
+      expect(JSON.parse(refused.body)).toEqual({
+        error: "ST-001 changed after the board showed it; nothing was recorded, look at it again",
+        code: "task_changed",
+      });
+    }
+    expect(storedTask(home, "ST-001")).toEqual(before);
+    expect(noticeRows(home)).toEqual([]);
+
+    const current = await post(
+      served.origin,
+      "/api/tasks/ST-001/accept",
+      headers,
+      await decision(served.origin, "ST-001"),
+    );
+    expect(current.status).toBe(200);
+    expect(storedTask(home, "ST-001").task.status).toBe("done");
+  });
+
+  test("a commit, a screenshot or a brief edit after the page loaded refuses the decision", async () => {
+    const home = tmp("nf-serve-home-");
+    const cwd = project(home, "moved", "MV", "A screen");
+    uiReview(home, cwd, "MV-001", { themes: ["light", "dark"], passing: true });
+    writeFileSync(join(cwd, "late.png"), Buffer.concat([PNG, Buffer.from("late")]));
+    const served = await serve(home);
+    const source = await pageSource(served.origin);
+    const headers = writeHeaders(served.origin, source.token);
+
+    for (const change of [
+      [
+        "attempt",
+        "update",
+        "MV-001-A1",
+        "--add-commit",
+        "0123456789abcdef0123456789abcdef01234567",
+      ],
+      [
+        "attempt",
+        "attach",
+        "MV-001-A1",
+        "--file",
+        "late.png",
+        "--kind",
+        "screenshot",
+        "--theme",
+        "light",
+        "--name",
+        "late",
+      ],
+      ["task", "set", "MV-001", "--goal", "Another goal"],
+    ]) {
+      const shown = await shownOf(served.origin, "MV-001");
+      const changed = nf(home, cwd, change);
+      expect(changed.err).toBe("");
+      expect(changed.code).toBe(0);
+      const refused = await post(
+        served.origin,
+        "/api/tasks/MV-001/accept",
+        headers,
+        JSON.stringify({ shown }),
+      );
+      expect(refused.status).toBe(409);
+      expect(JSON.parse(refused.body)).toMatchObject({ code: "task_changed" });
+      expect(storedTask(home, "MV-001").task.status).toBe("review");
+    }
+  });
+
+  test("a decision that does not say what the page showed is refused", async () => {
+    const home = tmp("nf-serve-home-");
+    const cwd = project(home, "blind", "BL", "A screen");
+    uiReview(home, cwd, "BL-001", { themes: ["light", "dark"], passing: true });
+    const served = await serve(home);
+    const source = await pageSource(served.origin);
+    const blind = await post(
+      served.origin,
+      "/api/tasks/BL-001/accept",
+      writeHeaders(served.origin, source.token),
+      "{}",
+    );
+    expect(blind.status).toBe(400);
+    expect(storedTask(home, "BL-001").task.status).toBe("review");
+  });
+
+  test("no answer can be framed or sniffed by another site", async () => {
+    const home = tmp("nf-serve-home-");
+    project(home, "frames", "FR", "A task");
+    const served = await serve(home);
+    const etag = (await board(served.origin)).headers.get("etag") ?? "";
+    const answers = [
+      await rawGet(served.origin, "/"),
+      await rawGet(served.origin, "/api/board"),
+      await rawGet(served.origin, "/api/board", { "If-None-Match": etag }),
+      await rawGet(served.origin, "/api/health", { Host: "evil.example" }),
+      await rawGet(served.origin, "/artifacts/absent"),
+      await rawGet(served.origin, "/nowhere"),
+      await post(served.origin, "/api/sync", {}, ""),
+      await post(served.origin, "/", {}, ""),
+    ];
+    expect(answers.map((answer) => answer.status)).toEqual([
+      200, 200, 304, 403, 404, 404, 403, 405,
+    ]);
+    for (const { headers } of answers) {
+      expect(headers["content-security-policy"]).toBe("frame-ancestors 'none'");
+      expect(headers["x-frame-options"]).toBe("DENY");
+      expect(headers["x-content-type-options"]).toBe("nosniff");
+    }
+  });
+
+  test("a loopback Host with a header of a forwarded request is refused", async () => {
+    const home = tmp("nf-serve-home-");
+    project(home, "loopback", "LB", "A task");
+    const served = await serve(home);
+    for (const host of [`localhost:${served.port}`, `127.0.0.1:${served.port}`]) {
+      const plain = await rawGet(served.origin, "/api/board", { Host: host });
+      expect(plain.status).toBe(200);
+      for (const header of [
+        "Tailscale-User-Login",
+        "Tailscale-User-Name",
+        "Tailscale-Funnel-Request",
+        "X-Forwarded-For",
+        "X-Forwarded-Host",
+      ]) {
+        const forwarded = await rawGet(served.origin, "/api/board", {
+          Host: host,
+          [header]: "someone@example.test",
+        });
+        expect(forwarded.status).toBe(403);
+      }
+    }
+  });
+
   test("returns the acceptance gate's refusal verbatim with 409", async () => {
     const home = tmp("nf-serve-home-");
     const cwd = project(home, "gate", "GA", "A screen");
@@ -826,7 +1011,7 @@ describe("nf serve", () => {
     uiReview(home, cwd, "GA-002", { themes: ["light", "dark"], passing: false });
     const served = await serve(home);
     const source = await pageSource(served.origin);
-    const accept = (key: string) =>
+    const accept = async (key: string) =>
       post(
         served.origin,
         `/api/tasks/${key}/accept`,
@@ -835,7 +1020,7 @@ describe("nf serve", () => {
           "X-NF-Board-Token": source.token,
           Origin: served.origin,
         },
-        "{}",
+        await decision(served.origin, key),
       );
 
     const missingEvidence = await accept("GA-001");
@@ -1103,7 +1288,7 @@ describe("nf serve coordinator notices", () => {
       served.origin,
       "/api/tasks/NT-001/accept",
       headers,
-      '{"comment":"Looks right"}',
+      await decision(served.origin, "NT-001", "Looks right"),
     );
     expect(accepted.status).toBe(200);
     expect(JSON.parse(accepted.body)).toEqual({
@@ -1117,7 +1302,7 @@ describe("nf serve coordinator notices", () => {
       served.origin,
       "/api/tasks/NT-002/reject",
       headers,
-      '{"comment":"The footer overlaps"}',
+      await decision(served.origin, "NT-002", "The footer overlaps"),
     );
     expect(rejected.status).toBe(200);
     expect(JSON.parse(rejected.body)).toEqual({
@@ -1142,7 +1327,7 @@ describe("nf serve coordinator notices", () => {
       served.origin,
       "/api/tasks/NT-001/accept",
       headers,
-      '{"comment":"Looks right"}',
+      await decision(served.origin, "NT-001", "Looks right"),
     );
     expect(repeated.status).toBe(409);
     expect(t3.calls()).toHaveLength(2);
@@ -1167,7 +1352,7 @@ describe("nf serve coordinator notices", () => {
       served.origin,
       "/api/tasks/NB-001/accept",
       writeHeaders(served.origin, source.token),
-      "{}",
+      await decision(served.origin, "NB-001"),
     );
     expect(accepted.status).toBe(200);
 
@@ -1197,7 +1382,7 @@ describe("nf serve coordinator notices", () => {
       served.origin,
       "/api/tasks/MS-001/accept",
       writeHeaders(served.origin, source.token),
-      "{}",
+      await decision(served.origin, "MS-001"),
     );
 
     expect(accepted.status).toBe(200);
@@ -1210,7 +1395,7 @@ describe("nf serve coordinator notices", () => {
     expect(noticeRows(home)[0]).toMatchObject({
       state: "failed",
       error_kind: "t3_missing",
-      tries: 1,
+      tries: 0,
     });
   });
 
@@ -1225,7 +1410,12 @@ describe("nf serve coordinator notices", () => {
     const source = await pageSource(served.origin);
     const headers = writeHeaders(served.origin, source.token);
 
-    const accepted = await post(served.origin, "/api/tasks/RY-001/accept", headers, "{}");
+    const accepted = await post(
+      served.origin,
+      "/api/tasks/RY-001/accept",
+      headers,
+      await decision(served.origin, "RY-001"),
+    );
     expect(accepted.status).toBe(200);
     expect(JSON.parse(accepted.body).notice).toEqual({
       state: "failed",
@@ -1289,7 +1479,7 @@ describe("nf serve coordinator notices", () => {
       first.origin,
       "/api/tasks/EX-001/accept",
       writeHeaders(first.origin, firstSource.token),
-      "{}",
+      await decision(first.origin, "EX-001"),
     );
     expect(accepted.status).toBe(200);
     const notice = noticeRows(home)[0];
@@ -1330,6 +1520,21 @@ function ask(home: string, cwd: string, thread: string, args: string[]): string 
   const asked = nf(home, cwd, ["question", "ask", "--thread", thread, ...args]);
   if (asked.code !== 0) throw new Error(`nf question ask failed: ${asked.err}`);
   return asked.out.trim();
+}
+
+const messageRows = (home: string) =>
+  storeRows<{ state: string; tries: number }>(
+    home,
+    "SELECT state, tries FROM coordinator_messages",
+  ).map(({ state, tries }) => ({ state, tries }));
+
+async function delivered(home: string, ms: number): Promise<boolean> {
+  const deadline = Date.now() + ms;
+  while (Date.now() < deadline) {
+    if (messageRows(home).every((row) => row.state === "sent")) return true;
+    await new Promise((resume) => setTimeout(resume, 200));
+  }
+  return false;
 }
 
 describe("nf serve question inbox", () => {
@@ -1439,12 +1644,86 @@ describe("nf serve question inbox", () => {
       writeHeaders(served.origin, source.token),
       JSON.stringify({ answers: [{ question: id("AN-Q3"), text: "Another carrier" }] }),
     );
-    expect(again.status).toBe(200);
+    expect(again.status).toBe(409);
     expect(JSON.parse(again.body)).toMatchObject({
+      error: expect.stringContaining("AN-Q3 was already answered on the board"),
       answers: [{ question: id("AN-Q3"), key: "AN-Q3", outcome: "refused" }],
       messages: [],
     });
     expect(t3.calls()).toHaveLength(2);
+  });
+
+  /** A board with telemetry sync off and one answer that found T3 closed. */
+  async function answeredWhileT3WasDown(name: string, prefix: string) {
+    const home = tmp("nf-serve-home-");
+    const cwd = project(home, name, prefix, "A screen");
+    writeFileSync(join(home, "config.yaml"), "sync:\n  intervalMinutes: 0\n");
+    ask(home, cwd, CHECKOUT, ["--title", "Ship on Sundays?"]);
+    const t3 = fakeT3();
+    t3.configure({ stderr: "No running T3 Code server uses C:\\t3.", exitCode: 1 });
+    const served = await serve(home, ["--port", "0"], { NF_T3_CLI: t3.command });
+    const source = await pageSource(served.origin);
+    const headers = writeHeaders(served.origin, source.token);
+    const sent = await post(
+      served.origin,
+      "/api/answers",
+      headers,
+      JSON.stringify({ answers: [{ question: `${prefix}-Q1`, text: "Yes" }] }),
+    );
+    expect(sent.status).toBe(200);
+    expect(messageRows(home)).toEqual([{ state: "failed", tries: 0 }]);
+    t3.configure({
+      json: { threadId: CHECKOUT, messageId: "message-1", runId: "run-1", delivery: "started" },
+    });
+    return { home, t3, served, headers };
+  }
+
+  test("an answer is delivered within a minute of T3 coming back, with the sync timer off", async () => {
+    const { home, t3 } = await answeredWhileT3WasDown("outbox", "OB");
+    expect(await delivered(home, 60_000)).toBe(true);
+    expect(messageRows(home)).toEqual([{ state: "sent", tries: 1 }]);
+    expect(t3.calls()).toHaveLength(2);
+  });
+
+  test("Refresh sends an undelivered answer at once, without waiting for its backoff", async () => {
+    const { home, served, headers } = await answeredWhileT3WasDown("refresh", "RF");
+    expect((await post(served.origin, "/api/sync", headers, "")).status).toBe(200);
+    expect(await delivered(home, 15_000)).toBe(true);
+  });
+
+  test("an answer to a question withdrawn under the page is refused with 409", async () => {
+    const home = tmp("nf-serve-home-");
+    const cwd = project(home, "withdrawn", "WD", "A screen");
+    ask(home, cwd, CHECKOUT, ["--title", "Ship on Sundays?"]);
+    ask(home, cwd, CHECKOUT, ["--title", "Ship on Mondays?"]);
+    const served = await serve(home);
+    const source = await pageSource(served.origin);
+    expect(nf(home, cwd, ["question", "withdraw", "WD-Q1", "--reason", "decided"]).code).toBe(0);
+    const send = (keys: string[]) =>
+      post(
+        served.origin,
+        "/api/answers",
+        writeHeaders(served.origin, source.token),
+        JSON.stringify({ answers: keys.map((question) => ({ question, text: "Yes" })) }),
+      );
+
+    const refused = await send(["WD-Q1"]);
+    expect(refused.status).toBe(409);
+    expect(JSON.parse(refused.body)).toMatchObject({
+      error: expect.stringContaining("WD-Q1 was already withdrawn"),
+      answers: [{ key: "WD-Q1", outcome: "refused" }],
+      messages: [],
+    });
+    expect(messageRows(home)).toEqual([]);
+
+    const mixed = await send(["WD-Q1", "WD-Q2"]);
+    expect(mixed.status).toBe(200);
+    expect(JSON.parse(mixed.body)).toMatchObject({
+      answers: [
+        { key: "WD-Q1", outcome: "refused" },
+        { key: "WD-Q2", outcome: "answered" },
+      ],
+    });
   });
 
   test("the answers route needs the page's token", async () => {

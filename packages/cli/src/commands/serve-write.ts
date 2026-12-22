@@ -7,10 +7,9 @@ import type * as SqlClient from "effect/sql/SqlClient";
 import {
   COORDINATOR_NOTICE_STATE,
   CoordinatorNotifier,
+  TASK_CHANGED,
   TaskStore,
   acceptTaskOnBoard,
-  drainCoordinatorMessages,
-  drainCoordinatorNotices,
   errorText,
   isNfError,
   loadProjectConfig,
@@ -37,7 +36,15 @@ const MAX_ACTION_BODY_BYTES = 16 * 1024;
 /** The response waits this long for the first send; the sender keeps going after it. */
 const INLINE_SEND_MS = 5_000;
 
-const TaskActionBody = Schema.Struct({ comment: Schema.optionalKey(Schema.String) });
+const TaskActionBody = Schema.Struct({
+  comment: Schema.optionalKey(Schema.String),
+  /** What the page showed: a decision on anything else is refused. */
+  shown: Schema.Struct({
+    attempt: Schema.NullOr(Schema.String),
+    commit: Schema.NullOr(Schema.String),
+    updatedAt: Schema.String,
+  }),
+});
 const decodeTaskActionBody = Schema.decodeUnknownOption(Schema.fromJsonString(TaskActionBody));
 
 /** Why a served page, and no other origin, may write: its own random token and its own origin. */
@@ -128,7 +135,10 @@ function readActionBody(
 const actionFailure = (req: IncomingMessage, res: ServerResponse, error: unknown): void => {
   if (!isNfError(error)) return sendJson(req, res, 500, { error: errorText(error) });
   const status = error.code === "not_found" ? 404 : error.code === "invalid_value" ? 400 : 409;
-  sendJson(req, res, status, { error: error.message });
+  sendJson(req, res, status, {
+    error: error.message,
+    ...(error.code === TASK_CHANGED ? { code: TASK_CHANGED } : {}),
+  });
 };
 
 /** The notice as a response reports it; a send still in flight reads as `pending`. */
@@ -198,9 +208,13 @@ async function serveTaskAction(
   }
   const decoded = decodeTaskActionBody(body);
   if (Option.isNone(decoded)) {
-    return sendJson(req, res, 400, { error: 'the body must be JSON like {"comment": "..."}' });
+    return sendJson(req, res, 400, {
+      error:
+        'the body must be JSON like {"shown": {"attempt", "commit", "updatedAt"}, "comment": "..."}',
+    });
   }
   const comment = decoded.value.comment ?? null;
+  const shown = decoded.value.shown;
   const store = await Effect.runPromise(context.cli.store);
   const task = await Effect.runPromise(store.findTaskByKey(taskRef));
   if (task === null) return sendJson(req, res, 404, { error: `task '${taskRef}' is not recorded` });
@@ -209,7 +223,7 @@ async function serveTaskAction(
       context.cli.withStore(
         Effect.gen(function* () {
           if (action === "reject") {
-            return yield* rejectReviewOnBoard(task.project_id, task.key, comment ?? "");
+            return yield* rejectReviewOnBoard(task.project_id, task.key, comment ?? "", { shown });
           }
           const live = yield* TaskStore;
           const project = yield* live.getProject(task.project_id);
@@ -225,6 +239,7 @@ async function serveTaskAction(
           return yield* acceptTaskOnBoard(task.project_id, task.key, {
             approvedByUser: true,
             reason: comment,
+            shown,
             themes: config.themes,
             uiChange,
           });
@@ -286,7 +301,7 @@ async function serveNoticeRetry(
   }
 }
 
-/** The t3 sender this server uses: one delivery attempt, and the drains its sync tick runs. */
+/** The t3 sender this server uses: one delivery attempt, and what its outbox runs with. */
 export const noticeDelivery = (cli: Cli["Service"]) => {
   const withNotifier = <A, E>(
     effect: Effect.Effect<A, E, CoordinatorNotifier | TaskStore | SqlClient.SqlClient>,
@@ -297,6 +312,7 @@ export const noticeDelivery = (cli: Cli["Service"]) => {
       effect.pipe(Effect.provide(notifierLayer({ env: cli.env, t3State: t3StatePath(cli.env) }))),
     );
   return {
+    withNotifier,
     deliverNotice: (
       notice: CoordinatorNotice,
     ): Effect.Effect<CoordinatorNotice | null, StoreError> =>
@@ -315,13 +331,6 @@ export const noticeDelivery = (cli: Cli["Service"]) => {
           return yield* sender.deliverMessage(message);
         }),
       ),
-    drain: withNotifier(
-      Effect.gen(function* () {
-        const notices = yield* Effect.exit(drainCoordinatorNotices());
-        yield* drainCoordinatorMessages();
-        return yield* notices;
-      }),
-    ),
   };
 };
 

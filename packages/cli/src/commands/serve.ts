@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
-import type { IncomingMessage, Server, ServerResponse } from "node:http";
+import type { IncomingMessage, ServerResponse } from "node:http";
 import { join, resolve, sep } from "node:path";
 import { homedir } from "node:os";
 import * as Effect from "effect/Effect";
@@ -10,6 +10,7 @@ import {
   artifactMimeType,
   boardCache,
   boardData,
+  coordinatorOutbox,
   errorText,
   isNfError,
   loadMachineConfig,
@@ -19,7 +20,14 @@ import {
   t3StatePath,
   usageSyncScheduler,
 } from "@nf/core";
-import type { BoardCache, BoardPageData, LocationCache, SyncReport, SyncScheduler } from "@nf/core";
+import type {
+  BoardCache,
+  BoardPageData,
+  CoordinatorOutbox,
+  LocationCache,
+  SyncReport,
+  SyncScheduler,
+} from "@nf/core";
 import { UsageError, parse, portValue } from "../args.ts";
 import { boardTemplate } from "../board-page.ts";
 import { COMMAND_SPECS } from "../command-specs.ts";
@@ -36,7 +44,7 @@ import {
 import { admit, privateAccess } from "./serve-access.ts";
 import { privateCommand } from "./serve-private.ts";
 import { boardEntry } from "./serve-tailnet.ts";
-import { bind, bindInBackground } from "./serve-bind.ts";
+import { bind, bindInBackground, close, waitForSignal } from "./serve-bind.ts";
 import { serveGit } from "./serve-git.ts";
 import {
   DEFAULT_BOARD_PORT,
@@ -48,7 +56,7 @@ import {
   sameHome,
 } from "./serve-health.ts";
 import type { Health } from "./serve-health.ts";
-import { ifNoneMatch, json, notModified, send, sendJson } from "./serve-http.ts";
+import { ifNoneMatch, json, notModified, secureResponse, send, sendJson } from "./serve-http.ts";
 import { BACKGROUND_SERVER_FLAG } from "./serve-launch.ts";
 import { endStart, logLine, reportCrashes } from "./serve-state.ts";
 import { SYNC_PATH, serveSync } from "./serve-sync.ts";
@@ -88,6 +96,8 @@ interface ServeContext {
   readonly boardCache: BoardCache;
   /** The telemetry sync behind the board: its schedule, the refresh route and the tab's progress. */
   readonly scheduler: SyncScheduler;
+  /** The undelivered messages to coordinators and their retry timer. */
+  readonly outbox: CoordinatorOutbox;
   /** One send of a coordinator notice, through t3 on this machine. */
   readonly deliverNotice: TaskActionContext["deliverNotice"];
   /** One send of a message of answers, through t3 on this machine. */
@@ -309,22 +319,6 @@ function refreshLocations(locations: LocationCache): void {
   void Effect.runPromise(locations.refresh).catch(() => undefined);
 }
 
-const waitForSignal = Effect.callback<"signal">((resume) => {
-  const stop = () => resume(Effect.succeed("signal"));
-  process.once("SIGINT", stop);
-  process.once("SIGTERM", stop);
-  return Effect.sync(() => {
-    process.off("SIGINT", stop);
-    process.off("SIGTERM", stop);
-  });
-});
-
-const close = (server: Server) =>
-  Effect.callback<void>((resume) => {
-    server.closeAllConnections();
-    server.close(() => resume(Effect.void));
-  });
-
 export const serve = Effect.fn("cli.serve")(function* (argv: string[]) {
   const cli = yield* Cli;
   const [first = "", ...rest] = argv;
@@ -361,9 +355,9 @@ export const serve = Effect.fn("cli.serve")(function* (argv: string[]) {
     piSessions: cli.env["NF_PI_SESSIONS"] ?? join(homedir(), ".pi", "agent", "sessions"),
     prices: loadCachedPrices(cli.home, cli.env),
     intervalMs: machine.syncIntervalMs,
-    tick: notices.drain,
     provideStore: cli.withStore,
   });
+  const outbox = yield* coordinatorOutbox({ provide: notices.withNotifier });
   const context: ServeContext = {
     cli,
     health,
@@ -371,6 +365,7 @@ export const serve = Effect.fn("cli.serve")(function* (argv: string[]) {
     locations: locationCache(),
     boardCache: boardCache(),
     scheduler,
+    outbox,
     deliverNotice: notices.deliverNotice,
     deliverMessage: notices.deliverMessage,
   };
@@ -378,6 +373,7 @@ export const serve = Effect.fn("cli.serve")(function* (argv: string[]) {
   const tailscale = { env: cli.env };
   const guard = writeGuard(token, port, privateAccess(home, tailscale));
   const server = createServer((req, res) => {
+    secureResponse(res);
     void answer(context, guard, req, res)
       .catch((error: unknown) => failResponse(req, res, error))
       .then(() => refreshLocations(context.locations));
@@ -414,6 +410,7 @@ export const serve = Effect.fn("cli.serve")(function* (argv: string[]) {
   const ended = yield* Effect.scoped(
     Effect.gen(function* () {
       yield* scheduler.start;
+      yield* outbox.start;
       const reason = yield* background
         ? Effect.raceFirst(waitForSignal, backgroundEnd(cli.home, loaded))
         : waitForSignal;

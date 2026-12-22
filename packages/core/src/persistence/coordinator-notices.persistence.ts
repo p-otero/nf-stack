@@ -36,6 +36,10 @@ export type NoticeResult =
     }
   | { readonly outcome: "failed"; readonly errorKind: string; readonly reason: string | null };
 
+/** T3 Code was closed or is not installed: the try sent nothing, so nothing can have landed. */
+export const neverReachedT3 = (errorKind: string | null): boolean =>
+  errorKind === NOTICE_ERROR_KIND.SERVER_NOT_RUNNING || errorKind === NOTICE_ERROR_KIND.T3_MISSING;
+
 export const coordinatorNoticeStore = (
   ctx: StoreContext,
   tasks: Pick<TaskStoreFamily, "findTaskRow">,
@@ -163,7 +167,7 @@ export const coordinatorNoticeStore = (
       yield* sql`UPDATE coordinator_notices SET state = ${COORDINATOR_NOTICE_STATE.FAILED},
           error_kind = ${errorKind}, reason = ${optText(result.reason)},
           delivery = NULL, t3_message_id = NULL, t3_run_id = NULL,
-          tries = tries + 1, updated_at = ${at}
+          tries = tries + ${neverReachedT3(errorKind) ? 0 : 1}, updated_at = ${at}
         WHERE id = ${id}`;
     }
     return yield* loadNotice(id);

@@ -7,7 +7,7 @@ import {
   CollapsiblePanel,
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
-import { ReviewActions, awaitsApproval, type ReviewLive } from "@/components/nf/review-actions";
+import { ReviewActions, awaitsApproval, type ReviewDesk } from "@/components/nf/review-actions";
 
 /** NF's `uiChange`; the board's own view type predates the field. */
 const uiChangeOf = (task: TaskView): string | null =>
@@ -95,12 +95,12 @@ function EarlierAttempt({ group, taskId }: { group: AttemptAttachments; taskId: 
  * The detail's evidence block: the size of a UI change, the latest attempt's attachments with the
  * earlier attempts' collapsed below, and the verdict under them once the task waits for a person.
  */
-function TaskEvidence({ task, live }: { task: TaskView; live?: ReviewLive | undefined }) {
+function TaskEvidence({ task, live }: { task: TaskView; live?: ReviewDesk | undefined }) {
   const groups = groupByAttempt(task);
   const latest = groups.at(-1);
   const earlier = groups.slice(0, -1).toReversed();
   const uiChange = uiChangeOf(task);
-  const review = awaitsApproval(task) ? <ReviewActions taskId={task.id} live={live} /> : null;
+  const review = awaitsApproval(task) ? <ReviewActions task={task} live={live} /> : null;
   const attachments =
     latest === undefined ? null : (
       <div data-slot="nf-attachments" className="flex min-w-0 flex-col gap-items">

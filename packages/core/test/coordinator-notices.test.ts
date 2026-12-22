@@ -329,8 +329,8 @@ describe("coordinator notices", () => {
     await f.store.claimNotice(failed.id);
     await f.store.markNoticeResult(failed.id, {
       outcome: "failed",
-      errorKind: NOTICE_ERROR_KIND.SERVER_NOT_RUNNING,
-      reason: "no server",
+      errorKind: NOTICE_ERROR_KIND.UNREACHABLE,
+      reason: "no answer",
     });
 
     const requeued = await f.store.requeueNotice(failed.id);

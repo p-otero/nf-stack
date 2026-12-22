@@ -349,7 +349,7 @@ describe("delivering answers", () => {
   test("a message never expires: days later and after many failed tries it is still sent", async () => {
     const f = await fixture();
     const t3 = fakeT3();
-    t3.configure({ stderr: NOT_RUNNING, exitCode: 1 });
+    t3.configure({ stderr: "Could not reach the T3 Code server at http://t3.", exitCode: 1 });
     const state = t3State();
     const question = await ask(f);
     const { messages } = await f.run(answerOnBoard([{ question: question.id, option: "o1" }]));
@@ -362,7 +362,7 @@ describe("delivering answers", () => {
     );
     expect(await f.run(findMessage(id))).toMatchObject({
       state: COORDINATOR_MESSAGE_STATE.FAILED,
-      error_kind: NOTICE_ERROR_KIND.SERVER_NOT_RUNNING,
+      error_kind: NOTICE_ERROR_KIND.UNREACHABLE,
       tries: 7,
     });
 
@@ -435,7 +435,7 @@ describe("delivering answers", () => {
     expect(await deliver((await f.run(findMessage(message.id))) ?? message)).toMatchObject({
       state: COORDINATOR_MESSAGE_STATE.FAILED,
       error_kind: NOTICE_ERROR_KIND.SERVER_NOT_RUNNING,
-      tries: 2,
+      tries: 1,
     });
     const calls = t3.calls().length;
     userMessage(state.db, {
@@ -453,7 +453,7 @@ describe("delivering answers", () => {
     expect(third).toMatchObject({
       state: COORDINATOR_MESSAGE_STATE.SENT,
       t3_message_id: "message-first-try",
-      tries: 3,
+      tries: 2,
     });
   });
 

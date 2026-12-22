@@ -17,7 +17,7 @@ import {
 import type { Question, QuestionState as QuestionStateType } from "@nf/contracts";
 import { ulid } from "../domain/ids.ts";
 import { oneOf, optText, text } from "../domain/validate.ts";
-import type { NoticeResult } from "./coordinator-notices.persistence.ts";
+import { neverReachedT3, type NoticeResult } from "./coordinator-notices.persistence.ts";
 import { fail, one } from "./store-rows.ts";
 
 const NullableString = Schema.NullOr(Schema.String);
@@ -376,16 +376,13 @@ export const markMessageResult = Effect.fn("QuestionStore.markMessageResult")(fu
     yield* sql`UPDATE coordinator_messages SET state = ${COORDINATOR_MESSAGE_STATE.FAILED},
         error_kind = ${errorKind}, reason = ${optText(result.reason)},
         delivery = NULL, t3_message_id = NULL, t3_run_id = NULL,
-        tries = tries + 1, updated_at = ${at}
+        tries = tries + ${neverReachedT3(errorKind) ? 0 : 1}, updated_at = ${at}
       WHERE id = ${id}`;
   }
   return yield* loadMessage(sql, id);
 });
 
-/**
- * Put a failed message back in the queue for one person-requested send, only on the machine that
- * holds it. Its `tries` stay, so the next send first checks whether an earlier one landed.
- */
+/** Requeue a failed message for one person-requested send, only on the machine that holds it. */
 export const requeueMessage = Effect.fn("QuestionStore.requeueMessage")(function* (
   id: string,
   machineId: string,

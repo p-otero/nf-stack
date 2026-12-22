@@ -8,17 +8,28 @@ import {
 } from "../persistence/questions.persistence.ts";
 import { TaskStore } from "../persistence/task-store.persistence.ts";
 import { CoordinatorNotifier } from "./coordinator-notifier.ts";
-import { STALE_SENDING_MS, noticeBackoffMs } from "./notice-drain.ts";
+import { STALE_SENDING_MS, retryWaitMs } from "./notice-drain.ts";
+import type { FailedTry } from "./notice-drain.ts";
 
 export interface MessageDrainOptions {
   readonly staleSendingMs?: number | undefined;
-  readonly backoffMs?: ((tries: number) => number) | undefined;
+  readonly backoffMs?: ((failed: FailedTry) => number) | undefined;
 }
 
 /** A person has to look at these: the thread is gone, or T3 refused the message. */
 const needsPerson = (message: CoordinatorMessage): boolean =>
   message.error_kind === NOTICE_ERROR_KIND.THREAD_NOT_FOUND ||
   message.error_kind === NOTICE_ERROR_KIND.REJECTED;
+
+/** When the drain next has work on an undelivered message; null when only a person can help. */
+export const messageDueAt = (message: CoordinatorMessage): number | null => {
+  const updatedAt = Date.parse(message.updated_at);
+  if (message.state === COORDINATOR_MESSAGE_STATE.SENDING) return updatedAt + STALE_SENDING_MS;
+  if (needsPerson(message)) return null;
+  return message.state === COORDINATOR_MESSAGE_STATE.PENDING
+    ? updatedAt
+    : updatedAt + retryWaitMs(message);
+};
 
 /**
  * Deliver every message of answers that is due. A message never expires and has no try limit: a
@@ -31,11 +42,11 @@ export const drainCoordinatorMessages = Effect.fn("CoordinatorMessages.drain")(f
   const notifier = yield* CoordinatorNotifier;
   const store = yield* TaskStore;
   const nowMs = yield* Clock.currentTimeMillis;
-  const backoffMs = options.backoffMs ?? noticeBackoffMs;
+  const backoffMs = options.backoffMs ?? retryWaitMs;
   const staleBefore = new Date(nowMs - (options.staleSendingMs ?? STALE_SENDING_MS)).toISOString();
   const waiting = (message: CoordinatorMessage) =>
     message.state === COORDINATOR_MESSAGE_STATE.FAILED &&
-    Date.parse(message.updated_at) + backoffMs(message.tries) > nowMs;
+    Date.parse(message.updated_at) + backoffMs(message) > nowMs;
 
   const deliver = Effect.fnUntraced(function* (message: CoordinatorMessage) {
     if (message.state === COORDINATOR_MESSAGE_STATE.SENDING) {

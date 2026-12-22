@@ -205,9 +205,28 @@ A live page can record a review decision. Approve runs the same checks as `nf ta
 `user` event, each decision in one transaction with its event. The page refetches once it succeeds and
 shows the server's message inline when it does not.
 
+A decision counts only for what the page showed. The page sends the task's latest attempt, its newest
+commit and when the task last changed. If any of them moved on, such as a repair delivered while the
+phone was locked, the server records nothing. The page then says that the task changed, loads its
+latest version and keeps a rejection comment you had typed for the next try. A screenshot attached or
+detached also counts as a change of the task.
+
 After a decision, `nf serve` sends a message to the task's coordinator thread through the `t3` command,
 so the coordinator continues without you writing to it. The card shows whether the message arrived and
 offers **Notify again** when it did not. Without a registered coordinator it says how to register one.
+
+A message that did not arrive is tried again by itself. `nf serve` checks every 30 seconds for one that
+is due, whatever `sync.intervalMinutes` says, and sends nothing when none is. The wait depends on why
+the last try failed:
+
+- **T3 Code was closed or is not installed:** every 30 seconds, for as long as it takes. The message
+  arrives within a minute of T3 Code opening, even after a night closed.
+- **T3 Code may have received it**, such as a try that timed out: 1, 2, 4 and then 8 minutes after the
+  last try.
+
+The Telemetry tab's Refresh tries every undelivered message at once. A review notice expires after 24
+hours, and gets 5 automatic tries of the second kind; tries that found T3 Code closed do not count.
+Refresh or **Notify again** still sends it until it expires, and **Notify again** also after.
 
 ### Inbox
 
@@ -229,18 +248,18 @@ only its own answers:
 ```
 
 The message goes through `t3 thread send` like a review notice, with its retries and landed check, but
-it never expires: one not delivered is retried on every sync pass, with the notices' backoff, until it
+it never expires and has no try limit: one not delivered is retried with the notices' waits until it
 arrives. It stops only when T3 says the thread is gone or refuses the message; an error `t3` prints
-that NF does not recognise is retried. **Notify again** sends it at once. Every send after the first,
-automatic or not, first checks whether an earlier try landed, so a send that timed out but arrived is
-not sent twice. A message to a
-thread that is gone stays listed but leaves the count.
+that NF does not recognise is retried. **Notify again** sends it at once. Every send, automatic or
+not, first checks whether an earlier try landed, so a send that timed out but arrived is not sent
+twice. A message to a thread that is gone stays listed but leaves the count.
 
 A question is answered and delivered only on the machine it was asked on: the board refuses an answer
 to another machine's question, and neither the drain nor **Notify again** sends another machine's
 message. A question the coordinator
 withdrew or recorded as answered in chat (`nf question withdraw`, `nf question answered`) while it was
-on screen shows as no longer needed, and its answer is not sent. History searches the closed ones.
+on screen shows as no longer needed, with the answer you had written, and that answer is not sent.
+History searches the closed ones.
 
 
 While it runs, `nf serve` does the same work as `nf sync --source all` every ten minutes
@@ -250,6 +269,7 @@ passes at once: a refresh that arrives during one joins it. A machine with neith
 Pi sessions directory skips quietly instead of failing.
 
 The Telemetry tab's Refresh runs a pass, shows it in progress and puts a failed pass's message inline.
+It also sends the [undelivered messages](#review-decisions) to coordinators.
 
 ### Git tab
 
@@ -292,13 +312,13 @@ The routes exist for the page alone and are not a public API.
 | `GET /artifacts/<id>` | A recorded attachment |
 | `GET /api/git/{repos,worktrees,branches,log,commit,compare,worktree}?project=<PREFIX>` | Read-only git data for the Git tab |
 | `GET /api/tasks/<KEY>/branch` | Read-only git data for a task's Changes section |
-| `POST /api/tasks/<KEY>/accept` | Approve |
-| `POST /api/tasks/<KEY>/reject` | Reject; needs `{ "comment" }` |
+| `POST /api/tasks/<KEY>/accept` | Approve; needs `{ "shown": { "attempt", "commit", "updatedAt" } }`, what the page showed |
+| `POST /api/tasks/<KEY>/reject` | Reject; needs `shown` and `"comment"` |
 | `POST /api/tasks/<KEY>/notices/<id>/retry` | Notify the coordinator again |
-| `POST /api/answers` | Answer questions; `{ "answers": [{ "question", "option"?, "text"? }] }`, at most 64 KiB |
+| `POST /api/answers` | Answer questions; `{ "answers": [{ "question", "option"?, "text"? }] }`, at most 64 KiB. 409 when none could be recorded |
 | `POST /api/messages/<id>/retry` | Send a message of answers again |
 | `GET /api/questions?project=&state=closed\|waiting&search=&before=` | The Inbox history, newest first, 50 at a time |
-| `POST /api/sync` | Refresh the telemetry |
+| `POST /api/sync` | Refresh the telemetry and retry undelivered messages |
 
 ### Writes
 
@@ -307,13 +327,20 @@ The routes exist for the page alone and are not a public API.
 (`localhost` or `127.0.0.1` on its port, or its tailnet address while [private access](#on-your-phone)
 is on),
 the body must be JSON of at most 16 KiB, and no CORS header is ever sent. Approve and Reject answer the
-gate's own message with 409 when it refuses.
+gate's own message with 409 when it refuses, and 409 with `"code": "task_changed"` when the task is no
+longer what the page showed.
 
 ### Reads
 
 Every request, reads included, must name the server in its `Host`: `localhost` or `127.0.0.1` with its
 port, or its tailnet address with the owner's login. Anything else gets 403, which keeps DNS
-rebinding out.
+rebinding out. So does a loopback `Host` with any `Tailscale-*` header, `X-Forwarded-For` or
+`X-Forwarded-Host`: a request that came through Tailscale never skips the owner check.
+
+Every response forbids framing (`Content-Security-Policy: frame-ancestors 'none'` and
+`X-Frame-Options: DENY`), so another site cannot trick you into pressing Approve, and sends
+`X-Content-Type-Options: nosniff`. T3 Code's in-app browser is not affected: it opens the board as a
+page of its own, not in a frame.
 
 `GET /api/board` answers `tasks` (for one project, exactly what `nf board --json-only` writes),
 `stages`, `telemetry`, `sync`, `inbox`, `project` (`null` for every project), `projects`,

@@ -138,6 +138,56 @@ describe("inbox tab", () => {
     expect(sendButton()).toBeUndefined();
   });
 
+  test("an answer refused because its question was withdrawn stays readable on its card", async () => {
+    const withdrawn: InboxView = {
+      ...waitingInbox,
+      questions: [
+        { ...guest, state: "withdrawn", closeReason: "the owner decided in chat" },
+        carrier,
+      ],
+      waiting: { SH: 1 },
+    };
+    Object.assign(globalThis, {
+      fetch: () =>
+        Promise.resolve(
+          Response.json(
+            {
+              error: "SH-Q1 was already withdrawn",
+              answers: [
+                {
+                  question: guest.id,
+                  key: guest.key,
+                  outcome: "refused",
+                  reason: "SH-Q1 was already withdrawn",
+                },
+              ],
+              messages: [],
+            },
+            { status: 409 },
+          ),
+        ),
+    });
+    const client = newClient();
+    const container = document.createElement("div");
+    document.body.append(container);
+    const { createRoot } = await import("react-dom/client");
+    const root = createRoot(container);
+    mounted.push(async () => {
+      await act(async () => root.unmount());
+      container.remove();
+    });
+    await act(async () => root.render(tab(waitingInbox, client)));
+    await act(async () => fireEvent.click(pickGuestYes()));
+    await act(async () => fireEvent.click(sendButton() as HTMLElement));
+    await settle(() => container.textContent?.includes("Not sent:") ?? false);
+    expect(container.textContent).toContain("Not sent: SH-Q1 was already withdrawn");
+
+    await act(async () => root.render(tab(withdrawn, client)));
+    const closed = document.querySelector("[data-slot=nf-closed]")?.textContent ?? "";
+    expect(closed).toContain("No longer needed: the owner decided in chat");
+    expect(closed).toContain("Your answer was not sent: Yes, ask only for an email");
+  });
+
   test("sends the ready answers of both coordinators in one press", async () => {
     reply({
         answers: [

@@ -1,6 +1,6 @@
-import { useCallback, useState } from "react";
+import { useState } from "react";
 
-import { reviewTask } from "@/board-data";
+import { TaskChangedError, reviewTask, type TaskRevision } from "@/board-data";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -14,22 +14,41 @@ import { Field, FieldError, FieldLabel } from "@/components/ui/field";
 import { Textarea } from "@/components/ui/textarea";
 import type { ReviewLive } from "@/components/nf/review-actions";
 
+/** The task a rejection is written for, as the board showed it when Reject was pressed. */
+interface Rejection {
+  readonly taskId: string;
+  readonly shown: TaskRevision;
+}
+
 /** Rejecting a review needs its reason: that comment becomes the repair note of the task. */
-function RejectDialog({ taskId, live }: { taskId: string; live: ReviewLive }) {
-  const [open, setOpen] = useState(false);
-  const [comment, setComment] = useState("");
+function RejectDialog({
+  rejection,
+  open,
+  live,
+  comment,
+  onCommentChange,
+  onClose,
+  onChanged,
+}: {
+  rejection: Rejection;
+  open: boolean;
+  live: ReviewLive;
+  comment: string;
+  onCommentChange: (comment: string) => void;
+  onClose: () => void;
+  /** The task is no longer what was shown; the comment stays with the caller. */
+  onChanged: () => void;
+}) {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const { taskId, shown } = rejection;
 
-  const close = useCallback((next: boolean) => {
-    setOpen(next);
-    if (next) return;
-    setComment("");
-    setError(null);
-    setPending(false);
-  }, []);
+  const cancel = () => {
+    onCommentChange("");
+    onClose();
+  };
 
-  const submit = useCallback(() => {
+  const submit = () => {
     const reason = comment.trim();
     if (reason.length === 0) {
       setError("A comment is required: say what the next attempt must fix.");
@@ -37,59 +56,55 @@ function RejectDialog({ taskId, live }: { taskId: string; live: ReviewLive }) {
     }
     setPending(true);
     setError(null);
-    void reviewTask(live.channel, taskId, "reject", reason)
+    void reviewTask(live.channel, taskId, "reject", shown, reason)
       .then(() => {
-        setPending(false);
-        close(false);
+        cancel();
         live.onDecided();
       })
       .catch((failure: unknown) => {
         setPending(false);
-        setError(failure instanceof Error ? failure.message : String(failure));
+        if (failure instanceof TaskChangedError) onChanged();
+        else setError(failure instanceof Error ? failure.message : String(failure));
       });
-  }, [comment, live, taskId, close]);
+  };
 
   return (
-    <>
-      <Button
-        variant="outline"
-        size="sm"
-        aria-label={`Reject ${taskId}`}
-        onClick={() => setOpen(true)}
-      >
-        Reject
-      </Button>
-      <Dialog open={open} onOpenChange={close}>
-        <DialogBackdrop />
-        <DialogContent size="md" maximizable={false}>
-          <DialogTitle>Reject {taskId}?</DialogTitle>
-          <DialogDescription>
-            The task goes back to working, and your comment becomes its repair note.
-          </DialogDescription>
-          <Field invalid={error !== null}>
-            <FieldLabel>Comment</FieldLabel>
-            <Textarea
-              value={comment}
-              onChange={(event) => {
-                setComment(event.target.value);
-                if (error !== null) setError(null);
-              }}
-              placeholder="What must the next attempt fix?"
-            />
-            <FieldError role="alert">{error}</FieldError>
-          </Field>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => close(false)}>
-              Cancel
-            </Button>
-            <Button variant="destructive" loading={pending} onClick={submit}>
-              Send back to working
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-    </>
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next) cancel();
+      }}
+    >
+      <DialogBackdrop />
+      <DialogContent size="md" maximizable={false}>
+        <DialogTitle>Reject {taskId}?</DialogTitle>
+        <DialogDescription>
+          The task goes back to working, and your comment becomes its repair note.
+        </DialogDescription>
+        <Field invalid={error !== null}>
+          <FieldLabel>Comment</FieldLabel>
+          <Textarea
+            value={comment}
+            onChange={(event) => {
+              onCommentChange(event.target.value);
+              if (error !== null) setError(null);
+            }}
+            placeholder="What must the next attempt fix?"
+          />
+          <FieldError role="alert">{error}</FieldError>
+        </Field>
+        <DialogFooter>
+          <Button variant="outline" onClick={cancel}>
+            Cancel
+          </Button>
+          <Button variant="destructive" loading={pending} onClick={submit}>
+            Send back to working
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }
 
 export { RejectDialog };
+export type { Rejection };
