@@ -34,7 +34,6 @@ import {
   logLine,
   namesThisProcess,
   prepareState,
-  readPrivateRetry,
   readPublishedPort,
   readRecord,
   recordWrittenAt,
@@ -266,13 +265,17 @@ async function start(
     }
   }
   claimStart(home);
-  const logBefore = lastLogLine(home);
   const launched = await launchServer(launchOptions(cli, port));
   const running = await waitUntilRunning(home, port, launched, replaced);
   let privatePending = false;
   if (running.health.background === true) {
-    const settled = await awaitPrivateClaim(home, logBefore, CLAIM_WAIT_MS);
-    privatePending = !settled || readPrivateRetry(home) !== null;
+    const outcome = await awaitPrivateClaim(
+      home,
+      running.health.pid ?? null,
+      running.port,
+      CLAIM_WAIT_MS,
+    );
+    privatePending = outcome === "retrying" || outcome === "pending";
   }
   return { ...running, reused: false, privatePending };
 }

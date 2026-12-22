@@ -181,12 +181,12 @@ How it works:
   then every 5 min while private access is chosen and the board runs; every try is logged to
   `serve.log`, and `nf serve --private status` shows `missing, retrying (tailscale did not answer)`.
   A definite answer, such as Tailscale being signed out, Funnel or another owner, is not retried.
-  Tailscale keeps the
-  entry when the board does not close cleanly: it crashes, is killed or the machine restarts. Until nf
-  runs again, any other program that takes the port then is reachable from the tailnet, with no check
-  of who asks. The next `nf serve status`, `nf serve stop`, `nf serve --private on` or command that
-  starts the board in the background (`nf attempt start`, `nf task add`, `nf task deliver`,
-  `nf coordinator register`) removes that entry when no board of this NF home holds the port: it is
+  Tailscale keeps the entry when the board does not close cleanly: it crashes, is killed or the
+  machine restarts. Until nf runs again, any other program that takes the port then is reachable
+  from the tailnet, with no check of who asks. The next `nf serve status`, `nf serve stop`,
+  `nf serve --private on` or command that starts the board in the background (`nf attempt start`,
+  `nf task add`, `nf task deliver`, `nf coordinator register`) removes that entry when no board of
+  this NF home holds the port: it is
   free, it answers without this home's board, or it does not answer in time and `serve/server.json`
   names no live board started since the machine booted. Those writes wait at most about a second for
   the answer. `nf serve status` waits up to 5 s for it and up to 5 s more for its own check, so up to

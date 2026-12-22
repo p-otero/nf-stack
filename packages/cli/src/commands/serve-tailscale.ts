@@ -8,11 +8,17 @@ import { HOST } from "./serve-health.ts";
 const STATUS_MS = 10_000;
 const CHANGE_MS = 30_000;
 const MAX_OUTPUT_CHARS = 1024 * 1024;
+const MAX_TIMER_MS = 2 ** 31 - 1;
 
-const timeoutOf = (options: TailscaleOptions, name: string, fallback: number): number => {
-  const value = Number(options.env[name]);
-  return Number.isFinite(value) && value > 0 ? value : fallback;
+const overrideMs = (text: string | undefined, min: number): number | null => {
+  if (text === undefined) return null;
+  const value = Number(text);
+  if (!Number.isFinite(value) || value <= 0) return null;
+  return Math.min(MAX_TIMER_MS, Math.max(min, Math.floor(value)));
 };
+
+const timeoutOf = (options: TailscaleOptions, name: string, fallback: number): number =>
+  overrideMs(options.env[name], 1) ?? fallback;
 
 type Environment = Record<string, string | undefined>;
 

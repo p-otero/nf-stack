@@ -45,6 +45,11 @@ const boardAnswers = (home: string, port: number) =>
 const BOARD_DOWN =
   "the board is not running, so nothing is published yet; the address works once it starts ('nf serve --background')";
 
+const clearRetry = (home: string, port: number): void => {
+  const retry = readPrivateRetry(home);
+  if (retry !== null && retry.port === port) clearPrivateRetry(home);
+};
+
 /** Removes the board's entry on the port under this machine's current name. */
 const withdrawNow = (home: string, options: TailscaleOptions, port: number) =>
   asked(async () => {
@@ -89,13 +94,13 @@ const turnOn = Effect.fn("cli.serve.private.on")(function* () {
   const running = yield* boardAnswers(home, port);
   if (running) {
     yield* asked(() => publishBoard(home, options, host, port)).pipe(
-      Effect.tap(() => Effect.sync(() => clearPrivateRetry(home))),
+      Effect.tap(() => Effect.sync(() => clearRetry(home, port))),
       Effect.tapError(() =>
         Effect.sync(() => (previous === null ? clearPrivate(home) : writePrivate(home, previous))),
       ),
     );
   } else {
-    yield* Effect.sync(() => clearPrivateRetry(home));
+    yield* Effect.sync(() => clearRetry(home, port));
     yield* cleanUp(home, options, port);
   }
   const url = privateUrl(record);
@@ -115,7 +120,7 @@ const turnOff = Effect.fn("cli.serve.private.off")(function* () {
   const record = readPrivate(home);
   yield* Effect.sync(() => {
     clearPrivate(home);
-    clearPrivateRetry(home);
+    if (record !== null) clearRetry(home, record.port);
   });
   if (record === null) {
     return yield* cli.emit(

@@ -234,3 +234,11 @@ export function lastLogLine(home: string): string {
     return "";
   }
 }
+
+export function readLog(home: string): string {
+  try {
+    return readFileSync(logFile(home), "utf8");
+  } catch {
+    return "";
+  }
+}

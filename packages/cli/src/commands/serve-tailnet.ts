@@ -3,7 +3,7 @@ import { errorText } from "@nf/core";
 import {
   clearPrivateRetry,
   clearPublishedPort,
-  lastLogLine,
+  readLog,
   readPrivate,
   readPrivateRetry,
   readPublishedPort,
@@ -23,14 +23,17 @@ import type { ServeEntry, TailscaleOptions } from "./serve-tailscale.ts";
 const RELEASE_MS = 15_000;
 const RETRY_DELAYS = [30_000, 60_000, 120_000, 300_000] as const;
 const RETRY_REASON = "tailscale did not answer";
+const MIN_RETRY_MS = 1_000;
+const MAX_TIMER_MS = 2 ** 31 - 1;
 
 const retryDelays = (options: TailscaleOptions): readonly number[] => {
   const configured = options.env["NF_TAILSCALE_RETRY_MS"];
   if (configured === undefined) return RETRY_DELAYS;
-  const custom = configured
-    .split(",")
-    .map(Number)
-    .filter((ms) => Number.isFinite(ms) && ms > 0);
+  const custom = configured.split(",").flatMap((part) => {
+    const value = Number(part);
+    if (!Number.isFinite(value) || value <= 0) return [];
+    return [Math.min(MAX_TIMER_MS, Math.max(MIN_RETRY_MS, Math.floor(value)))];
+  });
   return custom.length > 0 ? custom : RETRY_DELAYS;
 };
 
@@ -100,28 +103,29 @@ async function attemptClaim(
   }
 }
 
-export async function claimEntry(
-  home: string,
-  options: TailscaleOptions,
-  port: number,
-  background: boolean,
-): Promise<string | null> {
-  return (await attemptClaim(home, options, port, background)).line;
-}
+export type PrivateClaimWait = "published" | "retrying" | "settled" | "pending";
 
 /* oxlint-disable no-await-in-loop -- waits for the background board's claim */
 export async function awaitPrivateClaim(
   home: string,
-  before: string,
+  pid: number | null,
+  port: number,
   timeoutMs: number,
-): Promise<boolean> {
+): Promise<PrivateClaimWait> {
+  const needle = `pid ${String(pid)} private access `;
   for (const deadline = Date.now() + timeoutMs; Date.now() < deadline;) {
-    if (readPrivate(home) === null) return true;
-    const line = lastLogLine(home);
-    if (line !== before && /private access (?:at |is not available:)/.test(line)) return true;
+    if (readPrivate(home) === null) return "settled";
+    const line = readLog(home)
+      .split("\n")
+      .find((entry) => entry.includes(needle));
+    if (line !== undefined) {
+      if (line.includes("private access at ")) return "published";
+      const retry = readPrivateRetry(home);
+      return retry !== null && retry.port === port ? "retrying" : "settled";
+    }
     await pause(100);
   }
-  return false;
+  return "pending";
 }
 /* oxlint-enable no-await-in-loop */
 
@@ -179,31 +183,45 @@ export function boardEntry(
   let stopped = false;
   let failures = 0;
   const noted = (line: string | null) => {
-    if (line !== null) note(line);
+    if (line !== null) note(background ? `pid ${String(process.pid)} ${line}` : line);
   };
+  const clearOwnRetry = (port: number) => {
+    const retry = readPrivateRetry(home);
+    if (retry !== null && retry.port === port) clearPrivateRetry(home);
+  };
+  const retryDelay = (): number =>
+    delays.reduce(
+      (chosen, value, index) =>
+        index === Math.min(failures - 1, delays.length - 1) ? value : chosen,
+      RETRY_DELAYS[0],
+    );
   const schedule = (port: number) => {
     if (stopped) return;
-    const delay = delays[Math.min(failures - 1, delays.length - 1)] ?? 0;
     timer = setTimeout(() => {
       timer = undefined;
-      if (stopped || readPrivate(home) === null || readPrivateRetry(home)?.port !== port) {
-        clearPrivateRetry(home);
+      if (stopped || bound !== port) return;
+      if (readPrivate(home) === null) {
+        if (background) clearOwnRetry(port);
         return;
       }
       start(port);
-    }, delay);
+    }, retryDelay());
   };
   const start = (port: number): void => {
     claimed = attemptClaim(home, options, port, background).then((outcome) => {
+      const retrying =
+        background && outcome.retry && !stopped && bound === port && readPrivate(home) !== null;
+      if (background) {
+        if (retrying) writePrivateRetry(home, { port, reason: RETRY_REASON });
+        else clearOwnRetry(port);
+      }
       noted(outcome.line);
       if (stopped) return;
-      if (!outcome.retry || !background) {
+      if (!retrying) {
         failures = 0;
-        clearPrivateRetry(home);
         return;
       }
       failures += 1;
-      writePrivateRetry(home, { port, reason: RETRY_REASON });
       schedule(port);
     });
   };
@@ -213,6 +231,7 @@ export function boardEntry(
       stopped = false;
       failures = 0;
       if (timer !== undefined) clearTimeout(timer);
+      timer = undefined;
       start(port);
     },
     release: async (): Promise<void> => {
@@ -221,9 +240,9 @@ export function boardEntry(
         clearTimeout(timer);
         timer = undefined;
       }
-      clearPrivateRetry(home);
+      if (background && bound !== null) clearOwnRetry(bound);
       await claimed;
-      clearPrivateRetry(home);
+      if (background && bound !== null) clearOwnRetry(bound);
       if (bound !== null) noted(await releaseEntry(home, options, bound));
     },
   };
