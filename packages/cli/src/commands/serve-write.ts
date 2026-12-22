@@ -9,6 +9,7 @@ import {
   CoordinatorNotifier,
   TaskStore,
   acceptTaskOnBoard,
+  drainCoordinatorMessages,
   drainCoordinatorNotices,
   errorText,
   isNfError,
@@ -18,7 +19,12 @@ import {
   t3StatePath,
   uiChangeOf,
 } from "@nf/core";
-import type { CoordinatorNotice, CoordinatorNoticeState, StoreError } from "@nf/core";
+import type {
+  CoordinatorMessage,
+  CoordinatorNotice,
+  CoordinatorNoticeState,
+  StoreError,
+} from "@nf/core";
 import type { Cli } from "../context.ts";
 import { localOrigins } from "./serve-access.ts";
 import type { PrivateAccess } from "./serve-access.ts";
@@ -89,8 +95,11 @@ const pageMayWrite = (guard: WriteGuard, req: IncomingMessage): boolean => {
   );
 };
 
-/** Reads at most `MAX_ACTION_BODY_BYTES`: the body is text the page itself wrote. */
-function readActionBody(req: IncomingMessage): Promise<string> {
+/** Reads at most `limit` bytes: the body is text the page itself wrote. */
+function readActionBody(
+  req: IncomingMessage,
+  limit: number = MAX_ACTION_BODY_BYTES,
+): Promise<string> {
   return new Promise((resume, reject) => {
     const chunks: Buffer[] = [];
     let size = 0;
@@ -104,7 +113,7 @@ function readActionBody(req: IncomingMessage): Promise<string> {
     req.on("data", (chunk: Buffer) => {
       if (settled) return;
       size += chunk.byteLength;
-      if (size > MAX_ACTION_BODY_BYTES) return fail(new BodyTooLarge());
+      if (size > limit) return fail(new BodyTooLarge());
       chunks.push(chunk);
     });
     req.on("end", () => {
@@ -273,7 +282,7 @@ async function serveNoticeRetry(
   }
 }
 
-/** The t3 sender this server uses: one delivery attempt, and the drain its sync tick runs. */
+/** The t3 sender this server uses: one delivery attempt, and the drains its sync tick runs. */
 export const noticeDelivery = (cli: Cli["Service"]) => {
   const withNotifier = <A, E>(
     effect: Effect.Effect<A, E, CoordinatorNotifier | TaskStore | SqlClient.SqlClient>,
@@ -293,12 +302,25 @@ export const noticeDelivery = (cli: Cli["Service"]) => {
           return yield* sender.deliver(notice);
         }),
       ),
-    drain: withNotifier(drainCoordinatorNotices()),
+    deliverMessage: (
+      message: CoordinatorMessage,
+    ): Effect.Effect<CoordinatorMessage | null, StoreError> =>
+      withNotifier(
+        Effect.gen(function* () {
+          const sender = yield* CoordinatorNotifier;
+          return yield* sender.deliverMessage(message);
+        }),
+      ),
+    drain: withNotifier(Effect.andThen(drainCoordinatorNotices(), drainCoordinatorMessages())),
   };
 };
 
 export {
+  BodyTooLarge,
+  INLINE_SEND_MS,
   NOTICE_RETRY_PATH,
+  actionFailure,
+  readActionBody,
   TASK_ACTION_PATH,
   pageMayWrite,
   serveNoticeRetry,

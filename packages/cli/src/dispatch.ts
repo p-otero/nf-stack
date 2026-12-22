@@ -6,6 +6,7 @@ import { coordinator, COORDINATOR_COMMANDS } from "./commands/coordinator.ts";
 import { backup, importCmd, skills, SKILLS_COMMANDS } from "./commands/ops.ts";
 import { policy, POLICY_COMMANDS } from "./commands/policy.ts";
 import { init, projectCommand, PROJECT_COMMANDS, status } from "./commands/project.ts";
+import { question, QUESTION_COMMANDS } from "./commands/question.ts";
 import { review, REVIEW_COMMANDS } from "./commands/review.ts";
 import { route, ROUTE_COMMANDS } from "./commands/route.ts";
 import { serve } from "./commands/serve.ts";
@@ -26,6 +27,7 @@ export const COMMANDS: Record<string, DispatchedCommand> = {
   init: { run: init },
   project: { run: projectCommand, subcommands: PROJECT_COMMANDS },
   coordinator: { run: coordinator, subcommands: COORDINATOR_COMMANDS },
+  question: { run: question, subcommands: QUESTION_COMMANDS },
   status: { run: status },
   task: { run: task, subcommands: TASK_COMMANDS },
   attempt: { run: attempt, subcommands: ATTEMPT_COMMANDS },
