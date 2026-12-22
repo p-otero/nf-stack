@@ -19,12 +19,16 @@ export const TASK_REVIEW_HELP: readonly HelpEntry[] = [
     usage: "nf task accept NF-001 [--approved-by-user] [--override --reason <text>]",
     flags: [
       ["--approved-by-user", "the user approved the UI change or design this task delivers"],
-      ["--override", "with --reason, close despite open children and record the bypass"],
+      [
+        "--override",
+        "with --reason, close despite open children or a review that asked for changes, and record the bypass",
+      ],
       ["--reason <text>", "recorded with the acceptance"],
       ["--evidence <text>", "recorded on the task"],
     ],
     notes: [
       "A task with dependents — a parent — closes from todo or working once all of them are done; a cancelled child counts as closed once one child is done.",
+      "A review that ended with --verdict changes refuses the close until a later implementation or integration succeeds, a later review accepts that commit or the current head, or --override --reason records the bypass.",
       "Review checks parent children only; a refusal names the loop when tasks wait on each other; --override --reason accepts anyway and records an override event.",
       "A UI task needs one screenshot per project theme on its accepted attempt; a large UI change also needs the user's approval, a small one does not — see ui.review; a design task is accepted only with a person's approval.",
     ],

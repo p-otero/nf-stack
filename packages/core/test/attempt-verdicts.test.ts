@@ -51,6 +51,9 @@ async function review(f: Fixture, taskKey: string, verdict: string, head?: strin
   return attempt.key;
 }
 
+const accept = (f: Fixture, key: string, over: Record<string, unknown> = {}) =>
+  f.store.acceptTask(f.projectId, key, over);
+
 async function refused(promise: Promise<unknown>, code: string): Promise<string> {
   const error = await rejection(promise);
   expect(error).toMatchObject({ code });
@@ -253,6 +256,71 @@ describe("the review gate reads the verdict and the reviewed commit", () => {
     await finish(f, attempt.key, { status: "failed" });
     const writer = await startImpl(f, key);
     await refused(finish(f, writer.key, { verdict: "accept" }), "invalid_value");
+  });
+});
+
+describe("a task without an integration attempt closes on its reviews", () => {
+  test("a review that asked for changes keeps it open and names the repair", async () => {
+    const f = await fixture();
+    const key = await inReview(f);
+    await review(f, key, "accept", FIRST);
+    await review(f, key, "changes", FIRST);
+    const why = await refused(accept(f, key), "review_changes");
+    expect(why).toContain(`T-001-A3 asked for changes on ${FIRST}`);
+    expect(why).toContain("nf attempt start T-001 --repair-of T-001-A1");
+    await refused(f.store.setStatus(f.projectId, key, "done"), "review_changes");
+    expect((await taskOf(f, key)).status).toBe("review");
+  });
+
+  test("a later accept of that commit closes it, one of another commit does not", async () => {
+    const f = await fixture();
+    const key = await inReview(f);
+    await review(f, key, "changes", FIRST);
+    await review(f, key, "accept", SECOND);
+    await refused(accept(f, key), "review_changes");
+    await review(f, key, "accept", FIRST);
+    expect((await accept(f, key)).task.status).toBe("done");
+  });
+
+  test("a delivered repair answers it", async () => {
+    const f = await fixture();
+    const key = await inReview(f);
+    await review(f, key, "changes", FIRST);
+    const repair = await startImpl(f, key, { repairOf: "T-001-A1" });
+    await commit(f, repair.key, SECOND);
+    await passAll(f, key);
+    await finish(f, repair.key);
+    expect((await accept(f, key)).task.status).toBe("done");
+  });
+
+  test("a failed repair answers nothing", async () => {
+    const f = await fixture();
+    const key = await inReview(f);
+    await review(f, key, "changes", FIRST);
+    const repair = await startImpl(f, key, { repairOf: "T-001-A1" });
+    await f.store.finishAttempt(f.projectId, repair.key, { status: "failed" });
+    await passAll(f, key);
+    await f.store.setStatus(f.projectId, key, "review");
+    await refused(accept(f, key), "review_changes");
+  });
+
+  test("an override closes it and is recorded", async () => {
+    const f = await fixture();
+    const key = await inReview(f);
+    await review(f, key, "changes", FIRST);
+    await refused(accept(f, key, { override: true }), "invalid_value");
+    const reason = "follow-up task T-002";
+    expect((await accept(f, key, { override: true, reason })).task.status).toBe("done");
+    const events = await f.store.listEvents(f.projectId, key);
+    expect(events.filter((e) => e.kind === "override").map((e) => e.note)).toEqual([reason]);
+  });
+
+  test("a review recorded before verdicts existed does not hold it", async () => {
+    const f = await fixture();
+    const key = await inReview(f);
+    const reviewed = await review(f, key, "changes", FIRST);
+    await f.sql("UPDATE attempts SET verdict = NULL, reviewed_head = NULL WHERE key = ?", reviewed);
+    expect((await accept(f, key)).task.status).toBe("done");
   });
 });
 

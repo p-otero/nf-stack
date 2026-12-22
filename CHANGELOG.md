@@ -37,6 +37,9 @@ What changed for people who use `nf`, newest first. How to update is in
   `--override --reason` still works and is recorded. Reviews recorded before 0.7.1 have no verdict
   and keep opening it as they did. [Details](docs/review-gate.md#the-review-an-integration-needs).
   (NF-156)
+- **A task does not close while a review that asked for changes stands**, also when it was merged
+  through a pull request without an integration attempt. A later repair, a later accepted review or
+  `nf task accept --override --reason` closes it. [Details](docs/tasks.md#closing-a-task). (NF-156)
 
 ### Fixed
 

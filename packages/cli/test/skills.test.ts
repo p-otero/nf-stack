@@ -12,13 +12,13 @@ const DOCUMENTED_FLAGS = new Set(
 
 const WORD_BUDGETS: Record<string, number> = {
   "nf-autoconfigure/SKILL.md": 230,
-  "nf-direct/SKILL.md": 271,
-  "nf-meta/SKILL.md": 1399,
+  "nf-direct/SKILL.md": 270,
+  "nf-meta/SKILL.md": 1397,
   "nf-meta/references/integration-brief.md": 370,
-  "nf-meta/references/recovery.md": 463,
+  "nf-meta/references/recovery.md": 462,
   "nf-meta/references/routing.md": 289,
-  "nf-meta/references/task-contract.md": 569,
-  "nf-review/SKILL.md": 300,
+  "nf-meta/references/task-contract.md": 568,
+  "nf-review/SKILL.md": 296,
   "nf-worker/SKILL.md": 969,
 };
 

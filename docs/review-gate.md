@@ -52,6 +52,9 @@ A decision that skips the review also covers a head no review has read. It does 
 changes on the current head, or one NF cannot compare because a commit is missing.
 `--override --reason "..."` starts the integration anyway and records it.
 
+A task merged through a pull request has no integration attempt, so `nf task accept` checks too: it
+refuses while a review that asked for changes [still stands](tasks.md#closing-a-task).
+
 Reviews that ended before 0.7.1 have no verdict. They keep opening the gate as before, whatever they
 said and also after a repair, until a review with a verdict ends on the task.
 

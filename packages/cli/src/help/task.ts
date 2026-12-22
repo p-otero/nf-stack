@@ -93,7 +93,7 @@ export const TASK_HELP: readonly HelpEntry[] = [
       "A new or rewritten acceptance item returns to unverified; an unchanged one keeps its result.",
       "Changing the title, goal or acceptance of a done or cancelled task needs --reopen in the same call, which moves it back to todo; other fields do not.",
       "Review needs every acceptance item checked (pass or fail) on the current work, else it names the unverified or stale ones; --override --reason records the bypass.",
-      "--status done runs the accept checks (children, design, UI evidence): a design task, and a ui change the user must approve, close with 'nf task accept --approved-by-user'; --override --reason bypasses open children and records it.",
+      "--status done runs the accept checks (children, reviews, design, UI evidence): a design task, and a ui change the user must approve, close with 'nf task accept --approved-by-user'; --override --reason bypasses open children or a review that asked for changes and records it.",
       "--kind or --ui/--no-ui in the same call does not skip those checks, and neither does dropping an acceptance item that does not pass, so change it in a separate call.",
     ],
   },

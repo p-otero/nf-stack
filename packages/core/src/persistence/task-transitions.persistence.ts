@@ -43,6 +43,7 @@ import {
   recordResult,
   taskAcceptance,
 } from "./task-acceptance.persistence.ts";
+import { standingChanges } from "./review-verdict.persistence.ts";
 import { findWaitLoop } from "./task-waits.persistence.ts";
 import type { TaskStoreFamily } from "./tasks.persistence.ts";
 import type { TransitionOptions } from "./tasks.persistence.ts";
@@ -136,9 +137,9 @@ export const taskTransitionStore = (
 
   /**
    * The refusals every path to `done` shares with `task accept`: a person approves a design task,
-   * its children are closed and a `ui` task carries its evidence. A call that changes the kind or
-   * the `ui` flag is checked against both, so neither can slip past a check. Returns the override
-   * note a children bypass records.
+   * its children are closed, no review that asked for changes stands and a `ui` task carries its
+   * evidence. A call that changes the kind or the `ui` flag is checked against both, so neither can
+   * slip past a check. Returns the note an override of the children or the review records.
    */
   const requireAcceptChecks = Effect.fnUntraced(function* (row: TaskRow, opts: TransitionOptions) {
     const design = row.kind === TASK_KIND.DESIGN || opts.previousKind === TASK_KIND.DESIGN;
@@ -150,17 +151,17 @@ export const taskTransitionStore = (
     }
     const dependents = yield* dependentsOf(row.id);
     const childrenOpen = unfinishedChildren(childrenGatingAccept(row.status, dependents));
-    let childrenNote: string | null = null;
-    if (childrenOpen.length > 0) {
-      if (opts.override !== true) {
-        const loop = yield* findWaitLoop(sql, row);
-        return yield* fail("children_incomplete", childrenRefusal(row, childrenOpen, loop));
-      }
-      const reason = optText(opts.reason);
-      if (reason === null) {
+    const refusals: string[] = [];
+    if (childrenOpen.length > 0)
+      refusals.push(childrenRefusal(row, childrenOpen, yield* findWaitLoop(sql, row)));
+    const code = refusals.length > 0 ? "children_incomplete" : "review_changes";
+    refusals.push(...(yield* standingChanges(sql, row)));
+    let bypassNote: string | null = null;
+    if (refusals.length > 0) {
+      if (opts.override !== true) return yield* fail(code, refusals.join("; "));
+      bypassNote = optText(opts.reason);
+      if (bypassNote === null)
         return yield* fail("invalid_value", `${row.key}: --override needs a reason`);
-      }
-      childrenNote = reason;
     }
     if (row.ui === 1 || opts.previousUi === true) {
       yield* requireUiEvidence(row, {
@@ -170,7 +171,7 @@ export const taskTransitionStore = (
         uiChange: opts.uiChange?.text ?? null,
       });
     }
-    return childrenNote;
+    return bypassNote;
   });
 
   const transition = Effect.fn("TaskStore.transition")(function* (

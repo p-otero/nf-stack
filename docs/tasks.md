@@ -133,11 +133,13 @@ stale item as not verified, with the same explanation. Checking the item again, 
 `nf task accept` and `nf task set --status done` run the same checks before they close a task:
 
 - every acceptance check passed, and none is stale;
+- no review that asked for changes still stands: a later implementation or integration succeeded, or a
+  later review accepted that commit or the [current head](review-gate.md#the-review-an-integration-needs);
 - the task's children are closed (next section);
 - a design task, or a large interface change, has a person's approval, and a `ui` task has its
   screenshots ([UI review and design tasks](ui-review.md)).
 
-`--override --reason "..."` bypasses open children and records it. It does not bypass the design
+`--override --reason "..."` bypasses open children and a standing review, and records it. It does not bypass the design
 and UI checks. A close is checked as the task was and as it now is, so `--kind` or `--ui`/`--no-ui` in
 the same call cannot skip a check: change the kind or the flag in a separate call. Acceptance works
 the same way: a call that closes the task cannot drop a criterion that does not pass, with
