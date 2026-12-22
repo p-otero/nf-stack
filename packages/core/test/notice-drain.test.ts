@@ -103,13 +103,13 @@ describe("coordinator notice drain", () => {
 
   test("a failed notice waits out its backoff before the next try", async () => {
     const f = await board();
-    f.t3.configure({ stderr: "No running T3 Code server uses C:\\t3.", exitCode: 1 });
+    f.t3.configure({ stderr: "Could not reach the T3 Code server at http://t3.", exitCode: 1 });
     const notice = await enqueue(f);
 
     await f.drain();
     expect(await f.latest()).toMatchObject({
       state: COORDINATOR_NOTICE_STATE.FAILED,
-      error_kind: NOTICE_ERROR_KIND.SERVER_NOT_RUNNING,
+      error_kind: NOTICE_ERROR_KIND.UNREACHABLE,
       tries: 1,
     });
 
@@ -125,6 +125,71 @@ describe("coordinator notice drain", () => {
       tries: 2,
     });
     expect(f.t3.calls()).toHaveLength(2);
+  });
+
+  test("a try that found T3 closed waits 30 seconds and never uses up the limit", async () => {
+    const f = await board();
+    f.t3.configure({ stderr: "No running T3 Code server uses C:\\t3.", exitCode: 1 });
+    const notice = await enqueue(f);
+    for (let i = 1; i <= 7; i++) {
+      await f.drain();
+      expect(f.t3.calls()).toHaveLength(i);
+      expect(await f.latest()).toMatchObject({
+        state: COORDINATOR_NOTICE_STATE.FAILED,
+        error_kind: NOTICE_ERROR_KIND.SERVER_NOT_RUNNING,
+        tries: 0,
+      });
+      await f.drain();
+      expect(f.t3.calls()).toHaveLength(i);
+      await backdate(f, notice.id, 30_000);
+    }
+
+    sent(f.t3);
+    await f.drain();
+    expect(await f.latest()).toMatchObject({ state: COORDINATOR_NOTICE_STATE.SENT, tries: 1 });
+  }, 30_000);
+
+  test("a notice an older nf gave up on because T3 was closed is tried again", async () => {
+    const f = await board();
+    sent(f.t3);
+    await enqueue(f);
+    await f.sql(
+      "UPDATE coordinator_notices SET state = 'failed', error_kind = 'server_not_running', tries = 5, updated_at = ?",
+      ago(60_000),
+    );
+
+    await f.drain();
+
+    expect((await f.latest()).state).toBe(COORDINATOR_NOTICE_STATE.SENT);
+  });
+
+  test("a crashed send that lands after a try found T3 closed is not sent twice", async () => {
+    const f = await board();
+    f.t3.configure({ stderr: "No running T3 Code server uses C:\\t3.", exitCode: 1 });
+    const notice = await enqueue(f);
+    expect(await f.store.claimNotice(notice.id)).toBe(true);
+    await backdate(f, notice.id, 5 * 60_000);
+    await f.drain();
+    expect(await f.latest()).toMatchObject({
+      error_kind: NOTICE_ERROR_KIND.SERVER_NOT_RUNNING,
+      tries: 0,
+    });
+    userMessage(f.state.db, {
+      id: "message-landed",
+      thread: THREAD,
+      run: "run-landed",
+      text: notice.text,
+      createdAt: notice.created_at,
+    });
+    await backdate(f, notice.id, 60_000);
+
+    await f.drain();
+
+    expect(f.t3.calls()).toHaveLength(1);
+    expect(await f.latest()).toMatchObject({
+      state: COORDINATOR_NOTICE_STATE.SENT,
+      t3_message_id: "message-landed",
+    });
   });
 
   test("after five automatic tries the drain sends nothing more", async () => {

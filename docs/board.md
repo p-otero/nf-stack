@@ -215,13 +215,18 @@ After a decision, `nf serve` sends a message to the task's coordinator thread th
 so the coordinator continues without you writing to it. The card shows whether the message arrived and
 offers **Notify again** when it did not. Without a registered coordinator it says how to register one.
 
-A message that did not arrive is tried again by itself 1, 2, 4 and then 8 minutes after the last try.
-A timer of its own does this while something is undelivered: it looks every 30 seconds, and exactly
-when a retry is due. It does not depend on `sync.intervalMinutes`. So once T3 Code is back, the
-message arrives within a minute after a first failure, and within 8 minutes after a long outage. The
-Telemetry tab's Refresh tries every undelivered message at once. A review notice gets 5 automatic
-tries, about 15 minutes, and expires after 24 hours; Refresh or **Notify again** still sends it until
-then, and **Notify again** also after.
+A message that did not arrive is tried again by itself. `nf serve` checks every 30 seconds for one that
+is due, whatever `sync.intervalMinutes` says, and sends nothing when none is. The wait depends on why
+the last try failed:
+
+- **T3 Code was closed or is not installed:** every 30 seconds, for as long as it takes. The message
+  arrives within a minute of T3 Code opening, even after a night closed.
+- **T3 Code may have received it**, such as a try that timed out: 1, 2, 4 and then 8 minutes after the
+  last try.
+
+The Telemetry tab's Refresh tries every undelivered message at once. A review notice expires after 24
+hours, and gets 5 automatic tries of the second kind; tries that found T3 Code closed do not count.
+Refresh or **Notify again** still sends it until it expires, and **Notify again** also after.
 
 ### Inbox
 
@@ -243,12 +248,11 @@ only its own answers:
 ```
 
 The message goes through `t3 thread send` like a review notice, with its retries and landed check, but
-it never expires and has no try limit: one not delivered is retried with the notices' waits, at most 8
-minutes apart, until it arrives. It stops only when T3 says the thread is gone or refuses the message;
-an error `t3` prints that NF does not recognise is retried. **Notify again** sends it at once. Every send after the first,
-automatic or not, first checks whether an earlier try landed, so a send that timed out but arrived is
-not sent twice. A message to a
-thread that is gone stays listed but leaves the count.
+it never expires and has no try limit: one not delivered is retried with the notices' waits until it
+arrives. It stops only when T3 says the thread is gone or refuses the message; an error `t3` prints
+that NF does not recognise is retried. **Notify again** sends it at once. Every send, automatic or
+not, first checks whether an earlier try landed, so a send that timed out but arrived is not sent
+twice. A message to a thread that is gone stays listed but leaves the count.
 
 A question is answered and delivered only on the machine it was asked on: the board refuses an answer
 to another machine's question, and neither the drain nor **Notify again** sends another machine's
@@ -330,8 +334,8 @@ longer what the page showed.
 
 Every request, reads included, must name the server in its `Host`: `localhost` or `127.0.0.1` with its
 port, or its tailnet address with the owner's login. Anything else gets 403, which keeps DNS
-rebinding out. So does a loopback `Host` with any `Tailscale-*` header: a request that came through
-Tailscale never skips the owner check.
+rebinding out. So does a loopback `Host` with any `Tailscale-*` header, `X-Forwarded-For` or
+`X-Forwarded-Host`: a request that came through Tailscale never skips the owner check.
 
 Every response forbids framing (`Content-Security-Policy: frame-ancestors 'none'` and
 `X-Frame-Options: DENY`), so another site cannot trick you into pressing Approve, and sends

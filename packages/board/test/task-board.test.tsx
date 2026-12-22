@@ -50,6 +50,10 @@ const board = createElement(
   }),
 );
 
+const NOT_NOTIFIED = "Not notified: the coordinator's thread is archived";
+
+await warmUp(board);
+
 const liveBoard = (shown: typeof task & { status: string; awaitingApproval: boolean }) =>
   createElement(
     QueryClientProvider,
@@ -71,25 +75,7 @@ const liveBoard = (shown: typeof task & { status: string; awaitingApproval: bool
     }),
   );
 
-const NOT_NOTIFIED = "Not notified: the coordinator's thread is archived";
-
-await warmUp(board);
-
 describe("task board", () => {
-  test("a card shows its notice, and pressing it opens the task with the same notice", async () => {
-    const unmount = await render(board);
-    expect(screen.getByText(NOT_NOTIFIED)).toBeTruthy();
-    expect(document.querySelector('[data-task-detail="dialog"]')).toBeNull();
-
-    await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: /Back off webhook retries/ }));
-    });
-    const dialog = document.querySelector<HTMLElement>('[data-task-detail="dialog"]');
-    if (dialog === null) throw new Error("the press opened no dialog");
-    expect(within(dialog).getByText(NOT_NOTIFIED)).toBeTruthy();
-    await unmount();
-  });
-
   test("a refetch that moves the task leaves the open Reject dialog and its comment", async () => {
     const container = document.createElement("div");
     document.body.append(container);
@@ -112,5 +98,19 @@ describe("task board", () => {
     await act(async () => root.unmount());
     container.remove();
     localStorage.clear();
+  });
+
+  test("a card shows its notice, and pressing it opens the task with the same notice", async () => {
+    const unmount = await render(board);
+    expect(screen.getByText(NOT_NOTIFIED)).toBeTruthy();
+    expect(document.querySelector('[data-task-detail="dialog"]')).toBeNull();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /Back off webhook retries/ }));
+    });
+    const dialog = document.querySelector<HTMLElement>('[data-task-detail="dialog"]');
+    if (dialog === null) throw new Error("the press opened no dialog");
+    expect(within(dialog).getByText(NOT_NOTIFIED)).toBeTruthy();
+    await unmount();
   });
 });

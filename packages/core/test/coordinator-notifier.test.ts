@@ -9,6 +9,7 @@ import {
   CoordinatorNotifier,
   NOTICE_DELIVERY,
   NOTICE_ERROR_KIND,
+  neverReachedT3,
   notifierLayer,
   registerCoordinatorThread,
 } from "../src/index.ts";
@@ -173,7 +174,7 @@ describe("coordinator notifier", () => {
       error_kind: NOTICE_ERROR_KIND.T3_MISSING,
       t3_message_id: null,
       t3_run_id: null,
-      tries: 1,
+      tries: 0,
     });
     expect(delivered?.reason).toContain("absent-t3.cmd");
     expect(t3.calls()).toEqual([]);
@@ -206,6 +207,10 @@ describe("coordinator notifier", () => {
         stderr: "This T3 Code server has no t3_thread_send tool. Update T3 Code, then retry.",
         kind: NOTICE_ERROR_KIND.REJECTED,
       },
+      {
+        stderr: "T3 Code has moved or been removed. Open the app once to update this command.",
+        kind: NOTICE_ERROR_KIND.T3_MISSING,
+      },
       { stderr: "connect ECONNREFUSED: Connection refused", kind: NOTICE_ERROR_KIND.UNREACHABLE },
       { stderr: "invalid response from server", kind: NOTICE_ERROR_KIND.UNREACHABLE },
     ];
@@ -219,7 +224,7 @@ describe("coordinator notifier", () => {
         state: COORDINATOR_NOTICE_STATE.FAILED,
         error_kind: failure.kind,
         reason: failure.stderr,
-        tries: 1,
+        tries: neverReachedT3(failure.kind) ? 0 : 1,
       });
     }
     expect(t3.calls()).toHaveLength(failures.length);
@@ -428,7 +433,7 @@ describe("coordinator notifier", () => {
     expect(await deliver(await f.latest())).toMatchObject({
       state: COORDINATOR_NOTICE_STATE.FAILED,
       error_kind: NOTICE_ERROR_KIND.SERVER_NOT_RUNNING,
-      tries: 2,
+      tries: 1,
     });
     const calls = t3.calls().length;
     userMessage(state.db, {
@@ -446,7 +451,7 @@ describe("coordinator notifier", () => {
     expect(third).toMatchObject({
       state: COORDINATOR_NOTICE_STATE.SENT,
       t3_message_id: "message-first-try",
-      tries: 3,
+      tries: 2,
     });
   });
 });

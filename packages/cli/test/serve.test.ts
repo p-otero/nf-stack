@@ -977,7 +977,7 @@ describe("nf serve", () => {
     }
   });
 
-  test("a loopback Host with any Tailscale header is refused", async () => {
+  test("a loopback Host with a header of a forwarded request is refused", async () => {
     const home = tmp("nf-serve-home-");
     project(home, "loopback", "LB", "A task");
     const served = await serve(home);
@@ -988,6 +988,8 @@ describe("nf serve", () => {
         "Tailscale-User-Login",
         "Tailscale-User-Name",
         "Tailscale-Funnel-Request",
+        "X-Forwarded-For",
+        "X-Forwarded-Host",
       ]) {
         const forwarded = await rawGet(served.origin, "/api/board", {
           Host: host,
@@ -1393,7 +1395,7 @@ describe("nf serve coordinator notices", () => {
     expect(noticeRows(home)[0]).toMatchObject({
       state: "failed",
       error_kind: "t3_missing",
-      tries: 1,
+      tries: 0,
     });
   });
 
@@ -1518,18 +1520,6 @@ function ask(home: string, cwd: string, thread: string, args: string[]): string 
   const asked = nf(home, cwd, ["question", "ask", "--thread", thread, ...args]);
   if (asked.code !== 0) throw new Error(`nf question ask failed: ${asked.err}`);
   return asked.out.trim();
-}
-
-/** Moves the message's last try back, so its one-minute backoff ends within the test. */
-function backdateMessages(home: string, ageMs: number): void {
-  const db = new DatabaseSync(join(home, "nf.db"), { timeout: 5000 });
-  try {
-    db.prepare("UPDATE coordinator_messages SET updated_at = ?").run(
-      new Date(Date.now() - ageMs).toISOString(),
-    );
-  } finally {
-    db.close();
-  }
 }
 
 const messageRows = (home: string) =>
@@ -1681,7 +1671,7 @@ describe("nf serve question inbox", () => {
       JSON.stringify({ answers: [{ question: `${prefix}-Q1`, text: "Yes" }] }),
     );
     expect(sent.status).toBe(200);
-    expect(messageRows(home)).toEqual([{ state: "failed", tries: 1 }]);
+    expect(messageRows(home)).toEqual([{ state: "failed", tries: 0 }]);
     t3.configure({
       json: { threadId: CHECKOUT, messageId: "message-1", runId: "run-1", delivery: "started" },
     });
@@ -1690,9 +1680,8 @@ describe("nf serve question inbox", () => {
 
   test("an answer is delivered within a minute of T3 coming back, with the sync timer off", async () => {
     const { home, t3 } = await answeredWhileT3WasDown("outbox", "OB");
-    backdateMessages(home, 40_000);
     expect(await delivered(home, 60_000)).toBe(true);
-    expect(messageRows(home)).toEqual([{ state: "sent", tries: 2 }]);
+    expect(messageRows(home)).toEqual([{ state: "sent", tries: 1 }]);
     expect(t3.calls()).toHaveLength(2);
   });
 

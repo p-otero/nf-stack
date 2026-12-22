@@ -8,7 +8,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
-import { COORDINATOR_NOTICE_STATE, NOTICE_DELIVERY, NOTICE_ERROR_KIND } from "@nf/contracts";
+import { NOTICE_DELIVERY, NOTICE_ERROR_KIND } from "@nf/contracts";
 import type {
   CoordinatorMessage,
   CoordinatorNotice,
@@ -42,6 +42,7 @@ const decodeSendResult = Schema.decodeUnknownOption(Schema.fromJsonString(SendRe
  */
 const FAILURE_KINDS: readonly (readonly [RegExp, NoticeErrorKind])[] = [
   [/^No running T3 Code server uses /m, NOTICE_ERROR_KIND.SERVER_NOT_RUNNING],
+  [/^T3 Code has moved or been removed\./m, NOTICE_ERROR_KIND.T3_MISSING],
   [/^Could not reach the T3 Code server /m, NOTICE_ERROR_KIND.UNREACHABLE],
   [/^Thread \S+ (?:was not found|is deleted)\b/im, NOTICE_ERROR_KIND.THREAD_NOT_FOUND],
   [
@@ -221,9 +222,6 @@ const send = (
 
 /** What the landed check needs of a notice or a message. */
 interface Outbound {
-  readonly state: string;
-  readonly tries: number;
-  readonly error_kind: NoticeErrorKind | null;
   readonly thread_id: string | null;
   readonly text: string;
   readonly created_at: string;
@@ -258,16 +256,12 @@ const make = Effect.fn("CoordinatorNotifier.make")(function* (options: Coordinat
   const platform = options.platform ?? process.platform;
 
   /**
-   * Any earlier try may have reached T3, even one whose last failure says it never could: a try
-   * that timed out can land after a later one found T3 stopped. So every row tried before, or
-   * left `sending`, looks for its message before another send; the check only reads.
+   * An earlier try may have reached T3 even when the last failure says it never could: a try that
+   * timed out can land after a later one found T3 stopped. So every send first looks for its
+   * message; the check only reads.
    */
   const landed = Effect.fnUntraced(function* (row: Outbound) {
-    const uncertain =
-      row.state === COORDINATOR_NOTICE_STATE.SENDING ||
-      row.error_kind === NOTICE_ERROR_KIND.UNREACHABLE ||
-      row.tries > 0;
-    if (!uncertain || row.thread_id === null) return null;
+    if (row.thread_id === null) return null;
     const query = { threadId: row.thread_id, text: row.text, since: row.created_at };
     return yield* findLandedMessage(options.t3State, query).pipe(
       Effect.catchTags({ NfError: () => Effect.succeed(null) }),

@@ -157,12 +157,13 @@ comes from the HTTP request.
   after the request may already have reached the server. In those cases, before any new send, NF
   looks read-only in `orchestration_v2_projection_messages` for a user-role message in the target
   thread with `created_at >= notice.created_at` whose text equals the notice text. If it finds
-  one, the notice becomes `sent` with that `message_id`, and nothing is sent again. A failure
-  where the request certainly never reached T3 (`t3` not installed, or no server running) is
-  retried without that check.
+  one, the notice becomes `sent` with that `message_id`, and nothing is sent again. Every send
+  makes this check, because a try that certainly never reached T3 (`t3` not installed, or no
+  server running) can follow an uncertain one.
 - Retries are bounded. The drain retries `failed` notices on its own timer with backoff, at most
-  5 automatic tries. After that a notice older than 24 h becomes `expired` and is never sent
-  automatically, so an old decision cannot wake a thread long after the fact.
+  5 automatic tries. A try that never reached T3 is not counted and is repeated every 30 seconds,
+  so the notice arrives soon after T3 opens. A notice older than 24 h becomes `expired` and is
+  never sent automatically, so an old decision cannot wake a thread long after the fact.
 
 ### When there is no coordinator or T3 cannot be reached
 

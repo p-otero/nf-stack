@@ -398,7 +398,8 @@ Telemetry tab shows the last sync in relative time, offers the refresh and shows
 `coordinatorOutbox` (`packages/core/src/coordination/outbox.ts`) is a second, separate timer. Every 30
 seconds, or sooner when a retry falls due, `outboxWait` asks the store when the next notice or message
 is due and a drain runs only if one is. `POST /api/sync` also calls `retryNow`, which ignores the
-backoff and the try limit but not a missing thread or a refusal.
+backoff and the try limit but not a missing thread or a refusal. `retryWaitMs` sets the wait: 30 seconds
+after a try that never reached T3 (`neverReachedT3`), which is not counted in `tries`, else the backoff.
 
 `nf serve --background` and `keepsBoardOn`, which wraps the runners of `attempt start`, `task add`,
 `task deliver` and `coordinator register`, launch the same server (`serve-background.ts`,
