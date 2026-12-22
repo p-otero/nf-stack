@@ -9,9 +9,15 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import { COORDINATOR_NOTICE_STATE, NOTICE_DELIVERY, NOTICE_ERROR_KIND } from "@nf/contracts";
-import type { CoordinatorNotice, NoticeDelivery, NoticeErrorKind } from "@nf/contracts";
+import type {
+  CoordinatorMessage,
+  CoordinatorNotice,
+  NoticeDelivery,
+  NoticeErrorKind,
+} from "@nf/contracts";
 import type { NoticeResult } from "../persistence/coordinator-notices.persistence.ts";
 import { selectCoordinatorThreadsIn } from "../persistence/coordinators.persistence.ts";
+import { claimMessage, markMessageResult } from "../persistence/questions.persistence.ts";
 import { TaskStore } from "../persistence/task-store.persistence.ts";
 import type { StoreError } from "../persistence/store-rows.ts";
 import { findLandedMessage } from "../sources/t3-messages.ts";
@@ -206,7 +212,16 @@ const send = (
     ? runT3(invocationOf(launcher, argv), text, timeoutMs)
     : Effect.succeed({ kind: "missing", path: launcher.path });
 
-/** Sends the notices of board decisions into T3 Code through its own command line. */
+/** What the landed check needs of a notice or a message. */
+interface Outbound {
+  readonly state: string;
+  readonly error_kind: NoticeErrorKind | null;
+  readonly thread_id: string | null;
+  readonly text: string;
+  readonly created_at: string;
+}
+
+/** Sends the notices of board decisions and the board's answers into T3 Code, through its CLI. */
 export class CoordinatorNotifier extends Context.Service<
   CoordinatorNotifier,
   {
@@ -217,6 +232,13 @@ export class CoordinatorNotifier extends Context.Service<
     readonly deliver: (
       notice: CoordinatorNotice,
     ) => Effect.Effect<CoordinatorNotice | null, StoreError>;
+    /**
+     * The same for a message of answers, to the thread that asked and no other. Null means
+     * another sender holds the row.
+     */
+    readonly deliverMessage: (
+      message: CoordinatorMessage,
+    ) => Effect.Effect<CoordinatorMessage | null, StoreError>;
   }
 >()("nf/coordination/CoordinatorNotifier") {}
 
@@ -232,13 +254,13 @@ const make = Effect.fn("CoordinatorNotifier.make")(function* (options: Coordinat
    * it broke off, so the message it left behind decides before another send. `t3_missing` and
    * `server_not_running` never reached the server and skip the check.
    */
-  const landed = Effect.fnUntraced(function* (notice: CoordinatorNotice) {
+  const landed = Effect.fnUntraced(function* (row: Outbound) {
     const uncertain =
-      notice.state === COORDINATOR_NOTICE_STATE.SENDING ||
-      (notice.state === COORDINATOR_NOTICE_STATE.FAILED &&
-        notice.error_kind === NOTICE_ERROR_KIND.UNREACHABLE);
-    if (!uncertain || notice.thread_id === null) return null;
-    const query = { threadId: notice.thread_id, text: notice.text, since: notice.created_at };
+      row.state === COORDINATOR_NOTICE_STATE.SENDING ||
+      (row.state === COORDINATOR_NOTICE_STATE.FAILED &&
+        row.error_kind === NOTICE_ERROR_KIND.UNREACHABLE);
+    if (!uncertain || row.thread_id === null) return null;
+    const query = { threadId: row.thread_id, text: row.text, since: row.created_at };
     return yield* findLandedMessage(options.t3State, query).pipe(
       Effect.catchTags({ NfError: () => Effect.succeed(null) }),
     );
@@ -250,6 +272,16 @@ const make = Effect.fn("CoordinatorNotifier.make")(function* (options: Coordinat
     if (thread === null || !THREAD_ID.test(thread)) return null;
     const threads = yield* selectCoordinatorThreadsIn(sql, notice.project_id);
     return threads.includes(thread) ? thread : null;
+  });
+
+  const sendTo = Effect.fnUntraced(function* (thread: string, text: string) {
+    const outcome = yield* send(
+      launcherOf(env, platform),
+      ["thread", "send", "--json", thread, "-"],
+      text,
+      timeoutMs,
+    );
+    return resultOf(outcome, timeoutMs);
   });
 
   const deliver = Effect.fn("CoordinatorNotifier.deliver")(function* (notice: CoordinatorNotice) {
@@ -271,16 +303,37 @@ const make = Effect.fn("CoordinatorNotifier.make")(function* (options: Coordinat
         reason: `'${notice.thread_id ?? ""}' is not a coordinator thread of the project`,
       });
     }
-    const outcome = yield* send(
-      launcherOf(env, platform),
-      ["thread", "send", "--json", thread, "-"],
-      notice.text,
-      timeoutMs,
-    );
-    return yield* store.markNoticeResult(notice.id, resultOf(outcome, timeoutMs));
+    return yield* store.markNoticeResult(notice.id, yield* sendTo(thread, notice.text));
   });
 
-  return CoordinatorNotifier.of({ deliver });
+  const deliverMessage = Effect.fn("CoordinatorNotifier.deliverMessage")(function* (
+    message: CoordinatorMessage,
+  ) {
+    const found = yield* landed(message);
+    if (found !== null) {
+      return yield* markMessageResult(message.id, {
+        outcome: "sent",
+        delivery: NOTICE_DELIVERY.STARTED,
+        messageId: found.message_id,
+        runId: found.run_id,
+      });
+    }
+    if (!(yield* claimMessage(message.id))) return null;
+    if (!THREAD_ID.test(message.thread_id)) {
+      return yield* markMessageResult(message.id, {
+        outcome: "failed",
+        errorKind: NOTICE_ERROR_KIND.THREAD_NOT_FOUND,
+        reason: `'${message.thread_id}' is not a T3 thread id`,
+      });
+    }
+    return yield* markMessageResult(message.id, yield* sendTo(message.thread_id, message.text));
+  });
+
+  return CoordinatorNotifier.of({
+    deliver,
+    deliverMessage: (message) =>
+      deliverMessage(message).pipe(Effect.provideService(SqlClient.SqlClient, sql)),
+  });
 });
 
 export const notifierLayer = (options: CoordinatorNotifierOptions) =>

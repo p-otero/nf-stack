@@ -11,6 +11,7 @@ import { syncView } from "../usage/sync-status.ts";
 import type { SyncReport } from "../usage/sync-status.ts";
 import { boardViews } from "./board-view.ts";
 import { boardStages } from "./code-location.ts";
+import { inboxView } from "./inbox-view.ts";
 import { latestNoticeViews, withNotice } from "./notice-view.ts";
 import type { GitProbe } from "./code-location.ts";
 import type { PullRequestSource } from "./pull-request-source.ts";
@@ -116,16 +117,29 @@ export const boardData = Effect.fn("Board.boardData")(function* (options: BoardD
     at: options.at,
     prices: options.prices,
   });
+  const timeZone = machineTimeZone();
+  const inbox = yield* inboxView({
+    projectId: options.projectId,
+    projects,
+    at: options.at,
+    timeZone,
+    t3State: options.t3State,
+    taskTitles: new Map(tasks.map((task) => [task.id, task.title])),
+    noDeepLinks: new Set(
+      included.filter((_, index) => configs[index]?.t3DeepLinks === false).map((p) => p.id),
+    ),
+  });
   const sync = yield* syncView(options.sync ?? { running: false, error: null, skipped: null });
   const data: BoardPageData = {
     tasks,
     stages: stageUnion(configs),
     telemetry: { strategy, model, coordinator },
     sync,
+    inbox,
     project: selected?.prefix ?? null,
     projects: projects.map(projectChoice),
     generatedAt: options.at,
-    timeZone: machineTimeZone(),
+    timeZone,
   };
   return data;
 });
