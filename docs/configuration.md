@@ -12,7 +12,7 @@ NF works without any of these files. `NF_HOME` is the folder that holds everythi
 | `policy.proposal.json` | The last proposal of `nf policy propose` |
 | `projects/<prefix>.yaml` | [Project config](#project-config), one file per project |
 | `config.yaml` | [Machine config](#machine-config) |
-| `backups/` | Snapshots from `nf backup` and the copies made before a migration; [`nf clean`](tasks.md#cleaning-up) keeps the newest 5 |
+| `backups/` | Snapshots from `nf backup` and the copies made before a migration; [`nf clean`](tasks.md#cleaning-up) keeps the newest 5 and the newest pre-migration copy |
 | `boards/` | Snapshots from `nf board`; [`nf clean`](tasks.md#cleaning-up) keeps the newest 10 per project |
 | `serve/` | The [background board](board.md#in-the-background): its port, log and whether you stopped it |
 | `artifacts/` | Screenshots, recordings and files attached to attempts; [`nf clean`](tasks.md#cleaning-up) removes those of tasks closed over 30 days ago |

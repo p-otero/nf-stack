@@ -10,6 +10,17 @@ What changed for people who use `nf`, newest first. How to update is in
 - The skills teach the short path: the worker sends its result and checks in one `nf attempt report`,
   and the coordinator closes with `nf task deliver` and `nf task accept`. nf-meta loads a third less
   text, and reads its recovery rules only after a failure. (NF-155)
+- A store from a newer nf names the update command for the install it runs from:
+  `npm i -g @p.otero/nf-stack@latest` from an npm install, `git pull && bun install` from a
+  checkout. (NF-158)
+- A command that cannot take the store within the busy wait says the store is busy with another nf
+  command and to run the command again (`store_busy`), instead of `internal error: database is
+  locked`. (NF-158)
+
+### Fixed
+
+- Automatic backup pruning and `nf clean` always keep the newest `nf-pre-v*.db` backup, even after
+  newer backups push it past the kept count. (NF-158)
 
 ## 0.7.0 (2026-12-22)
 
