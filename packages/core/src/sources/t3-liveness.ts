@@ -214,9 +214,10 @@ export const readSentRuns = (file: string, clientRequestIds: readonly string[]) 
       const runs = new Map<string, SentRun>();
       if (wanted.size === 0) return { runs };
       if (!(yield* tableExists(sql, "orchestration_v2_projection_messages"))) return { runs };
+      // Matching ids in the primary key index first scans the ids alone, not every message row.
       for (const raw of yield* sql`SELECT message_id, thread_id, run_id
-          FROM orchestration_v2_projection_messages
-          WHERE message_id LIKE ${`%${SENT_MESSAGE_MARKER}%`} ORDER BY created_at`) {
+          FROM orchestration_v2_projection_messages WHERE message_id IN (SELECT message_id
+            FROM orchestration_v2_projection_messages WHERE message_id LIKE ${`%${SENT_MESSAGE_MARKER}%`}) ORDER BY created_at`) {
         const row = decodeSentRow(raw);
         if (Option.isNone(row)) continue;
         const clientRequestId = sentClientRequestId(row.value.message_id);
