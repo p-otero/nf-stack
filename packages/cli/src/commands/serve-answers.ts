@@ -115,7 +115,8 @@ async function writeBody(
 
 /**
  * Close the answered questions and write one message per asking thread in one transaction, then
- * try each message once. Every answer is answered on its own: a refused one names why.
+ * try each message once. Every answer is answered on its own: a refused one names why, and a send
+ * that recorded none of them is a 409.
  */
 async function serveAnswers(
   context: AnswerContext,
@@ -135,6 +136,16 @@ async function serveAnswers(
     const result = await Effect.runPromise(
       context.cli.withStore(answerOnBoard(decoded.value.answers)),
     );
+    const refused = result.outcomes.flatMap((answer) =>
+      answer.outcome === "refused" ? [answer.reason] : [],
+    );
+    if (refused.length === result.outcomes.length) {
+      return sendJson(req, res, 409, {
+        error: refused.join("\n"),
+        answers: result.outcomes,
+        messages: [],
+      });
+    }
     const messages = await afterInlineSend(context, result.messages);
     sendJson(req, res, 200, { answers: result.outcomes, messages: messages.map(messageState) });
   } catch (error) {

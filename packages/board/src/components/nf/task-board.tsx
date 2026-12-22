@@ -18,6 +18,7 @@ import { useProviderAvatars } from "@/components/nf/provider-logo";
 import { ReviewActions, awaitsApproval, type ReviewLive } from "@/components/nf/review-actions";
 import { T3Logo } from "@/components/nf/t3-logo";
 import { TaskEvidence } from "@/components/nf/task-evidence";
+import { useReviewDesk } from "@/components/nf/use-review-desk";
 
 /** The Eskais labels are English already; only the thread link and the stage filter say where. */
 const BOARD_LABELS = {
@@ -142,6 +143,7 @@ function TaskBoard({
   const taskViews = useMemo(() => tasks.map((task) => withAgentLogos(task, theme)), [tasks, theme]);
   const [columns, setColumns] = useState<ColumnConfig[]>(BOARD_COLUMNS);
   const [openTaskId, setOpenTaskId] = useState<string | null>(null);
+  const { desk, dialogs } = useReviewDesk(review, setOpenTaskId);
   const renderCardActions = useCallback(
     (task: TaskView) => {
       const approval = awaitsApproval(task);
@@ -149,18 +151,18 @@ function TaskBoard({
       if (!approval && notice === undefined) return null;
       return (
         <>
-          {approval ? <ReviewActions taskId={task.id} live={review} /> : null}
+          {approval ? <ReviewActions task={task} live={desk} /> : null}
           {notice === undefined ? null : (
             <TaskNotice taskId={task.id} notice={notice} live={review} />
           )}
         </>
       );
     },
-    [review],
+    [desk, review],
   );
   const renderAttachments = useCallback(
-    (task: TaskView) => <TaskEvidence task={task} live={review} />,
-    [review],
+    (task: TaskView) => <TaskEvidence task={task} live={desk} />,
+    [desk],
   );
   return (
     <>
@@ -210,6 +212,7 @@ function TaskBoard({
         review={review}
         onClose={() => setOpenTaskId(null)}
       />
+      {dialogs}
     </>
   );
 }

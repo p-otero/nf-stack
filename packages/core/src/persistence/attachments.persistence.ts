@@ -33,11 +33,11 @@ const withAttemptKey = (
 export const attachmentStore = (
   ctx: StoreContext,
   attempts: Pick<AttemptStoreFamily, "findAttemptRow">,
-  tasks: Pick<TaskStoreFamily, "event">,
+  tasks: Pick<TaskStoreFamily, "event" | "touch">,
 ) => {
   const { sql, machine, now } = ctx;
   const { findAttemptRow } = attempts;
-  const { event } = tasks;
+  const { event, touch } = tasks;
 
   const addAttachment = Effect.fn("TaskStore.addAttachment")(function* (
     projectId: string,
@@ -83,6 +83,7 @@ export const attachmentStore = (
       created_at: at,
     };
     yield* sql`INSERT INTO attempt_attachments ${sql.insert(stored)}`;
+    yield* touch(row.task_id);
     yield* event(row.task_id, "attachment", input.actor ?? ACTOR_ROLE.WORKER, {
       attemptId: row.id,
       note: `${row.key}: ${kind}${theme === null ? "" : ` ${theme}`} ${name}`,
@@ -141,6 +142,7 @@ export const attachmentStore = (
     }
     yield* sql`DELETE FROM attempt_attachments WHERE attempt_id = ${row.id}
       AND id IN ${sql.in(matched.map((attachment) => attachment.id))}`;
+    yield* touch(row.task_id);
     for (const attachment of matched) {
       yield* event(row.task_id, "attachment_detached", actor, {
         attemptId: row.id,

@@ -15,7 +15,7 @@ Sources compared: T3 Code (`AGENTS.md`, `docs/internals/effect-services.md`, `pa
 | `packages/core/src/attempts`                | Workflows over the store and a source: `attemptLiveness` (reconcile), `uiChangeOf` (the `ui.review` size) | T3 services/workflows                                                  |
 | `packages/core/src/persistence`             | The only SQL on the NF store: SQLite layer, migrations, `TaskStore`, import, usage writes/queries, subagent spawns, backup | Eskais persistence boundary (`*.persistence.ts`, raw SQL only there)        |
 | `packages/core/src/sources`                 | Read-only adapters for T3 `statev2.sqlite`, Pi JSONL, LiteLLM rates and the OpenRouter catalog, decoded with Schema | T3 "complexity at the adapter boundary"; Eskais "validate every boundary"   |
-| `packages/core/src/coordination`            | `CoordinatorNotifier`: the one write into T3, through `t3 thread send`, and the landed check in its projections that stops a retry from sending twice; `drainCoordinatorNotices`: the retry limits `nf serve` applies on its sync tick | T3 "a script messages a thread"; `docs/design/board-wakes-meta.md` |
+| `packages/core/src/coordination`            | `CoordinatorNotifier`: the one write into T3, through `t3 thread send`, and the landed check in its projections that stops a retry from sending twice; `drainCoordinatorNotices`: the retry limits of a pass; `coordinatorOutbox`: the timer `nf serve` retries notices and answers on, apart from the telemetry schedule | T3 "a script messages a thread"; `docs/design/board-wakes-meta.md` |
 | `packages/core/src/usage`                   | Sync and stats workflows over the store and sources, and the board server's sync schedule           | T3 services/workflows                                                        |
 | `packages/core/src/policy`                  | Policy file loading, catalog merge, propose/apply and resolve/status workflows                      | T3 services/workflows                                                        |
 | `packages/core/src/system`                  | Node seams: `NF_HOME`, git discovery, skills linking, board page assembly                           | —                                                                            |
@@ -371,7 +371,10 @@ uses, `POST /api/tasks/<KEY>/accept` and `POST /api/tasks/<KEY>/reject`, behind 
 embeds in the page, the page's own Origin/Host, a JSON content type and a 16 KiB body: accept runs
 `TaskStore.acceptTask` exactly as `nf task accept --approved-by-user` does and reject runs
 `TaskStore.rejectReview`, which moves the task to `working` with the comment as `decision_needed`
-and records a `review_rejected` event; both belong to `user`. Refusals keep the gate's message and
+and records a `review_rejected` event; both belong to `user`. The page sends the revision it showed
+(latest attempt, newest commit, `updated_at`) and the decision's transaction compares it first, so a
+task that moved on is refused with `task_changed`; attaching or detaching evidence touches the task for
+the same reason. Refusals keep the gate's message and
 answer 409. The page posts with that token and refetches the board with TanStack Query, while a
 snapshot embeds the same `boardData` payload as `initialData` and never refetches.
 
@@ -391,6 +394,11 @@ answers its result, `skipped` as a normal answer and a failure as 500 with the m
 store, which outlives a restart; the live half of `SyncView` (running, this pass's failure or skip)
 belongs to the process, is passed into `boardData` by the server and stays out of the ETag. The
 Telemetry tab shows the last sync in relative time, offers the refresh and shows a failure inline.
+
+`coordinatorOutbox` (`packages/core/src/coordination/outbox.ts`) is a second, separate timer. Every 30
+seconds, or sooner when a retry falls due, `outboxWait` asks the store when the next notice or message
+is due and a drain runs only if one is. `POST /api/sync` also calls `retryNow`, which ignores the
+backoff and the try limit but not a missing thread or a refusal.
 
 `nf serve --background` and `keepsBoardOn`, which wraps the runners of `attempt start`, `task add`,
 `task deliver` and `coordinator register`, launch the same server (`serve-background.ts`,

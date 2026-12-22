@@ -9,6 +9,8 @@ const LOCAL_HOSTS = ["localhost", "127.0.0.1"] as const;
 /** Set by `tailscale serve` from the tailnet peer's identity; it strips any value a client sent. */
 const LOGIN_HEADER = "tailscale-user-login";
 const FUNNEL_HEADER = "tailscale-funnel-request";
+/** Every header Tailscale adds to a request it forwards starts with this. */
+const TAILSCALE_HEADERS = "tailscale-";
 const OWNER_TTL_MS = 60_000;
 const OWNER_RETRY_MS = 10_000;
 
@@ -79,7 +81,11 @@ export async function admit(
   req: IncomingMessage,
 ): Promise<Admission> {
   const origin = `http://${(req.headers.host ?? "").toLowerCase()}`;
-  if (localOrigins(port).includes(origin)) return { admitted: true };
+  if (localOrigins(port).includes(origin)) {
+    return Object.keys(req.headers).some((name) => name.startsWith(TAILSCALE_HEADERS))
+      ? refused(403, "a request through Tailscale names the board's tailnet address")
+      : { admitted: true };
+  }
   if (origin !== access.origin(port)) {
     return refused(403, "nf serve answers only at its own address");
   }

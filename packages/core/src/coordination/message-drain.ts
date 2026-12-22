@@ -20,6 +20,16 @@ const needsPerson = (message: CoordinatorMessage): boolean =>
   message.error_kind === NOTICE_ERROR_KIND.THREAD_NOT_FOUND ||
   message.error_kind === NOTICE_ERROR_KIND.REJECTED;
 
+/** When the drain next has work on an undelivered message; null when only a person can help. */
+export const messageDueAt = (message: CoordinatorMessage): number | null => {
+  const updatedAt = Date.parse(message.updated_at);
+  if (message.state === COORDINATOR_MESSAGE_STATE.SENDING) return updatedAt + STALE_SENDING_MS;
+  if (needsPerson(message)) return null;
+  return message.state === COORDINATOR_MESSAGE_STATE.PENDING
+    ? updatedAt
+    : updatedAt + noticeBackoffMs(message.tries);
+};
+
 /**
  * Deliver every message of answers that is due. A message never expires and has no try limit: a
  * machine that was off, or a T3 that was closed, still gets its answers once both are back, and

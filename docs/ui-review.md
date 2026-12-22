@@ -63,7 +63,8 @@ the reviewer saw. Any other status is refused.
 
 The live board offers the same two decisions on a `ui` task in review: Approve runs the acceptance
 gate, and Reject asks for the comment in a dialog. The page refetches once the server records either,
-and a refusal from the gate stays next to the buttons. A snapshot cannot write and shows the copyable
+and a refusal from the gate stays next to the buttons. A decision on a task that changed after the page
+showed it [records nothing](board.md#review-decisions). A snapshot cannot write and shows the copyable
 `nf task accept` and `nf task reject` commands instead.
 
 ## When a UI change needs the user

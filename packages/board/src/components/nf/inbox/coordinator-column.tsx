@@ -53,7 +53,7 @@ function CoordinatorColumn({
         <SentCard key={sent.message.id} group={sent} channel={channel} onRetried={onChanged} />
       ))}
       {group.closed.map((question) => (
-        <ClosedCard key={question.id} question={question} />
+        <ClosedCard key={question.id} question={question} draft={drafts[question.id]} />
       ))}
       {group.waiting.map((question) => (
         <QuestionCard

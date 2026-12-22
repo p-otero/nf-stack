@@ -46,8 +46,6 @@ export interface SyncSchedulerOptions {
   readonly intervalMs: number | null;
   /** The newest finished attempt, when a pass should follow one; null turns the watcher off. */
   readonly finishedAttempt?: Effect.Effect<string | null, SqlError | StoreError> | undefined;
-  /** Work that runs on every scheduled tick before the pass, and once when the schedule starts. */
-  readonly tick?: Effect.Effect<void> | undefined;
   /** Watcher period, so a test does not wait for the production one. */
   readonly watchIntervalMs?: number | undefined;
 }
@@ -134,11 +132,7 @@ export const syncScheduler = Effect.fn("UsageSync.scheduler")(function* (
 
   const start = Effect.gen(function* () {
     if (options.intervalMs !== null) {
-      const pass =
-        options.tick === undefined ? request : options.tick.pipe(Effect.andThen(request));
-      yield* Effect.forkScoped(Effect.repeat(pass, Schedule.spaced(options.intervalMs)));
-    } else if (options.tick !== undefined) {
-      yield* Effect.forkScoped(options.tick);
+      yield* Effect.forkScoped(Effect.repeat(request, Schedule.spaced(options.intervalMs)));
     }
     if (options.finishedAttempt !== undefined) {
       yield* Ref.set(
@@ -168,8 +162,6 @@ export interface UsageSyncSchedulerOptions {
   readonly prices: Effect.Effect<PriceFile, NfError>;
   /** Milliseconds between passes; null turns the schedule off, the refresh still works. */
   readonly intervalMs: number | null;
-  /** Work on every scheduled tick, such as the coordinator notice drain. */
-  readonly tick?: Effect.Effect<void, StoreError, TaskStore | SqlClient.SqlClient> | undefined;
   /** Runs a store workflow with the store's services provided, as `nf serve` does per request. */
   readonly provideStore: <A, E>(
     effect: Effect.Effect<A, E, TaskStore | SqlClient.SqlClient>,
@@ -196,10 +188,6 @@ export const usageSyncScheduler = Effect.fn("UsageSync.telemetryScheduler")(func
       () => existsSync(options.t3State) || existsSync(options.piSessions),
     ),
     intervalMs: options.intervalMs,
-    tick:
-      options.tick === undefined
-        ? undefined
-        : options.provideStore(options.tick).pipe(Effect.ignoreCause),
     finishedAttempt: options.provideStore(latestAttemptEnd()),
     watchIntervalMs: options.watchIntervalMs ?? ATTEMPT_WATCH_INTERVAL_MS,
   });

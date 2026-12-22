@@ -187,14 +187,37 @@ export interface ReviewChannel {
   readonly token: string;
 }
 
+/** What the page showed of a task, sent with a decision so the server can tell if it moved on. */
+export interface TaskRevision {
+  readonly attempt: string | null;
+  readonly commit: string | null;
+  readonly updatedAt: string;
+}
+
+export const revisionOf = (
+  task: Pick<Writable<TaskView>, "attempts" | "updatedAt">,
+): TaskRevision => ({
+  attempt: task.attempts.at(-1)?.id ?? null,
+  commit:
+    task.attempts.findLast((attempt) => (attempt.commits ?? []).length > 0)?.commits?.at(-1) ??
+    null,
+  updatedAt: task.updatedAt,
+});
+
+/** The server refused a decision because the task is no longer what the page showed. */
+export class TaskChangedError extends Error {
+  override name = "TaskChangedError";
+}
+
 /**
- * Posts one review decision. The server refuses anything but its own page and answers a gate
- * rejection with its message, which becomes this request's error.
+ * Posts one review decision on what the page showed. The server refuses anything but its own page
+ * and answers a gate rejection with its message, which becomes this request's error.
  */
 export const reviewTask = async (
   channel: ReviewChannel,
   taskId: string,
   decision: ReviewDecision,
+  shown: TaskRevision,
   comment: string | null,
 ): Promise<void> => {
   const response = await fetch(`${channel.actions}/${encodeURIComponent(taskId)}/${decision}`, {
@@ -203,11 +226,14 @@ export const reviewTask = async (
       "Content-Type": "application/json",
       "X-NF-Board-Token": channel.token,
     },
-    body: JSON.stringify(comment === null ? {} : { comment }),
+    body: JSON.stringify(comment === null ? { shown } : { shown, comment }),
   });
   const body: unknown = await response.json().catch(() => null);
   if (!response.ok) {
-    throw new Error(errorMessage(body) ?? `the review action answered ${response.status}`);
+    const message = errorMessage(body) ?? `the review action answered ${response.status}`;
+    throw isRecord(body) && body["code"] === "task_changed"
+      ? new TaskChangedError(message)
+      : new Error(message);
   }
 };
 
@@ -280,6 +306,7 @@ const postJson = async (
   path: string,
   body: unknown,
   what: string,
+  isAnswer: (status: number, answer: unknown) => boolean = () => false,
 ): Promise<unknown> => {
   const response = await fetch(besideBoard(channel.api, path), {
     method: "POST",
@@ -287,7 +314,8 @@ const postJson = async (
     body: JSON.stringify(body),
   });
   const answer: unknown = await response.json().catch(() => null);
-  if (!response.ok) throw new Error(errorMessage(answer) ?? `${what} answered ${response.status}`);
+  if (!response.ok && !isAnswer(response.status, answer))
+    throw new Error(errorMessage(answer) ?? `${what} answered ${response.status}`);
   return answer;
 };
 
@@ -298,13 +326,19 @@ const isOutcome = (value: unknown): value is AnswerOutcome =>
 
 /**
  * Sends every ready answer in one request. The server closes them, writes one message per asking
- * thread and answers each answer on its own.
+ * thread and answers each answer on its own; a 409 says that it recorded none of them, and why.
  */
 export const sendAnswers = async (
   channel: AnswerChannel,
   answers: readonly AnswerDraft[],
 ): Promise<{ answers: AnswerOutcome[]; messages: string[] }> => {
-  const body = await postJson(channel, "/api/answers", { answers }, "the answers route");
+  const body = await postJson(
+    channel,
+    "/api/answers",
+    { answers },
+    "the answers route",
+    (status, answer) => status === 409 && isRecord(answer) && Array.isArray(answer["answers"]),
+  );
   const outcomes = isRecord(body) && Array.isArray(body["answers"]) ? body["answers"] : [];
   const messages = isRecord(body) && Array.isArray(body["messages"]) ? body["messages"] : [];
   return {

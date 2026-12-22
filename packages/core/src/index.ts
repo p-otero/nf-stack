@@ -22,6 +22,7 @@ export * from "./board/pull-request-source.ts";
 export * from "./coordination/coordinator-notifier.ts";
 export * from "./coordination/message-drain.ts";
 export * from "./coordination/notice-drain.ts";
+export * from "./coordination/outbox.ts";
 export * from "./coordination/questions.ts";
 export * from "./domain/acceptance.ts";
 export * from "./domain/approval.ts";

@@ -32,6 +32,20 @@ const needsPerson = (notice: CoordinatorNotice): boolean =>
   notice.error_kind === NOTICE_ERROR_KIND.REJECTED;
 
 /**
+ * When the drain next has work on an undelivered notice, in epoch milliseconds: its next try, or
+ * its expiry once no automatic try is left.
+ */
+export const noticeDueAt = (notice: CoordinatorNotice): number => {
+  const updatedAt = Date.parse(notice.updated_at);
+  const expiresAt = Date.parse(notice.created_at) + NOTICE_MAX_AGE_MS;
+  if (notice.state === COORDINATOR_NOTICE_STATE.SENDING) return updatedAt + STALE_SENDING_MS;
+  if (notice.tries >= NOTICE_MAX_TRIES || needsPerson(notice)) return expiresAt;
+  return notice.state === COORDINATOR_NOTICE_STATE.PENDING
+    ? updatedAt
+    : Math.min(updatedAt + noticeBackoffMs(notice.tries), expiresAt);
+};
+
+/**
  * Deliver every notice the retry limits allow: pending and failed rows with backoff, plus rows a
  * crashed sender left `sending` long enough ago, which are landed-checked before any resend.
  */

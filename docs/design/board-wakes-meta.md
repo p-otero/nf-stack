@@ -160,7 +160,7 @@ comes from the HTTP request.
   one, the notice becomes `sent` with that `message_id`, and nothing is sent again. A failure
   where the request certainly never reached T3 (`t3` not installed, or no server running) is
   retried without that check.
-- Retries are bounded. The drain retries `failed` notices on its sync tick with backoff, at most
+- Retries are bounded. The drain retries `failed` notices on its own timer with backoff, at most
   5 automatic tries. After that a notice older than 24 h becomes `expired` and is never sent
   automatically, so an old decision cannot wake a thread long after the fact.
 

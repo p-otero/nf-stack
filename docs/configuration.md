@@ -120,7 +120,7 @@ the file when it starts.
 
 `sync.intervalMinutes` is how often `nf serve` [syncs telemetry](board.md#telemetry-sync) while it
 runs. The default is 10. `0` turns the timer off; a finished attempt and the board's Refresh still
-sync.
+sync. Undelivered messages to coordinators have [their own timer](board.md#review-decisions).
 
 ### `serve.autoStart`
 

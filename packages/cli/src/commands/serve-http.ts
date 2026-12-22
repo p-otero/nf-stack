@@ -13,6 +13,17 @@ const acceptsGzip = (req: IncomingMessage): boolean => {
   });
 };
 
+/** On every response: no page may frame the board and trick its owner into a click. */
+const SECURITY_HEADERS = {
+  "Content-Security-Policy": "frame-ancestors 'none'",
+  "X-Frame-Options": "DENY",
+  "X-Content-Type-Options": "nosniff",
+};
+
+const secureResponse = (res: ServerResponse): void => {
+  for (const [name, value] of Object.entries(SECURITY_HEADERS)) res.setHeader(name, value);
+};
+
 const send = (
   res: ServerResponse,
   status: number,
@@ -50,4 +61,4 @@ const ifNoneMatch = (req: IncomingMessage, etag: string): boolean => {
   return header === etag || header === "*";
 };
 
-export { acceptsGzip, ifNoneMatch, json, notModified, send, sendJson };
+export { acceptsGzip, ifNoneMatch, json, notModified, secureResponse, send, sendJson };

@@ -21,6 +21,17 @@ What changed for people who use `nf`, newest first. How to update is in
 
 - Automatic backup pruning and `nf clean` always keep the newest `nf-pre-v*.db` backup, even after
   newer backups push it past the kept count. (NF-158)
+- Approve and Reject on the board count only for what the page showed. If the task changed meanwhile,
+  such as a repair delivered while your phone was locked, nothing is recorded: the page says so, loads
+  the latest version and keeps the comment you had typed. An answer to a question withdrawn under the
+  page stays readable too. (NF-157)
+- Answers and review notices that T3 Code did not take are retried on their own timer, also with
+  `sync.intervalMinutes: 0`: a minute after the first failure and at most 8 minutes apart. They used to
+  wait for the next telemetry sync, or for a restart. The Telemetry tab's Refresh sends them at once.
+  (NF-157)
+- No other site can show the board in a frame and trick you into pressing Approve. (NF-157)
+- A request that came through Tailscale can no longer skip the owner check by naming `localhost`.
+  (NF-157)
 
 ## 0.7.0 (2026-12-22)
 

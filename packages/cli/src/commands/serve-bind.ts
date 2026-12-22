@@ -1,5 +1,6 @@
 import type { Server } from "node:http";
 import { setTimeout as delay } from "node:timers/promises";
+import * as Effect from "effect/Effect";
 import { NfError, errorText, meetsMinimum, parseVersion } from "@nf/core";
 import { HOST, errnoCode, portHolder, portInUse, sameHome } from "./serve-health.ts";
 import type { Health, Holder } from "./serve-health.ts";
@@ -94,3 +95,19 @@ export async function bindInBackground(server: Server, port: number, own: Health
     message: `the nf serve ${first.running.version} on port ${String(port)} did not leave it`,
   });
 }
+
+export const waitForSignal = Effect.callback<"signal">((resume) => {
+  const stop = () => resume(Effect.succeed("signal"));
+  process.once("SIGINT", stop);
+  process.once("SIGTERM", stop);
+  return Effect.sync(() => {
+    process.off("SIGINT", stop);
+    process.off("SIGTERM", stop);
+  });
+});
+
+export const close = (server: Server) =>
+  Effect.callback<void>((resume) => {
+    server.closeAllConnections();
+    server.close(() => resume(Effect.void));
+  });
