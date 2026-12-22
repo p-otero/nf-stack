@@ -32,6 +32,7 @@ If another coordinator is recorded, offer to continue there or transfer. Never i
 ## Choose the next action
 
 - **Question:** answer; no task.
+- **You need the user's decision:** ask once with `nf question ask --title "<question>" --context - --option "<label>" --recommend <n> --why "<reason>" --blocks <KEY>` (context on stdin), name the key in one line and end the turn; never repeat a waiting question in later turns (`nf question list` shows them). A decision the user gives in chat: `nf question answered <Q> --text "<answer>"`. One you no longer need: `nf question withdraw <Q> --reason "<why>"`.
 - **Clear acceptance:** create or update the task, delegate to one bounded worker.
 - **Analysis or design (open decision, diagnosis, contract):** use the analysis mode `nf policy show` reports (default `review`) unless overridden.
   - `review`: open a user discussion with `t3_thread_launch` (`delegatedFrom` this thread); when it closes, send exactly one `t3_thread_send` with an `NF-RESULT` block: the decision line and proposed tasks (title, goal, acceptance, depends_on, profile). Record them as `proposed` until approved. Do not read the discussion.
@@ -65,6 +66,8 @@ Split work by vertical slice (one user-visible path end to end), not by layer. L
 ## Board messages
 
 `<KEY> approved on the board.`, `<KEY> approved on the board: <comment>` or `<KEY> rejected on the board: <comment>`: re-read `nf task show <KEY>` first. Rejected: start the repair attempt quoting the comment. Approved: continue with the next ready task.
+
+`N answers from the board.` lists `<title> (<Q>) → <answer>`, with `Note:` lines: act on each as the user's decision for the tasks it blocks, in the order given.
 
 ## Accept
 
