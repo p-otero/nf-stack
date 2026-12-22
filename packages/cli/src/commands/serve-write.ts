@@ -125,10 +125,10 @@ function readActionBody(
   });
 }
 
-const actionFailure = (res: ServerResponse, error: unknown): void => {
-  if (!isNfError(error)) return sendJson(res, 500, { error: errorText(error) });
+const actionFailure = (req: IncomingMessage, res: ServerResponse, error: unknown): void => {
+  if (!isNfError(error)) return sendJson(req, res, 500, { error: errorText(error) });
   const status = error.code === "not_found" ? 404 : error.code === "invalid_value" ? 400 : 409;
-  sendJson(res, status, { error: error.message });
+  sendJson(req, res, status, { error: error.message });
 };
 
 /** The notice as a response reports it; a send still in flight reads as `pending`. */
@@ -182,26 +182,28 @@ async function serveTaskAction(
   action: "accept" | "reject",
 ): Promise<void> {
   if (!pageMayWrite(guard, req)) {
-    return sendJson(res, 403, { error: "review actions come from this board's own page" });
+    return sendJson(req, res, 403, { error: "review actions come from this board's own page" });
   }
   if (!/^application\/json\s*(;|$)/i.test(req.headers["content-type"] ?? "")) {
-    return sendJson(res, 415, { error: "review actions take an application/json body" });
+    return sendJson(req, res, 415, { error: "review actions take an application/json body" });
   }
   const body = await readActionBody(req).catch((error: unknown) => {
     if (error instanceof BodyTooLarge) return null;
     throw error;
   });
   if (body === null) {
-    return sendJson(res, 413, { error: `the body is larger than ${MAX_ACTION_BODY_BYTES} bytes` });
+    return sendJson(req, res, 413, {
+      error: `the body is larger than ${MAX_ACTION_BODY_BYTES} bytes`,
+    });
   }
   const decoded = decodeTaskActionBody(body);
   if (Option.isNone(decoded)) {
-    return sendJson(res, 400, { error: 'the body must be JSON like {"comment": "..."}' });
+    return sendJson(req, res, 400, { error: 'the body must be JSON like {"comment": "..."}' });
   }
   const comment = decoded.value.comment ?? null;
   const store = await Effect.runPromise(context.cli.store);
   const task = await Effect.runPromise(store.findTaskByKey(taskRef));
-  if (task === null) return sendJson(res, 404, { error: `task '${taskRef}' is not recorded` });
+  if (task === null) return sendJson(req, res, 404, { error: `task '${taskRef}' is not recorded` });
   try {
     const decided = await Effect.runPromise(
       context.cli.withStore(
@@ -230,14 +232,14 @@ async function serveTaskAction(
       ),
     );
     const notice = await noticeAfterInlineSend(context, decided.notice);
-    sendJson(res, 200, {
+    sendJson(req, res, 200, {
       key: decided.task.key,
       action,
       status: decided.task.status,
       notice: noticeState(notice),
     });
   } catch (error) {
-    actionFailure(res, error);
+    actionFailure(req, res, error);
   }
 }
 
@@ -251,34 +253,36 @@ async function serveNoticeRetry(
   noticeId: string,
 ): Promise<void> {
   if (!pageMayWrite(guard, req)) {
-    return sendJson(res, 403, { error: "notice retries come from this board's own page" });
+    return sendJson(req, res, 403, { error: "notice retries come from this board's own page" });
   }
   if (!/^application\/json\s*(;|$)/i.test(req.headers["content-type"] ?? "")) {
-    return sendJson(res, 415, { error: "notice retries take an application/json body" });
+    return sendJson(req, res, 415, { error: "notice retries take an application/json body" });
   }
   const body = await readActionBody(req).catch((error: unknown) => {
     if (error instanceof BodyTooLarge) return null;
     throw error;
   });
   if (body === null) {
-    return sendJson(res, 413, { error: `the body is larger than ${MAX_ACTION_BODY_BYTES} bytes` });
+    return sendJson(req, res, 413, {
+      error: `the body is larger than ${MAX_ACTION_BODY_BYTES} bytes`,
+    });
   }
   const store = await Effect.runPromise(context.cli.store);
   const notice = await Effect.runPromise(store.findNotice(noticeId));
   if (notice === null) {
-    return sendJson(res, 404, { error: `notice '${noticeId}' is not recorded` });
+    return sendJson(req, res, 404, { error: `notice '${noticeId}' is not recorded` });
   }
   if (notice.task_key !== taskRef) {
-    return sendJson(res, 404, {
+    return sendJson(req, res, 404, {
       error: `notice '${noticeId}' belongs to ${notice.task_key}, not ${taskRef}`,
     });
   }
   try {
     const requeued = await Effect.runPromise(store.requeueNotice(noticeId));
     const sent = await noticeAfterInlineSend(context, requeued);
-    sendJson(res, 200, { key: notice.task_key, notice: noticeState(sent) });
+    sendJson(req, res, 200, { key: notice.task_key, notice: noticeState(sent) });
   } catch (error) {
-    actionFailure(res, error);
+    actionFailure(req, res, error);
   }
 }
 

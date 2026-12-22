@@ -1,4 +1,4 @@
-import type { ServerResponse } from "node:http";
+import type { IncomingMessage, ServerResponse } from "node:http";
 import * as Effect from "effect/Effect";
 import type * as Schema from "effect/Schema";
 import {
@@ -27,9 +27,9 @@ const STATUS_OF_CODE: Record<string, number> = {
   not_found: 404,
 };
 
-const failure = (res: ServerResponse, error: unknown): void => {
-  if (!isNfError(error)) return sendJson(res, 500, { error: errorText(error) });
-  sendJson(res, STATUS_OF_CODE[error.code] ?? 500, { error: error.message, code: error.code });
+const failure = (req: IncomingMessage, res: ServerResponse, error: unknown): void => {
+  if (!isNfError(error)) return sendJson(req, res, 500, { error: errorText(error) });
+  sendJson(req, res, STATUS_OF_CODE[error.code] ?? 500, { error: error.message, code: error.code });
 };
 
 class MissingParameter extends Error {}
@@ -126,21 +126,26 @@ const gitRead = (
 };
 
 /** Answer a read-only git route; false when the path is not one, so the caller keeps routing. */
-async function serveGit(context: GitRouteContext, res: ServerResponse, url: URL): Promise<boolean> {
+async function serveGit(
+  context: GitRouteContext,
+  req: IncomingMessage,
+  res: ServerResponse,
+  url: URL,
+): Promise<boolean> {
   let read: GitRead | null;
   try {
     read = gitRead(context, url.pathname, url.searchParams);
   } catch (error) {
     if (!(error instanceof MissingParameter)) throw error;
-    sendJson(res, 400, { error: `pass ${error.message}`, code: "invalid_value" });
+    sendJson(req, res, 400, { error: `pass ${error.message}`, code: "invalid_value" });
     return true;
   }
   if (read === null) return false;
   try {
     const body = await Effect.runPromise(read);
-    sendJson(res, 200, body, { "Cache-Control": "no-store" });
+    sendJson(req, res, 200, body, { "Cache-Control": "no-store" });
   } catch (error) {
-    failure(res, error);
+    failure(req, res, error);
   }
   return true;
 }

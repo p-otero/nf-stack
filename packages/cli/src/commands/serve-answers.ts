@@ -98,18 +98,18 @@ async function writeBody(
   limit: number,
 ): Promise<string | null> {
   if (!pageMayWrite(guard, req)) {
-    sendJson(res, 403, { error: `${what} come from this board's own page` });
+    sendJson(req, res, 403, { error: `${what} come from this board's own page` });
     return null;
   }
   if (!/^application\/json\s*(;|$)/i.test(req.headers["content-type"] ?? "")) {
-    sendJson(res, 415, { error: `${what} take an application/json body` });
+    sendJson(req, res, 415, { error: `${what} take an application/json body` });
     return null;
   }
   const body = await readActionBody(req, limit).catch((error: unknown) => {
     if (error instanceof BodyTooLarge) return null;
     throw error;
   });
-  if (body === null) sendJson(res, 413, { error: `the body is larger than ${limit} bytes` });
+  if (body === null) sendJson(req, res, 413, { error: `the body is larger than ${limit} bytes` });
   return body;
 }
 
@@ -127,7 +127,7 @@ async function serveAnswers(
   if (body === null) return;
   const decoded = decodeAnswersBody(body);
   if (Option.isNone(decoded) || decoded.value.answers.length === 0) {
-    return sendJson(res, 400, {
+    return sendJson(req, res, 400, {
       error: 'the body must be JSON like {"answers": [{"question": "...", "option": "o1"}]}',
     });
   }
@@ -136,9 +136,9 @@ async function serveAnswers(
       context.cli.withStore(answerOnBoard(decoded.value.answers)),
     );
     const messages = await afterInlineSend(context, result.messages);
-    sendJson(res, 200, { answers: result.outcomes, messages: messages.map(messageState) });
+    sendJson(req, res, 200, { answers: result.outcomes, messages: messages.map(messageState) });
   } catch (error) {
-    actionFailure(res, error);
+    actionFailure(req, res, error);
   }
 }
 
@@ -162,14 +162,19 @@ async function serveMessageRetry(
       ),
     );
     const [sent] = await afterInlineSend(context, [requeued]);
-    sendJson(res, 200, { message: messageState(sent ?? requeued) });
+    sendJson(req, res, 200, { message: messageState(sent ?? requeued) });
   } catch (error) {
-    actionFailure(res, error);
+    actionFailure(req, res, error);
   }
 }
 
 /** History: closed questions, newest first, with words to find and a page boundary. */
-async function serveQuestions(cli: Cli["Service"], res: ServerResponse, url: URL): Promise<void> {
+async function serveQuestions(
+  cli: Cli["Service"],
+  req: IncomingMessage,
+  res: ServerResponse,
+  url: URL,
+): Promise<void> {
   const store = await Effect.runPromise(cli.store);
   const ref = url.searchParams.get("project");
   const projects = await Effect.runPromise(store.listProjects());
@@ -178,11 +183,11 @@ async function serveQuestions(cli: Cli["Service"], res: ServerResponse, url: URL
       ? null
       : (projects.find((candidate) => candidate.prefix === ref.toUpperCase()) ?? null);
   if (ref !== null && ref !== "" && project === null) {
-    return sendJson(res, 404, { error: `project '${ref}' is not registered` });
+    return sendJson(req, res, 404, { error: `project '${ref}' is not registered` });
   }
   const state = url.searchParams.get("state") ?? "closed";
   if (state !== "closed" && state !== QUESTION_STATE.WAITING) {
-    return sendJson(res, 400, { error: "state is closed or waiting" });
+    return sendJson(req, res, 400, { error: "state is closed or waiting" });
   }
   try {
     const questions = await Effect.runPromise(
@@ -201,13 +206,13 @@ async function serveQuestions(cli: Cli["Service"], res: ServerResponse, url: URL
       ),
     );
     const prefixes = new Map(projects.map((candidate) => [candidate.id, candidate.prefix]));
-    sendJson(res, 200, {
+    sendJson(req, res, 200, {
       questions: questions.map((question) =>
         questionView(question, prefixes.get(question.project_id) ?? "", new Map()),
       ),
     });
   } catch (error) {
-    actionFailure(res, error);
+    actionFailure(req, res, error);
   }
 }
 

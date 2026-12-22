@@ -13,6 +13,8 @@ What changed for people who use `nf`, newest first. How to update is in
 - The Git tab reads a repository's branches in a few git calls instead of one per branch, so a
   workspace with hundreds of branches loads much faster. Git before 2.41 keeps the older reads.
   (NF-149)
+- `nf serve` gzip-compresses its JSON responses when the browser accepts it, so the board is
+  lighter to load over a phone connection. (NF-149)
 
 ### Added
 

@@ -25,11 +25,11 @@ async function serveSync(
   res: ServerResponse,
 ): Promise<void> {
   if (!pageMayWrite(guard, req)) {
-    return sendJson(res, 403, { error: "the sync comes from this board's own page" });
+    return sendJson(req, res, 403, { error: "the sync comes from this board's own page" });
   }
   const outcome = await Effect.runPromise(context.scheduler.request);
-  if (outcome.kind === "failed") return sendJson(res, 500, { error: outcome.message });
-  sendJson(res, 200, outcome);
+  if (outcome.kind === "failed") return sendJson(req, res, 500, { error: outcome.message });
+  sendJson(req, res, 200, outcome);
 }
 
 export { SYNC_PATH, serveSync };
