@@ -7,6 +7,8 @@ What changed for people who use `nf`, newest first. How to update is in
 
 ### Changed
 
+- nf-meta asks the user through `nf question ask` once instead of repeating questions each turn
+  (NF-150).
 - **Notify again** on a review notice first checks whether an earlier try that timed out already
   arrived, so the coordinator never gets the same notice twice. An error `t3` prints that NF does
   not recognise is retried instead of stopping the notice. (NF-137)
