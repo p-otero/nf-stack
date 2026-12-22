@@ -1,18 +1,15 @@
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
-import { GitBranchList, GitCommitDetail, GitCompare, GitLogPage, NfError } from "@nf/contracts";
-import type { GitBranch, GitCommit } from "@nf/contracts";
+import { GitCommitDetail, GitCompare, GitLogPage, NfError } from "@nf/contracts";
+import type { GitCommit } from "@nf/contracts";
 import { COMMIT_FORMAT, changeSet, parseCommits } from "./git-diff.ts";
 import { gitText, gitTextOrNull, nulFields, readGit } from "./git-read.ts";
 
-const REPO_CONCURRENCY = 4;
-const BRANCH_LIMIT = 200;
 const TREE_BYTES = 4 * 1024 * 1024;
 const COMPARE_COMMIT_LIMIT = 300;
 export const LOG_PAGE_DEFAULT = 100;
 const LOG_PAGE_MAX = 500;
 
-const decodeBranches = Schema.decodeEffect(GitBranchList);
 const decodeLogPage = Schema.decodeEffect(GitLogPage);
 const decodeCommitDetail = Schema.decodeEffect(GitCommitDetail);
 const decodeCompare = Schema.decodeEffect(GitCompare);
@@ -139,64 +136,6 @@ export const listCommits = Effect.fnUntraced(function* (
     ...shas(exclude).map((sha) => `^${sha}`),
     "--",
   ]);
-});
-
-const BRANCH_FORMAT =
-  "--format=%(refname:short)%00%(objectname)%00%(upstream)%00%(upstream:short)%00%(upstream:track,nobracket)%00%(committerdate:iso-strict)%00%(authorname)%00%(HEAD)";
-
-/** Local branches, most recently committed first, with their distance from the default branch. */
-export const listBranches = Effect.fn("GitHistory.listBranches")(function* (
-  cwd: string,
-  configuredBase: string | null,
-) {
-  const base = yield* defaultBranch(cwd, configuredBase);
-  const text = yield* gitText(cwd, [
-    "for-each-ref",
-    "--sort=-committerdate",
-    `--count=${BRANCH_LIMIT}`,
-    BRANCH_FORMAT,
-    "refs/heads",
-  ]);
-  const rows = text
-    .split("\n")
-    .filter((line) => line.length > 0)
-    .map((line) => line.split("\0"));
-  const branches = yield* Effect.forEach(
-    rows,
-    Effect.fnUntraced(function* (row) {
-      const [
-        name = "",
-        head = "",
-        upstreamRef = "",
-        upstreamName = "",
-        track = "",
-        updatedAt = "",
-        author = "",
-        current = "",
-      ] = row;
-      if (!isSha(head)) return null;
-      const upstreamSha =
-        upstreamRef.length > 0 && track !== "gone" ? yield* commitOf(cwd, upstreamRef) : null;
-      const [ahead, behind] = base === null ? [null, null] : yield* leftRight(cwd, head, base.sha);
-      const unpushed =
-        upstreamSha === null ? null : count(yield* listCommits(cwd, head, [upstreamSha], "count"));
-      const branch: GitBranch = {
-        name,
-        head,
-        current: current === "*",
-        upstream: upstreamSha === null ? null : upstreamName,
-        ahead,
-        behind,
-        unpushed,
-        base: base?.name ?? null,
-        updatedAt: updatedAt.length > 0 ? updatedAt : null,
-        author: author.length > 0 ? author : null,
-      };
-      return branch;
-    }),
-    { concurrency: REPO_CONCURRENCY },
-  );
-  return yield* decodeBranches(branches.filter((branch) => branch !== null));
 });
 
 const ALL_REFS = ["--branches", "--remotes", "--tags"] as const;

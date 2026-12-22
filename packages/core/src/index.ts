@@ -45,6 +45,7 @@ export * from "./domain/ui-change.ts";
 export * from "./domain/usage.ts";
 export * from "./domain/validate.ts";
 export * from "./git/git-api.ts";
+export * from "./git/git-branches.ts";
 export * from "./git/git-history.ts";
 export * from "./git/git-workspace.ts";
 export * from "./persistence/backup.persistence.ts";

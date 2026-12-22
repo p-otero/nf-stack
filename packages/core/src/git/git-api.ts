@@ -16,11 +16,11 @@ import {
   compareRefs,
   defaultBranch,
   leftRight,
-  listBranches,
   listCommits,
   shas,
 } from "./git-history.ts";
 import type { LogQuery } from "./git-history.ts";
+import { listBranches } from "./git-branches.ts";
 import { gitText, gitTextOrNull } from "./git-read.ts";
 import { listRepos } from "./git-repos.ts";
 import { readStatus } from "./git-status.ts";
