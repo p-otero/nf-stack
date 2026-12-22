@@ -25,6 +25,68 @@ The store records its schema version in SQLite's `user_version`. If a newer nf h
 older nf refuses it before opening it: it prints the store's version, its own latest version and the
 commands that update a checkout (`git pull && bun install`), and touches nothing.
 
+## Upgrading from 0.5.0
+
+### `nf task list --json` prints a summary
+
+Each task is now a summary instead of the whole record:
+
+| 0.5.0 field                     | 0.6.0 summary                             |
+| ------------------------------- | ----------------------------------------- |
+| `acceptance` (the items)        | `acceptance: { "total": 2, "pass": 1 }`   |
+| `depends_on`, `dependencies`    | `parents` and `needs`, lists of task keys |
+| `blocker`, `decision_needed`    | the same, `null` when empty               |
+| `goal`, `evidence`, other brief | left out                                  |
+
+A script that reads whole records passes `--full`, which prints them as 0.5.0 did:
+
+```sh
+nf task list --json --full
+```
+
+### The board starts by itself
+
+`nf attempt start`, `nf task add`, `nf task deliver` and `nf coordinator register` start the live
+board in the background, on `127.0.0.1:4646`, when it is not running. It stays off when:
+
+- `NF_HOME` is set, unless that home's `config.yaml` says `serve.autoStart: true`;
+- [`serve.autoStart`](configuration.md#serveautostart) is `false`;
+- you ran `nf serve stop`, until `nf serve --background`.
+
+This concerns you if you run `nf serve --port <n>` in a terminal: the first of those commands starts a
+second board for the same store on 4646. Run yours in the background instead, which also keeps the
+port:
+
+```sh
+nf serve --background --port 5050
+```
+
+If another program holds port 4646, nothing starts and `nf serve status` says the port is in use;
+choose a port the same way. [In the background](board.md#in-the-background) has the details.
+
+### The board answers only its own address
+
+In 0.5.0 only writes checked the Host. Now reads do too: the board answers when the Host is
+`localhost` or `127.0.0.1` on its own port, or its [tailnet address](board.md#on-your-phone). An SSH
+tunnel that forwards a different local port, such as `ssh -L 8080:127.0.0.1:4646`, gets 403. Forward
+the same port:
+
+```sh
+ssh -L 4646:127.0.0.1:4646 my-server
+```
+
+### New refusals
+
+Each refusal names what to run instead.
+
+- `nf task set` cannot drop an acceptance item that doesn't pass and close the task in the same call.
+  Edit the list first, then close it.
+- `nf task add`, `nf task depend` and `nf import` refuse a link that leaves a parent and its children
+  waiting on each other. A store that already has such a loop still opens, and `nf task accept` on the
+  parent says how to get out.
+- `nf review decide` asks for `--head` when the repair of an integration recorded no commit, and for
+  `--base` when a repair after an integration recorded no base.
+
 ## Upgrading from 0.4.0
 
 This affects you only if you used `nf task add --parent X --depends-on Y` in one command with

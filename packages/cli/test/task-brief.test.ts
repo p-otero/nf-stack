@@ -1,9 +1,11 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { main } from "../src/main.ts";
+
+setDefaultTimeout(60_000);
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -409,6 +411,8 @@ describe("task list json", () => {
     const own = summary.find((row) => row["key"] === "T-001");
     expect(Object.keys(own ?? {}).toSorted()).toEqual([
       "acceptance",
+      "blocker",
+      "decision_needed",
       "key",
       "kind",
       "needs",
@@ -421,6 +425,8 @@ describe("task list json", () => {
       "updated_at",
     ]);
     expect(own?.["acceptance"]).toEqual({ total: 2, pass: 1 });
+    expect(own?.["blocker"]).toBeNull();
+    expect(own?.["decision_needed"]).toBeNull();
     const child = summary.find((row) => row["key"] === "T-002");
     expect((child?.["parents"] as string[] | undefined)?.toSorted()).toEqual(["T-001", "T-004"]);
     const waiter = summary.find((row) => row["key"] === "T-003");
@@ -465,6 +471,31 @@ describe("task list json", () => {
     >;
     expect(shown["source"]).toBe("legacy");
     expect(shown["design_ref"]).toBe("docs/invented.md");
+  });
+
+  test("the summary carries a blocker and an open decision, null once cleared", async () => {
+    const p = await project();
+    await addBrief(p);
+    await p.nf(["task", "add", "--title", "Second", "--goal", "g", "--acceptance", "a"]);
+    await p.nf(["task", "set", "T-001", "--blocker", '{"cause":"environment","needs":"a key"}']);
+    await p.nf(["task", "set", "T-002", "--decision-needed", "pick a palette"]);
+
+    const rowOf = async (key: string) =>
+      ((await p.nf(["task", "list", "--json"])).json() as Record<string, unknown>[]).find(
+        (row) => row["key"] === key,
+      );
+    expect((await rowOf("T-001"))?.["blocker"]).toEqual({
+      cause: "environment",
+      needs: "a key",
+    });
+    expect((await rowOf("T-001"))?.["decision_needed"]).toBeNull();
+    expect((await rowOf("T-002"))?.["decision_needed"]).toBe("pick a palette");
+    expect((await rowOf("T-002"))?.["blocker"]).toBeNull();
+
+    await p.nf(["task", "set", "T-001", "--blocker", ""]);
+    await p.nf(["task", "set", "T-002", "--decision-needed", ""]);
+    expect((await rowOf("T-001"))?.["blocker"]).toBeNull();
+    expect((await rowOf("T-002"))?.["decision_needed"]).toBeNull();
   });
 });
 

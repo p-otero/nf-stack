@@ -119,7 +119,8 @@ nf init
 
 Updating from an older version? Read
 [Upgrading](https://github.com/p-otero/nf-stack/blob/main/docs/upgrading.md) first. Data written by 0.4.0
-may need [one repair](https://github.com/p-otero/nf-stack/blob/main/docs/upgrading.md#upgrading-from-040).
+may need [one repair](https://github.com/p-otero/nf-stack/blob/main/docs/upgrading.md#upgrading-from-040);
+from 0.5.0, see [what changes for scripts and the board](https://github.com/p-otero/nf-stack/blob/main/docs/upgrading.md#upgrading-from-050).
 
 ## Your first task, by hand
 
@@ -169,7 +170,7 @@ Move to `/nf-meta` when you have several tasks or want the work reviewed by anot
 | Page | What it covers |
 | --- | --- |
 | [Getting started](https://github.com/p-otero/nf-stack/blob/main/docs/getting-started.md) | Install from npm or a checkout, register a project, connect T3 Code |
-| [Upgrading](https://github.com/p-otero/nf-stack/blob/main/docs/upgrading.md) | Updating, store migrations, the step from 0.4.0 |
+| [Upgrading](https://github.com/p-otero/nf-stack/blob/main/docs/upgrading.md) | Updating, store migrations, the steps from 0.4.0 and 0.5.0 |
 | [Tasks and store](https://github.com/p-otero/nf-stack/blob/main/docs/tasks.md) | Keys, states, dependencies, acceptance, backups |
 | [Attempts and liveness](https://github.com/p-otero/nf-stack/blob/main/docs/attempts.md) | Which model an attempt uses, continuing a conversation, stuck agents, branches and pull requests |
 | [Usage and prices](https://github.com/p-otero/nf-stack/blob/main/docs/usage.md) | Tokens, cost, `nf stats` |

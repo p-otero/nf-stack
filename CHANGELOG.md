@@ -3,10 +3,32 @@
 What changed for people who use `nf`, newest first. How to update is in
 [Upgrading](docs/upgrading.md). The data in `~/.nf` migrates by itself, after a backup.
 
-## 0.6.0 (unreleased)
+## 0.6.0 (2026-12-22)
 
 Ordinary work now closes in three commands: `nf attempt start`, `nf task deliver` and, once the change is
 merged, `nf task accept`.
+
+### What you must do
+
+- **If your scripts read whole records from `nf task list --json`:** pass `--full`. Without it the
+  command now prints a summary per task: `acceptance` is a count, `{ "total", "pass" }`,
+  `depends_on` and `dependencies` become `parents` and `needs`, and `evidence` and the brief's other
+  fields are left out. `nf task show --json` still prints the whole record.
+  [Details](docs/upgrading.md#upgrading-from-050).
+- **If you run `nf serve --port <n>` in a terminal, or another program uses port 4646:** the board now
+  starts by itself in the background, on `127.0.0.1:4646`, at the first `nf attempt start`,
+  `nf task add`, `nf task deliver` or `nf coordinator register`. Next to a terminal board on another
+  port, that is a second board on the same store; run yours with `nf serve --background --port <n>`
+  instead. When another program holds 4646, nothing starts; choose a port the same way. Auto-start is
+  off when `NF_HOME` is set, `serve.autoStart: false` turns it off, and `nf serve stop` keeps it off.
+- **If you open the board through an SSH tunnel or another host name:** it now answers reads, not only
+  writes, only when the Host is `localhost` or `127.0.0.1` on its own port. A tunnel to a different
+  local port gets 403; forward the same port, `ssh -L 4646:127.0.0.1:4646 <host>`.
+- **If your scripts edit tasks and reviews:** `nf task set` no longer drops an acceptance item that
+  doesn't pass and closes the task in one call, `nf task add`, `nf task depend` and `nf import` refuse
+  a link that makes a parent and its children wait on each other, and `nf review decide` asks for
+  `--head` or `--base` in more cases. Each refusal names what to run. [Changed](#changed) has the
+  details.
 
 ### Added
 
@@ -21,8 +43,6 @@ merged, `nf task accept`.
 - `nf <command> [subcommand] --help` prints only that command's usage, flags and notes, `nf help` is a
   short index, and `nf help --all` prints every command. Asking for help on an unknown command fails.
   (NF-134)
-- `nf task list --json` prints one summary per task; `nf task list --json --full` prints the whole
-  records. (NF-134)
 - The live board runs by itself. `nf attempt start`, `nf task add`, `nf task deliver` and
   `nf coordinator register` start it in the background when it is not running, so telemetry keeps
   syncing without a terminal. `nf serve --background` starts it by hand, `nf serve status` says where it
@@ -37,7 +57,10 @@ merged, `nf task accept`.
   board's port inside your tailnet with `tailscale serve` (plain HTTP, never Funnel) and prints the
   address to open. Only the Tailscale login that owns the machine gets in. The address is published
   only while the board runs, and the background board keeps the choice across restarts, updates and
-  port changes; `--private off` removes it and `--private status` shows it. Off by default. [Details](docs/board.md#on-your-phone). (NF-143)
+  port changes; `--private off` removes it and `--private status` shows it. When the board crashed or
+  the machine restarted, Tailscale keeps the entry until the next `nf serve status`, `nf serve stop` or
+  command that starts the board removes it. Off by default. [Details](docs/board.md#on-your-phone).
+  (NF-143, NF-147)
 - `nf clean` lists what NF no longer needs on this machine and the space each item frees: attachments
   of closed tasks unchanged for more than 30 days and with no unfinished attempt, store backups past
   the newest 5, board snapshots past the newest 10 per project, and worktree folders git no longer
@@ -48,6 +71,10 @@ merged, `nf task accept`.
 
 ### Changed
 
+- `nf task list --json` prints one summary per task: key, title, status, kind, profile, strategy, ui,
+  `parents`, `needs`, the acceptance count and how many pass, `blocker`, `decision_needed` (`null` when
+  empty) and `updated_at`. `nf task list --json --full` prints the whole records, as 0.5.0 did.
+  (NF-134, NF-147)
 - `nf attempt report`, run in a checkout of the project, records the worktree, branch and commits of an
   implementation attempt, and the worktree and commits of an integration. What you recorded by hand
   wins. From a checkout that may not hold the attempt's whole work, such as the registered one on the
