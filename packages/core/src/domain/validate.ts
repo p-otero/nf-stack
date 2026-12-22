@@ -24,6 +24,9 @@ export const oneOf = <T extends string>(
 export const taskKind = (value: string | null | undefined) =>
   oneOf("kind", value ?? TASK_KIND.IMPLEMENTATION, TASK_KINDS);
 
+/** T3 thread ids are its own opaque ids; anything else is refused and never reaches a command line. */
+export const T3_THREAD_ID = /^[A-Za-z0-9:_-]+$/;
+
 /** Required, trimmed text. */
 export const text = (
   what: string,

@@ -311,7 +311,13 @@ export const noticeDelivery = (cli: Cli["Service"]) => {
           return yield* sender.deliverMessage(message);
         }),
       ),
-    drain: withNotifier(Effect.andThen(drainCoordinatorNotices(), drainCoordinatorMessages())),
+    drain: withNotifier(
+      Effect.gen(function* () {
+        const notices = yield* Effect.exit(drainCoordinatorNotices());
+        yield* drainCoordinatorMessages();
+        return yield* notices;
+      }),
+    ),
   };
 };
 

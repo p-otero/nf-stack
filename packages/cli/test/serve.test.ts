@@ -85,7 +85,7 @@ interface Run {
   err: string;
 }
 
-function nf(home: string, cwd: string, args: string[]): Run {
+function nf(home: string, cwd: string, args: string[], env: Record<string, string> = {}): Run {
   const result = spawnSync(NODE, [BIN, ...args], {
     cwd,
     encoding: "utf8",
@@ -95,6 +95,8 @@ function nf(home: string, cwd: string, args: string[]): Run {
       NF_T3_STATE: ABSENT_T3,
       NF_PI_SESSIONS: ABSENT_PI,
       NF_T3_CLI: MISSING_T3_CLI,
+      T3CODE_THREAD_ID: "",
+      ...env,
     },
   });
   return { code: result.status ?? -1, out: result.stdout, err: result.stderr };
@@ -1378,7 +1380,7 @@ describe("nf serve question inbox", () => {
     );
     expect(again.status).toBe(200);
     expect(JSON.parse(again.body)).toMatchObject({
-      answers: [{ question: id("AN-Q3"), key: null, outcome: "refused" }],
+      answers: [{ question: id("AN-Q3"), key: "AN-Q3", outcome: "refused" }],
       messages: [],
     });
     expect(t3.calls()).toHaveLength(2);
@@ -1431,6 +1433,73 @@ describe("nf serve question inbox", () => {
     expect(listed.out).toContain("the courier decides it");
     expect(listed.out).toContain("Card and bank transfer");
     expect(nf(home, cwd, ["question", "list"]).out.trim()).toBe("no questions");
+    const both = nf(home, cwd, ["question", "list", "--all", "--state", "withdrawn"]);
+    expect(both.code).not.toBe(0);
+    expect(both.err).toContain("--all lists every state; drop --state or --all");
+  });
+
+  test("inside another T3 thread, closing a question needs --force", () => {
+    const home = tmp("nf-serve-home-");
+    const cwd = project(home, "closing-other", "CO", "A screen");
+    ask(home, cwd, CHECKOUT, ["--title", "Ship on Sundays?"]);
+    const fromShipping = { T3CODE_THREAD_ID: SHIPPING };
+
+    const refused = nf(home, cwd, ["question", "withdraw", "CO-Q1", "--reason", "x"], fromShipping);
+    expect(refused.code).not.toBe(0);
+    expect(refused.err).toContain(
+      `CO-Q1 was asked by thread ${CHECKOUT}, not ${SHIPPING}; only that thread closes it, or pass --force <reason>`,
+    );
+    const forced = nf(
+      home,
+      cwd,
+      [
+        "question",
+        "withdraw",
+        "CO-Q1",
+        "--reason",
+        "x",
+        "--force",
+        "the checkout thread is closed",
+      ],
+      fromShipping,
+    );
+    expect(forced.code).toBe(0);
+    expect(nf(home, cwd, ["question", "list", "--all"]).out).toContain(
+      `x (closed from thread ${SHIPPING}: the checkout thread is closed)`,
+    );
+  });
+
+  test("Notify again refuses a message that belongs to another machine", async () => {
+    const home = tmp("nf-serve-home-");
+    const cwd = project(home, "other-machine", "OM", "A screen");
+    ask(home, cwd, CHECKOUT, ["--title", "Ship on Sundays?"]);
+    const t3 = fakeT3();
+    t3.configure({ stderr: "No running T3 Code server uses C:\\t3.", exitCode: 1 });
+    const served = await serve(home, ["--port", "0"], { NF_T3_CLI: t3.command });
+    const source = await pageSource(served.origin);
+    const headers = writeHeaders(served.origin, source.token);
+    const sent = await post(
+      served.origin,
+      "/api/answers",
+      headers,
+      JSON.stringify({ answers: [{ question: "OM-Q1", text: "Yes" }] }),
+    );
+    const id = (JSON.parse(sent.body) as { messages: { id: string; state: string }[] }).messages[0]
+      ?.id;
+    expect(id).toBeDefined();
+    const db = new DatabaseSync(join(home, "nf.db"), { timeout: 5000 });
+    try {
+      db.prepare("UPDATE coordinator_messages SET machine_id = 'machine-of-the-laptop'").run();
+    } finally {
+      db.close();
+    }
+
+    const retried = await post(served.origin, `/api/messages/${id}/retry`, headers, "{}");
+    expect(retried.status).toBe(409);
+    expect(JSON.parse(retried.body)).toEqual({
+      error: `message ${id} belongs to machine machine-of-the-laptop; only that machine sends it`,
+    });
+    expect(t3.calls()).toHaveLength(1);
   });
 });
 

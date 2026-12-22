@@ -77,7 +77,7 @@ export const PROJECT_HELP: readonly HelpEntry[] = [
     usage: "nf question list [--state <state>|--all] [--thread <id>] [--search <words>]",
     flags: [
       ["--state <state>", "waiting (default), answered, answered_in_chat or withdrawn"],
-      ["--all", "every state"],
+      ["--all", "every state; not with --state"],
       ["--thread <id>", "only the questions this thread asked"],
       ["--search <words>", "words in the title, context or answer"],
       ["--all-projects", "every project in the store"],
@@ -86,19 +86,28 @@ export const PROJECT_HELP: readonly HelpEntry[] = [
   {
     path: "question withdraw",
     summary: "take a waiting question back; nothing is sent",
-    usage: "nf question withdraw <question> --reason <text>",
-    flags: [["--reason <text>", "why it is no longer needed; the board shows it"]],
+    usage: "nf question withdraw <question> --reason <text> [--force <reason>]",
+    flags: [
+      ["--reason <text>", "why it is no longer needed; the board shows it"],
+      ["--force <reason>", "close a question another thread asked, and why"],
+    ],
+    notes: [
+      "Inside a T3 thread ($T3CODE_THREAD_ID set), only the thread that asked closes its question without --force.",
+    ],
   },
   {
     path: "question answered",
     summary: "record that the user answered a waiting question in the conversation",
-    usage: "nf question answered <question> [--text <text>] [--option <n|label>]",
+    usage:
+      "nf question answered <question> [--text <text>] [--option <n|label>] [--force <reason>]",
     flags: [
       ["--text <text>", "the answer, or a note to the option"],
       ["--option <n|label>", "the option the user chose"],
+      ["--force <reason>", "close a question another thread asked, and why"],
     ],
     notes: [
       "The first close wins: a question already answered on the board is refused with who closed it, and the board's answer still reaches the thread.",
+      "Inside a T3 thread ($T3CODE_THREAD_ID set), only the thread that asked closes its question without --force.",
     ],
   },
   {

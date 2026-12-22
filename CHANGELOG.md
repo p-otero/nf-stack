@@ -5,6 +5,12 @@ What changed for people who use `nf`, newest first. How to update is in
 
 ## 0.7.0 (unreleased)
 
+### Changed
+
+- **Notify again** on a review notice first checks whether an earlier try that timed out already
+  arrived, so the coordinator never gets the same notice twice. An error `t3` prints that NF does
+  not recognise is retried instead of stopping the notice. (NF-137)
+
 ### Added
 
 - A coordinator asks you a question through NF instead of repeating it every turn:
@@ -16,6 +22,7 @@ What changed for people who use `nf`, newest first. How to update is in
   notices. An answer that is not delivered stays saved and is retried until it arrives or its thread
   is gone; it never expires. `nf question withdraw` and `nf question answered` close a question the
   coordinator no longer needs or that you answered in chat, and `nf question list` shows them.
+  Inside a T3 thread only the thread that asked closes its question, unless `--force <reason>`.
   [Details](docs/board.md#inbox). (NF-137)
 
 ## 0.6.0 (2026-12-22)

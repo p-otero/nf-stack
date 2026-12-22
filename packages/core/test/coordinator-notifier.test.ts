@@ -266,6 +266,52 @@ describe("coordinator notifier", () => {
     expect(t3.calls()).toHaveLength(calls);
   });
 
+  test("Notify again after a timeout that did arrive does not send the notice twice", async () => {
+    const t3 = sent({ threadId: THREAD, messageId: "message-6", runId: "run-6" });
+    const state = t3State();
+    const f = await board({ t3, t3State: state.file, timeoutMs: 300 });
+    const notice = await enqueue(f);
+    t3.configure({ delayMs: 800 });
+
+    expect(await f.deliver(notice)).toMatchObject({
+      state: COORDINATOR_NOTICE_STATE.FAILED,
+      error_kind: NOTICE_ERROR_KIND.UNREACHABLE,
+      tries: 1,
+    });
+    const calls = t3.calls().length;
+    userMessage(state.db, {
+      id: "message-landed",
+      thread: THREAD,
+      run: "run-landed",
+      text: notice.text,
+      createdAt: notice.created_at,
+    });
+    t3.configure({ json: { threadId: THREAD, messageId: "message-twice", runId: "run-twice" } });
+
+    const requeued = await f.store.requeueNotice(notice.id);
+    expect(requeued).toMatchObject({ state: COORDINATOR_NOTICE_STATE.PENDING, error_kind: null });
+    const retried = await deliverFor(f, { t3, t3State: state.file })(requeued);
+
+    expect(t3.calls()).toHaveLength(calls);
+    expect(retried).toMatchObject({
+      state: COORDINATOR_NOTICE_STATE.SENT,
+      t3_message_id: "message-landed",
+      t3_run_id: "run-landed",
+    });
+  });
+
+  test("an error t3 does not explain is treated as unreachable, so it is retried", async () => {
+    const t3 = fakeT3();
+    t3.configure({ stderr: "SQLITE_BUSY: database is locked", exitCode: 1 });
+    const f = await board({ t3, t3State: t3State().file });
+
+    expect(await f.deliver(await enqueue(f))).toMatchObject({
+      state: COORDINATOR_NOTICE_STATE.FAILED,
+      error_kind: NOTICE_ERROR_KIND.UNREACHABLE,
+      reason: "SQLITE_BUSY: database is locked",
+    });
+  });
+
   test("a row left sending that already landed is marked sent", async () => {
     const t3 = sent({ threadId: THREAD, messageId: "message-crash", runId: "run-crash" });
     const state = t3State();

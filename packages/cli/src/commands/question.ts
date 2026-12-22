@@ -96,6 +96,9 @@ const list = Effect.fn("cli.question.list")(function* (argv: string[]) {
   const a = yield* parse(argv, COMMAND_SPECS["question list"], 0);
   const project = a.bool("all-projects") ? null : yield* cli.project;
   const state = a.str("state");
+  if (a.bool("all") && state !== undefined) {
+    return yield* new UsageError({ message: "--all lists every state; drop --state or --all" });
+  }
   const states = a.bool("all")
     ? undefined
     : [
@@ -122,6 +125,7 @@ const withdraw = Effect.fn("cli.question.withdraw")(function* (argv: string[]) {
       yield* a.pos(0, "question"),
       yield* a.need("reason"),
       yield* a.actor("coordinator"),
+      { thread: cli.env["T3CODE_THREAD_ID"], force: a.str("force") },
     ),
   );
   return yield* cli.emit(question, () => `withdrew ${question.key}`);
@@ -137,6 +141,7 @@ const answered = Effect.fn("cli.question.answered")(function* (argv: string[]) {
       yield* a.pos(0, "question"),
       { text: a.str("text"), option: a.str("option") ?? null },
       yield* a.actor("coordinator"),
+      { thread: cli.env["T3CODE_THREAD_ID"], force: a.str("force") },
     ),
   );
   return yield* cli.emit(question, () => `recorded ${question.key} as answered in chat`);

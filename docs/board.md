@@ -221,8 +221,15 @@ only its own answers:
 ```
 
 The message goes through `t3 thread send` like a review notice, with its retries and landed check, but
-it never expires: one not delivered is retried on every sync pass until it arrives, and stops only when
-T3 says the thread is gone or refuses it. **Notify again** sends it at once. A question the coordinator
+it never expires: one not delivered is retried on every sync pass, with the notices' backoff, until it
+arrives. It stops only when T3 says the thread is gone or refuses the message; an error `t3` prints
+that NF does not recognise is retried. **Notify again** sends it at once, after checking that an
+earlier try did not land, so a send that timed out but arrived is not sent twice. A message to a
+thread that is gone stays listed but leaves the count.
+
+A question is answered and delivered only on the machine it was asked on: the board refuses an answer
+to another machine's question, and neither the drain nor **Notify again** sends another machine's
+message. A question the coordinator
 withdrew or recorded as answered in chat (`nf question withdraw`, `nf question answered`) while it was
 on screen shows as no longer needed, and its answer is not sent. History searches the closed ones.
 

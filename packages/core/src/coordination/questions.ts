@@ -1,7 +1,7 @@
 import * as Effect from "effect/Effect";
 import { ACTOR_ROLE, NfError, QUESTION_STATE, isNfError } from "@nf/contracts";
 import type { ActorRole, CoordinatorMessage, Question, QuestionOption } from "@nf/contracts";
-import { optText, text } from "../domain/validate.ts";
+import { T3_THREAD_ID, optText, text } from "../domain/validate.ts";
 import {
   closeQuestion,
   findQuestion,
@@ -11,9 +11,6 @@ import {
 } from "../persistence/questions.persistence.ts";
 import { TaskStore } from "../persistence/task-store.persistence.ts";
 import { readThreadTitles } from "../sources/t3-threads.ts";
-
-/** T3 thread ids are its own opaque ids; anything else is refused before it is stored. */
-const THREAD_ID = /^[A-Za-z0-9:_-]+$/;
 
 export interface AskOption {
   readonly label: string;
@@ -86,7 +83,7 @@ const threadTitleOf = (t3State: string | undefined, thread: string) =>
 export const askQuestion = Effect.fn("Questions.ask")(function* (input: AskQuestionInput) {
   const store = yield* TaskStore;
   const thread = yield* text("asking thread", input.threadId);
-  if (!THREAD_ID.test(thread)) return yield* invalid(`'${thread}' is not a T3 thread id`);
+  if (!T3_THREAD_ID.test(thread)) return yield* invalid(`'${thread}' is not a T3 thread id`);
   const title = yield* text("question title", input.title);
   const options = yield* optionsOf(input.options ?? []);
   const recommended = yield* recommendedOf(options, optText(input.recommended));
@@ -113,18 +110,46 @@ export const askQuestion = Effect.fn("Questions.ask")(function* (input: AskQuest
   });
 });
 
+/** Who closes a question from a thread: that thread, and why it closes another's question. */
+export interface Closer {
+  /** The closing T3 thread, when the caller runs in one. */
+  readonly thread?: string | null | undefined;
+  /** Why this thread closes a question another thread asked. */
+  readonly force?: string | null | undefined;
+}
+
+/**
+ * A thread closes only its own questions; closing another's needs a reason, kept with the
+ * question. Null means no override was needed.
+ */
+const overrideOf = Effect.fnUntraced(function* (question: Question, closer: Closer) {
+  const thread = optText(closer.thread);
+  if (thread === null || thread === question.thread_id) return null;
+  const force = optText(closer.force);
+  if (force === null) {
+    return yield* new NfError({
+      code: "conflict",
+      message: `${question.key} was asked by thread ${question.thread_id}, not ${thread}; only that thread closes it, or pass --force <reason>`,
+    });
+  }
+  return `closed from thread ${thread}: ${force}`;
+});
+
 /** The asker takes a question back: the board stops showing it and nothing is sent. */
 export const withdrawQuestion = Effect.fn("Questions.withdraw")(function* (
   projectId: string,
   ref: string,
   reason: string,
   actor: ActorRole = ACTOR_ROLE.COORDINATOR,
+  closer: Closer = {},
 ) {
   const question = yield* findQuestion(ref, projectId);
+  const why = yield* text("withdraw reason", reason);
+  const override = yield* overrideOf(question, closer);
   return yield* closeQuestion(question.id, {
     state: QUESTION_STATE.WITHDRAWN,
     by: actor,
-    reason: yield* text("withdraw reason", reason),
+    reason: override === null ? why : `${why} (${override})`,
   });
 });
 
@@ -134,8 +159,10 @@ export const recordChatAnswer = Effect.fn("Questions.recordChatAnswer")(function
   ref: string,
   answer: { readonly text?: string | null | undefined; readonly option?: string | null },
   actor: ActorRole = ACTOR_ROLE.COORDINATOR,
+  closer: Closer = {},
 ) {
   const question = yield* findQuestion(ref, projectId);
+  const override = yield* overrideOf(question, closer);
   const option = yield* recommendedOf(question.options, optText(answer.option)).pipe(
     Effect.mapError((error) => invalid(error.message.replace("--recommend", "--option"))),
   );
@@ -148,6 +175,7 @@ export const recordChatAnswer = Effect.fn("Questions.recordChatAnswer")(function
     by: actor,
     answerOption: option,
     answerText,
+    reason: override,
   });
 });
 
@@ -188,15 +216,25 @@ export function answersMessage(questions: readonly Question[]): string {
   return [`${count} from the board.`, ...lines].join("\n");
 }
 
-const refusal = (question: string, error: NfError): BoardAnswerOutcome => ({
+const refusal = (question: string, key: string | null, error: NfError): BoardAnswerOutcome => ({
   question,
-  key: null,
+  key,
   outcome: "refused",
   reason: error.message,
 });
 
-const closeFromBoard = Effect.fnUntraced(function* (answer: BoardAnswer) {
-  const question = yield* findQuestion(answer.question, null);
+/** Board answers are delivered only from the machine the question was asked on. */
+const closeFromBoard = Effect.fnUntraced(function* (
+  question: Question,
+  answer: BoardAnswer,
+  machine: string,
+) {
+  if (question.machine_id !== machine) {
+    return yield* new NfError({
+      code: "conflict",
+      message: `${question.key} was asked on machine ${question.machine_id}, not this one (${machine}); answer it on that machine's board`,
+    });
+  }
   const option = optText(answer.option);
   const note = optText(answer.text);
   if (option === null && note === null) {
@@ -226,7 +264,15 @@ export const answerOnBoard = Effect.fn("Questions.answerOnBoard")(function* (
       const outcomes: BoardAnswerOutcome[] = [];
       const closed: Question[] = [];
       for (const answer of answers) {
-        const result = yield* closeFromBoard(answer).pipe(
+        const found = yield* findQuestion(answer.question, null).pipe(
+          Effect.map((question) => ({ ok: true as const, question })),
+          Effect.catchIf(isNfError, (error) => Effect.succeed({ ok: false as const, error })),
+        );
+        if (!found.ok) {
+          outcomes.push(refusal(answer.question, null, found.error));
+          continue;
+        }
+        const result = yield* closeFromBoard(found.question, answer, store.machine).pipe(
           Effect.map((question) => ({ ok: true as const, question })),
           Effect.catchIf(isNfError, (error) => Effect.succeed({ ok: false as const, error })),
         );
@@ -238,12 +284,12 @@ export const answerOnBoard = Effect.fn("Questions.answerOnBoard")(function* (
             outcome: "answered",
           });
         } else {
-          outcomes.push(refusal(answer.question, result.error));
+          outcomes.push(refusal(found.question.id, found.question.key, result.error));
         }
       }
       const byThread = new Map<string, Question[]>();
       for (const question of closed) {
-        const group = `${question.project_id}\u0000${question.thread_id}`;
+        const group = `${question.machine_id}\u0000${question.project_id}\u0000${question.thread_id}`;
         byThread.set(group, [...(byThread.get(group) ?? []), question]);
       }
       const messages: CoordinatorMessage[] = [];
@@ -253,7 +299,7 @@ export const answerOnBoard = Effect.fn("Questions.answerOnBoard")(function* (
         if (first === undefined) continue;
         const message = yield* insertMessage({
           projectId: first.project_id,
-          machineId: store.machine,
+          machineId: first.machine_id,
           threadId: first.thread_id,
           text: answersMessage(ordered),
         });

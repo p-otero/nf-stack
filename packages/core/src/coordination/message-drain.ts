@@ -6,6 +6,7 @@ import {
   listUndeliveredMessages,
   reclaimStaleMessage,
 } from "../persistence/questions.persistence.ts";
+import { TaskStore } from "../persistence/task-store.persistence.ts";
 import { CoordinatorNotifier } from "./coordinator-notifier.ts";
 import { STALE_SENDING_MS, noticeBackoffMs } from "./notice-drain.ts";
 
@@ -28,6 +29,7 @@ export const drainCoordinatorMessages = Effect.fn("CoordinatorMessages.drain")(f
   options: MessageDrainOptions = {},
 ) {
   const notifier = yield* CoordinatorNotifier;
+  const store = yield* TaskStore;
   const nowMs = yield* Clock.currentTimeMillis;
   const backoffMs = options.backoffMs ?? noticeBackoffMs;
   const staleBefore = new Date(nowMs - (options.staleSendingMs ?? STALE_SENDING_MS)).toISOString();
@@ -45,7 +47,7 @@ export const drainCoordinatorMessages = Effect.fn("CoordinatorMessages.drain")(f
     yield* notifier.deliverMessage(message);
   });
 
-  const messages = yield* listUndeliveredMessages(staleBefore);
+  const messages = yield* listUndeliveredMessages(staleBefore, store.machine);
   yield* Effect.forEach(messages, (message) => deliver(message).pipe(Effect.ignoreCause), {
     discard: true,
   });

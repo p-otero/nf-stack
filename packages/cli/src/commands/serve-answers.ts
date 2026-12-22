@@ -9,6 +9,7 @@ import {
   findMessage,
   listQuestions,
   questionView,
+  TaskStore,
   requeueMessage,
 } from "@nf/core";
 import type { CoordinatorMessage, StoreError } from "@nf/core";
@@ -152,7 +153,14 @@ async function serveMessageRetry(
   const body = await writeBody(guard, req, res, "message retries", MAX_ANSWERS_BODY_BYTES);
   if (body === null) return;
   try {
-    const requeued = await Effect.runPromise(context.cli.withStore(requeueMessage(messageId)));
+    const requeued = await Effect.runPromise(
+      context.cli.withStore(
+        Effect.gen(function* () {
+          const store = yield* TaskStore;
+          return yield* requeueMessage(messageId, store.machine);
+        }),
+      ),
+    );
     const [sent] = await afterInlineSend(context, [requeued]);
     sendJson(res, 200, { message: messageState(sent ?? requeued) });
   } catch (error) {

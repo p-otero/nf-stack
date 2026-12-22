@@ -43,8 +43,12 @@ export const COMMAND_SPECS = {
     search: { type: "string" },
     "all-projects": { type: "boolean" },
   },
-  "question withdraw": { reason: { type: "string" } },
-  "question answered": { text: { type: "string" }, option: { type: "string" } },
+  "question withdraw": { reason: { type: "string" }, force: { type: "string" } },
+  "question answered": {
+    text: { type: "string" },
+    option: { type: "string" },
+    force: { type: "string" },
+  },
   status: {},
   "task add": {
     title: { type: "string" },

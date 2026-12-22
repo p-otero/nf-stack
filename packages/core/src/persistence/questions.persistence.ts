@@ -382,10 +382,22 @@ export const markMessageResult = Effect.fn("QuestionStore.markMessageResult")(fu
   return yield* loadMessage(sql, id);
 });
 
-/** Put a failed message back in the queue for one person-requested send. */
-export const requeueMessage = Effect.fn("QuestionStore.requeueMessage")(function* (id: string) {
+/**
+ * Put a failed message back in the queue for one person-requested send, only on the machine that
+ * holds it. Its `tries` stay, so the next send first checks whether an earlier one landed.
+ */
+export const requeueMessage = Effect.fn("QuestionStore.requeueMessage")(function* (
+  id: string,
+  machineId: string,
+) {
   const sql = yield* SqlClient.SqlClient;
   const message = yield* loadMessage(sql, id);
+  if (message.machine_id !== machineId) {
+    return yield* fail(
+      "conflict",
+      `message ${id} belongs to machine ${message.machine_id}; only that machine sends it`,
+    );
+  }
   if (message.state !== COORDINATOR_MESSAGE_STATE.FAILED) {
     return yield* fail(
       "conflict",
@@ -415,13 +427,17 @@ export const reclaimStaleMessage = Effect.fn("QuestionStore.reclaimStaleMessage"
   return reclaimed.length > 0 ? yield* loadMessage(sql, id) : null;
 });
 
-/** Every pending or failed message, and every `sending` one left before `staleBefore`. */
+/**
+ * This machine's pending or failed messages, and its `sending` ones left before `staleBefore`.
+ * Another machine's messages are that machine's to send.
+ */
 export const listUndeliveredMessages = Effect.fn("QuestionStore.listUndeliveredMessages")(
-  function* (staleBefore: string) {
+  function* (staleBefore: string, machineId: string) {
     const sql = yield* SqlClient.SqlClient;
     const rows = yield* sql`SELECT ${sql.literal(MESSAGE_COLUMNS)} FROM coordinator_messages
-      WHERE state IN ('pending','failed')
-        OR (state = ${COORDINATOR_MESSAGE_STATE.SENDING} AND updated_at <= ${staleBefore})
+      WHERE machine_id = ${machineId}
+        AND (state IN ('pending','failed')
+          OR (state = ${COORDINATOR_MESSAGE_STATE.SENDING} AND updated_at <= ${staleBefore}))
       ORDER BY created_at, id`;
     return rows.map((row) => decodeMessage(row));
   },

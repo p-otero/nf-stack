@@ -1,5 +1,5 @@
 import * as Effect from "effect/Effect";
-import { COORDINATOR_MESSAGE_STATE, QUESTION_STATE } from "@nf/contracts";
+import { COORDINATOR_MESSAGE_STATE, NOTICE_ERROR_KIND, QUESTION_STATE } from "@nf/contracts";
 import type {
   CoordinatorMessage,
   CoordinatorView,
@@ -184,7 +184,9 @@ export const inboxView = Effect.fn("Board.inboxView")(function* (options: InboxV
   for (const project of options.projects) {
     const failed = undelivered.filter(
       (message) =>
-        message.project_id === project.id && message.state === COORDINATOR_MESSAGE_STATE.FAILED,
+        message.project_id === project.id &&
+        message.state === COORDINATOR_MESSAGE_STATE.FAILED &&
+        message.error_kind !== NOTICE_ERROR_KIND.THREAD_NOT_FOUND,
     ).length;
     const total = (counts.get(project.id) ?? 0) + failed;
     if (total > 0) perProject[project.prefix] = total;

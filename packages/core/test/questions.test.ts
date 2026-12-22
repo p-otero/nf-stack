@@ -16,6 +16,7 @@ import {
   listQuestions,
   notifierLayer,
   recordChatAnswer,
+  requeueMessage,
   withdrawQuestion,
 } from "../src/index.ts";
 import type { AskQuestionInput, CoordinatorMessage } from "../src/index.ts";
@@ -23,7 +24,7 @@ import { fakeT3 } from "./fake-t3.ts";
 import type { FakeT3 } from "./fake-t3.ts";
 import { addTask, cleanupAll, fixture, rejection } from "./helpers.ts";
 import type { Fixture } from "./helpers.ts";
-import { t3State } from "./t3-state.ts";
+import { t3State, userMessage } from "./t3-state.ts";
 
 afterEach(cleanupAll);
 
@@ -55,17 +56,21 @@ function sentT3(): FakeT3 {
 }
 
 /** One delivery through a notifier over this store and the fake `t3`. */
-const deliverWith = (f: Fixture, t3: FakeT3, state: string) =>
+const deliverWith = (f: Fixture, t3: FakeT3, state: string, timeoutMs?: number) =>
   function deliver(message: CoordinatorMessage) {
     return f.run(
       Effect.scoped(
         Effect.gen(function* () {
-          const context = yield* Layer.build(notifierLayer({ env: t3.env, t3State: state }));
+          const context = yield* Layer.build(
+            notifierLayer({ env: t3.env, t3State: state, timeoutMs }),
+          );
           return yield* Context.get(context, CoordinatorNotifier).deliverMessage(message);
         }),
       ),
     );
   };
+
+const OTHER_MACHINE = "machine-of-the-laptop";
 
 const drainWith = (f: Fixture, t3: FakeT3, state: string) =>
   f.run(
@@ -150,6 +155,41 @@ describe("closing a question", () => {
 
     const waiting = await f.run(listQuestions({ projectId: f.projectId, states: ["waiting"] }));
     expect(waiting).toEqual([]);
+  });
+
+  test("inside another thread, closing needs --force and keeps why", async () => {
+    const f = await fixture();
+    const first = await ask(f);
+    const second = await ask(f, { title: "Keep the old search?" });
+    const fromSearch = { thread: SEARCH };
+
+    const refused = await rejection(
+      f.run(withdrawQuestion(f.projectId, first.key, "not needed", undefined, fromSearch)),
+    );
+    expect(refused.message).toBe(
+      `${first.key} was asked by thread ${CHECKOUT}, not ${SEARCH}; only that thread closes it, or pass --force <reason>`,
+    );
+    expect(
+      (
+        await rejection(
+          f.run(recordChatAnswer(f.projectId, second.key, { text: "yes" }, undefined, fromSearch)),
+        )
+      ).message,
+    ).toContain(`asked by thread ${CHECKOUT}`);
+
+    const forced = await f.run(
+      withdrawQuestion(f.projectId, first.key, "not needed", undefined, {
+        thread: SEARCH,
+        force: "the checkout thread was closed",
+      }),
+    );
+    expect(forced.close_reason).toBe(
+      `not needed (closed from thread ${SEARCH}: the checkout thread was closed)`,
+    );
+    const own = await f.run(
+      recordChatAnswer(f.projectId, second.key, { text: "yes" }, undefined, { thread: CHECKOUT }),
+    );
+    expect(own).toMatchObject({ state: QUESTION_STATE.ANSWERED_IN_CHAT, close_reason: null });
   });
 
   test("the first close wins and the second is refused with who closed it", async () => {
@@ -260,7 +300,7 @@ describe("answering on the board", () => {
     expect(result.outcomes).toEqual([
       {
         question: gone.id,
-        key: null,
+        key: gone.key,
         outcome: "refused",
         reason: expect.stringContaining("was already withdrawn"),
       },
@@ -268,6 +308,29 @@ describe("answering on the board", () => {
     ]);
     expect(result.messages).toHaveLength(1);
     expect(result.messages[0]?.text).toStartWith("1 answer from the board.");
+  });
+
+  test("a question asked on another machine is refused there and sends nothing", async () => {
+    const f = await fixture();
+    const elsewhere = await ask(f);
+    const here = await ask(f, { title: "Keep the old search?" });
+    await f.sql("UPDATE questions SET machine_id = ? WHERE id = ?", OTHER_MACHINE, elsewhere.id);
+
+    const result = await f.run(
+      answerOnBoard([
+        { question: elsewhere.id, option: "o1" },
+        { question: here.id, option: "o2" },
+      ]),
+    );
+
+    expect(result.outcomes[0]).toEqual({
+      question: elsewhere.id,
+      key: elsewhere.key,
+      outcome: "refused",
+      reason: `${elsewhere.key} was asked on machine ${OTHER_MACHINE}, not this one (${f.store.machine}); answer it on that machine's board`,
+    });
+    expect(result.messages.map((message) => message.machine_id)).toEqual([f.store.machine]);
+    expect(result.messages[0]?.text).not.toContain(elsewhere.title);
   });
 
   test("an answer needs an option of the question or text", async () => {
@@ -310,6 +373,95 @@ describe("delivering answers", () => {
       t3_message_id: "message-9",
       tries: 8,
     });
+  });
+
+  test("Notify again after a timeout that did arrive does not send the answers twice", async () => {
+    const f = await fixture();
+    const t3 = sentT3();
+    const state = t3State();
+    const question = await ask(f);
+    const { messages } = await f.run(answerOnBoard([{ question: question.id, option: "o1" }]));
+    const message = messages[0];
+    if (message === undefined) throw new Error("expected one message");
+    t3.configure({ delayMs: 800 });
+
+    const timedOut = await deliverWith(f, t3, state.file, 300)(message);
+    expect(timedOut).toMatchObject({
+      state: COORDINATOR_MESSAGE_STATE.FAILED,
+      error_kind: NOTICE_ERROR_KIND.UNREACHABLE,
+      tries: 1,
+    });
+    const calls = t3.calls().length;
+    userMessage(state.db, {
+      id: "message-landed",
+      thread: CHECKOUT,
+      run: "run-landed",
+      text: message.text,
+      createdAt: message.created_at,
+    });
+    t3.configure({ json: { threadId: CHECKOUT, messageId: "message-twice", delivery: "started" } });
+
+    const requeued = await f.run(requeueMessage(message.id, f.store.machine));
+    expect(requeued).toMatchObject({ state: COORDINATOR_MESSAGE_STATE.PENDING, error_kind: null });
+    const retried = await deliverWith(f, t3, state.file)(requeued);
+
+    expect(t3.calls()).toHaveLength(calls);
+    expect(retried).toMatchObject({
+      state: COORDINATOR_MESSAGE_STATE.SENT,
+      t3_message_id: "message-landed",
+      t3_run_id: "run-landed",
+    });
+  });
+
+  test("an error t3 does not explain is retried; a refusal waits for a person", async () => {
+    const f = await fixture();
+    const t3 = fakeT3();
+    t3.configure({ stderr: "SQLITE_BUSY: database is locked", exitCode: 1 });
+    const state = t3State();
+    const busy = await ask(f);
+    const { messages } = await f.run(answerOnBoard([{ question: busy.id, text: "yes" }]));
+    const id = messages[0]?.id ?? "";
+
+    await drainWith(f, t3, state.file);
+    expect(await f.run(findMessage(id))).toMatchObject({
+      state: COORDINATOR_MESSAGE_STATE.FAILED,
+      error_kind: NOTICE_ERROR_KIND.UNREACHABLE,
+      reason: "SQLITE_BUSY: database is locked",
+    });
+    t3.configure({ json: { threadId: CHECKOUT, messageId: "message-2", delivery: "started" } });
+    await drainWith(f, t3, state.file);
+    expect((await f.run(findMessage(id)))?.state).toBe(COORDINATOR_MESSAGE_STATE.SENT);
+
+    t3.configure({ stderr: "The message is empty.", exitCode: 1 });
+    const refused = await ask(f, { title: "Keep the old search?" });
+    const second = await f.run(answerOnBoard([{ question: refused.id, text: "no" }]));
+    const refusedId = second.messages[0]?.id ?? "";
+    await drainWith(f, t3, state.file);
+    await drainWith(f, t3, state.file);
+    expect(t3.calls()).toHaveLength(3);
+    expect((await f.run(findMessage(refusedId)))?.error_kind).toBe(NOTICE_ERROR_KIND.REJECTED);
+  });
+
+  test("another machine's message is neither drained nor sent again here", async () => {
+    const f = await fixture();
+    const t3 = sentT3();
+    const state = t3State();
+    const question = await ask(f);
+    const { messages } = await f.run(answerOnBoard([{ question: question.id, text: "yes" }]));
+    const id = messages[0]?.id ?? "";
+    await f.sql("UPDATE coordinator_messages SET machine_id = ? WHERE id = ?", OTHER_MACHINE, id);
+
+    await drainWith(f, t3, state.file);
+    const message = await f.run(findMessage(id));
+    if (message === null) throw new Error("expected the message");
+    expect(await deliverWith(f, t3, state.file)(message)).toBeNull();
+    expect(t3.calls()).toEqual([]);
+    expect(message.state).toBe(COORDINATOR_MESSAGE_STATE.PENDING);
+
+    await f.sql("UPDATE coordinator_messages SET state = 'failed' WHERE id = ?", id);
+    expect((await rejection(f.run(requeueMessage(id, f.store.machine)))).message).toBe(
+      `message ${id} belongs to machine ${OTHER_MACHINE}; only that machine sends it`,
+    );
   });
 
   test("a thread that is gone stops the drain until a person sends it again", async () => {
@@ -368,5 +520,36 @@ describe("the inbox view", () => {
       expect.stringMatching(/^Coordinator, asked \d+ \w+$/),
     ]);
     expect(view.messages).toHaveLength(1);
+  });
+
+  test("a message to a thread that is gone shows but is not counted as waiting", async () => {
+    const f = await fixture();
+    const t3 = fakeT3();
+    t3.configure({ stderr: `Thread '${CHECKOUT}' was not found.`, exitCode: 1 });
+    const state = t3State();
+    const gone = await ask(f);
+    await f.run(answerOnBoard([{ question: gone.id, text: "yes" }]));
+    await drainWith(f, t3, state.file);
+    t3.configure({ stderr: "no running T3 Code server", exitCode: 1 });
+    const offline = await ask(f, { threadId: SEARCH, title: "Which engine?" });
+    await f.run(answerOnBoard([{ question: offline.id, text: "the database" }]));
+    await drainWith(f, t3, state.file);
+
+    const view = await f.run(
+      inboxView({
+        projectId: f.projectId,
+        projects: await f.store.listProjects(),
+        at: new Date().toISOString(),
+        timeZone: "UTC",
+        t3State: state.file,
+        taskTitles: new Map(),
+      }),
+    );
+
+    expect(view.waiting).toEqual({ T: 1 });
+    expect(view.messages.map((message) => [message.thread, message.reason])).toEqual([
+      [CHECKOUT, `Thread '${CHECKOUT}' was not found.`],
+      [SEARCH, "no running T3 Code server"],
+    ]);
   });
 });
