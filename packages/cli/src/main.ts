@@ -2,7 +2,7 @@ import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
-import { errorText, isNfError, nfHome } from "@nf/core";
+import { NfError, errorText, isBusy, isNfError, nfHome } from "@nf/core";
 import { ExitStatus, UsageError, readArgv } from "./args.ts";
 import type { Spec } from "./args.ts";
 import { COMMAND_SPECS } from "./command-specs.ts";
@@ -121,6 +121,14 @@ export async function main(
     }
     if (isNfError(error)) {
       io.err(`nf: ${error.message}\n`);
+      return 1;
+    }
+    if (isBusy(error)) {
+      const busy = new NfError({
+        code: "store_busy",
+        message: "the store is busy with another nf command; run the command again",
+      });
+      io.err(`nf: ${busy.message}\n`);
       return 1;
     }
   }
