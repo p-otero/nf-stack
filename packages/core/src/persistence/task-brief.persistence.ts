@@ -1,9 +1,14 @@
 import * as Effect from "effect/Effect";
 import { ACCEPTANCE_RESULT, ACTOR_ROLE } from "@nf/contracts";
-import type { AcceptanceItem, ActorRole } from "@nf/contracts";
+import type { ActorRole } from "@nf/contracts";
 import { isClosedStatus } from "../domain/transitions.ts";
 import { text } from "../domain/validate.ts";
-import { decodeAcceptance, fail, type StoreContext } from "./store-rows.ts";
+import {
+  decodeStoredAcceptance,
+  fail,
+  type StoreContext,
+  type StoredAcceptance,
+} from "./store-rows.ts";
 import type { TaskStoreFamily } from "./tasks.persistence.ts";
 
 export interface BriefEdit {
@@ -23,10 +28,10 @@ export interface BriefEditOptions {
 }
 
 const carryAcceptance = (
-  before: readonly AcceptanceItem[],
+  before: readonly StoredAcceptance[],
   texts: readonly string[],
-): AcceptanceItem[] => {
-  const kept = new Map<string, AcceptanceItem[]>();
+): StoredAcceptance[] => {
+  const kept = new Map<string, StoredAcceptance[]>();
   for (const item of before) {
     const unchanged = kept.get(item.text);
     if (unchanged === undefined) kept.set(item.text, [item]);
@@ -39,12 +44,16 @@ const carryAcceptance = (
       text: item,
       result: unchanged?.result ?? ACCEPTANCE_RESULT.UNVERIFIED,
       evidence: unchanged?.evidence ?? null,
+      attempt_id: unchanged?.attempt_id ?? null,
+      commit_sha: unchanged?.commit_sha ?? null,
+      checked_at: unchanged?.checked_at ?? null,
+      stale_attempt_id: unchanged?.stale_attempt_id ?? null,
     };
   });
 };
 
 /** Position, text, result and evidence of every item, for comparing before and after. */
-const acceptanceShape = (items: readonly AcceptanceItem[]): string =>
+const acceptanceShape = (items: readonly StoredAcceptance[]): string =>
   JSON.stringify(items.map((item) => [item.text, item.result, item.evidence]));
 
 const fieldNote = (field: string, before: string, after: string): string =>
@@ -87,14 +96,15 @@ export const taskBriefStore = (
         notes.push({ kind: "update", note: fieldNote("goal", row.goal, goal) });
       }
     }
-    let acceptanceEdit: { before: AcceptanceItem[]; after: AcceptanceItem[] } | null = null;
+    let acceptanceEdit: { before: StoredAcceptance[]; after: StoredAcceptance[] } | null = null;
     const editedAcceptance =
       edit.acceptance !== undefined ||
       edit.addAcceptance !== undefined ||
       edit.removeAcceptance !== undefined;
     if (editedAcceptance) {
-      const before = (yield* sql`SELECT position, text, result, evidence FROM task_acceptance
-          WHERE task_id = ${row.id} ORDER BY position`).map((item) => decodeAcceptance(item));
+      const before = (yield* sql`SELECT position, text, result, evidence, attempt_id, commit_sha,
+          checked_at, stale_attempt_id FROM task_acceptance
+          WHERE task_id = ${row.id} ORDER BY position`).map((item) => decodeStoredAcceptance(item));
       let base = before.map((item) => item.text);
       if (edit.acceptance !== undefined) {
         base = yield* Effect.forEach(edit.acceptance, (item) => text("acceptance item", item));
@@ -127,13 +137,7 @@ export const taskBriefStore = (
     if (acceptanceEdit !== null) {
       yield* sql`DELETE FROM task_acceptance WHERE task_id = ${row.id}`;
       for (const item of acceptanceEdit.after) {
-        yield* sql`INSERT INTO task_acceptance ${sql.insert({
-          task_id: row.id,
-          position: item.position,
-          text: item.text,
-          result: item.result,
-          evidence: item.evidence,
-        })}`;
+        yield* sql`INSERT INTO task_acceptance ${sql.insert({ task_id: row.id, ...item })}`;
       }
       notes.push({
         kind: "acceptance",

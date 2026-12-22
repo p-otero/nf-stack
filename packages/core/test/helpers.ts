@@ -5,7 +5,7 @@ import * as Effect from "effect/Effect";
 import * as ManagedRuntime from "effect/ManagedRuntime";
 import * as SqlClient from "effect/sql/SqlClient";
 import { PRICE_SOURCE } from "@nf/contracts";
-import { NfError, TaskStore, errorText, storeLayer } from "../src/index.ts";
+import { NfError, TaskStore, errorText, reviewSubject, storeLayer } from "../src/index.ts";
 import type {
   AddTaskInput,
   ModelRates,
@@ -245,10 +245,25 @@ export function startImpl(f: Fixture, taskKey: string, over: Partial<StartAttemp
   });
 }
 
-/** Finish one succeeded review attempt, which lets a later integration start. */
+/** Accept the task's current work in a review, recording a commit when it has none. */
 export async function reviewed(f: Fixture, taskKey: string): Promise<void> {
+  let subject = reviewSubject(await f.store.listAttempts(f.projectId, taskKey));
+  if (subject === null) throw new Error(`${taskKey} has no implementation to review`);
+  if (subject.commits.length === 0)
+    subject = await f.store.updateAttempt(f.projectId, subject.key, { addCommits: ["abc1234"] });
   const attempt = await startImpl(f, taskKey, { kind: "review" });
+  await f.store.finishAttempt(f.projectId, attempt.key, {
+    status: "succeeded",
+    verdict: "accept",
+    reviewed_head: subject.commits.at(-1),
+  });
+}
+
+/** A succeeded implementation with an accepted review, ready to integrate. */
+export async function implementedAndReviewed(f: Fixture, taskKey: string): Promise<void> {
+  const attempt = await startImpl(f, taskKey);
   await f.store.finishAttempt(f.projectId, attempt.key, { status: "succeeded" });
+  await reviewed(f, taskKey);
 }
 
 /** Mark every acceptance item of a task as passing. */

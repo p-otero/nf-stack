@@ -59,7 +59,10 @@ nf task reject NF-019 --comment "the dialog overlaps the footer"
 
 This sends a task in `review` back to `working`, records one `review_rejected` event as the user and
 keeps the comment as its repair note (`decision_needed`), so the next attempt's brief starts from what
-the reviewer saw. Any other status is refused.
+the reviewer saw. Any other status is refused, on the board too. The note goes away when the repair
+reaches `review` or the task is accepted, and stays in the task's history; a `decision_needed` written
+after the reject is kept. The repair also makes the earlier acceptance results
+[stale](tasks.md#stale-results).
 
 The live board offers the same two decisions on a `ui` task in review: Approve runs the acceptance
 gate, and Reject asks for the comment in a dialog. The page refetches once the server records either,

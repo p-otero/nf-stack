@@ -17,7 +17,7 @@ import {
   openStore,
   passAll,
   rejection,
-  reviewed,
+  implementedAndReviewed,
   startImpl,
   tempDir,
 } from "./helpers.ts";
@@ -213,6 +213,7 @@ describe("tasks", () => {
     await passAll(f, t.key);
     await f.store.setStatus(f.projectId, t.key, "working");
     const a = await startImpl(f, t.key);
+    await passAll(f, t.key);
     await f.store.setStatus(f.projectId, t.key, "review");
     await rejects(() => f.store.acceptTask(f.projectId, t.key), "live_attempt", new RegExp(a.key));
     await f.store.finishAttempt(f.projectId, a.key, { status: "succeeded" });
@@ -242,8 +243,8 @@ describe("tasks", () => {
     await f.store.setStatus(f.projectId, u.key, "working");
     const b2 = await startImpl(f, u.key, { repairOf: b1.key });
     expect(b2.repair_of).toBe(b1.key);
-    await f.store.finishAttempt(f.projectId, b2.key, { status: "succeeded" });
     await passAll(f, u.key);
+    await f.store.finishAttempt(f.projectId, b2.key, { status: "succeeded" });
     expect((await f.store.acceptTask(f.projectId, u.key)).task.accepted_first_pass).toBe(false);
 
     // first implementation attempt failed, a retry succeeded -> false
@@ -420,10 +421,14 @@ describe("attempts", () => {
     // a failed dispatch does not free the slot until it is finished; 'unknown' still owns it
     await f.store.updateAttempt(f.projectId, a1.key, { status: "unknown" });
     await rejects(() => startImpl(f, t.key), "live_writer");
-    await f.store.updateAttempt(f.projectId, a1.key, { status: "active" });
+    await f.store.updateAttempt(f.projectId, a1.key, { status: "active", addCommits: ["abc1234"] });
     await rejects(() => startImpl(f, t.key), "live_writer");
     await f.store.finishAttempt(f.projectId, a1.key, { status: "superseded" });
-    await f.store.finishAttempt(f.projectId, review.key, { status: "succeeded" });
+    await f.store.finishAttempt(f.projectId, review.key, {
+      status: "succeeded",
+      verdict: "accept",
+      reviewed_head: "abc1234",
+    });
     const a4 = await startImpl(f, t.key, { kind: "integration", branch: "main" });
     expect(a4.key).toBe("T-001-A4");
     // the database also refuses a second live writer behind the store's back
@@ -639,6 +644,7 @@ describe("attempts", () => {
       ["attempt_started", null, null, note],
       ["status", "review", "working", note],
     ]);
+    await passAll(f, t.key);
     await f.store.finishAttempt(f.projectId, repair.key, { status: "succeeded" });
     expect((await f.store.getTask(f.projectId, t.key)).status).toBe("review");
   });
@@ -667,7 +673,7 @@ describe("attempts", () => {
   test("an integration attempt moves the task too", async () => {
     const f = await fixture();
     const t = await addTask(f);
-    await reviewed(f, t.key);
+    await implementedAndReviewed(f, t.key);
     const a = await startImpl(f, t.key, { kind: "integration", branch: "main" });
     expect((await f.store.getTask(f.projectId, t.key)).status).toBe("working");
     await passAll(f, t.key);
@@ -712,7 +718,10 @@ describe("attempts", () => {
       const t = await addTask(f, { title: kind });
       const a = await startImpl(f, t.key, { kind });
       expect((await f.store.getTask(f.projectId, t.key)).status).toBe("todo");
-      await f.store.finishAttempt(f.projectId, a.key, { status: "succeeded" });
+      await f.store.finishAttempt(f.projectId, a.key, {
+        status: "succeeded",
+        ...(kind === "review" ? { verdict: "accept" } : {}),
+      });
       expect((await f.store.getTask(f.projectId, t.key)).status).toBe("todo");
       expect(
         (await f.store.listEvents(f.projectId, t.key)).filter((e) => e.kind === "status"),

@@ -5,6 +5,7 @@ import {
   cleanupAll,
   fixture,
   type Fixture,
+  implementedAndReviewed,
   passAll,
   reviewed,
   startImpl,
@@ -83,10 +84,10 @@ describe("integration requires review", () => {
     await startImpl(f, t.key);
   });
 
-  test("a succeeded review attempt lets the integration start", async () => {
+  test("an accepted review of the current head lets the integration start", async () => {
     const f = await fixture();
     const t = await addTask(f);
-    await reviewed(f, t.key);
+    await implementedAndReviewed(f, t.key);
     const attempt = await startImpl(f, t.key, { kind: "integration", branch: "main" });
     expect(attempt.kind).toBe("integration");
     expect(attempt.branch).toBe("main");
@@ -177,13 +178,17 @@ describe("integration requires review", () => {
     expect((await startIntegration(f, t.key)).kind).toBe("integration");
   });
 
-  test("a succeeded review still opens the integration after a repair", async () => {
+  test("an accepted review does not open the integration after a repair", async () => {
     const f = await fixture();
     const t = await addTask(f);
     const first = await implemented(f, t.key, HEAD);
     await reviewed(f, t.key);
-    await implemented(f, t.key, NEWER, first);
-    expect((await startIntegration(f, t.key)).kind).toBe("integration");
+    const repair = await implemented(f, t.key, NEWER, first);
+    await rejects(
+      () => startIntegration(f, t.key),
+      "review_required",
+      new RegExp(`reviewed ${HEAD}, but ${repair} is at ${NEWER}; review it again`),
+    );
   });
 
   test("a malformed review_decision note never counts as a skipping decision", async () => {
@@ -236,7 +241,7 @@ describe("explicit dependencies must be done", () => {
     const f = await fixture();
     const dependency = await addTask(f);
     const dependent = await addTask(f, { title: "Dependent", dependsOn: [dependency.key] });
-    await reviewed(f, dependency.key);
+    await implementedAndReviewed(f, dependency.key);
     const integrated = await startImpl(f, dependency.key, {
       kind: "integration",
       branch: "release",
@@ -253,7 +258,7 @@ describe("explicit dependencies must be done", () => {
     const f = await fixture();
     const dependency = await addTask(f);
     const dependent = await addTask(f, { title: "Dependent", dependsOn: [dependency.key] });
-    await reviewed(f, dependency.key);
+    await implementedAndReviewed(f, dependency.key);
     const integrated = await startImpl(f, dependency.key, {
       kind: "integration",
       branch: "release",

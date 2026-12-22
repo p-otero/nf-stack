@@ -66,7 +66,13 @@ describe("task brief", () => {
       acceptance: ["first", "rewritten", "third"],
     });
     expect(edited.acceptance).toEqual([
-      { position: 1, text: "first", result: "pass", evidence: "ran it" },
+      {
+        position: 1,
+        text: "first",
+        result: "pass",
+        evidence: "ran it",
+        checked_at: expect.any(String),
+      },
       { position: 2, text: "rewritten", result: "unverified", evidence: null },
       { position: 3, text: "third", result: "unverified", evidence: null },
     ]);

@@ -68,9 +68,9 @@ New `delegate_task` by default. Continue a thread (`--repair-of`) only for the s
 
 ## Review, repair, merge
 
-- **Review:** when `next:` asks for one, `nf policy resolve review` and the printed start, then delegate `nf-review` in a new thread and bind it. Close it with `nf attempt finish <ATTEMPT> --status succeeded --outcome "<verdict>"`. NF does not read the verdict: merge only after `ACCEPT` on the current head. A data-risk task (reads or changes how the program reads external input) names a concrete invalid input and an end-to-end example, and is always reviewed.
-- **Repair:** `nf attempt start <KEY> --repair-of <IMPL>`, where `<IMPL>` is the implementation attempt being repaired, never the review's. It continues that implementer's thread from its last commit; send the findings or comment there with `t3_thread_send` and the new request id. If it refuses, start a fresh attempt with `--repair-of`, `--kind`, `--mechanism` and `--base-commit`. Deliver naming every item (`--pass 1,2`): `all` skips those that passed before the repair. On a `ui` task, ask for new screenshots: accept reads them from the newest attempt.
-- **Two review rounds at most:** after a second `REQUEST_CHANGES`, accept with follow-up tasks, repair once without review, or block, recording why.
+- **Review:** when `next:` asks for one, `nf policy resolve review` and the printed start, then delegate `nf-review` and bind it. Close it with `nf attempt finish <ATTEMPT> --status succeeded --verdict accept|changes --reviewed-head <sha>`; `NEEDS_EVIDENCE` ends as `failed`. Merge only after an accept on the current head. A data-risk task (reads or changes how the program reads external input) names a concrete invalid input and an end-to-end example, and is always reviewed.
+- **Repair:** `nf attempt start <KEY> --repair-of <IMPL>`, where `<IMPL>` is the implementation attempt being repaired, never the review's. It continues that implementer's thread from its last commit; send the findings or comment there with `t3_thread_send` and the new request id. If it refuses, start a fresh attempt with `--repair-of`, `--kind`, `--mechanism` and `--base-commit`. It makes earlier results stale; `--pass all` confirms them with the repair's own evidence. On a `ui` task, ask for new screenshots: accept reads them from the newest attempt.
+- **Two review rounds at most:** after a second `REQUEST_CHANGES`, accept with follow-up tasks (`--override --reason`), repair once without review, or block, recording why.
 - **Merge:** with authorization, merge a clean pull request yourself. No pull request, several sources or conflicts: start `--kind integration --branch <target>` (one live per branch), `delegate_task` it in the target's worktree with `references/integration-brief.md`, and `nf attempt finish` it. Never cherry-pick, resolve conflicts or commit in product paths.
 - **Shared config:** record any change to ports, env, scripts or shared configuration with `nf task intervene <KEY> --note` before merging.
 
@@ -81,7 +81,7 @@ New `delegate_task` by default. Continue a thread (`--repair-of`) only for the s
 - **UI:** a screenshot per project theme of every changed screen and state. Look at them; accept a `small` change yourself.
 - **Design:** `--kind design` on the task, with one verifiable criterion about the deliverable; its attempt is `--kind implementation`, the only kind `deliver` takes.
 - **Approval:** pass `--approved-by-user` only after the user approves in their own words, in chat or on the board; never infer it. NF asks for it on every design task and every `large` or unsized change.
-- **Parent:** accept it once its children are done or cancelled, at least one done. `--override --reason` bypasses open children only.
+- **Parent:** accept it once its children are done or cancelled, at least one done. `--override --reason` bypasses open children.
 
 Keep failures visible. No push, PR, merge, deploy, production data change, destructive cleanup or tracker update without authorization. A user stop overrides everything.
 

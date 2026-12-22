@@ -1,11 +1,17 @@
-import { ROUTE_BLOCK_SOURCE, TASK_KIND, routeKey, relativeAge } from "@nf/core";
+import {
+  ROUTE_BLOCK_SOURCE,
+  TASK_KIND,
+  isStaleResult,
+  relativeAge,
+  routeKey,
+  staleOrigin,
+} from "@nf/core";
 import type {
   ApplyResult,
   Attempt,
   AttemptAttachment,
   AttemptLivenessReport,
   AttachmentTheme,
-  BriefLintResult,
   LinkResult,
   Policy,
   PolicyCandidate,
@@ -37,6 +43,7 @@ export function attemptLine(a: Attempt): string {
     a.kind,
     a.model ? `model=${a.model}` : "",
     a.thread_id ? `thread=${a.thread_id}` : "",
+    a.verdict === undefined ? "" : `verdict=${a.verdict}`,
   ];
   return `${a.key}  ${a.status.padEnd(11)} ${bits.filter(Boolean).join(" ")}`;
 }
@@ -55,27 +62,6 @@ export function uiEvidenceHint(attemptKey: string, themes: readonly AttachmentTh
     `ui task: attach a screenshot of every changed screen, state and component, once per project theme (${themes.join(", ")})`,
     ...commands,
   ].join("\n");
-}
-
-export function briefLintText(lint: BriefLintResult, source: string, worker: string): string {
-  const count = lint.added.length;
-  if (count === 0) {
-    const prohibition = `${String(lint.checked)} prohibition line${lint.checked === 1 ? "" : "s"}`;
-    return `${worker}: no added constraints (${prohibition}, all quoted from ${source})`;
-  }
-  return [
-    `${worker}: ${String(count)} added constraint${count === 1 ? "" : "s"} not in ${source}:`,
-    ...lint.added.map((item) => `  line ${String(item.line)}: ${item.text}`),
-  ].join("\n");
-}
-
-export function briefLintNote(lint: BriefLintResult, worker: string): string {
-  const count = lint.added.length;
-  if (count === 0) return `no added constraints in ${worker}`;
-  const findings = lint.added
-    .map((item) => `line ${String(item.line)}: ${item.text.replace(/\s+/g, " ")}`)
-    .join("; ");
-  return `${String(count)} added constraint${count === 1 ? "" : "s"} in ${worker}: ${findings}`;
 }
 
 function kv(label: string, value: string | number | boolean | null | undefined): string | null {
@@ -103,9 +89,10 @@ export function taskDetail(
     kv("first-pass", t.accepted_first_pass),
     t.human_interventions > 0 ? `interventions: ${t.human_interventions}` : null,
   ].filter(Boolean);
-  const acc = t.acceptance.map(
-    (a) => `  ${a.position}. [${a.result}] ${a.text}${a.evidence ? `  -- ${a.evidence}` : ""}`,
-  );
+  const acc = t.acceptance.map((a) => {
+    const stale = isStaleResult(a);
+    return `  ${a.position}. [${stale ? "stale " : ""}${a.result}] ${a.text}${a.evidence ? `  -- ${a.evidence}` : ""}${stale ? `  (${staleOrigin(a)})` : ""}`;
+  });
   const out = [
     `${t.key}  ${t.status}  ${t.title}`,
     `goal: ${t.goal}`,
@@ -158,6 +145,8 @@ export function attemptDetail(a: Attempt, reports: Report[] | null): string {
     kv("started", a.started_at),
     kv("ended", a.ended_at),
     kv("outcome", a.outcome),
+    kv("verdict", a.verdict),
+    kv("reviewed head", a.reviewed_head),
     kv("failure", [a.failure_class, a.failure_detail].filter(Boolean).join(": ")),
     kv("retry at", a.retry_at),
     kv("last verified", a.last_verified),

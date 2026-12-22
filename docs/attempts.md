@@ -18,6 +18,9 @@ nf attempt show OR-001-A1 --reports
 - `nf attempt start` prints `<attempt key>  <client request id>`.
 - [`nf task deliver`](tasks.md#deliver) finishes the attempt and hands the task over to review in one
   call; `nf attempt finish` is for any other ending.
+- A review that succeeded ends with its verdict: `nf attempt finish OR-001-A2 --status succeeded
+  --verdict accept|changes --reviewed-head <sha>`
+  ([Review gate](review-gate.md#the-review-an-integration-needs)).
 
 ## Reporting
 
@@ -73,8 +76,8 @@ another number.
 - The policy's `limits`: live writers, live reviews or live attempts per route
   ([Policy](policy.md#limits)).
 - An integration without `--branch`, or while another integration holds that branch.
-- An integration without a succeeded review attempt or a [review decision](review-gate.md) that
-  skips it. A skip stops counting once a later attempt or commit changes the work it covered.
+- An integration without a review that [accepted its current head](review-gate.md#the-review-an-integration-needs)
+  or a [review decision](review-gate.md) that skips it. A skip stops counting once a later attempt or commit changes the work it covered.
 - No route (next section).
 
 `--override --reason "..."` starts anyway and records an override event.

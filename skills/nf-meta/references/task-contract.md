@@ -34,7 +34,7 @@ At most one live writing attempt (`implementation`, `integration`) per task. Rec
 - `nf task deliver` ends an implementation; `nf attempt finish` ends every other kind and every failure.
 - The worker's report records worktree, branch and commits. If its `note:` or the review decision says a commit, base or head is missing, fix it with `nf attempt update <ATTEMPT> --add-commit <sha>` or `nf review decide <KEY> --base <sha> --head <sha>`.
 - Evidence a command verifies starts with `cmd: <command>`; the review gate counts it. Record what you verified yourself with `nf task check <KEY> --item <n> --result pass|fail --evidence "..."`.
-- An integration needs a succeeded review or a decision that skips it; a later commit or attempt voids the skip, so run `nf review decide <KEY>` again.
+- An integration needs a review accepted on the current head or a skip decision; a later commit or attempt voids either: rerun `nf review decide <KEY>`.
 - Match late results to their attempt; a superseded result never closes or reopens work.
 
 ## Results

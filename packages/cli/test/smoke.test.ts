@@ -1116,6 +1116,7 @@ describe("repairing a delivered task", () => {
         note: `${repair.json().key} repair of ${delivered.key}`,
       });
 
+      await nf(["task", "check", "T-001", "--item", "1", "--result", "pass"]);
       await nf(["attempt", "finish", repair.json().key, "--status", "succeeded"]);
       expect((await nf(["task", "show", "T-001", "--json"])).json().status).toBe("review");
     },

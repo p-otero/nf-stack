@@ -5,6 +5,15 @@ What changed for people who use `nf`, newest first. How to update is in
 
 ## 0.7.1 (unreleased)
 
+### What you must do
+
+- **The first 0.7.1 command migrates the store to schema v17:** it first writes a backup,
+  `$NF_HOME/backups/nf-pre-v16-<timestamp>.db`; after that, 0.7.0 cannot open the store.
+  [Details](docs/upgrading.md#upgrading-from-070). (NF-156)
+- **Finishing a review as succeeded now needs its verdict:**
+  `nf attempt finish NF-001-A2 --status succeeded --verdict accept --reviewed-head <sha>`, or
+  `--verdict changes`. Without `--verdict` the command is refused and says what to add. (NF-156)
+
 ### Changed
 
 - The skills teach the short path: the worker sends its result and checks in one `nf attempt report`,
@@ -16,11 +25,32 @@ What changed for people who use `nf`, newest first. How to update is in
 - A command that cannot take the store within the busy wait says the store is busy with another nf
   command and to run the command again (`store_busy`), instead of `internal error: database is
   locked`. (NF-158)
+- **An acceptance result belongs to the attempt it was checked on.** It records that attempt, its
+  last commit when known and the time. When an implementation or repair starts later, `nf task show`
+  and the board mark the result as stale, with the attempt it was checked on and its old evidence.
+  `nf task deliver` keeps the task in `working` while an item is stale or unverified and prints the
+  command that confirms it, `--pass all` covers stale items too, and a stale pass does not close a
+  task. Results recorded before the upgrade get their attempt where NF can tell it, and none starts
+  out stale. [Details](docs/tasks.md#stale-results). (NF-156)
+- **An integration needs an accepted review of the commit it takes.** A review that asked for changes,
+  or that read another commit, no longer opens it; the refusal names the next command, and
+  `--override --reason` still works and is recorded. Reviews recorded before 0.7.1 have no verdict
+  and keep opening it as they did. [Details](docs/review-gate.md#the-review-an-integration-needs).
+  (NF-156)
+- **A task does not close while a review that asked for changes stands**, also when it was merged
+  through a pull request without an integration attempt. A later repair, a later accepted review or
+  `nf task accept --override --reason` closes it. [Details](docs/tasks.md#closing-a-task). (NF-156)
 
 ### Fixed
 
 - Automatic backup pruning and `nf clean` always keep the newest `nf-pre-v*.db` backup, even after
   newer backups push it past the kept count. (NF-158)
+- `nf task reject` and the board's Reject refuse a task that is not in `review`; they used to start a
+  `todo` task. (NF-156)
+- The comment of a reject no longer stays as `decision needed` after the repair reaches review or the
+  task is accepted, which kept a reopened task out of `nf task next`. (NF-156)
+- `nf attempt start` no longer leaves a live attempt on a task that was accepted at the same moment.
+  (NF-156)
 
 ## 0.7.0 (2026-12-22)
 

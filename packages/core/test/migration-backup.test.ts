@@ -73,6 +73,17 @@ function count(file: string, table: string): number {
   }
 }
 
+function results(file: string): unknown[] {
+  const db = new DatabaseSync(file, { readOnly: true });
+  try {
+    return db
+      .prepare("SELECT task_id, position, text, result, evidence FROM task_acceptance")
+      .all();
+  } finally {
+    db.close();
+  }
+}
+
 describe("backups before a migration", () => {
   test("the copy holds the schema the store had before the migration ran", async () => {
     const home = tempDir("nf-migrate-home-");
@@ -110,7 +121,9 @@ describe("backups before a migration", () => {
 
     const opened = await openStore(home);
     try {
-      expect((await opened.sql("PRAGMA user_version"))[0]).toEqual({ user_version: 16 });
+      expect((await opened.sql("PRAGMA user_version"))[0]).toEqual({
+        user_version: LATEST_VERSION,
+      });
       const project = (await opened.store.listProjects())[0];
       if (project === undefined) throw new Error("the fixture has a project");
       const task = (await opened.store.listTasks({ projectId: project.id }))[0];
@@ -140,6 +153,40 @@ describe("backups before a migration", () => {
     expect(userVersion(backup)).toBe(15);
     expect(columns(backup, "questions")).toEqual([]);
     expect(count(backup, "tasks")).toBe(tasks);
+  });
+
+  test("a v16 store keeps its results, says where each was checked and marks none stale", async () => {
+    const home = tempDir("nf-v16-home-");
+    const file = storeAt(home, 16);
+    const before = results(file);
+    const opened = await openStore(home);
+    try {
+      const project = await opened.store.resolveProject("demo");
+      const tasks = await opened.store.listTasks({ projectId: project.id });
+      const checked = tasks.flatMap((task) =>
+        task.acceptance.filter((item) => item.result !== "unverified"),
+      );
+      expect(checked.length).toBeGreaterThan(0);
+      expect(checked.filter((item) => item.stale_since !== undefined)).toEqual([]);
+      const task = tasks.find(({ title }) => title === "Usage attribution");
+      expect(task?.acceptance[0]).toEqual({
+        position: 1,
+        text: "works",
+        result: "pass",
+        evidence: "e",
+        attempt: `${task?.key ?? ""}-A1`,
+        checked_at: "2026-11-15T22:17:50.369Z",
+      });
+    } finally {
+      await opened.close();
+    }
+    expect(results(file)).toEqual(before);
+    const [name] = backups(home);
+    expect(name).toMatch(/^nf-pre-v16-\d{8}T\d{6}Z\.db$/);
+    const backup = join(home, "backups", name as string);
+    expect(userVersion(backup)).toBe(16);
+    expect(columns(backup, "task_acceptance")).not.toContain("attempt_id");
+    expect(results(backup)).toEqual(before);
   });
 
   test("a fresh store is migrated without a backup", async () => {

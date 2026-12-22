@@ -12,11 +12,13 @@ import type { ActorRole, Attempt, AttemptKind, ContextMode, TaskStatus } from "@
 import { ulid } from "../domain/ids.ts";
 import { formatAttemptKey } from "../domain/keys.ts";
 import { isLiveAttemptStatus } from "../domain/transitions.ts";
+import { deliversTaskChange } from "../domain/task-change.ts";
 import { optText } from "../domain/validate.ts";
 import { loadAttempt } from "./attempt-read.persistence.ts";
 import { ATTEMPT_GUARDS } from "./attempt-guards.persistence.ts";
 import type { AttemptGuardRequest, AttemptRefusal } from "./attempt-guards.persistence.ts";
 import { coordinatorTurnIn, selectCoordinatorThreadsIn } from "./coordinators.persistence.ts";
+import { markResultsStale } from "./task-acceptance.persistence.ts";
 import {
   decodeAttempt,
   decodeAttemptRef,
@@ -110,12 +112,12 @@ export const assertTaskAccepts = Effect.fn("Attempt.assertTaskAccepts")(function
 
 export const attemptStartStore = (
   ctx: StoreContext,
-  tasks: Pick<TaskStoreFamily, "event">,
+  tasks: Pick<TaskStoreFamily, "event" | "findTaskRow">,
   projects: Pick<ProjectStore, "getProject">,
   helpers: AttemptStartHelpers,
 ) => {
   const { sql, machine, now } = ctx;
-  const { event } = tasks;
+  const { event, findTaskRow } = tasks;
   const { getProject } = projects;
   const { findAttemptRow, getAttempt, stepTaskStatus } = helpers;
 
@@ -203,10 +205,11 @@ export const attemptStartStore = (
 
   const insertAttempt = Effect.fnUntraced(function* (
     projectId: string,
-    task: TaskRow,
+    taskRef: string,
     input: StartAttemptInput,
     decoded: StartAttemptDecoded,
   ) {
+    const task = yield* findTaskRow(projectId, taskRef);
     const taskId = task.id;
     const taskKey = task.key;
     const { kind, mechanism, strategy, contextMode, requested, reuse } = decoded;
@@ -330,6 +333,7 @@ export const attemptStartStore = (
       .filter((part) => part !== null)
       .join(" ");
     yield* event(taskId, "attempt_started", actor, { attemptId: id, note });
+    if (deliversTaskChange({ kind, repair_of: repairId })) yield* markResultsStale(sql, taskId, id);
     if (writing) {
       const from = task.status;
       if (from === TASK_STATUS.TODO || from === TASK_STATUS.REVIEW)

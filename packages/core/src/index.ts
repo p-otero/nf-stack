@@ -39,6 +39,7 @@ export * from "./domain/pull-request.ts";
 export * from "./domain/proposed-evidence.ts";
 export * from "./domain/quota-reset.ts";
 export * from "./domain/review-gate.ts";
+export { reviewSubject } from "./domain/task-change.ts";
 export * from "./domain/schema-errors.ts";
 export * from "./domain/telemetry.ts";
 export * from "./domain/thread-link.ts";

@@ -3,6 +3,7 @@ import * as Schema from "effect/Schema";
 import type * as SqlClient from "effect/sql/SqlClient";
 import type { SqlError } from "effect/sql/SqlError";
 import type * as Statement from "effect/sql/Statement";
+import type { AcceptanceItem } from "@nf/contracts";
 import {
   AcceptanceResult,
   ActorRole,
@@ -18,6 +19,7 @@ import {
   Mechanism,
   NfError,
   ReportKind,
+  AttemptVerdict,
   Strategy,
   TaskKind,
   TaskStatus,
@@ -133,6 +135,8 @@ const AttemptRow = Schema.Struct({
   pr_url: NullableString,
   diff_location: NullableString,
   outcome: NullableString,
+  verdict: Schema.NullOr(AttemptVerdict),
+  reviewed_head: NullableString,
   failure_class: NullableString,
   failure_detail: NullableString,
   retry_at: NullableString,
@@ -147,8 +151,42 @@ const AcceptanceRow = Schema.Struct({
   text: Schema.String,
   result: AcceptanceResult,
   evidence: NullableString,
+  attempt: NullableString,
+  commit_sha: NullableString,
+  checked_at: NullableString,
+  stale_since: NullableString,
 });
-export const decodeAcceptance = Schema.decodeUnknownSync(AcceptanceRow);
+const decodeAcceptanceRow = Schema.decodeUnknownSync(AcceptanceRow);
+export const decodeAcceptance = (row: unknown): AcceptanceItem => {
+  const { position, text, result, evidence, attempt, commit_sha, checked_at, stale_since } =
+    decodeAcceptanceRow(row);
+  return {
+    position,
+    text,
+    result,
+    evidence,
+    ...(attempt === null ? {} : { attempt }),
+    ...(commit_sha === null ? {} : { commit: commit_sha }),
+    ...(checked_at === null ? {} : { checked_at }),
+    ...(stale_since === null ? {} : { stale_since }),
+  };
+};
+
+const StoredAcceptanceRow = Schema.Struct({
+  position: Schema.Finite,
+  text: Schema.String,
+  result: AcceptanceResult,
+  evidence: NullableString,
+  attempt_id: NullableString,
+  commit_sha: NullableString,
+  checked_at: NullableString,
+  stale_attempt_id: NullableString,
+});
+export const decodeStoredAcceptance = Schema.decodeUnknownSync(StoredAcceptanceRow);
+export type StoredAcceptance = typeof StoredAcceptanceRow.Type;
+
+const CheckedWorkRow = Schema.Struct({ id: Schema.String, head: NullableString });
+export const decodeCheckedWork = Schema.decodeUnknownSync(CheckedWorkRow);
 export const decodeDependencyKind = Schema.decodeUnknownSync(DependencyKind);
 
 const CheckRow = Schema.Struct({
@@ -249,16 +287,6 @@ export const decodeAttemptStatus = Schema.decodeUnknownSync(AttemptStatusRow);
 
 const DependencyRow = Schema.Struct({ d: Schema.String });
 export const decodeDependency = Schema.decodeUnknownSync(DependencyRow);
-
-const AcceptanceFailureRow = Schema.Struct({ position: Schema.Finite, result: AcceptanceResult });
-export const decodeAcceptanceFailure = Schema.decodeUnknownSync(AcceptanceFailureRow);
-
-const AcceptanceGateRow = Schema.Struct({
-  position: Schema.Finite,
-  text: Schema.String,
-  result: AcceptanceResult,
-});
-export const decodeAcceptanceGate = Schema.decodeUnknownSync(AcceptanceGateRow);
 
 const AttemptTaskKeyRow = Schema.Struct({ task_key: Schema.String });
 export const decodeAttemptTaskKey = Schema.decodeUnknownSync(AttemptTaskKeyRow);

@@ -1,4 +1,4 @@
-import { ACCEPTANCE_RESULT, DEPENDENCY_KIND } from "@nf/core";
+import { DEPENDENCY_KIND, isPassing } from "@nf/core";
 import type { Task } from "@nf/core";
 
 /** What `nf task list --json` prints per task; `--full` prints the whole record instead. */
@@ -33,7 +33,7 @@ export function taskSummary(t: Task, project?: string): TaskSummary {
     needs: t.dependencies.filter((d) => d.kind === DEPENDENCY_KIND.NEEDS).map((d) => d.key),
     acceptance: {
       total: t.acceptance.length,
-      pass: t.acceptance.filter((item) => item.result === ACCEPTANCE_RESULT.PASS).length,
+      pass: t.acceptance.filter(isPassing).length,
     },
     blocker: isEmpty(t.blocker) ? null : t.blocker,
     decision_needed: isEmpty(t.decision_needed) ? null : t.decision_needed,

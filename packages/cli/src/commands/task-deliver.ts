@@ -5,15 +5,19 @@ import {
   MECHANISM,
   PASS_ALL,
   TASK_STATUS,
+  checkCommand,
   deliverTask,
   errorText,
   isNfError,
+  isStaleResult,
+  needsCheck,
   proposedEvidence,
   reviewDecideRetry,
+  staleOrigin,
   t3StatePath,
   uncommittedWork,
 } from "@nf/core";
-import type { DeliverTaskInput, DeliveredTask, ReviewDecision } from "@nf/core";
+import type { AcceptanceItem, DeliverTaskInput, DeliveredTask, ReviewDecision } from "@nf/core";
 import { UsageError, parse } from "../args.ts";
 import { Cli } from "../context.ts";
 import { reviewDecisionText, taskLine } from "../format.ts";
@@ -43,33 +47,43 @@ type Outcome =
       readonly error: { readonly message: string; readonly retry: string };
     };
 
-const unverifiedItems = ({ task, attempt }: DeliveredTask) =>
+/** The items that keep the task in working, with the evidence this attempt proposed for each. */
+const pendingItems = ({ task, attempt }: DeliveredTask) =>
   task.acceptance
-    .filter((item) => item.result === ACCEPTANCE_RESULT.UNVERIFIED)
-    .map((item) => ({
-      position: item.position,
-      text: item.text,
-      proposed: proposedEvidence(attempt.checks, item),
-    }));
+    .filter(needsCheck)
+    .map((item) => ({ item, proposed: proposedEvidence(attempt.checks, item) }));
+
+const unverifiedItems = (delivered: DeliveredTask) =>
+  pendingItems(delivered)
+    .filter(({ item }) => !isStaleResult(item))
+    .map(({ item, proposed }) => ({ position: item.position, text: item.text, proposed }));
+
+const staleItems = (delivered: DeliveredTask) =>
+  pendingItems(delivered)
+    .filter(({ item }) => isStaleResult(item))
+    .map(({ item, proposed }) => Object.assign({}, item, { proposed }));
+
+const isFailing = (item: AcceptanceItem): boolean =>
+  item.result === ACCEPTANCE_RESULT.FAIL && !isStaleResult(item);
+
+const proposedText = (proposed: string | null): string =>
+  proposed === null ? "" : `  (proposed: ${proposed})`;
 
 /** What to run next, in order. */
 function nextSteps(delivered: DeliveredTask, outcome: Outcome): string[] {
   const { task, attempt } = delivered;
-  const failing = task.acceptance.some((item) => item.result === ACCEPTANCE_RESULT.FAIL);
-  if (failing) return [`nf attempt start ${task.key} --repair-of ${attempt.key}`];
-  const unverified = unverifiedItems(delivered);
-  if (unverified.length > 0) {
-    const proposed = unverified.filter((item) => item.proposed !== null);
-    const checks = unverified
-      .filter((item) => item.proposed === null)
-      .map(
-        (item) =>
-          `nf task check ${task.key} --item ${String(item.position)} --result pass|fail --evidence "<evidence>"`,
-      );
+  if (task.acceptance.some(isFailing))
+    return [`nf attempt start ${task.key} --repair-of ${attempt.key}`];
+  const pending = pendingItems(delivered);
+  if (pending.length > 0) {
+    const proposed = pending.filter((entry) => entry.proposed !== null);
+    const checks = pending
+      .filter((entry) => entry.proposed === null)
+      .map(({ item }) => checkCommand(task.key, item.position));
     const pass =
       proposed.length === 0
         ? ""
-        : ` --pass ${proposed.map((item) => String(item.position)).join(",")}`;
+        : ` --pass ${proposed.map(({ item }) => String(item.position)).join(",")}`;
     return [...checks, `nf task deliver ${task.key}${pass}`];
   }
   if (outcome.decision === null) return [outcome.error.retry];
@@ -82,7 +96,7 @@ function nextSteps(delivered: DeliveredTask, outcome: Outcome): string[] {
 
 function deliveryText(delivered: DeliveredTask, outcome: Outcome): string {
   const { task, attempt, passed } = delivered;
-  const failing = task.acceptance.filter((item) => item.result === ACCEPTANCE_RESULT.FAIL);
+  const failing = task.acceptance.filter(isFailing);
   const unverified = unverifiedItems(delivered);
   const out = [
     taskLine(task),
@@ -91,8 +105,10 @@ function deliveryText(delivered: DeliveredTask, outcome: Outcome): string {
   if (passed.length > 0) out.push(`passed: ${passed.map((item) => `#${String(item)}`).join(", ")}`);
   for (const item of failing) out.push(`failing: #${String(item.position)} ${item.text}`);
   for (const item of unverified)
+    out.push(`unverified: #${String(item.position)} ${item.text}${proposedText(item.proposed)}`);
+  for (const item of staleItems(delivered))
     out.push(
-      `unverified: #${String(item.position)} ${item.text}${item.proposed === null ? "" : `  (proposed: ${item.proposed})`}`,
+      `stale: #${String(item.position)} ${item.text}  (${item.result} ${staleOrigin(item)})${proposedText(item.proposed)}`,
     );
   if (task.status === TASK_STATUS.WORKING)
     out.push(`${task.key} stays in working until every acceptance item is checked`);
@@ -151,6 +167,7 @@ export const deliver = Effect.fn("cli.task.deliver")(function* (argv: string[]) 
       attempt,
       passed: delivered.passed,
       unverified: unverifiedItems(delivered),
+      stale: staleItems(delivered),
       decision: outcome.decision,
       decision_error: outcome.error?.message ?? null,
       next: nextSteps(delivered, outcome),

@@ -6,7 +6,7 @@ import type { ActorRole } from "@nf/core";
 import { ExitStatus, parse } from "../args.ts";
 import { COMMAND_SPECS } from "../command-specs.ts";
 import { Cli, groupCommand } from "../context.ts";
-import { briefLintNote, briefLintText } from "../format.ts";
+import { briefLintNote, briefLintText } from "../brief-lint-text.ts";
 
 const readBrief = (cwd: string, path: string) =>
   Effect.try({

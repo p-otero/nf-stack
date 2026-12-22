@@ -7,13 +7,21 @@ import {
   ATTEMPT_LIMIT,
   ATTEMPT_STATUS,
   LIVE_ATTEMPT_STATUSES,
+  MECHANISM,
+  ATTEMPT_VERDICT,
   TASK_STATUS,
   WRITING_KINDS,
   routeKey,
 } from "@nf/contracts";
-import type { AttemptKind, AttemptLimit, PolicyLimits } from "@nf/contracts";
+import type {
+  AttemptKind,
+  AttemptLimit,
+  AttemptStatus,
+  PolicyLimits,
+  AttemptVerdict,
+} from "@nf/contracts";
 import { REVIEW_DECISION_EVENT } from "../domain/review-gate.ts";
-import { deliversTaskChange, sameCommit } from "../domain/task-change.ts";
+import { deliversTaskChange, reviewSubject, sameCommit } from "../domain/task-change.ts";
 import type { StoreContext } from "./store-rows.ts";
 
 /** What one guard sees of the start it may refuse; project-wide counts are the policy's scope. */
@@ -68,6 +76,19 @@ interface LaterWorkRow extends NoteRow {
   kind: AttemptKind;
   repair_of: string | null;
   event: string;
+}
+
+interface GateAttemptRow {
+  key: string;
+  kind: AttemptKind;
+  status: AttemptStatus;
+  repair_of: string | null;
+  verdict: AttemptVerdict | null;
+  ended_at: string | null;
+  /** The commit a review names with its verdict. */
+  reviewed_head: string | null;
+  /** The last commit the attempt recorded. */
+  head: string | null;
 }
 
 const ReviewGateNote = Schema.Struct({
@@ -131,6 +152,12 @@ const writerLimit: AttemptGuard = (sql, request) => {
         },
   );
 };
+
+const reviewRefusal = (why: string): AttemptRefusal => ({
+  limit: ATTEMPT_LIMIT.REVIEW,
+  code: "review_required",
+  message: `${why}, or ${OVERRIDE_HINT}`,
+});
 
 const reviewLimit: AttemptGuard = (sql, request) => {
   const cap = request.limits?.max_reviews;
@@ -255,25 +282,87 @@ const unskippedReview = Effect.fnUntraced(function* (
     : `${request.taskKey} changed after the review_decision that skips its review (${later}); run 'nf review decide ${request.taskKey}' again`;
 });
 
-const reviewRequired: AttemptGuard = (sql, request) => {
-  if (request.kind !== ATTEMPT_KIND.INTEGRATION) return Effect.succeed(null);
-  const succeeded = sql<LiveKey>`SELECT a.key FROM attempts a
-    WHERE a.task_id = ${request.taskId} AND a.kind = ${ATTEMPT_KIND.REVIEW}
-      AND a.status = ${ATTEMPT_STATUS.SUCCEEDED}
-    LIMIT 1`;
-  return Effect.flatMap(succeeded, (rows): Effect.Effect<AttemptRefusal | null, SqlError> => {
-    if (rows.length > 0) return Effect.succeed(null);
-    return Effect.map(unskippedReview(sql, request), (why) =>
-      why === null
-        ? null
-        : {
-            limit: ATTEMPT_LIMIT.REVIEW,
-            code: "review_required",
-            message: `${why}, or ${OVERRIDE_HINT}`,
-          },
+/** What the task's reviews say about the work an integration would take. `standing` objections hold
+ * even against a decision that skips the review. */
+type ReviewState =
+  | { readonly kind: "open" }
+  | { readonly kind: "none" }
+  | { readonly kind: "refused"; readonly why: string; readonly standing: boolean };
+
+const refusedReview = (why: string, standing: boolean): ReviewState => ({
+  kind: "refused",
+  why,
+  standing,
+});
+
+const reviewState = Effect.fnUntraced(function* (
+  sql: StoreContext["sql"],
+  request: AttemptGuardRequest,
+) {
+  const attempts = yield* sql<GateAttemptRow>`SELECT a.key, a.kind, a.status, a.repair_of,
+      a.verdict, a.reviewed_head, a.ended_at,
+      (SELECT sha FROM attempt_commits WHERE attempt_id = a.id ORDER BY position DESC LIMIT 1) AS head
+    FROM attempts a WHERE a.task_id = ${request.taskId} ORDER BY a.seq`;
+  const reviews = attempts
+    .filter(
+      (attempt) =>
+        attempt.kind === ATTEMPT_KIND.REVIEW && attempt.status === ATTEMPT_STATUS.SUCCEEDED,
+    )
+    .map(({ key, verdict, ended_at, reviewed_head, head: recorded }) => ({
+      key,
+      verdict,
+      ended_at,
+      read: reviewed_head ?? recorded,
+    }))
+    .toSorted((a, b) => (a.ended_at ?? "").localeCompare(b.ended_at ?? ""));
+  const latest = reviews.at(-1);
+  if (latest === undefined) return { kind: "none" } satisfies ReviewState;
+  const subject = reviewSubject(attempts);
+  const head = subject?.head ?? null;
+  const current = reviews.findLast(
+    ({ verdict, read }) =>
+      verdict !== null && read !== null && head !== null && sameCommit(read, head),
+  );
+  const judged = current ?? latest;
+  if (judged.verdict === null) return { kind: "open" } satisfies ReviewState;
+  const changes = judged.verdict === ATTEMPT_VERDICT.CHANGES;
+  if (current !== undefined && !changes) return { kind: "open" } satisfies ReviewState;
+  if (subject === null)
+    return refusedReview(
+      `${request.taskKey} has no implementation attempt for ${judged.key} to have reviewed; record one first`,
+      changes,
     );
-  });
-};
+  if (current !== undefined)
+    return refusedReview(
+      `${judged.key} asked for changes on ${head ?? ""}; repair it with 'nf attempt start ${request.taskKey} --repair-of ${subject.key}'`,
+      true,
+    );
+  if (judged.read === null)
+    return refusedReview(
+      `${judged.key} names no reviewed commit; record it with 'nf attempt update ${judged.key} --add-commit <sha>'`,
+      changes,
+    );
+  if (head === null)
+    return refusedReview(
+      `${subject.key} records no commit to compare with the review of ${judged.read} in ${judged.key}; record it with 'nf attempt update ${subject.key} --add-commit <sha>'`,
+      changes,
+    );
+  return refusedReview(
+    `${judged.key} reviewed ${judged.read}, but ${subject.key} is at ${head}; review it again with 'nf attempt start ${request.taskKey} --kind ${ATTEMPT_KIND.REVIEW} --mechanism ${MECHANISM.DELEGATE_TASK}'`,
+    false,
+  );
+});
+
+/** An integration needs an accepted review of the commit it takes, or a decision that skips one. */
+const reviewRequired: AttemptGuard = Effect.fnUntraced(function* (sql, request) {
+  if (request.kind !== ATTEMPT_KIND.INTEGRATION) return null;
+  const state = yield* reviewState(sql, request);
+  if (state.kind === "open") return null;
+  if (state.kind === "refused" && state.standing) return reviewRefusal(state.why);
+  const unskipped = yield* unskippedReview(sql, request);
+  if (unskipped === null) return null;
+  return reviewRefusal(state.kind === "refused" ? state.why : unskipped);
+});
 
 const dependencyNotDone: AttemptGuard = (sql, request) => {
   const pending = sql<DependencyRow>`SELECT t.key, t.status FROM task_deps d

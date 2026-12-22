@@ -302,6 +302,7 @@ export async function boardStore(
                 ...(kind === "review" && n % 6 === 0
                   ? { failure_class: "rejected", failure_detail: phrase(n, 10) }
                   : {}),
+                ...(kind === "review" && n % 6 !== 0 ? { verdict: "accept" } : {}),
                 override: true,
                 reason: "fixture",
               });

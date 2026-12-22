@@ -12,7 +12,7 @@ import {
   UI_CHANGE_SIZE,
 } from "@nf/contracts";
 import type { ActorRole, AttachmentTheme, Task } from "@nf/contracts";
-import { acceptanceRefs } from "../domain/acceptance.ts";
+import { isPassing, pendingAcceptanceText, resultRef, unmetRef } from "../domain/acceptance.ts";
 import { asksForPersonApproval } from "../domain/approval.ts";
 import {
   PARENT_ACCEPT_FROM,
@@ -27,8 +27,6 @@ import { UI_CHANGE_EVENT } from "../domain/ui-change.ts";
 import type { UiChange } from "../domain/ui-change.ts";
 import { oneOf, optText, text } from "../domain/validate.ts";
 import {
-  decodeAcceptanceFailure,
-  decodeAcceptanceGate,
   decodeAttachmentTheme,
   decodeAttemptIdentity,
   decodeAttemptRef,
@@ -39,6 +37,13 @@ import {
   type StoreContext,
   type TaskRow,
 } from "./store-rows.ts";
+import {
+  clearRejectionNote,
+  pendingAcceptance,
+  recordResult,
+  taskAcceptance,
+} from "./task-acceptance.persistence.ts";
+import { standingChanges } from "./review-verdict.persistence.ts";
 import { findWaitLoop } from "./task-waits.persistence.ts";
 import type { TaskStoreFamily } from "./tasks.persistence.ts";
 import type { TransitionOptions } from "./tasks.persistence.ts";
@@ -132,9 +137,9 @@ export const taskTransitionStore = (
 
   /**
    * The refusals every path to `done` shares with `task accept`: a person approves a design task,
-   * its children are closed and a `ui` task carries its evidence. A call that changes the kind or
-   * the `ui` flag is checked against both, so neither can slip past a check. Returns the override
-   * note a children bypass records.
+   * its children are closed, no review that asked for changes stands and a `ui` task carries its
+   * evidence. A call that changes the kind or the `ui` flag is checked against both, so neither can
+   * slip past a check. Returns the note an override of the children or the review records.
    */
   const requireAcceptChecks = Effect.fnUntraced(function* (row: TaskRow, opts: TransitionOptions) {
     const design = row.kind === TASK_KIND.DESIGN || opts.previousKind === TASK_KIND.DESIGN;
@@ -146,17 +151,17 @@ export const taskTransitionStore = (
     }
     const dependents = yield* dependentsOf(row.id);
     const childrenOpen = unfinishedChildren(childrenGatingAccept(row.status, dependents));
-    let childrenNote: string | null = null;
-    if (childrenOpen.length > 0) {
-      if (opts.override !== true) {
-        const loop = yield* findWaitLoop(sql, row);
-        return yield* fail("children_incomplete", childrenRefusal(row, childrenOpen, loop));
-      }
-      const reason = optText(opts.reason);
-      if (reason === null) {
+    const refusals: string[] = [];
+    if (childrenOpen.length > 0)
+      refusals.push(childrenRefusal(row, childrenOpen, yield* findWaitLoop(sql, row)));
+    const code = refusals.length > 0 ? "children_incomplete" : "review_changes";
+    refusals.push(...(yield* standingChanges(sql, row)));
+    let bypassNote: string | null = null;
+    if (refusals.length > 0) {
+      if (opts.override !== true) return yield* fail(code, refusals.join("; "));
+      bypassNote = optText(opts.reason);
+      if (bypassNote === null)
         return yield* fail("invalid_value", `${row.key}: --override needs a reason`);
-      }
-      childrenNote = reason;
     }
     if (row.ui === 1 || opts.previousUi === true) {
       yield* requireUiEvidence(row, {
@@ -166,7 +171,7 @@ export const taskTransitionStore = (
         uiChange: opts.uiChange?.text ?? null,
       });
     }
-    return childrenNote;
+    return bypassNote;
   });
 
   const transition = Effect.fn("TaskStore.transition")(function* (
@@ -193,16 +198,13 @@ export const taskTransitionStore = (
     }
     let overrideNote: string | null = null;
     if (target === TASK_STATUS.REVIEW) {
-      const unchecked = (yield* sql`SELECT position, text, result FROM task_acceptance
-          WHERE task_id = ${id} AND result = 'unverified' ORDER BY position`).map((item) =>
-        decodeAcceptanceGate(item),
-      );
-      if (unchecked.length > 0) {
+      const pending = yield* pendingAcceptance(sql, id);
+      if (pending.length > 0) {
         const reason = optText(opts.reason);
         if (opts.override !== true) {
           return yield* fail(
             "acceptance_unverified",
-            `${key}: cannot move to review; acceptance unverified: ${acceptanceRefs(unchecked)}`,
+            `${key}: cannot move to review; ${pendingAcceptanceText(pending)}`,
           );
         }
         if (reason === null) {
@@ -225,42 +227,35 @@ export const taskTransitionStore = (
     }
     let firstPass: number | null | undefined;
     if (target === TASK_STATUS.DONE) {
-      const unmet = (yield* sql`SELECT position, text, result FROM task_acceptance
-          WHERE task_id = ${id} AND result <> 'pass' ORDER BY position`).map((failure) =>
-        decodeAcceptanceGate(failure),
-      );
+      const unmet = (yield* taskAcceptance(sql, id)).filter((item) => !isPassing(item));
       const approved =
         opts.personApproved === true
           ? unmet.filter((item) => asksForPersonApproval(item.text))
           : [];
       const bad = unmet.filter((item) => !approved.includes(item));
       if (bad.length > 0) {
-        const list = bad
-          .map((failure) => {
-            const item = decodeAcceptanceFailure(failure);
-            return `#${String(item.position)} ${item.result}`;
-          })
-          .join(", ");
+        const list = bad.map((item) => unmetRef(key, item)).join(", ");
         return yield* fail(
           "acceptance_incomplete",
           `${key}: cannot be done; acceptance not passing: ${list}`,
         );
       }
-      const dropped = (opts.previousAcceptance ?? []).filter(
-        (item) => item.result !== ACCEPTANCE_RESULT.PASS,
-      );
+      const dropped = (opts.previousAcceptance ?? []).filter((item) => !isPassing(item));
       if (dropped.length > 0) {
         return yield* fail(
           "acceptance_incomplete",
           `${key}: cannot be done; this call drops acceptance that is not passing: ${dropped
-            .map((item) => `#${String(item.position)} ${item.result}`)
+            .map(resultRef)
             .join(", ")}; edit the list in a separate call`,
         );
       }
       for (const item of approved) {
         const evidence = "approved by the user";
-        yield* sql`UPDATE task_acceptance SET result = 'pass', evidence = ${evidence}
-            WHERE task_id = ${id} AND position = ${item.position}`;
+        yield* recordResult(sql, id, item.position, {
+          result: ACCEPTANCE_RESULT.PASS,
+          evidence,
+          at: yield* now,
+        });
         yield* event(id, "check", ACTOR_ROLE.USER, {
           note: `#${String(item.position)} pass: ${evidence}`,
         });
@@ -274,6 +269,8 @@ export const taskTransitionStore = (
     } else {
       yield* sql`UPDATE tasks SET status = ${target}, updated_at = ${at} WHERE id = ${id}`;
     }
+    if (target === TASK_STATUS.REVIEW || target === TASK_STATUS.DONE || from === TASK_STATUS.DONE)
+      yield* clearRejectionNote(sql, id);
     if (opts.uiChange != null) {
       yield* event(id, UI_CHANGE_EVENT, opts.actor ?? ACTOR_ROLE.COORDINATOR, {
         from,
@@ -363,10 +360,10 @@ export const taskTransitionStore = (
   ) {
     const note = yield* text("rejection comment", comment);
     const row = yield* findTaskRow(projectId, ref);
-    if (!isLegalTransition(row.status, TASK_STATUS.WORKING)) {
+    if (row.status !== TASK_STATUS.REVIEW) {
       return yield* fail(
         "illegal_transition",
-        `${row.key}: ${row.status} -> ${TASK_STATUS.WORKING} is not allowed; allowed: ${legalTargets(row.status).join(", ") || "none"}`,
+        `${row.key} is ${row.status}; only a task in review can be rejected`,
       );
     }
     const at = yield* now;
@@ -414,8 +411,11 @@ export const taskTransitionStore = (
       sql`SELECT 1 AS ok FROM task_acceptance WHERE task_id = ${row.id} AND position = ${item}`,
     );
     if (!exists) return yield* fail("not_found", `${row.key} has no acceptance item #${item}`);
-    yield* sql`UPDATE task_acceptance SET result = ${checked}, evidence = ${optText(evidence)}
-        WHERE task_id = ${row.id} AND position = ${item}`;
+    yield* recordResult(sql, row.id, item, {
+      result: checked,
+      evidence: optText(evidence),
+      at: yield* now,
+    });
     yield* touch(row.id);
     yield* event(row.id, "check", actor, {
       note: `#${item} ${checked}${evidence ? `: ${evidence}` : ""}`,

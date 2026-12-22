@@ -164,6 +164,22 @@ function startAttempt(home: string, cwd: string, kind: string, extra: string[] =
   return started.out.trim().split(/\s+/)[0] ?? "";
 }
 
+/** A review of T-001 that accepts `head`. */
+function acceptReview(home: string, cwd: string, head: string): void {
+  const review = startAttempt(home, cwd, "review", ["--base-commit", head]);
+  nf(home, cwd, [
+    "attempt",
+    "finish",
+    review,
+    "--status",
+    "succeeded",
+    "--verdict",
+    "accept",
+    "--reviewed-head",
+    head,
+  ]);
+}
+
 /** The one light screenshot the project declares, on `attempt`. */
 function attachLight(home: string, cwd: string, attempt: string): void {
   writeFileSync(join(cwd, "light.png"), PNG);
@@ -542,7 +558,7 @@ describe("nf ui tasks", () => {
 
     const again = run(home, cwd, ["task", "reject", "T-001", "--comment", "again"]);
     expect(again.code).toBe(1);
-    expect(again.err).toContain("working -> working is not allowed");
+    expect(again.err).toContain("T-001 is working; only a task in review can be rejected");
   });
 
   test("a small ui change accepts without --approved-by-user and shows its size", () => {
@@ -756,16 +772,15 @@ describe("a ui approval survives an integration", () => {
       "it renders",
       "--ui",
     ]);
-    nf(home, cwd, ["task", "check", "T-001", "--item", "1", "--result", "pass"]);
 
     git(cwd, ["checkout", "-q", "-b", "feature/ui"]);
     const screen = commit(cwd, "packages/board/src/components/confirm-dialog.tsx", numbered(20));
     git(cwd, ["checkout", "-q", trunk]);
     const first = startAttempt(home, cwd, "implementation", ["--base-commit", base]);
     nf(home, cwd, ["attempt", "update", first, "--branch", "feature/ui", "--add-commit", screen]);
+    nf(home, cwd, ["task", "check", "T-001", "--item", "1", "--result", "pass"]);
     nf(home, cwd, ["attempt", "finish", first, "--status", "succeeded"]);
-    const review = startAttempt(home, cwd, "review", ["--base-commit", screen]);
-    nf(home, cwd, ["attempt", "finish", review, "--status", "succeeded"]);
+    acceptReview(home, cwd, screen);
     git(cwd, ["merge", "-q", "--no-ff", "feature/ui", "-m", "integrate the screen"]);
     const merged = git(cwd, ["rev-parse", "HEAD"]);
     const integration = startAttempt(home, cwd, "integration", [
@@ -803,7 +818,9 @@ describe("a ui approval survives an integration", () => {
       "--add-commit",
       repaired,
     ]);
+    nf(home, cwd, ["task", "check", "T-001", "--item", "1", "--result", "pass"]);
     nf(home, cwd, ["attempt", "finish", repair, "--status", "succeeded"]);
+    acceptReview(home, cwd, repaired);
     git(cwd, ["merge", "-q", "--no-ff", "feature/ui", "-m", "integrate the repair"]);
     const mergedRepair = git(cwd, ["rev-parse", "HEAD"]);
     const second = startAttempt(home, cwd, "integration", [
@@ -841,6 +858,7 @@ describe("a ui approval survives an integration", () => {
       repaired,
     ]);
     nf(home, cwd, ["attempt", "update", again, "--branch", "feature/ui", "--add-commit", reopened]);
+    nf(home, cwd, ["task", "check", "T-001", "--item", "1", "--result", "pass"]);
     nf(home, cwd, ["attempt", "finish", again, "--status", "succeeded"]);
     attachLight(home, cwd, again);
 

@@ -113,6 +113,12 @@ export type ContextMode = (typeof CONTEXT_MODE)[keyof typeof CONTEXT_MODE];
 export const CONTEXT_MODES: readonly ContextMode[] = Object.values(CONTEXT_MODE);
 export const ContextMode = Schema.Literals(Object.values(CONTEXT_MODE));
 
+/** What a succeeded review concluded about the commit it reviewed. */
+export const ATTEMPT_VERDICT = { ACCEPT: "accept", CHANGES: "changes" } as const;
+export type AttemptVerdict = (typeof ATTEMPT_VERDICT)[keyof typeof ATTEMPT_VERDICT];
+export const ATTEMPT_VERDICTS: readonly AttemptVerdict[] = Object.values(ATTEMPT_VERDICT);
+export const AttemptVerdict = Schema.Literals(Object.values(ATTEMPT_VERDICT));
+
 export const REPORT_KIND = { CHECKPOINT: "checkpoint", RESULT: "result" } as const;
 export type ReportKind = (typeof REPORT_KIND)[keyof typeof REPORT_KIND];
 export const REPORT_KINDS: readonly ReportKind[] = Object.values(REPORT_KIND);
@@ -193,6 +199,10 @@ export const Attempt = Schema.Struct({
   commits: Schema.Array(Schema.String),
   diff_location: NullableString,
   outcome: NullableString,
+  /** Absent on other kinds and on reviews that ended before verdicts were recorded. */
+  verdict: Schema.optionalKey(AttemptVerdict),
+  /** The commit the verdict is about: the one named with it, else the review's last commit. */
+  reviewed_head: Schema.optionalKey(Schema.String),
   failure_class: NullableString,
   failure_detail: NullableString,
   retry_at: NullableString,

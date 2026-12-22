@@ -16,6 +16,7 @@ import { NfTaskDetailDialog } from "@/components/nf/task-detail-dialog";
 import { TaskNotice, noticeOf } from "@/components/nf/task-notice";
 import { useProviderAvatars } from "@/components/nf/provider-logo";
 import { ReviewActions, awaitsApproval, type ReviewLive } from "@/components/nf/review-actions";
+import { withStaleAcceptance } from "@/components/nf/stale-acceptance";
 import { T3Logo } from "@/components/nf/t3-logo";
 import { TaskEvidence } from "@/components/nf/task-evidence";
 
@@ -139,7 +140,10 @@ function TaskBoard({
   const theme = useColorScheme();
   const avatars = useProviderAvatars();
   const track = useMemo(() => boardStages(stages), [stages]);
-  const taskViews = useMemo(() => tasks.map((task) => withAgentLogos(task, theme)), [tasks, theme]);
+  const taskViews = useMemo(
+    () => tasks.map((task) => withStaleAcceptance(withAgentLogos(task, theme))),
+    [tasks, theme],
+  );
   const [columns, setColumns] = useState<ColumnConfig[]>(BOARD_COLUMNS);
   const [openTaskId, setOpenTaskId] = useState<string | null>(null);
   const renderCardActions = useCallback(

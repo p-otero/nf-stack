@@ -9,14 +9,14 @@ import {
   WRITING_KINDS,
 } from "@nf/contracts";
 import type { AcceptanceItem, ActorRole, Attempt, Task } from "@nf/contracts";
-import { acceptanceRefs } from "../domain/acceptance.ts";
+import { acceptanceRefs, checkCommand, isStaleResult, needsCheck } from "../domain/acceptance.ts";
 import { proposedEvidence } from "../domain/proposed-evidence.ts";
 import { isLiveAttemptStatus } from "../domain/transitions.ts";
 import { TaskStore } from "../persistence/task-store.persistence.ts";
 import { delegatedThreadBinding } from "./attempt-liveness.ts";
 import { pendingBinding } from "./report-attempt.ts";
 
-/** `--pass all`: every unverified item; a recorded pass or fail changes only by its number. */
+/** `--pass all`: every unverified or stale item; any other result changes only by its number. */
 export const PASS_ALL = "all";
 
 export interface DeliverTaskInput {
@@ -83,8 +83,7 @@ const chooseAttempt = Effect.fnUntraced(function* (
 });
 
 const itemsToPass = Effect.fnUntraced(function* (task: Task, pass: DeliverTaskInput["pass"]) {
-  if (pass === PASS_ALL)
-    return task.acceptance.filter((item) => item.result === ACCEPTANCE_RESULT.UNVERIFIED);
+  if (pass === PASS_ALL) return task.acceptance.filter(needsCheck);
   return yield* Effect.forEach([...new Set(pass)], (position) =>
     Effect.gen(function* () {
       const item = task.acceptance.find((candidate) => candidate.position === position);
@@ -113,8 +112,7 @@ const confirmedEvidence = Effect.fnUntraced(function* (
   }
   if (missing.length === 0) return confirmed;
   const commands = missing.map(
-    (item) =>
-      `'nf task check ${task.key} --item ${String(item.position)} --result pass --evidence "<evidence>"'`,
+    (item) => `'${checkCommand(task.key, item.position, ACCEPTANCE_RESULT.PASS)}'`,
   );
   return yield* refusal(
     "evidence_missing",
@@ -125,7 +123,7 @@ const confirmedEvidence = Effect.fnUntraced(function* (
 /**
  * Hand a task's work over to review in one transaction: the attempt succeeded, its pull request, the
  * confirmed evidence and the task's move, each through the operation its own command runs. A refusal
- * leaves the store as it was. Unverified acceptance keeps the task in working, as a finish does.
+ * leaves the store as it was. Unverified or stale acceptance keeps the task in working, as a finish does.
  */
 export const deliverTask = Effect.fn("Task.deliver")(function* (
   projectId: string,
@@ -155,7 +153,12 @@ export const deliverTask = Effect.fn("Task.deliver")(function* (
         actor,
       });
       for (const { item, evidence } of confirmed) {
-        if (item.result === ACCEPTANCE_RESULT.PASS && item.evidence === evidence) continue;
+        if (
+          item.result === ACCEPTANCE_RESULT.PASS &&
+          item.evidence === evidence &&
+          !isStaleResult(item)
+        )
+          continue;
         yield* store.checkItem(
           projectId,
           task.key,
@@ -171,10 +174,7 @@ export const deliverTask = Effect.fn("Task.deliver")(function* (
           actor,
         });
       const finished = yield* store.getTask(projectId, task.key);
-      const unverified = finished.acceptance.some(
-        (item) => item.result === ACCEPTANCE_RESULT.UNVERIFIED,
-      );
-      const waits = finished.status === TASK_STATUS.WORKING && unverified;
+      const waits = finished.status === TASK_STATUS.WORKING && finished.acceptance.some(needsCheck);
       if (finished.status !== TASK_STATUS.REVIEW && !waits)
         yield* store.setStatus(projectId, task.key, TASK_STATUS.REVIEW, { actor });
       const delivered: DeliveredTask = {

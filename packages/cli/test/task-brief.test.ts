@@ -165,7 +165,13 @@ describe("task set brief fields", () => {
     ]);
     expect(replaced.code).toBe(0);
     expect(replaced.json().acceptance).toEqual([
-      { position: 1, text: "first item", result: "pass", evidence: "ran it" },
+      {
+        position: 1,
+        text: "first item",
+        result: "pass",
+        evidence: "ran it",
+        checked_at: expect.any(String),
+      },
       { position: 2, text: "rewritten", result: "unverified", evidence: null },
     ]);
 
@@ -186,7 +192,13 @@ describe("task set brief fields", () => {
 
     const removed = await p.nf(["task", "set", "T-001", "--remove-acceptance", "2", "--json"]);
     expect(removed.json().acceptance).toEqual([
-      { position: 1, text: "first item", result: "pass", evidence: "ran it" },
+      {
+        position: 1,
+        text: "first item",
+        result: "pass",
+        evidence: "ran it",
+        checked_at: expect.any(String),
+      },
       { position: 2, text: "extra", result: "unverified", evidence: null },
     ]);
 

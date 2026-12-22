@@ -78,6 +78,13 @@ export const AcceptanceItem = Schema.Struct({
   text: Schema.String,
   result: AcceptanceResult,
   evidence: NullableString,
+  /** Key of the attempt whose work the result was checked on; absent when nobody recorded it. */
+  attempt: Schema.optionalKey(Schema.String),
+  /** That attempt's newest recorded commit when the item was checked. */
+  commit: Schema.optionalKey(Schema.String),
+  checked_at: Schema.optionalKey(Schema.String),
+  /** Key of the implementation or repair that started after the check: confirm the item again. */
+  stale_since: Schema.optionalKey(Schema.String),
 });
 export type AcceptanceItem = typeof AcceptanceItem.Type;
 

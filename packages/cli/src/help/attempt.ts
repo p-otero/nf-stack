@@ -1,6 +1,7 @@
 import type { HelpEntry } from "./model.ts";
 import {
   ATTEMPT_KIND_VALUES,
+  ATTEMPT_VERDICT_VALUES,
   CONTEXT_MODE_VALUES,
   FAILURE_CLASS_VALUES,
   FINAL_ATTEMPT_STATUS_VALUES,
@@ -52,7 +53,7 @@ export const ATTEMPT_HELP: readonly HelpEntry[] = [
       "Without --provider and --model it records the route 'nf policy resolve' gives for --profile (else the task's profile, else the profile named after the attempt kind; a review attempt asks for the policy's review profile before the task's), reading the cached prices and the --environment-id catalog as that command does. When no route resolves it fails naming --provider, --model and --profile, and --provider without --model or the reverse fails naming the missing one.",
       "A reuse start inherits the route and thread of the attempt it continues; it refuses a different task, a live attempt, a changed route or a kind the policy never reuses.",
       "The policy's limits cap live writers, reviews and routes per project.",
-      "An integration needs --branch, holds it alone and waits for a succeeded review attempt or a review_decision that skips one, which stops counting once a later attempt starts or another commit is recorded.",
+      "An integration needs --branch, holds it alone and waits for a review that ended with --verdict accept on the last commit its implementation or repair recorded, or a review_decision that skips one, which stops counting once a later attempt starts or another commit is recorded.",
       "Any attempt waits while a blocking dependency is neither done nor integrated on its target branch; parent edges never block; --override --reason bypasses a refusal and records an override event.",
       "--repair-of without --kind, --mechanism, --context-mode or --source-thread continues the repaired attempt's thread with its kind and route, from the commit it ended at (or --base-commit), and says what to pass when it cannot.",
     ],
@@ -90,6 +91,11 @@ export const ATTEMPT_HELP: readonly HelpEntry[] = [
     flags: [
       ["--status <status>", FINAL_ATTEMPT_STATUS_VALUES],
       ["--outcome <text>", "what it produced"],
+      ["--verdict <verdict>", `${ATTEMPT_VERDICT_VALUES}; required when a review succeeded`],
+      [
+        "--reviewed-head <sha>",
+        "the commit the review read (default: the last one recorded on the review)",
+      ],
       ["--failure-class <class>", `how it failed: ${FAILURE_CLASS_VALUES}; quota blocks its route`],
       ["--failure-detail <text>", "the provider's message, e.g. its 429 body"],
       ["--retry-at <iso>", "when another try may start"],
@@ -99,7 +105,8 @@ export const ATTEMPT_HELP: readonly HelpEntry[] = [
       ["--reason <text>", "why the override"],
     ],
     notes: [
-      "A succeeded writing attempt moves the task to review unless acceptance items are unverified: it then stays in working and the note names them; --override --reason moves it anyway.",
+      "A succeeded writing attempt moves the task to review unless acceptance items are unverified or stale: it then stays in working and the note names them; --override --reason moves it anyway.",
+      "A review without a reviewed commit opens no integration until 'nf attempt update <attempt> --add-commit <sha>' records it.",
       "A failed attempt on quota (or with the provider's 429 body in --failure-detail) blocks its route automatically until the provider reset, or recovery.quota_block_minutes (default 60).",
     ],
   },

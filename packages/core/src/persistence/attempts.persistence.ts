@@ -23,14 +23,13 @@ import type {
   PolicyLimits,
   TaskStatus,
 } from "@nf/contracts";
-import { acceptanceRefs } from "../domain/acceptance.ts";
+import { pendingAcceptanceText } from "../domain/acceptance.ts";
 import { attemptUpdateNote } from "../domain/attempt-update-note.ts";
 import { formatAttemptKey, splitAttemptKey } from "../domain/keys.ts";
 import { parseThreadLink } from "../domain/thread-link.ts";
 import { isLiveAttemptStatus } from "../domain/transitions.ts";
 import { fromJson, oneOf, optText, text } from "../domain/validate.ts";
 import {
-  decodeAcceptanceGate,
   decodeAttempt,
   decodeAttemptTaskKey,
   decodeMax,
@@ -41,7 +40,9 @@ import {
   type TaskRow,
 } from "./store-rows.ts";
 import type { TaskStoreFamily } from "./tasks.persistence.ts";
+import { clearRejectionNote, pendingAcceptance } from "./task-acceptance.persistence.ts";
 import type { ProjectStore } from "./projects.persistence.ts";
+import { reviewConclusion, type ReviewVerdictInput } from "./review-verdict.persistence.ts";
 import { loadAttempt } from "./attempt-read.persistence.ts";
 import { attemptStartStore, assertTaskAccepts } from "./attempt-start.persistence.ts";
 
@@ -97,7 +98,7 @@ export interface AttemptPatch {
   actor?: ActorRole | undefined;
 }
 
-export interface FinishAttemptInput {
+export interface FinishAttemptInput extends ReviewVerdictInput {
   status: string;
   outcome?: string | null | undefined;
   failure_class?: string | null | undefined;
@@ -106,7 +107,7 @@ export interface FinishAttemptInput {
   last_verified?: string | null | undefined;
   remaining?: string | null | undefined;
   actor?: ActorRole | undefined;
-  /** Move the task to review anyway; the unverified items and `reason` are audited as an override. */
+  /** Move the task to review anyway; the unverified or stale items and `reason` are audited as an override. */
   override?: boolean | undefined;
   reason?: string | null | undefined;
 }
@@ -177,6 +178,7 @@ export const attemptStore = (
     if (task.status === expected) {
       const at = yield* now;
       yield* sql`UPDATE tasks SET status = ${to}, updated_at = ${at} WHERE id = ${task.id}`;
+      if (to === TASK_STATUS.REVIEW) yield* clearRejectionNote(sql, task.id);
       yield* event(task.id, "status", actor, {
         attemptId: attempt.id,
         from: expected,
@@ -228,7 +230,7 @@ export const attemptStore = (
       return yield* fail("reuse_refused", reuse.refusal);
     }
 
-    return yield* insertAttempt(projectId, task, input, {
+    return yield* insertAttempt(projectId, taskKey, input, {
       kind,
       mechanism,
       strategy,
@@ -348,12 +350,14 @@ export const attemptStore = (
     const cur: AttemptStatus = row.status;
     if (!isLiveAttemptStatus(cur))
       return yield* fail("illegal_transition", `${key} is already ${cur}`);
+    const conclusion = yield* reviewConclusion(row, status, input);
     const actor = input.actor ?? ACTOR_ROLE.COORDINATOR;
     const at = yield* now;
     yield* sql`UPDATE attempts SET ${sql.update({
       status,
       ended_at: at,
       outcome: optText(input.outcome),
+      ...conclusion,
       failure_class: optText(input.failure_class),
       failure_detail: optText(input.failure_detail),
       retry_at: optText(input.retry_at),
@@ -374,12 +378,9 @@ export const attemptStore = (
           AND status IN ${sql.in(LIVE_ATTEMPT_STATUSES)}
           AND kind IN ${sql.in(WRITING_KINDS)} LIMIT 1`);
       if (other === undefined && task.status === TASK_STATUS.WORKING) {
-        const unchecked = (yield* sql`SELECT position, text, result FROM task_acceptance
-            WHERE task_id = ${task.id} AND result = 'unverified' ORDER BY position`).map((item) =>
-          decodeAcceptanceGate(item),
-        );
+        const pending = yield* pendingAcceptance(sql, task.id);
         const reason = optText(input.reason);
-        if (unchecked.length === 0) {
+        if (pending.length === 0) {
           yield* stepTaskStatus(task, TASK_STATUS.WORKING, TASK_STATUS.REVIEW, row, actor);
         } else if (input.override === true && reason !== null) {
           yield* stepTaskStatus(task, TASK_STATUS.WORKING, TASK_STATUS.REVIEW, row, actor);
@@ -392,7 +393,7 @@ export const attemptStore = (
         } else if (input.override === true) {
           return yield* fail("invalid_value", `${key}: --override needs a reason`);
         } else {
-          reviewBlock = `${task.key}: stays in working; acceptance unverified: ${acceptanceRefs(unchecked)}`;
+          reviewBlock = `${task.key}: stays in working; ${pendingAcceptanceText(pending)}`;
         }
       }
     }

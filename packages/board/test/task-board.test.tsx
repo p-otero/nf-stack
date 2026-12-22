@@ -33,21 +33,23 @@ const task = {
   notice,
 };
 
-const board = createElement(
-  QueryClientProvider,
-  { client: new QueryClient() },
-  createElement(TaskBoard, {
-    tasks: [task],
-    stages: [],
-    view: "board",
-    filters: {},
-    onViewChange: () => {},
-    onFiltersChange: () => {},
-    generatedAt: "2026-11-19T22:00:00Z",
-    timeZone: "UTC",
-    live: false,
-  }),
-);
+const boardOf = (shown: Parameters<typeof TaskBoard>[0]["tasks"][number]) =>
+  createElement(
+    QueryClientProvider,
+    { client: new QueryClient() },
+    createElement(TaskBoard, {
+      tasks: [shown],
+      stages: [],
+      view: "board",
+      filters: {},
+      onViewChange: () => {},
+      onFiltersChange: () => {},
+      generatedAt: "2026-11-19T22:00:00Z",
+      timeZone: "UTC",
+      live: false,
+    }),
+  );
+const board = boardOf(task);
 
 const NOT_NOTIFIED = "Not notified: the coordinator's thread is archived";
 
@@ -65,6 +67,35 @@ describe("task board", () => {
     const dialog = document.querySelector<HTMLElement>('[data-task-detail="dialog"]');
     if (dialog === null) throw new Error("the press opened no dialog");
     expect(within(dialog).getByText(NOT_NOTIFIED)).toBeTruthy();
+    await unmount();
+  });
+
+  test("a stale result reads as not verified, with the attempt it was checked on", async () => {
+    const stale = {
+      ...task,
+      acceptance: [
+        {
+          text: "A delivery gives up after 8 attempts",
+          result: "pass" as const,
+          evidence: "cmd: bun test retries",
+          attempt: "SS-001-A1",
+          staleSince: "SS-001-A2",
+        },
+      ],
+    };
+    const unmount = await render(boardOf(stale));
+    expect(screen.getByText("0/1")).toBeTruthy();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /Back off webhook retries/ }));
+    });
+    const dialog = document.querySelector<HTMLElement>('[data-task-detail="dialog"]');
+    if (dialog === null) throw new Error("the press opened no dialog");
+    await act(async () => {
+      fireEvent.click(within(dialog).getByRole("button", { name: /Acceptance/ }));
+    });
+    expect(document.body.textContent).toContain(
+      "Stale: passed on SS-001-A1, before SS-001-A2 started. cmd: bun test retries",
+    );
     await unmount();
   });
 });

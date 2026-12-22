@@ -1099,7 +1099,7 @@ describe("a delegated attempt binds its thread", () => {
     await l.ok(["attempt", "finish", "T-001-A1", "--status", "succeeded"]);
     await l.ok(START("review"));
     await l.ok(["attempt", "update", "T-001-A2", "--thread-id", reviewer]);
-    await l.ok(["attempt", "finish", "T-001-A2", "--status", "succeeded"]);
+    await l.ok(["attempt", "finish", "T-001-A2", "--status", "succeeded", "--verdict", "accept"]);
     const delivered = await l.ok(["task", "deliver", "T-001"], { t3: state.file });
     expect(delivered.err).toContain("T3 names no thread for T-001-A1");
     expect((await l.attempt("T-001-A1")).thread_id).toBeNull();
@@ -1116,5 +1116,152 @@ describe("a delegated attempt binds its thread", () => {
     await l.ok(["attempt", "update", "T-001-A1", "--thread-id", "thread-by-hand"]);
     await l.ok(["task", "deliver", "T-001"], { t3: t3WithThread() });
     expect((await l.attempt("T-001-A1")).thread_id).toBe("thread-by-hand");
+  });
+});
+
+/** A1 delivered both items at the returned commit. */
+async function deliveredBoth(l: Lab): Promise<string> {
+  await l.ok(START("implementation", "--base-commit", l.base));
+  const head = commit(l.work, "lamp.txt", "on\n");
+  await l.ok(REPORT("T-001-A1", ...BOTH), { cwd: l.work });
+  await l.ok(["task", "deliver", "T-001", "--pass", "all"]);
+  return head;
+}
+
+/** A2 repairs A1 after a reject and records the returned commit. */
+async function repairedOnce(l: Lab, head: string): Promise<string> {
+  await l.ok(["task", "reject", "T-001", "--comment", "it flickers"]);
+  await l.ok(START("implementation", "--repair-of", "T-001-A1", "--base-commit", head));
+  const repair = commit(l.work, "lamp.txt", "steady\n");
+  await l.ok(["attempt", "update", "T-001-A2", "--add-commit", repair]);
+  return repair;
+}
+
+const FINISH_REVIEW = (key: string, verdict: string, ...more: string[]): string[] => [
+  "attempt",
+  "finish",
+  key,
+  "--status",
+  "succeeded",
+  "--verdict",
+  verdict,
+  ...more,
+];
+
+const CHECK = (item: number): string[] => [
+  "task",
+  "check",
+  "T-001",
+  "--item",
+  String(item),
+  "--result",
+  "pass",
+  "--evidence",
+  "cmd: bun test again",
+];
+
+describe("results and verdicts belong to an attempt", () => {
+  test("a repair makes them stale until each is confirmed on it", async () => {
+    const l = await lab();
+    const head = await deliveredBoth(l);
+    const repair = await repairedOnce(l, head);
+    const shown = (await l.ok(["task", "show", "T-001"])).out;
+    expect(shown).toContain(
+      "  1. [stale pass] it turns on  -- cmd: bun test on  (checked on T-001-A1, before T-001-A2 started)\n",
+    );
+    expect((await l.task()).acceptance[0]).toEqual({
+      position: 1,
+      text: "it turns on",
+      result: "pass",
+      evidence: "cmd: bun test on",
+      attempt: "T-001-A1",
+      commit: head,
+      checked_at: expect.any(String),
+      stale_since: "T-001-A2",
+    });
+    const listed = (await l.ok(["task", "list", "--json"])).json();
+    expect(listed[0].acceptance).toEqual({ total: 2, pass: 0 });
+
+    const held = (await l.ok(["task", "deliver", "T-001"])).out;
+    expect(held).toContain("T-001 stays in working until every acceptance item is checked");
+    expect(held).toContain(
+      "stale: #1 it turns on  (pass checked on T-001-A1, before T-001-A2 started)",
+    );
+    expect(held).toContain("nf task check T-001 --item 1 --result pass|fail");
+    expect(held).toContain("nf task check T-001 --item 2 --result pass|fail");
+
+    await l.ok(CHECK(1));
+    const half = (await l.ok(["task", "deliver", "T-001", "--json"])).json();
+    expect(half.task.status).toBe("working");
+    expect(half.stale).toMatchObject([{ position: 2, attempt: "T-001-A1" }]);
+    expect((await l.task()).acceptance[0]).toMatchObject({ attempt: "T-001-A2", commit: repair });
+
+    await l.ok(CHECK(2));
+    const done = (await l.ok(["task", "deliver", "T-001", "--json"])).json();
+    expect(done).toMatchObject({ stale: [], unverified: [] });
+    expect(done.task).toMatchObject({ status: "review", decision_needed: null });
+  });
+
+  test("only an accepted review of the current head opens an integration", async () => {
+    const l = await lab({ gate: ALWAYS });
+    const head = await deliveredBoth(l);
+    const integrate = START("integration", "--branch", "main");
+    await l.ok(START("review"));
+    const bare = await l.nf(["attempt", "finish", "T-001-A2", "--status", "succeeded"]);
+    expect(bare.code).toBe(1);
+    expect(bare.err).toContain("--verdict accept|changes and --reviewed-head <sha>");
+
+    await l.ok(FINISH_REVIEW("T-001-A2", "changes", "--reviewed-head", head));
+    const changes = await l.nf(integrate);
+    expect(changes.code).toBe(1);
+    expect(changes.err).toContain(
+      `T-001-A2 asked for changes on ${head}; repair it with 'nf attempt start T-001 --repair-of T-001-A1'`,
+    );
+
+    await l.ok(START("review"));
+    await l.ok(FINISH_REVIEW("T-001-A3", "accept", "--reviewed-head", l.base));
+    const moved = await l.nf(integrate);
+    expect(moved.code).toBe(1);
+    expect(moved.err).toContain(`T-001-A2 asked for changes on ${head}`);
+
+    await l.ok(START("review"));
+    const unnamed = await l.ok(FINISH_REVIEW("T-001-A4", "accept"));
+    expect(unnamed.err).toContain("nf attempt update T-001-A4 --add-commit <sha>");
+    expect((await l.nf(integrate)).code).toBe(1);
+    await l.ok(["attempt", "update", "T-001-A4", "--add-commit", head]);
+    await l.ok(integrate);
+    const text = (await l.ok(["attempt", "show", "T-001-A2"])).out;
+    expect(text).toContain("verdict: changes");
+    expect(text).toContain(`reviewed head: ${head}`);
+  });
+
+  test("an override starts an integration past the verdict and is recorded", async () => {
+    const l = await lab({ gate: ALWAYS });
+    const head = await deliveredBoth(l);
+    await l.ok(START("review"));
+    await l.ok(FINISH_REVIEW("T-001-A2", "changes", "--reviewed-head", head));
+    await l.ok(START("integration", "--branch", "main", "--override", "--reason", "hotfix"));
+    const overrides = (await l.task()).events.filter((e: any) => e.kind === "override");
+    expect(overrides.at(-1).note).toContain("hotfix");
+  });
+
+  test("a rejected, repaired, accepted and reopened task is next again", async () => {
+    const l = await lab();
+    const head = await deliveredBoth(l);
+    await repairedOnce(l, head);
+    for (const item of [1, 2]) await l.ok(CHECK(item));
+    await l.ok(["task", "deliver", "T-001"]);
+    await l.ok(["task", "accept", "T-001"]);
+    await l.ok(["task", "set", "T-001", "--status", "todo", "--reopen"]);
+    expect((await l.ok(["task", "next"])).out).toContain("T-001");
+  });
+
+  test("reject refuses a task that is not in review", async () => {
+    const l = await lab();
+    const before = l.rows();
+    const refused = await l.nf(["task", "reject", "T-001", "--comment", "no"]);
+    expect(refused.code).toBe(1);
+    expect(refused.err).toContain("T-001 is todo; only a task in review can be rejected");
+    expect(l.rows()).toBe(before);
   });
 });

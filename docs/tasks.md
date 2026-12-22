@@ -12,7 +12,7 @@ nf task show OR-001
 
 `nf task list` takes `--status` and `--all-projects`; its `--json` prints one summary per task — key,
 title, status, kind, profile, strategy, ui, parents and needs dependencies, the acceptance item count
-and how many pass, `blocker` and `decision_needed` (`null` when empty) and `updated_at` — and
+and how many pass and are not stale, `blocker` and `decision_needed` (`null` when empty) and `updated_at` — and
 `--json --full` prints the whole record. `nf task next`
 prints the next ready task, and `nf task show` takes `--events` for the history. Commands print
 compact text; add `--json` for machine output. A rejected operation exits non-zero with a one-line
@@ -50,13 +50,13 @@ they were written with: the audit trail is append-only.
 | `proposed` | Suggested, waiting for a person's `nf task approve` | `todo`, `cancelled` |
 | `todo` | Approved, not started | `working`, `cancelled` |
 | `working` | A writing attempt has started | `review`, `blocked`, `cancelled` |
-| `review` | The work is done and every check has a recorded result | `done`, `working`, `cancelled` |
+| `review` | The work is done and every check has a result on it | `done`, `working`, `cancelled` |
 | `blocked` | Waiting on a stated condition | `todo`, `cancelled` |
 | `done`, `cancelled` | Closed; `--reopen` returns it to `todo` | |
 
 Starting a writing attempt moves the task to `working`, also from `review`. A writing attempt that
-succeeds moves it to `review` unless a check is still unverified: then it stays in `working` and the
-note names the missing ones.
+succeeds moves it to `review` unless a check is still unverified or [stale](#stale-results): then it
+stays in `working` and the note names the missing ones.
 
 ## Deliver
 
@@ -77,12 +77,12 @@ nf task accept OR-001
    [proposed](attempts.md#proposed-evidence);
 4. moves the task to `review`.
 
-`--pass all` covers the unverified items. An item that already passed or failed changes only when you give
-its number. An item without proposed evidence makes the command fail, naming the item and the
+`--pass all` covers the unverified and [stale](#stale-results) items. Any other item that already passed
+or failed changes only when you give its number. An item without proposed evidence makes the command fail, naming the item and the
 `nf task check` to run. After any refusal the store is as it was. An integration is not delivered: finish
 it with `nf attempt finish`.
 
-Items you leave out stay unverified and are listed. As with `nf attempt finish`, they keep the task in
+Items you leave out stay unverified or stale and are listed with the command that confirms them. As with `nf attempt finish`, they keep the task in
 `working`; check them and deliver again.
 
 Then it runs [`nf review decide`](review-gate.md) and prints whether the change needs a review, why, and
@@ -92,7 +92,8 @@ one. With `--json`, `decision` is then `null` and `decision_error` holds the rea
 
 ## Reject
 
-`nf task reject OR-001 --comment "..."` sends a task in `review` back to `working`; see
+`nf task reject OR-001 --comment "..."` sends a task in `review` back to `working` and refuses any other
+status; see
 [UI review](ui-review.md#reject-with-a-comment).
 
 ## Acceptance
@@ -109,14 +110,36 @@ nf task accept OR-001
 Start the evidence with `cmd:` when a command verifies it; the [review gate](review-gate.md) can
 count those.
 
+### Stale results
+
+Each result records the attempt it was checked on (the live implementation or integration, else the
+latest succeeded one), that attempt's last recorded commit when there is one, and the time. When an
+implementation or repair starts later, the result is stale: it says nothing about the new work. Review
+and integration attempts leave results as they are.
+
+`nf task show` keeps the old result and evidence and says where they come from:
+
+```text
+  1. [stale pass] GET /health answers 200  -- cmd: npm test  (checked on OR-001-A1, before OR-001-A2 started)
+```
+
+With `--json` the item has `attempt`, `commit`, `checked_at` and, only while it is stale,
+`stale_since`, the attempt that made it so. The first three are absent when unknown. The board shows a
+stale item as not verified, with the same explanation. Checking the item again, with `nf task check` or
+`nf task deliver --pass`, clears the mark. Until then the task neither moves to `review` nor closes.
+
+### Closing a task
+
 `nf task accept` and `nf task set --status done` run the same checks before they close a task:
 
-- every acceptance check passed;
+- every acceptance check passed, and none is stale;
+- no review that asked for changes still stands: a later implementation or integration succeeded, or a
+  later review accepted that commit or the [current head](review-gate.md#the-review-an-integration-needs);
 - the task's children are closed (next section);
 - a design task, or a large interface change, has a person's approval, and a `ui` task has its
   screenshots ([UI review and design tasks](ui-review.md)).
 
-`--override --reason "..."` bypasses open children and records it. It does not bypass the design
+`--override --reason "..."` bypasses open children and a standing review, and records it. It does not bypass the design
 and UI checks. A close is checked as the task was and as it now is, so `--kind` or `--ui`/`--no-ui` in
 the same call cannot skip a check: change the kind or the flag in a separate call. Acceptance works
 the same way: a call that closes the task cannot drop a criterion that does not pass, with

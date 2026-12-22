@@ -24,8 +24,8 @@ Implement here. Never register subagents; `nf sync` finds them.
    item. It records the commits; act on any `note:`.
    `nf attempt report <attempt> --kind result --check "1=cmd: <command>" --check "2=<evidence>"`
 3. `nf task deliver <task> --pass all` finishes the attempt. Follow its `next:` lines.
-   A repair: deliver with `--pass 1,2`, since `all` keeps earlier results. A review: a separate review
-   attempt, run by a different thread with the nf-review skill, or ask the user.
+   A repair: `--check` every item again. A review: a separate attempt, run by a different
+   thread with the nf-review skill and finished with its `--verdict`, or ask the user.
 4. `nf task accept <task>` once every item passes and the change is merged. Pass
    `--approved-by-user` only after the user approves in their own words, in chat or on the board;
    never infer it. NF asks for it on every design task and `large` or unsized UI change.

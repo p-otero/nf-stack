@@ -26,6 +26,25 @@ older nf refuses it before opening it: it prints the store's version, its own la
 command that updates it (`npm i -g @p.otero/nf-stack@latest` from an npm install, or
 `git pull && bun install` from a checkout), and touches nothing.
 
+## Upgrading from 0.7.0
+
+### The store moves to schema v17
+
+The first 0.7.1 command moves the store to schema v17 and first writes a backup,
+`$NF_HOME/backups/nf-pre-v16-<timestamp>.db`. After that, 0.7.0 cannot open the store. To go back,
+follow the steps of [the next section](#the-store-moves-to-schema-v16) with that backup and
+`npm i -g @p.otero/nf-stack@0.7.0`; it loses any task changes made since the upgrade.
+
+Every acceptance result and its evidence stay. A result gets the attempt it was checked on when its
+check is in the task's history, and none becomes stale until another implementation or repair starts.
+
+### A review ends with a verdict
+
+`nf attempt finish --status succeeded` on a review attempt is refused without
+`--verdict accept|changes`. Add `--reviewed-head <sha>`, the commit the reviewer read. Reviews that
+ended before the upgrade keep opening an integration as they did. See
+[Review gate](review-gate.md#the-review-an-integration-needs).
+
 ## Upgrading from 0.6.0
 
 ### The store moves to schema v16

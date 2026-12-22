@@ -148,6 +148,8 @@ export const COMMAND_SPECS = {
   "attempt finish": {
     status: { type: "string" },
     outcome: { type: "string" },
+    verdict: { type: "string" },
+    "reviewed-head": { type: "string" },
     "failure-class": { type: "string" },
     "failure-detail": { type: "string" },
     "retry-at": { type: "string" },
