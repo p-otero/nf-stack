@@ -631,6 +631,54 @@ describe("nf's Tailscale entry and the board's lifecycle", () => {
     expect(at.tailscale.serveConfig()).toEqual(ours(at.port));
   });
 
+  test("a board too busy to answer keeps its entry, and a write waits about a second for it", async () => {
+    const at = await newHome();
+    writeState(at, "private.json", { host: TAILNET_HOST, port: at.port });
+    writeFileSync(join(at.home, "config.yaml"), "serve:\n  autoStart: true\n");
+    const repo = tmp("nf-private-repo-");
+    execFileSync("git", ["init", "-q", "-b", "main"], { cwd: repo });
+    const inRepo = { ...at, home: repo };
+    expect((await nf(inRepo, ["init", "--prefix", "PV"])).code).toBe(0);
+    const add = async () => {
+      const started = Date.now();
+      const run = await nf(inRepo, [
+        "task",
+        "add",
+        "--title",
+        "Busy",
+        "--goal",
+        "g",
+        "--acceptance",
+        "a",
+      ]);
+      return { ...run, ms: Date.now() - started };
+    };
+    const busy = createServer(() => undefined);
+    await new Promise<void>((resume) => busy.listen(at.port, "127.0.0.1", resume));
+    try {
+      const quiet = await add();
+      expect(quiet).toMatchObject({ code: 0, err: "" });
+
+      writeState(at, "tailnet.json", { port: at.port });
+      at.tailscale.set({ serve: ours(at.port) });
+      const status = await nf(at, ["serve", "status"]);
+      expect(status.code).toBe(0);
+      expect(status.err).toBe("");
+      const write = await add();
+      expect(write).toMatchObject({ code: 0, err: "" });
+      expect(write.ms - quiet.ms).toBeLessThan(2_500);
+      expect(at.tailscale.calls()).toEqual([]);
+      expect(at.tailscale.serveConfig()).toEqual(ours(at.port));
+      expect(existsSync(join(at.home, "serve", "tailnet.json"))).toBe(true);
+    } finally {
+      busy.closeAllConnections();
+      await new Promise((resume) => busy.close(resume));
+    }
+    const freed = await nf(at, ["serve", "status"]);
+    expect(freed.err).toContain("private access paused until the board starts again");
+    expect(at.tailscale.serveConfig()).toEqual({ TCP: {}, Web: {} });
+  });
+
   test("--private on with the board down says when it cannot remove a leftover entry", async () => {
     const at = await newHome();
     at.tailscale.set({ serve: ours(at.port), refusal: BUSY });

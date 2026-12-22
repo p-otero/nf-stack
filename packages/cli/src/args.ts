@@ -136,6 +136,50 @@ export const portValue = (
   return Effect.succeed(port);
 };
 
+const takesValue = (spec: Spec, arg: string): boolean => {
+  if (!arg.startsWith("--") || arg.includes("=")) return false;
+  const name = arg.slice(2);
+  const def = Object.hasOwn(spec, name)
+    ? spec[name]
+    : Object.hasOwn(COMMON, name)
+      ? COMMON[name]
+      : undefined;
+  return def?.type === "string";
+};
+
+const isDashValue = (word: string): boolean => word.startsWith("-") && !word.startsWith("--");
+
+/**
+ * The arguments parseArgs reads, and the words that stand where an option name may. parseArgs
+ * refuses `--note -h` as ambiguous, so a word with one leading dash after a string option becomes
+ * its value as `--note=-h`; a `--word` there still fails as a forgotten value.
+ */
+export function readArgv(
+  argv: readonly string[],
+  spec: Spec,
+): { readonly args: string[]; readonly optionWords: string[] } {
+  const args: string[] = [];
+  const optionWords: string[] = [];
+  let index = 0;
+  while (index < argv.length) {
+    const arg = argv[index] ?? "";
+    const next = argv[index + 1];
+    if (arg === "--") {
+      args.push(...argv.slice(index));
+      break;
+    }
+    if (takesValue(spec, arg) && next !== undefined) {
+      args.push(...(isDashValue(next) ? [`${arg}=${next}`] : [arg, next]));
+      index += 2;
+    } else {
+      args.push(arg);
+      optionWords.push(arg);
+      index += 1;
+    }
+  }
+  return { args, optionWords };
+}
+
 export const parse = Effect.fn("cli.args.parse")(function* (
   argv: string[],
   spec: Spec,
@@ -144,7 +188,7 @@ export const parse = Effect.fn("cli.args.parse")(function* (
   const out = yield* Effect.try({
     try: () =>
       parseArgs({
-        args: argv,
+        args: readArgv(argv, spec).args,
         options: { ...COMMON, ...spec },
         allowPositionals: true,
         strict: true,

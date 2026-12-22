@@ -23,11 +23,12 @@ const Health = Schema.Struct({
 export type Health = typeof Health.Type;
 const decodeHealth = Schema.decodeUnknownOption(Schema.fromJsonString(Health));
 
-/** What answers on a port: nothing, an `nf serve`, or something that is not one (or is stuck). */
+/** What holds a port: nothing, an `nf serve`, something else, or a process too slow to answer. */
 export type Holder =
   | { readonly kind: "free" }
   | { readonly kind: "nf"; readonly health: Health }
-  | { readonly kind: "other" };
+  | { readonly kind: "other" }
+  | { readonly kind: "silent" };
 
 export const ownHealth = (options: {
   readonly version: string;
@@ -58,28 +59,28 @@ export function portIsFree(port: number, timeoutMs: number): Promise<boolean> {
 
 export function portHolder(port: number, timeoutMs: number): Promise<Holder> {
   return new Promise((resume) => {
-    const req = request(
-      { host: HOST, port, path: HEALTH_API, agent: false, signal: AbortSignal.timeout(timeoutMs) },
-      (res) => {
-        let body = "";
-        res.setEncoding("utf8");
-        res.on("data", (chunk: string) => {
-          body += chunk;
-          if (body.length > MAX_HEALTH_BYTES) res.destroy();
-        });
-        res.on("error", () => resume({ kind: "other" }));
-        res.on("close", () => {
-          const health = decodeHealth(body);
-          resume(
-            res.statusCode === 200 && Option.isSome(health)
-              ? { kind: "nf", health: health.value }
-              : { kind: "other" },
-          );
-        });
-      },
-    );
+    const signal = AbortSignal.timeout(timeoutMs);
+    const unanswered = (): Holder => (signal.aborted ? { kind: "silent" } : { kind: "other" });
+    const req = request({ host: HOST, port, path: HEALTH_API, agent: false, signal }, (res) => {
+      let body = "";
+      res.setEncoding("utf8");
+      res.on("data", (chunk: string) => {
+        body += chunk;
+        if (body.length > MAX_HEALTH_BYTES) res.destroy();
+      });
+      res.on("error", () => resume(unanswered()));
+      res.on("close", () => {
+        if (!res.complete) return resume(unanswered());
+        const health = decodeHealth(body);
+        resume(
+          res.statusCode === 200 && Option.isSome(health)
+            ? { kind: "nf", health: health.value }
+            : { kind: "other" },
+        );
+      });
+    });
     req.on("error", (error) =>
-      resume({ kind: errnoCode(error) === "ECONNREFUSED" ? "free" : "other" }),
+      resume(errnoCode(error) === "ECONNREFUSED" ? { kind: "free" } : unanswered()),
     );
     req.end();
   });

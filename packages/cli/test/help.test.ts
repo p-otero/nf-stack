@@ -1,4 +1,8 @@
 import { describe, expect, test } from "bun:test";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   ACCEPTANCE_RESULTS,
   ACTOR_ROLES,
@@ -228,4 +232,65 @@ describe("help commands", () => {
       expect(result.err).toMatch(/^nf: unknown /);
     }
   });
+});
+
+describe("-h as the value of an option", () => {
+  test("is recorded as the value, and asks for help only where an option name stands", async () => {
+    const home = realpathSync(mkdtempSync(join(tmpdir(), "nf-help-home-")));
+    const cwd = realpathSync(mkdtempSync(join(tmpdir(), "nf-help-repo-")));
+    const nf = async (args: string[]) => {
+      let out = "";
+      let err = "";
+      const code = await main(
+        args,
+        { out: (text) => (out += text), err: (text) => (err += text), readStdin: async () => null },
+        { NF_HOME: home, NF_OFFLINE: "1" },
+        cwd,
+      );
+      return { code, out, err };
+    };
+    try {
+      execFileSync("git", ["init", "-q", "-b", "main"], { cwd });
+      expect((await nf(["init", "--prefix", "HV"])).code).toBe(0);
+      const add = await nf(["task", "add", "--title", "-h", "--goal", "-g", "--acceptance", "-h"]);
+      expect(add).toEqual({ code: 0, out: "HV-001  todo      -h\n", err: "" });
+
+      expect(await nf(["task", "intervene", "HV-001", "--note", "-h"])).toEqual({
+        code: 0,
+        out: "HV-001  interventions 1\n",
+        err: "",
+      });
+      const shown = await nf(["task", "show", "HV-001", "--events"]);
+      expect(shown.out).toContain("goal: -g\n");
+      expect(shown.out).toContain("  1. [unverified] -h\n");
+      expect(shown.out).toMatch(/ user intervention {2}-h\n/);
+
+      const intervenePage = { code: 0, out: `${page("task intervene")}\n`, err: "" };
+      expect(await nf(["task", "intervene", "HV-001", "-h"])).toEqual(intervenePage);
+      expect(await nf(["task", "intervene", "HV-001", "--note", "-h", "-h"])).toEqual(
+        intervenePage,
+      );
+      expect(await nf(["task", "intervene", "HV-001", "--note=-h", "--help"])).toEqual(
+        intervenePage,
+      );
+      expect(await nf(["task", "show", "HV-001", "--events", "-h"])).toEqual({
+        code: 0,
+        out: `${page("task show")}\n`,
+        err: "",
+      });
+      expect(await nf(["task", "set", "HV-001", "--status", "-h"])).toEqual({
+        code: 1,
+        out: "",
+        err: "nf: invalid status '-h' (one of proposed|todo|working|review|blocked|done|cancelled)\n",
+      });
+      expect(await nf(["question", "list", "--search", "-h"])).toEqual({
+        code: 0,
+        out: "no questions\n",
+        err: "",
+      });
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  }, 30_000);
 });

@@ -32,6 +32,18 @@ What changed for people who use `nf`, newest first. How to update is in
   Inside a T3 thread only the thread that asked closes its question, unless `--force <reason>`.
   [Details](docs/board.md#inbox). (NF-137)
 
+### Fixed
+
+- A board busy for a few seconds is no longer taken for another program. `nf serve status` says it
+  is running but slow to answer, `nf serve --background` reuses it instead of failing with
+  `port_in_use`, and a command that starts the board no longer removes its private Tailscale access.
+  Those commands wait about a second for the board's answer. (NF-148)
+- `-h` right after an option that takes a value is that value: `nf task intervene NF-001 --note -h`
+  records the note `-h`. Where an option name stands, `-h` and `--help` still print the help.
+  (NF-148)
+- The Git tab asks git for its version again after that failed, instead of using the slower
+  per-branch reads until nf restarts. (NF-148)
+
 ## 0.6.0 (2026-12-22)
 
 Ordinary work now closes in three commands: `nf attempt start`, `nf task deliver` and, once the change is

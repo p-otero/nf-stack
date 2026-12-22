@@ -20,7 +20,7 @@ import {
   portIsFree,
   sameHome,
 } from "./serve-health.ts";
-import type { Health } from "./serve-health.ts";
+import type { Health, Holder } from "./serve-health.ts";
 import { launchServer, startWithoutWaiting } from "./serve-launch.ts";
 import { portsToRelease, releaseEntry } from "./serve-tailnet.ts";
 import type { LaunchOptions } from "./serve-launch.ts";
@@ -42,6 +42,7 @@ import {
 
 const ASKED_PROBE_MS = 5_000;
 const AUTO_PROBE_MS = 250;
+const AUTO_LEFTOVER_MS = 1_000;
 const START_MS = 60_000;
 const STOP_MS = 30_000;
 const POLL_MS = 100;
@@ -112,6 +113,8 @@ export const afterBackgroundEnd = Effect.fn("cli.serve.afterBackgroundEnd")(func
 interface Running {
   readonly port: number;
   readonly health: Health;
+  /** It did not answer in time, and the home's record names it as a live server on the port. */
+  readonly busy: boolean;
 }
 
 const startFailed = (home: string): NfError =>
@@ -119,14 +122,6 @@ const startFailed = (home: string): NfError =>
     code: "serve_failed",
     message: `the background nf serve did not start: ${lastLogLine(home) || "no output"} (log: ${logFile(home)})`,
   });
-
-/** The server that answers for this home on the port, whoever started it. */
-async function ownServer(home: string, port: number): Promise<Running | null> {
-  const holder = await portHolder(port, ASKED_PROBE_MS);
-  return holder.kind === "nf" && sameHome(holder.health.nfHome, home)
-    ? { port, health: holder.health }
-    : null;
-}
 
 /** Only says whether waiting still makes sense: a reused pid costs time, never a signal. */
 function isAlive(pid: number | null): boolean {
@@ -136,6 +131,35 @@ function isAlive(pid: number | null): boolean {
   } catch (error) {
     return errnoCode(error) === "EPERM";
   }
+}
+
+/** This home's board on the port, whoever started it: one that answers, or one too busy to. */
+export function ownBoard(home: string, port: number, holder: Holder): Running | null {
+  if (holder.kind === "nf") {
+    return sameHome(holder.health.nfHome, home)
+      ? { port, health: holder.health, busy: false }
+      : null;
+  }
+  if (holder.kind !== "silent") return null;
+  const record = readRecord(home);
+  if (record === null || record.port !== port || !isAlive(record.pid)) return null;
+  const health: Health = {
+    app: "nf",
+    version: record.version,
+    nfHome: home,
+    pid: record.pid,
+    background: true,
+  };
+  return { port, health, busy: true };
+}
+
+const ownServer = async (home: string, port: number): Promise<Running | null> =>
+  ownBoard(home, port, await portHolder(port, ASKED_PROBE_MS));
+
+/** A server being started counts once it answers, so a busy one it replaces is not taken for it. */
+async function answering(home: string, port: number): Promise<Running | null> {
+  const running = await ownServer(home, port);
+  return running?.busy === false ? running : null;
 }
 
 /* oxlint-disable no-await-in-loop -- each turn waits for another process */
@@ -149,12 +173,12 @@ async function waitUntilRunning(
   while (Date.now() < deadline) {
     const starting = isAlive(launched);
     const record = readRecord(home);
-    const running = record === null ? null : await ownServer(home, record.port);
+    const running = record === null ? null : await answering(home, record.port);
     const pid = running?.health.pid;
     if (running !== null && pid === record?.pid && pid !== replaced) return running;
     const another = record !== null && record.pid !== replaced && isAlive(record.pid);
     if (!starting && !another) {
-      const terminal = port === 0 ? null : await ownServer(home, port);
+      const terminal = port === 0 ? null : await answering(home, port);
       if (terminal !== null && terminal.health.pid !== replaced) return terminal;
       break;
     }
@@ -211,12 +235,17 @@ async function start(
   let replaced: number | undefined;
   if (port !== 0) {
     const holder = await portHolder(port, ASKED_PROBE_MS);
-    if (holder.kind === "other") throw portInUse(port);
+    const own = ownBoard(home, port, holder);
+    if (own?.busy === true) {
+      endStart(home);
+      return { ...own, reused: true };
+    }
+    if (holder.kind === "other" || holder.kind === "silent") throw portInUse(port);
     if (holder.kind === "nf") {
       if (!sameHome(holder.health.nfHome, home)) throw homeMismatch(port, holder.health.nfHome);
       if (!isReplaceable(holder, home, version())) {
         endStart(home);
-        return { port, health: holder.health, reused: true };
+        return { port, health: holder.health, busy: false, reused: true };
       }
       replaced = holder.health.pid;
     }
@@ -237,12 +266,13 @@ export const startInBackground = Effect.fn("cli.serve.start")(function* (
   prepareState(home);
   const started = yield* asked(() => start(cli, home, requested, unlessStopped));
   if (started === null) return yield* Effect.void;
-  const { port, health, reused } = started;
+  const { port, health, busy, reused } = started;
   const url = boardUrl(port);
   return yield* cli.emit(
-    { url, port, pid: health.pid ?? null, background: health.background === true, reused },
+    { url, port, pid: health.pid ?? null, background: health.background === true, reused, busy },
     () =>
       `nf serve: ${reused ? "already running" : "running"} at ${url} ${placeText(health)}${pidText(health)}` +
+      (busy ? ", slow to answer" : "") +
       (health.background === true ? "; stop it with 'nf serve stop'" : ""),
   );
 });
@@ -260,14 +290,19 @@ const autoStart = Effect.fn("cli.serve.autoStartState")(function* (cli: CliServi
 });
 
 /**
- * `tailscale serve --bg` outlives a board that crashed or a reboot. While no board of this home
- * answers on the port nf published, its entry would forward the tailnet to whatever takes the port.
+ * `tailscale serve --bg` outlives a board that crashed or a reboot. While the port nf published is
+ * free, or answers without this home's board, its entry would forward the tailnet to whatever takes
+ * the port. A port that does not answer in time may hold the board while it is busy, so it keeps it.
  */
-const releaseLeftover = Effect.fn("cli.serve.releaseLeftover")(function* (cli: CliService) {
+const releaseLeftover = Effect.fn("cli.serve.releaseLeftover")(function* (
+  cli: CliService,
+  probeMs: number,
+) {
   const home = homeOf(cli);
   const port = readPublishedPort(home);
   if (port === null) return;
-  const holder = yield* Effect.promise(() => portHolder(port, ASKED_PROBE_MS));
+  const holder = yield* Effect.promise(() => portHolder(port, probeMs));
+  if (holder.kind === "silent") return;
   if (holder.kind === "nf" && sameHome(holder.health.nfHome, home)) return;
   const line = yield* Effect.promise(() => releaseEntry(home, { env: cli.env }, port));
   if (line !== null) cli.io.err(`note: ${line}\n`);
@@ -278,13 +313,14 @@ const row = (label: string, text: string) => `  ${label.padEnd(12)}${text}`;
 const status = Effect.fn("cli.serve.status")(function* (argv: string[]) {
   const cli = yield* Cli;
   yield* parse(argv, COMMAND_SPECS["serve status"], 0);
-  yield* releaseLeftover(cli);
+  yield* releaseLeftover(cli, ASKED_PROBE_MS);
   const home = homeOf(cli);
   const port = recordedPort(home);
   const auto = yield* autoStart(cli);
   const holder = yield* Effect.promise(() => portHolder(port, ASKED_PROBE_MS));
-  const health =
-    holder.kind === "nf" && sameHome(holder.health.nfHome, home) ? holder.health : null;
+  const own = ownBoard(home, port, holder);
+  const health = own?.health ?? null;
+  const busy = own?.busy === true;
   const background = health?.background === true;
   const stop = background ? "nf serve stop" : "Ctrl+C in the terminal that runs it";
   const held =
@@ -292,10 +328,13 @@ const status = Effect.fn("cli.serve.status")(function* (argv: string[]) {
       ? null
       : holder.kind === "nf"
         ? `port ${String(port)} serves NF_HOME ${holder.health.nfHome}`
-        : `port ${String(port)} is in use by another process`;
+        : holder.kind === "silent"
+          ? `port ${String(port)} is in use by a process that does not answer`
+          : `port ${String(port)} is in use by another process`;
   return yield* cli.emit(
     {
       running: health !== null,
+      busy,
       url: health === null ? null : boardUrl(port),
       port,
       pid: health?.pid ?? null,
@@ -312,7 +351,7 @@ const status = Effect.fn("cli.serve.status")(function* (argv: string[]) {
       [
         health === null
           ? `nf serve: not running${held === null ? "" : `; ${held}`}`
-          : `nf serve: running at ${boardUrl(port)} ${placeText(health)}`,
+          : `nf serve: running at ${boardUrl(port)} ${placeText(health)}${busy ? ", slow to answer" : ""}`,
         ...(health === null
           ? [row("start", "nf serve --background")]
           : [
@@ -363,7 +402,7 @@ export const SERVE_COMMANDS = { status, stop };
 
 const startIfDown = Effect.gen(function* () {
   const cli = yield* Cli;
-  yield* Effect.ignoreCause(releaseLeftover(cli));
+  yield* Effect.ignoreCause(releaseLeftover(cli, AUTO_LEFTOVER_MS));
   if (!(yield* autoStart(cli)).on) return;
   const home = homeOf(cli);
   const record = readRecord(home);
