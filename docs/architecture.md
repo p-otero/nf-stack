@@ -131,6 +131,10 @@ SQLite-only function in a query. Anything that breaks one of them is a finding b
 | `attempt_attachments` | 131 | Recorded screenshots, recordings and files of an attempt | `attachments.persistence.ts` (`addAttachment`, `removeAttachments`) | `id`, `machine_id`, `attempt_id`, `kind` (`screenshot`/`recording`/`file`), `theme` (`light`/`dark`), `name`, `path`, `bytes`, `sha256`, `created_at` |
 | `coordinator_threads` | 0 | Extra coordinator threads of a project (v9) | `coordinators.persistence.ts` (`registerCoordinatorThread`, which also re-derives the project's attempts without a coordinator) | `project_id`, `thread_id` (PK with project), `created_at` |
 | `coordinator_notices` | 0 | The outbox of a board decision: the message for one decision event and what became of its delivery (v12) | `coordinator-notices.persistence.ts` (`enqueueNotice`, `claimNotice`, `markNoticeResult`, `markNoticeExpired`, `requeueNotice`, `reclaimStaleNotice`, `listDrainableNotices`, `listStaleNotices`) | `id`, `project_id`, `task_id`, `task_event_id` (unique), `thread_id`, `text`, `state` (6 values), `error_kind` (5 values), `reason`, `delivery` (`started`/`queued`), `t3_message_id`, `t3_run_id`, `tries`, `created_at`, `updated_at` |
+| `coordinator_messages` | 0 | The outbox of the Inbox's Send: one message of answers to one asking thread; never expires (v16) | `questions.persistence.ts` (`insertMessage`, `claimMessage`, `markMessageResult`, `requeueMessage`, `reclaimStaleMessage`, `listUndeliveredMessages`, `listRecentMessages`) | `id`, `project_id`, `machine_id`, `thread_id`, `text`, `state` (`pending`/`sending`/`sent`/`failed`), `error_kind` (5 values), `reason`, `delivery`, `t3_message_id`, `t3_run_id`, `tries`, `created_at`, `updated_at` |
+| `questions` | 0 | A question a coordinator asked with `nf question ask`, and how it closed (v16); its key is `<prefix>-Q<seq>` | `questions.persistence.ts` (`insertQuestion`, `findQuestion`, `listQuestions`, `countWaitingQuestions`, `closeQuestion`, `linkQuestionsToMessage`) | `id`, `project_id`, `seq` (unique per project), `machine_id`, `environment_id`, `thread_id`, `thread_title`, `title`, `context`, `options` (JSON `[{ id, label, detail }]`), `recommended`, `recommendation_reason`, `state` (`waiting`/`answered`/`answered_in_chat`/`withdrawn`), `answer_option`, `answer_text`, `closed_by` (actor role), `close_reason`, `message_id`, `asked_at`, `closed_at`, `updated_at` |
+| `question_blocks` | 0 | The tasks a question blocks (v16) | `questions.persistence.ts` (`insertQuestion`) | `question_id`, `task_id` (PK) |
+| `question_files` | 0 | Files a question carries, shaped like `attempt_attachments` (v16); nothing writes it yet | — | `id`, `machine_id`, `question_id`, `kind`, `theme`, `name`, `path`, `bytes`, `sha256`, `created_at` |
 
 A writing attempt (`implementation`, `integration`) steps its task along the contract: `startAttempt`
 moves it `todo` or `review` → `working` and a `succeeded` attempt moves it `working` → `review`, each
@@ -181,6 +185,11 @@ in `persistence/**` on the reference store.
 | `sqlite_autoindex_coordinator_notices_1`, `_2` | `coordinator_notices (id)`, `(task_event_id)` UNIQUE | identity; one notice per decision event |
 | `coordinator_notices_project` | `coordinator_notices (project_id, task_id, id)` | `listLatestNotices`: the newest notice of every task of a project |
 | `coordinator_notices_state` | `coordinator_notices (state, created_at)` | `listDrainableNotices`: the pending and failed notices in age order |
+| `coordinator_messages_state` | `coordinator_messages (state, created_at)` | `listUndeliveredMessages`: the drain's pending, failed and stale messages |
+| `coordinator_messages_project` | `coordinator_messages (project_id, created_at)` | `listRecentMessages`: a project's recent messages for the Inbox |
+| `sqlite_autoindex_questions_2` | `questions (project_id, seq)` UNIQUE | question keys |
+| `questions_state` | `questions (state, project_id, asked_at)` | the Inbox's waiting questions and counts |
+| `question_files_question` | `question_files (question_id, id)` | files of a question |
 
 v10 dropped `usage_events_ts`, `task_deps_reverse`, `coordinator_threads_thread` and
 `subagent_spawns_child`: no statement constrained those leading columns, and every read that could
@@ -289,7 +298,7 @@ migration is never edited, and no command alters the store outside `migrations.t
   existing task stays `implementation`), v12 adds `coordinator_notices`, the outbox of a board
   decision, v13 rebuilds `route_blocks` as a history ledger with `source`, `attempt_id` and
   `ends_at`, and v14 adds `route_blocks.probe_after` (windows already in the ledger get the
-  default 45 minutes) and the `route_probes` events, and v15 adds `task_deps.kind` (`parent`/`needs`, with existing edges becoming `needs`). Parent edges never block attempts; `needs` edges are satisfied by a done dependency or a succeeded integration on the starting attempt's target branch. `persistence/migration-sql.ts` holds the
+  default 45 minutes) and the `route_probes` events, and v15 adds `task_deps.kind` (`parent`/`needs`, with existing edges becoming `needs`), and v16 adds the question inbox: `questions`, `question_blocks`, `question_files` and `coordinator_messages`, the outbox of the Inbox's answers. Parent edges never block attempts; `needs` edges are satisfied by a done dependency or a succeeded integration on the starting attempt's target branch. `persistence/migration-sql.ts` holds the
   versioned SQL (v1 and v2, kept exactly as the previous implementation wrote them, in
   `persistence/migration-sql-legacy.ts`) and
   `persistence/migrations.ts` the runner; [Schema](#schema) reviews the result. Migrations run with

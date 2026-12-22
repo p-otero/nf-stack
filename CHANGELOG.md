@@ -3,6 +3,21 @@
 What changed for people who use `nf`, newest first. How to update is in
 [Upgrading](docs/upgrading.md). The data in `~/.nf` migrates by itself, after a backup.
 
+## 0.7.0 (unreleased)
+
+### Added
+
+- A coordinator asks you a question through NF instead of repeating it every turn:
+  `nf question ask --title "…" --option "…" --recommend 1 --why "…" --blocks NF-012` stores the
+  context, the options, its recommendation with the reason and the tasks the question blocks. The
+  board's new **Inbox** tab shows the waiting questions with a count, grouped by the coordinator that
+  asked. You pick an option or write an answer in place, and one **Send** gives each coordinator a
+  single message with only its own answers, through the same `t3 thread send` delivery as review
+  notices. An answer that is not delivered stays saved and is retried until it arrives or its thread
+  is gone; it never expires. `nf question withdraw` and `nf question answered` close a question the
+  coordinator no longer needs or that you answered in chat, and `nf question list` shows them.
+  [Details](docs/board.md#inbox). (NF-137)
+
 ## 0.6.0 (2026-12-22)
 
 Ordinary work now closes in three commands: `nf attempt start`, `nf task deliver` and, once the change is

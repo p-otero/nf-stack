@@ -84,6 +84,24 @@ start. Usage is written when a turn completes, so an attempt dispatched by the c
 before that turn is recorded; with no turn at or before the start, the first turn after it answers.
 `--coordinator-model` overrides the model.
 
+## Questions to the person
+
+```sh
+nf question ask --title "Can people buy without an account?" \
+  --context - --option "Yes, ask only for an email" --option "No, keep accounts" \
+  --recommend 1 --why "It removes the step people leave at" --blocks NF-012
+nf question list [--all | --state answered] [--thread <id>] [--search <text>] [--all-projects]
+nf question withdraw NF-Q1 --reason "the courier decides it"
+nf question answered NF-Q2 --option 2 [--text "…"]
+```
+
+`ask` records the asking thread (`$T3CODE_THREAD_ID`, or `--thread <id>`), this machine and, with
+`--environment-id`, the T3 environment, and prints the question's key, `<prefix>-Q<n>`. `--context -`
+reads the context from stdin, `--option "label :: detail"` adds a detail, and `--recommend` takes the
+option's number or label. The question waits on the board's [Inbox](board.md#inbox); the answer
+arrives in the asking thread as a message. `withdraw` and `answered` close it from the thread, the
+second for an answer given in chat; a question closes once, and a second close says who closed it.
+
 ## Prices
 
 Every price nf uses (`nf stats` costs, the policy's caps, `nf policy propose` and `resolve`) comes
