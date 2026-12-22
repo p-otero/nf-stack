@@ -8,10 +8,12 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  unlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { createServer, request } from "node:http";
-import { tmpdir } from "node:os";
+import { tmpdir, uptime } from "node:os";
 import { join } from "node:path";
 import {
   GUEST_LOGIN,
@@ -633,6 +635,7 @@ describe("nf's Tailscale entry and the board's lifecycle", () => {
 
   test("a board too busy to answer keeps its entry, and a write waits about a second for it", async () => {
     const at = await newHome();
+    writeState(at, "server.json", { port: at.port, pid: process.pid, version: "99.0.0" });
     writeState(at, "private.json", { host: TAILNET_HOST, port: at.port });
     writeFileSync(join(at.home, "config.yaml"), "serve:\n  autoStart: true\n");
     const repo = tmp("nf-private-repo-");
@@ -677,6 +680,67 @@ describe("nf's Tailscale entry and the board's lifecycle", () => {
     const freed = await nf(at, ["serve", "status"]);
     expect(freed.err).toContain("private access paused until the board starts again");
     expect(at.tailscale.serveConfig()).toEqual({ TCP: {}, Web: {} });
+  });
+
+  test("a silent process with no board record loses the entry", async () => {
+    const at = await newHome();
+    unlinkSync(join(at.home, "serve", "server.json"));
+    writeState(at, "private.json", { host: TAILNET_HOST, port: at.port });
+    writeState(at, "tailnet.json", { port: at.port });
+    at.tailscale.set({ serve: ours(at.port) });
+    const repo = tmp("nf-private-repo-");
+    execFileSync("git", ["init", "-q", "-b", "main"], { cwd: repo });
+    const inRepo = { ...at, home: repo };
+    expect((await nf(inRepo, ["init", "--prefix", "PV"])).code).toBe(0);
+    const silent = createServer(() => undefined);
+    await new Promise<void>((resume) => silent.listen(at.port, "127.0.0.1", resume));
+    try {
+      const add = await nf(inRepo, [
+        "task",
+        "add",
+        "--title",
+        "T",
+        "--goal",
+        "g",
+        "--acceptance",
+        "a",
+      ]);
+      expect(add.code).toBe(0);
+      expect(add.err).toContain("private access paused until the board starts again");
+      expect(at.tailscale.serveConfig()).toEqual({ TCP: {}, Web: {} });
+      expect(existsSync(join(at.home, "serve", "tailnet.json"))).toBe(false);
+    } finally {
+      silent.closeAllConnections();
+      await new Promise((resume) => silent.close(resume));
+    }
+  });
+
+  test("a board record from before this boot names nothing, whatever runs with its pid", async () => {
+    const at = await newHome();
+    writeState(at, "server.json", { port: at.port, pid: process.pid, version: "99.0.0" });
+    const beforeBoot = new Date(Date.now() - uptime() * 1000 - 60_000);
+    utimesSync(join(at.home, "serve", "server.json"), beforeBoot, beforeBoot);
+    const silent = createServer(() => undefined);
+    await new Promise<void>((resume) => silent.listen(at.port, "127.0.0.1", resume));
+    try {
+      const status = await nf(at, ["serve", "status"]);
+      expect(status.code).toBe(0);
+      expect(status.out).toStartWith(
+        `nf serve: not running; port ${at.port} is in use by a process that does not answer\n`,
+      );
+      const background = await nf(at, ["serve", "--background"]);
+      expect(background.code).toBe(1);
+      expect(background.err).toContain(`port ${at.port} is already in use by another process`);
+      const on = await nf(at, ["serve", "--private", "on"]);
+      expect(on.code).toBe(0);
+      expect(on.out).toContain("the board is not running, so nothing is published yet");
+      expect(at.tailscale.calls().some((args) => args.includes("--bg"))).toBe(false);
+      expect(JSON.stringify(at.tailscale.serveConfig())).not.toContain(`127.0.0.1:${at.port}`);
+      expect(existsSync(join(at.home, "serve", "tailnet.json"))).toBe(false);
+    } finally {
+      silent.closeAllConnections();
+      await new Promise((resume) => silent.close(resume));
+    }
   });
 
   test("--private on with the board down says when it cannot remove a leftover entry", async () => {

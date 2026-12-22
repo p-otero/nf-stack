@@ -1,3 +1,4 @@
+import { uptime } from "node:os";
 import { resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import * as Effect from "effect/Effect";
@@ -35,6 +36,7 @@ import {
   prepareState,
   readPublishedPort,
   readRecord,
+  recordWrittenAt,
   recordedPort,
   setStopped,
   trimLog,
@@ -49,6 +51,8 @@ const POLL_MS = 100;
 const WATCH_MS = 1_000;
 const CODE_WATCH_MS = 10_000;
 const UNINSTALLED_MS = 10 * 60_000;
+/** The boot time `os.uptime()` gives is a little off the wall clock that stamped the record. */
+const BOOT_MARGIN_MS = 2_000;
 
 type CliService = Cli["Service"];
 
@@ -123,7 +127,10 @@ const startFailed = (home: string): NfError =>
     message: `the background nf serve did not start: ${lastLogLine(home) || "no output"} (log: ${logFile(home)})`,
   });
 
-/** Only says whether waiting still makes sense: a reused pid costs time, never a signal. */
+/**
+ * Whether some process has the pid. A reused pid passes too: waiting on it only costs time, and
+ * `ownBoard` trusts a pid only from a record written since this boot.
+ */
 function isAlive(pid: number | null): boolean {
   if (pid === null || pid <= 0) return false;
   try {
@@ -133,7 +140,10 @@ function isAlive(pid: number | null): boolean {
   }
 }
 
-/** This home's board on the port, whoever started it: one that answers, or one too busy to. */
+/**
+ * This home's board on the port, whoever started it: one that answers, or one too busy to while the
+ * home's record, written since this boot, names a live process on the port.
+ */
 export function ownBoard(home: string, port: number, holder: Holder): Running | null {
   if (holder.kind === "nf") {
     return sameHome(holder.health.nfHome, home)
@@ -143,6 +153,9 @@ export function ownBoard(home: string, port: number, holder: Holder): Running | 
   if (holder.kind !== "silent") return null;
   const record = readRecord(home);
   if (record === null || record.port !== port || !isAlive(record.pid)) return null;
+  const writtenAt = recordWrittenAt(home);
+  const bootedAt = Date.now() - uptime() * 1000;
+  if (writtenAt === null || writtenAt < bootedAt - BOOT_MARGIN_MS) return null;
   const health: Health = {
     app: "nf",
     version: record.version,
@@ -290,9 +303,9 @@ const autoStart = Effect.fn("cli.serve.autoStartState")(function* (cli: CliServi
 });
 
 /**
- * `tailscale serve --bg` outlives a board that crashed or a reboot. While the port nf published is
- * free, or answers without this home's board, its entry would forward the tailnet to whatever takes
- * the port. A port that does not answer in time may hold the board while it is busy, so it keeps it.
+ * `tailscale serve --bg` outlives a board that crashed or a reboot. While no board of this home
+ * holds the port nf published, its entry would forward the tailnet to whatever takes the port. A
+ * port that does not answer in time keeps it only as `ownBoard`'s busy board.
  */
 const releaseLeftover = Effect.fn("cli.serve.releaseLeftover")(function* (
   cli: CliService,
@@ -302,8 +315,7 @@ const releaseLeftover = Effect.fn("cli.serve.releaseLeftover")(function* (
   const port = readPublishedPort(home);
   if (port === null) return;
   const holder = yield* Effect.promise(() => portHolder(port, probeMs));
-  if (holder.kind === "silent") return;
-  if (holder.kind === "nf" && sameHome(holder.health.nfHome, home)) return;
+  if (ownBoard(home, port, holder) !== null) return;
   const line = yield* Effect.promise(() => releaseEntry(home, { env: cli.env }, port));
   if (line !== null) cli.io.err(`note: ${line}\n`);
 });

@@ -112,9 +112,10 @@ and each NF home has one. On Windows it also outlives the agent: T3 Code ends an
 together, and the server is created outside that group through WMI. Where PowerShell or WMI is
 blocked it starts as a plain detached process, and ends with the agent. `nf serve status` prints its URL, pid, version, NF home, log and
 how to stop it.
-A board busy building a page can take seconds to answer. While the home's `serve/server.json` names
-a live process on the port, `nf serve status` says it is running but slow to answer, and
-`nf serve --background` reuses it instead of reporting the port as taken.
+A board busy building a page can take seconds to answer. While the home's `serve/server.json`, written
+since the machine last booted, names a live process on the port, `nf serve status` says it is running
+but slow to answer, and `nf serve --background` reuses it instead of reporting the port as taken.
+`nf serve stop` then waits up to 30 s for it to leave, and fails with `serve_stuck` if it is still busy.
 
 You rarely start it yourself. `nf attempt start`, `nf task add`, `nf task deliver` and
 `nf coordinator register` start it when nothing listens on its port, with one note on stderr. They
@@ -177,9 +178,11 @@ How it works:
   runs again, any other program that takes the port then is reachable from the tailnet, with no check
   of who asks. The next `nf serve status`, `nf serve stop`, `nf serve --private on` or command that
   starts the board in the background (`nf attempt start`, `nf task add`, `nf task deliver`,
-  `nf coordinator register`) removes that entry when the port is free, or when it answers without this
-  NF home's board. A port that does not answer in time keeps it, since that may be the board while it
-  is busy; those commands wait about a second for the answer.
+  `nf coordinator register`) removes that entry when no board of this NF home holds the port: it is
+  free, it answers without this home's board, or it does not answer in time and `serve/server.json`
+  names no live board started since the machine booted. Those writes wait at most about a second for
+  the answer. `nf serve status` waits up to 5 s for it and up to 5 s more for its own check, so up to
+  10 s on a busy board.
   To close the window at once after a crash, run `nf serve stop` or
   `tailscale serve --http=<port> off`. `--private on` while the board is down only records the choice. The background board keeps that choice after a
   restart, an update or a port change, and on a new port it moves the entry there.
