@@ -11,13 +11,10 @@ import type { ScopeAttemptRow } from "../persistence/usage-queries.persistence.t
 import { NO_MODEL } from "./telemetry-labels.ts";
 import {
   cacheSavings,
-  cacheShare,
   costQuantity,
-  measured,
   medianQuantity,
   perAccepted,
-  tokenQuantity,
-  tokenValue,
+  tokenFigures,
 } from "./telemetry-metrics.ts";
 import { costSummary } from "./usage-stats.ts";
 
@@ -85,9 +82,7 @@ function cacheContexts(input: {
         costToAcceptance,
         modeTasks.filter((task) => task.status === TASK_STATUS.DONE).length,
       ),
-      tokens: tokenQuantity(events),
-      cacheRead: measured(tokenValue(events, ["cache_read_tokens"])),
-      cacheShare: cacheShare(events),
+      ...tokenFigures(events),
       attempts: { newWork: attempts.length - repairAttempts, repair: repairAttempts },
     });
   }
@@ -106,13 +101,16 @@ function cacheModels(
     rows.push(event);
     byModel.set(id, rows);
   }
-  const models: TelemetryCacheModel[] = [...byModel].map(([id, rows]) => ({
-    id,
-    tokens: tokenQuantity(rows),
-    cacheRead: measured(tokenValue(rows, ["cache_read_tokens"])),
-    cacheShare: cacheShare(rows),
-    unpriced: cacheSavings(rows, prices).unpricedEvents,
-  }));
+  const models: TelemetryCacheModel[] = [...byModel].map(([id, rows]) => {
+    const { tokens, cacheRead, cacheShare } = tokenFigures(rows);
+    return {
+      id,
+      tokens,
+      cacheRead,
+      cacheShare,
+      unpriced: cacheSavings(rows, prices).unpricedEvents,
+    };
+  });
   return models.toSorted((a, b) => {
     const cached = (b.cacheRead.value ?? -1) - (a.cacheRead.value ?? -1);
     return cached !== 0 ? cached : a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
