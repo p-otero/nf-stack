@@ -77,7 +77,7 @@ The components come from the public `p-otero/eskais-ui` registry pinned to the E
 (`refs/tags/v0.5.0`) in `packages/board/components.json`. They are installed with shadcn: `theme`,
 `theme-glass`, `theme-liquid`, `font-geist`, `floating`, `card`, `liveness-indicator`, `appearance`,
 `agent-task-board`, `badge`, `chart`, `data-table`, `meter`, `stat`, `tabs`, `attachments`, `lightbox`,
-`stage-track`, `list-item`, `textarea`, `repository-select`, `commit-history`, `git-diff` and
+`stage-track`, `list-item`, `textarea`, `radio-group`, `repository-select`, `commit-history`, `git-diff` and
 `git-tree`.
 
 The `shadcn` devDependency stays on the exact version that wrote them, and `@ui-sdk/*` on

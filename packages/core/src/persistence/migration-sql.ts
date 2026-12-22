@@ -279,6 +279,75 @@ ALTER TABLE task_deps ADD COLUMN kind TEXT NOT NULL DEFAULT 'needs'
   CHECK (kind IN ('parent','needs'));
 `;
 
+/**
+ * v16 is the question inbox: a coordinator's question with its options and the tasks it blocks,
+ * and the outbox that carries the board's answers to the thread that asked, one message per send
+ * and thread. Each question keeps the machine and T3 environment it was asked on.
+ */
+const V16 = `
+CREATE TABLE coordinator_messages (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects (id),
+  machine_id TEXT NOT NULL,
+  thread_id TEXT NOT NULL,
+  text TEXT NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('pending','sending','sent','failed')),
+  error_kind TEXT CHECK (error_kind IS NULL OR error_kind IN ('t3_missing','server_not_running','unreachable','thread_not_found','rejected')),
+  reason TEXT,
+  delivery TEXT CHECK (delivery IS NULL OR delivery IN ('started','queued')),
+  t3_message_id TEXT,
+  t3_run_id TEXT,
+  tries INTEGER NOT NULL DEFAULT 0 CHECK (tries >= 0),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX coordinator_messages_state ON coordinator_messages (state, created_at);
+CREATE INDEX coordinator_messages_project ON coordinator_messages (project_id, created_at);
+CREATE TABLE questions (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects (id),
+  seq INTEGER NOT NULL,
+  machine_id TEXT NOT NULL,
+  environment_id TEXT,
+  thread_id TEXT NOT NULL,
+  thread_title TEXT,
+  title TEXT NOT NULL,
+  context TEXT,
+  options TEXT NOT NULL DEFAULT '[]',
+  recommended TEXT,
+  recommendation_reason TEXT,
+  state TEXT NOT NULL CHECK (state IN ('waiting','answered','answered_in_chat','withdrawn')),
+  answer_option TEXT,
+  answer_text TEXT,
+  closed_by TEXT CHECK (closed_by IS NULL OR closed_by IN ('coordinator','worker','reviewer','user','system')),
+  close_reason TEXT,
+  message_id TEXT REFERENCES coordinator_messages (id),
+  asked_at TEXT NOT NULL,
+  closed_at TEXT,
+  updated_at TEXT NOT NULL,
+  UNIQUE (project_id, seq)
+);
+CREATE INDEX questions_state ON questions (state, project_id, asked_at);
+CREATE TABLE question_blocks (
+  question_id TEXT NOT NULL REFERENCES questions (id),
+  task_id TEXT NOT NULL REFERENCES tasks (id),
+  PRIMARY KEY (question_id, task_id)
+);
+CREATE TABLE question_files (
+  id TEXT PRIMARY KEY,
+  machine_id TEXT NOT NULL,
+  question_id TEXT NOT NULL REFERENCES questions (id),
+  kind TEXT NOT NULL CHECK (kind IN ('screenshot','recording','file')),
+  theme TEXT CHECK (theme IS NULL OR theme IN ('light','dark')),
+  name TEXT NOT NULL,
+  path TEXT NOT NULL,
+  bytes INTEGER NOT NULL CHECK (bytes >= 0),
+  sha256 TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX question_files_question ON question_files (question_id, id);
+`;
+
 /** Index i holds the migration that brings user_version from i to i + 1. */
 export const MIGRATIONS: readonly string[] = [
   V1,
@@ -296,5 +365,6 @@ export const MIGRATIONS: readonly string[] = [
   V13,
   V14,
   V15,
+  V16,
 ];
 export const LATEST_VERSION = MIGRATIONS.length;

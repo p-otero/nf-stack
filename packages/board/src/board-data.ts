@@ -1,4 +1,11 @@
-import type { TaskStage, TelemetryView, SyncView, TaskView } from "@nf/contracts";
+import type {
+  InboxView,
+  QuestionView,
+  TaskStage,
+  TelemetryView,
+  SyncView,
+  TaskView,
+} from "@nf/contracts";
 import type { Writable } from "@/contract";
 
 /** One project the page can switch to, as `nf serve` lists them. */
@@ -17,6 +24,8 @@ export type BoardData = {
   project: string | null;
   /** When the telemetry last synced, and what the server's schedule is doing. */
   sync: Writable<SyncView>;
+  /** The coordinators' questions and the messages that carried their answers. */
+  inbox: Writable<InboxView>;
   /** Every project in the store, for the selector. */
   projects: BoardProject[];
   generatedAt: string;
@@ -52,6 +61,13 @@ const isProject = (value: unknown): boolean =>
 const isTelemetryView = (value: unknown): boolean =>
   isRecord(value) && Array.isArray(value["rows"]) && isRecord(value["totals"]);
 
+const isInboxView = (value: unknown): boolean =>
+  isRecord(value) &&
+  Array.isArray(value["questions"]) &&
+  Array.isArray(value["messages"]) &&
+  Array.isArray(value["coordinators"]) &&
+  isRecord(value["waiting"]);
+
 const isSyncView = (value: unknown): boolean =>
   isRecord(value) &&
   (value["lastRunAt"] === null || typeof value["lastRunAt"] === "string") &&
@@ -72,6 +88,7 @@ const isBoardData = (value: unknown): value is BoardData =>
   isTelemetryView(value["telemetry"]["model"]) &&
   isTelemetryView(value["telemetry"]["coordinator"]) &&
   isSyncView(value["sync"]) &&
+  isInboxView(value["inbox"]) &&
   (value["project"] === null || typeof value["project"] === "string") &&
   Array.isArray(value["projects"]) &&
   value["projects"].every(isProject) &&
@@ -234,4 +251,105 @@ export const refreshTelemetry = async (channel: SyncChannel): Promise<void> => {
   if (!response.ok) {
     throw new Error(errorMessage(body) ?? `the sync API answered ${response.status}`);
   }
+};
+
+/** A route beside the board API, so a page served under a prefix still finds it. */
+const besideBoard = (api: string, path: string): string =>
+  api.endsWith("/api/board") ? `${api.slice(0, -"/api/board".length)}${path}` : path;
+
+/** One answer the page sends: an option of the question, text, or both. */
+export interface AnswerDraft {
+  readonly question: string;
+  readonly option?: string;
+  readonly text?: string;
+}
+
+/** What became of one answer: answered, or refused with why. */
+export type AnswerOutcome =
+  | { readonly question: string; readonly key: string; readonly outcome: "answered" }
+  | { readonly question: string; readonly outcome: "refused"; readonly reason: string };
+
+/** The answer route's channel: the board API it sits beside and this server's token. */
+export interface AnswerChannel {
+  readonly api: string;
+  readonly token: string;
+}
+
+const postJson = async (
+  channel: AnswerChannel,
+  path: string,
+  body: unknown,
+  what: string,
+): Promise<unknown> => {
+  const response = await fetch(besideBoard(channel.api, path), {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-NF-Board-Token": channel.token },
+    body: JSON.stringify(body),
+  });
+  const answer: unknown = await response.json().catch(() => null);
+  if (!response.ok) throw new Error(errorMessage(answer) ?? `${what} answered ${response.status}`);
+  return answer;
+};
+
+const isOutcome = (value: unknown): value is AnswerOutcome =>
+  isRecord(value) &&
+  typeof value["question"] === "string" &&
+  (value["outcome"] === "answered" || value["outcome"] === "refused");
+
+/**
+ * Sends every ready answer in one request. The server closes them, writes one message per asking
+ * thread and answers each answer on its own.
+ */
+export const sendAnswers = async (
+  channel: AnswerChannel,
+  answers: readonly AnswerDraft[],
+): Promise<{ answers: AnswerOutcome[]; messages: string[] }> => {
+  const body = await postJson(channel, "/api/answers", { answers }, "the answers route");
+  const outcomes = isRecord(body) && Array.isArray(body["answers"]) ? body["answers"] : [];
+  const messages = isRecord(body) && Array.isArray(body["messages"]) ? body["messages"] : [];
+  return {
+    answers: outcomes.filter(isOutcome),
+    messages: messages.flatMap((message) =>
+      isRecord(message) && typeof message["id"] === "string" ? [message["id"]] : [],
+    ),
+  };
+};
+
+/** Asks the server to send a message of answers again. */
+export const retryMessage = async (channel: AnswerChannel, messageId: string): Promise<void> => {
+  await postJson(
+    channel,
+    `/api/messages/${encodeURIComponent(messageId)}/retry`,
+    {},
+    "the message retry",
+  );
+};
+
+const isQuestionView = (value: unknown): value is Writable<QuestionView> =>
+  isRecord(value) &&
+  typeof value["id"] === "string" &&
+  typeof value["title"] === "string" &&
+  Array.isArray(value["options"]) &&
+  Array.isArray(value["blocks"]);
+
+/** Closed questions, newest first, for the History view. */
+export const readHistory = async (
+  api: string,
+  project: string | null,
+  search: string,
+): Promise<Writable<QuestionView>[]> => {
+  const params = new URLSearchParams({ state: "closed" });
+  if (project !== null) params.set("project", project);
+  if (search.trim().length > 0) params.set("search", search.trim());
+  const response = await fetch(`${besideBoard(api, "/api/questions")}?${params.toString()}`, {
+    headers: { Accept: "application/json" },
+  });
+  const body: unknown = await response.json().catch(() => null);
+  if (!response.ok) {
+    throw new Error(errorMessage(body) ?? `the history answered ${response.status}`);
+  }
+  if (!isRecord(body) || !Array.isArray(body["questions"])) {
+    throw new Error("the history answered with an unexpected shape");
+  }
+  return body["questions"].filter(isQuestionView);
 };

@@ -9,16 +9,21 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import { COORDINATOR_NOTICE_STATE, NOTICE_DELIVERY, NOTICE_ERROR_KIND } from "@nf/contracts";
-import type { CoordinatorNotice, NoticeDelivery, NoticeErrorKind } from "@nf/contracts";
+import type {
+  CoordinatorMessage,
+  CoordinatorNotice,
+  NoticeDelivery,
+  NoticeErrorKind,
+} from "@nf/contracts";
+import { T3_THREAD_ID } from "../domain/validate.ts";
 import type { NoticeResult } from "../persistence/coordinator-notices.persistence.ts";
 import { selectCoordinatorThreadsIn } from "../persistence/coordinators.persistence.ts";
+import { claimMessage, markMessageResult } from "../persistence/questions.persistence.ts";
 import { TaskStore } from "../persistence/task-store.persistence.ts";
 import type { StoreError } from "../persistence/store-rows.ts";
 import { findLandedMessage } from "../sources/t3-messages.ts";
 
 const DEFAULT_TIMEOUT_MS = 15_000;
-/** T3 thread ids are its own opaque ids; anything else never reaches a command line. */
-const THREAD_ID = /^[A-Za-z0-9:_-]+$/;
 const MAX_STDOUT_BYTES = 64 * 1024;
 const MAX_STDERR_CHARS = 4096;
 
@@ -30,11 +35,19 @@ const SendResult = Schema.Struct({
 });
 const decodeSendResult = Schema.decodeUnknownOption(Schema.fromJsonString(SendResult));
 
-/** The one stderr line a failure is reported with, and the kind that decides its retry. */
+/**
+ * The lines `t3 thread send` prints on stderr, as its bundled CLI and server word them, and the kind
+ * each one decides. Only a definite refusal of this message or thread is `rejected`: anything else,
+ * "Connection refused" included, may pass and is retried as `unreachable`.
+ */
 const FAILURE_KINDS: readonly (readonly [RegExp, NoticeErrorKind])[] = [
-  [/no running t3 code server/i, NOTICE_ERROR_KIND.SERVER_NOT_RUNNING],
-  [/could not reach the t3 code server/i, NOTICE_ERROR_KIND.UNREACHABLE],
-  [/was not found/i, NOTICE_ERROR_KIND.THREAD_NOT_FOUND],
+  [/^No running T3 Code server uses /m, NOTICE_ERROR_KIND.SERVER_NOT_RUNNING],
+  [/^Could not reach the T3 Code server /m, NOTICE_ERROR_KIND.UNREACHABLE],
+  [/^Thread \S+ (?:was not found|is deleted)\b/im, NOTICE_ERROR_KIND.THREAD_NOT_FOUND],
+  [
+    /^(?:The message is empty\.|'[^']*' is not a thread id\.|Thread \S+ is archived\b|Thread \S+ is waiting on |The server refused the (?:arguments|request): |This T3 Code server has no \S+ tool\.)/m,
+    NOTICE_ERROR_KIND.REJECTED,
+  ],
 ];
 
 export interface CoordinatorNotifierOptions {
@@ -135,7 +148,7 @@ function resultOf(outcome: SendOutcome, timeoutMs: number): NoticeResult {
     outcome: "failed",
     errorKind:
       FAILURE_KINDS.find(([pattern]) => pattern.test(outcome.stderr))?.[1] ??
-      NOTICE_ERROR_KIND.REJECTED,
+      NOTICE_ERROR_KIND.UNREACHABLE,
     reason: detail.length > 0 ? detail : `t3 exited with ${outcome.exitCode ?? "no status"}`,
   };
 }
@@ -206,7 +219,17 @@ const send = (
     ? runT3(invocationOf(launcher, argv), text, timeoutMs)
     : Effect.succeed({ kind: "missing", path: launcher.path });
 
-/** Sends the notices of board decisions into T3 Code through its own command line. */
+/** What the landed check needs of a notice or a message. */
+interface Outbound {
+  readonly state: string;
+  readonly tries: number;
+  readonly error_kind: NoticeErrorKind | null;
+  readonly thread_id: string | null;
+  readonly text: string;
+  readonly created_at: string;
+}
+
+/** Sends the notices of board decisions and the board's answers into T3 Code, through its CLI. */
 export class CoordinatorNotifier extends Context.Service<
   CoordinatorNotifier,
   {
@@ -217,6 +240,13 @@ export class CoordinatorNotifier extends Context.Service<
     readonly deliver: (
       notice: CoordinatorNotice,
     ) => Effect.Effect<CoordinatorNotice | null, StoreError>;
+    /**
+     * The same for a message of answers, to the thread that asked and no other. Null means
+     * another sender holds the row, or the message belongs to another machine.
+     */
+    readonly deliverMessage: (
+      message: CoordinatorMessage,
+    ) => Effect.Effect<CoordinatorMessage | null, StoreError>;
   }
 >()("nf/coordination/CoordinatorNotifier") {}
 
@@ -228,17 +258,17 @@ const make = Effect.fn("CoordinatorNotifier.make")(function* (options: Coordinat
   const platform = options.platform ?? process.platform;
 
   /**
-   * A try of kind `unreachable`, or one that left the row `sending`, may have reached T3 before
-   * it broke off, so the message it left behind decides before another send. `t3_missing` and
-   * `server_not_running` never reached the server and skip the check.
+   * Any earlier try may have reached T3, even one whose last failure says it never could: a try
+   * that timed out can land after a later one found T3 stopped. So every row tried before, or
+   * left `sending`, looks for its message before another send; the check only reads.
    */
-  const landed = Effect.fnUntraced(function* (notice: CoordinatorNotice) {
+  const landed = Effect.fnUntraced(function* (row: Outbound) {
     const uncertain =
-      notice.state === COORDINATOR_NOTICE_STATE.SENDING ||
-      (notice.state === COORDINATOR_NOTICE_STATE.FAILED &&
-        notice.error_kind === NOTICE_ERROR_KIND.UNREACHABLE);
-    if (!uncertain || notice.thread_id === null) return null;
-    const query = { threadId: notice.thread_id, text: notice.text, since: notice.created_at };
+      row.state === COORDINATOR_NOTICE_STATE.SENDING ||
+      row.error_kind === NOTICE_ERROR_KIND.UNREACHABLE ||
+      row.tries > 0;
+    if (!uncertain || row.thread_id === null) return null;
+    const query = { threadId: row.thread_id, text: row.text, since: row.created_at };
     return yield* findLandedMessage(options.t3State, query).pipe(
       Effect.catchTags({ NfError: () => Effect.succeed(null) }),
     );
@@ -247,9 +277,19 @@ const make = Effect.fn("CoordinatorNotifier.make")(function* (options: Coordinat
   /** The notice's recipient, only while it is still a registered coordinator thread. */
   const recipientOf = Effect.fnUntraced(function* (notice: CoordinatorNotice) {
     const thread = notice.thread_id;
-    if (thread === null || !THREAD_ID.test(thread)) return null;
+    if (thread === null || !T3_THREAD_ID.test(thread)) return null;
     const threads = yield* selectCoordinatorThreadsIn(sql, notice.project_id);
     return threads.includes(thread) ? thread : null;
+  });
+
+  const sendTo = Effect.fnUntraced(function* (thread: string, text: string) {
+    const outcome = yield* send(
+      launcherOf(env, platform),
+      ["thread", "send", "--json", thread, "-"],
+      text,
+      timeoutMs,
+    );
+    return resultOf(outcome, timeoutMs);
   });
 
   const deliver = Effect.fn("CoordinatorNotifier.deliver")(function* (notice: CoordinatorNotice) {
@@ -271,16 +311,38 @@ const make = Effect.fn("CoordinatorNotifier.make")(function* (options: Coordinat
         reason: `'${notice.thread_id ?? ""}' is not a coordinator thread of the project`,
       });
     }
-    const outcome = yield* send(
-      launcherOf(env, platform),
-      ["thread", "send", "--json", thread, "-"],
-      notice.text,
-      timeoutMs,
-    );
-    return yield* store.markNoticeResult(notice.id, resultOf(outcome, timeoutMs));
+    return yield* store.markNoticeResult(notice.id, yield* sendTo(thread, notice.text));
   });
 
-  return CoordinatorNotifier.of({ deliver });
+  const deliverMessage = Effect.fn("CoordinatorNotifier.deliverMessage")(function* (
+    message: CoordinatorMessage,
+  ) {
+    if (message.machine_id !== store.machine) return null;
+    const found = yield* landed(message);
+    if (found !== null) {
+      return yield* markMessageResult(message.id, {
+        outcome: "sent",
+        delivery: NOTICE_DELIVERY.STARTED,
+        messageId: found.message_id,
+        runId: found.run_id,
+      });
+    }
+    if (!(yield* claimMessage(message.id))) return null;
+    if (!T3_THREAD_ID.test(message.thread_id)) {
+      return yield* markMessageResult(message.id, {
+        outcome: "failed",
+        errorKind: NOTICE_ERROR_KIND.THREAD_NOT_FOUND,
+        reason: `'${message.thread_id}' is not a T3 thread id`,
+      });
+    }
+    return yield* markMessageResult(message.id, yield* sendTo(message.thread_id, message.text));
+  });
+
+  return CoordinatorNotifier.of({
+    deliver,
+    deliverMessage: (message) =>
+      deliverMessage(message).pipe(Effect.provideService(SqlClient.SqlClient, sql)),
+  });
 });
 
 export const notifierLayer = (options: CoordinatorNotifierOptions) =>

@@ -6,6 +6,7 @@ export * from "./machine-config.ts";
 export * from "./notice.ts";
 export * from "./policy.ts";
 export * from "./prices.ts";
+export * from "./question.ts";
 export * from "./project-config.ts";
 export * from "./subagent.ts";
 export * from "./task.ts";

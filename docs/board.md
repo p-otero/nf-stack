@@ -14,6 +14,8 @@ and where the code is. It comes in two forms:
 - **Tasks**: a board with columns, the same tasks as a table, and the backlog of proposed tasks and
   to-dos still waiting on a dependency. The columns leave out proposals; the table and the search
   list every task. Every backlog row ends with a copyable `nf task approve <key>`.
+- **Inbox**: the questions coordinators asked you, answered in place and sent together
+  ([Inbox](#inbox)).
 - **Telemetry**: what it cost to reach acceptance per strategy, model or coordinator.
 - **Git** (live board only): the project's repositories, branches, history and changes.
 
@@ -199,7 +201,39 @@ After a decision, `nf serve` sends a message to the task's coordinator thread th
 so the coordinator continues without you writing to it. The card shows whether the message arrived and
 offers **Notify again** when it did not. Without a registered coordinator it says how to register one.
 
-### Telemetry sync
+### Inbox
+
+A coordinator asks with `nf question ask` from its own T3 thread; the question records that thread
+(`$T3CODE_THREAD_ID`, or `--thread`), this machine's id and, with `--environment-id`, the T3
+environment. The Inbox tab counts what waits, also in the page title, and groups the questions by the
+thread that asked, the most blocking first. Each card shows the context, the options with the
+recommended one and why, and the tasks it blocks.
+
+Pick an option, write an answer, or both: a note goes with the option. Ready answers wait, kept in this
+browser, until **Send**, which closes each question and gives every asking thread one message with
+only its own answers:
+
+```text
+2 answers from the board.
+1. Can people buy without an account? (NF-Q1) → Yes, ask only for an email
+   Note: Check it again at 50,000 orders
+2. Which countries do we ship to? (NF-Q2) → Spain and Portugal
+```
+
+The message goes through `t3 thread send` like a review notice, with its retries and landed check, but
+it never expires: one not delivered is retried on every sync pass, with the notices' backoff, until it
+arrives. It stops only when T3 says the thread is gone or refuses the message; an error `t3` prints
+that NF does not recognise is retried. **Notify again** sends it at once. Every send after the first,
+automatic or not, first checks whether an earlier try landed, so a send that timed out but arrived is
+not sent twice. A message to a
+thread that is gone stays listed but leaves the count.
+
+A question is answered and delivered only on the machine it was asked on: the board refuses an answer
+to another machine's question, and neither the drain nor **Notify again** sends another machine's
+message. A question the coordinator
+withdrew or recorded as answered in chat (`nf question withdraw`, `nf question answered`) while it was
+on screen shows as no longer needed, and its answer is not sent. History searches the closed ones.
+
 
 While it runs, `nf serve` does the same work as `nf sync --source all` every ten minutes
 ([`sync.intervalMinutes`](configuration.md#machine-config), `0` stops the timer), and again after an
@@ -253,6 +287,9 @@ The routes exist for the page alone and are not a public API.
 | `POST /api/tasks/<KEY>/accept` | Approve |
 | `POST /api/tasks/<KEY>/reject` | Reject; needs `{ "comment" }` |
 | `POST /api/tasks/<KEY>/notices/<id>/retry` | Notify the coordinator again |
+| `POST /api/answers` | Answer questions; `{ "answers": [{ "question", "option"?, "text"? }] }`, at most 64 KiB |
+| `POST /api/messages/<id>/retry` | Send a message of answers again |
+| `GET /api/questions?project=&state=closed\|waiting&search=&before=` | The Inbox history, newest first, 50 at a time |
 | `POST /api/sync` | Refresh the telemetry |
 
 ### Writes
@@ -271,8 +308,10 @@ port, or its tailnet address with the owner's login. Anything else gets 403, whi
 rebinding out.
 
 `GET /api/board` answers `tasks` (for one project, exactly what `nf board --json-only` writes),
-`stages`, `telemetry`, `sync`, `project` (`null` for every project), `projects`, `generatedAt` and
-`timeZone`.
+`stages`, `telemetry`, `sync`, `inbox`, `project` (`null` for every project), `projects`,
+`generatedAt` and `timeZone`. `inbox` holds the waiting questions and those closed in the last 24
+hours, the messages that carried answers, the asking threads with their T3 titles and links, and what
+waits in each project.
 
 Each request rebuilds the payload from SQLite; nothing is cached in the store and no `GET` changes
 anything. The one thing kept between requests is the git and `gh` derivation behind a task's location

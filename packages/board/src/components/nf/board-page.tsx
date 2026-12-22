@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { boardHref, readBoard, refreshTelemetry } from "@/board-data";
 import type { BoardAppearance } from "@/board-appearance";
-import type { BoardSession, SyncChannel } from "@/board-data";
+import type { AnswerChannel, BoardSession, SyncChannel } from "@/board-data";
 import { BoardError } from "@/components/nf/board-error";
 import { BoardLoading } from "@/components/nf/board-loading";
 import { BoardViews } from "@/components/nf/board-views";
@@ -24,6 +24,10 @@ function BoardPage({
   const channel = useMemo(
     () =>
       session.kind === "live" ? { actions: session.actions, token: session.token } : undefined,
+    [session],
+  );
+  const answers = useMemo<AnswerChannel | undefined>(
+    () => (session.kind === "live" ? { api: session.api, token: session.token } : undefined),
     [session],
   );
   const sync = useMemo<SyncChannel | undefined>(
@@ -72,6 +76,7 @@ function BoardPage({
       live={live}
       api={api}
       review={review}
+      answers={answers}
       onRefreshTelemetry={live ? onRefreshTelemetry : undefined}
       onProjectChange={live ? changeProject : undefined}
     />

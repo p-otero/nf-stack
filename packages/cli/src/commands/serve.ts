@@ -60,6 +60,15 @@ import {
   writeGuard,
 } from "./serve-write.ts";
 import type { TaskActionContext, WriteGuard } from "./serve-write.ts";
+import {
+  ANSWERS_PATH,
+  MESSAGE_RETRY_PATH,
+  QUESTIONS_PATH,
+  serveAnswers,
+  serveMessageRetry,
+  serveQuestions,
+} from "./serve-answers.ts";
+import type { AnswerContext } from "./serve-answers.ts";
 
 const BOARD_API = "/api/board";
 const TASKS_API = "/api/tasks";
@@ -78,6 +87,8 @@ interface ServeContext {
   readonly scheduler: SyncScheduler;
   /** One send of a coordinator notice, through t3 on this machine. */
   readonly deliverNotice: TaskActionContext["deliverNotice"];
+  /** One send of a message of answers, through t3 on this machine. */
+  readonly deliverMessage: AnswerContext["deliverMessage"];
 }
 
 /**
@@ -220,6 +231,23 @@ async function answer(
     }
     return serveTaskAction(context, guard, req, res, taskRef, action);
   }
+  if (url.pathname === ANSWERS_PATH) {
+    if (req.method !== "POST") {
+      return sendJson(res, 405, { error: "answers are sent with POST" }, { Allow: "POST" });
+    }
+    return serveAnswers(context, guard, req, res);
+  }
+  const messageRetry = MESSAGE_RETRY_PATH.exec(url.pathname);
+  if (messageRetry !== null) {
+    const messageId = messageRetry[1];
+    if (req.method !== "POST") {
+      return sendJson(res, 405, { error: "message retries answer POST only" }, { Allow: "POST" });
+    }
+    if (messageId === undefined) {
+      return sendJson(res, 404, { error: `'${url.pathname}' is not an nf serve route` });
+    }
+    return serveMessageRetry(context, guard, req, res, messageId);
+  }
   const noticeRetry = NOTICE_RETRY_PATH.exec(url.pathname);
   if (noticeRetry !== null) {
     const taskRef = noticeRetry[1];
@@ -245,6 +273,7 @@ async function answer(
   if (url.pathname === BOARD_API) {
     return serveBoard(context, req, res, url.searchParams.get("project"));
   }
+  if (url.pathname === QUESTIONS_PATH) return serveQuestions(context.cli, res, url);
   if (
     await serveGit(
       { cli: context.cli, readPullRequest: context.locations.readPullRequest },
@@ -334,6 +363,7 @@ export const serve = Effect.fn("cli.serve")(function* (argv: string[]) {
     locations: locationCache(),
     scheduler,
     deliverNotice: notices.deliverNotice,
+    deliverMessage: notices.deliverMessage,
   };
   const home = homeOf(cli);
   const tailscale = { env: cli.env };

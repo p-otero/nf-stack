@@ -64,6 +64,15 @@ function columns(file: string, table: string): string[] {
   }
 }
 
+function count(file: string, table: string): number {
+  const db = new DatabaseSync(file, { readOnly: true });
+  try {
+    return (db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number }).n;
+  } finally {
+    db.close();
+  }
+}
+
 describe("backups before a migration", () => {
   test("the copy holds the schema the store had before the migration ran", async () => {
     const home = tempDir("nf-migrate-home-");
@@ -90,6 +99,47 @@ describe("backups before a migration", () => {
       "coordinator_model",
     );
     expect(columns(join(home, "nf.db"), "attempts")).toContain("coordinator_model");
+  });
+
+  test("a v15 store gains the question inbox, keeps its rows and is backed up first", async () => {
+    const home = tempDir("nf-v15-home-");
+    const file = storeAt(home, 15);
+    const tasks = count(file, "tasks");
+    const attempts = count(file, "attempts");
+    expect(tasks).toBeGreaterThan(0);
+
+    const opened = await openStore(home);
+    try {
+      expect((await opened.sql("PRAGMA user_version"))[0]).toEqual({ user_version: 16 });
+      const project = (await opened.store.listProjects())[0];
+      if (project === undefined) throw new Error("the fixture has a project");
+      const task = (await opened.store.listTasks({ projectId: project.id }))[0];
+      if (task === undefined) throw new Error("the fixture has a task");
+      await opened.sql(
+        `INSERT INTO questions (id, project_id, seq, machine_id, thread_id, title, state, asked_at,
+          updated_at) VALUES ('q1', ?, 1, ?, 'thread-a', 'Which one?', 'waiting', 'now', 'now')`,
+        project.id,
+        opened.store.machine,
+      );
+      await opened.sql(
+        "INSERT INTO question_blocks (question_id, task_id) VALUES ('q1', ?)",
+        task.id,
+      );
+    } finally {
+      await opened.close();
+    }
+    expect(count(file, "tasks")).toBe(tasks);
+    expect(count(file, "attempts")).toBe(attempts);
+    expect(columns(file, "questions")).toEqual(
+      expect.arrayContaining(["machine_id", "environment_id", "thread_id", "message_id"]),
+    );
+    expect(columns(file, "coordinator_messages")).toContain("tries");
+    const [name] = backups(home);
+    expect(name).toMatch(/^nf-pre-v15-\d{8}T\d{6}Z\.db$/);
+    const backup = join(home, "backups", name as string);
+    expect(userVersion(backup)).toBe(15);
+    expect(columns(backup, "questions")).toEqual([]);
+    expect(count(backup, "tasks")).toBe(tasks);
   });
 
   test("a fresh store is migrated without a backup", async () => {
