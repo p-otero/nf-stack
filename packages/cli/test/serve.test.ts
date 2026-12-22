@@ -16,6 +16,7 @@ import { createServer, request as httpRequest } from "node:http";
 import type { Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { gunzipSync } from "node:zlib";
 import { DatabaseSync } from "node:sqlite";
 import { fakeT3 } from "../../core/test/fake-t3.ts";
 import type { FakeT3 } from "../../core/test/fake-t3.ts";
@@ -322,6 +323,66 @@ describe("nf serve", () => {
     expect(after.status).toBe(200);
     expect(after.headers.get("etag")).not.toBe(etag);
     await after.text();
+  });
+
+  test("gzip-compresses JSON answers when asked and keeps the ETag", async () => {
+    const home = tmp("nf-serve-home-");
+    const cwd = project(home, "gzip", "GZ", "Gzip task");
+    writeFileSync(join(cwd, "README.md"), "# gzip\n");
+    git(cwd, ["add", "README.md"]);
+    git(cwd, ["commit", "-q", "-m", "First"]);
+    const served = await serve(home);
+    const path = "/api/board?project=GZ";
+
+    const plain = await rawGet(served.origin, path);
+    expect(plain.status).toBe(200);
+    expect(plain.headers["content-encoding"]).toBeUndefined();
+    expect(plain.headers["vary"]).toBe("Accept-Encoding");
+    expect(Number(plain.headers["content-length"])).toBe(plain.body.byteLength);
+    const plainJson = plain.body.toString("utf8");
+    const etag = String(plain.headers["etag"] ?? "");
+    expect(etag).toMatch(/^"[0-9a-f]{64}"$/);
+
+    const zipped = await rawGet(served.origin, path, { "Accept-Encoding": "gzip" });
+    expect(zipped.status).toBe(200);
+    expect(zipped.headers["content-encoding"]).toBe("gzip");
+    expect(zipped.headers["etag"]).toBe(etag);
+    expect(zipped.headers["vary"]).toBe("Accept-Encoding");
+    expect(Number(zipped.headers["content-length"])).toBe(zipped.body.byteLength);
+    expect(zipped.body.subarray(0, 2).toString("hex")).toBe("1f8b");
+    const plainPayload = JSON.parse(plainJson) as Payload;
+    const zippedPayload = JSON.parse(gunzipSync(zipped.body).toString("utf8")) as Payload;
+    expect(zippedPayload.tasks).toEqual(plainPayload.tasks);
+    expect(zippedPayload.projects).toEqual(plainPayload.projects);
+    expect(zippedPayload.project).toBe(plainPayload.project);
+
+    const notModified = await rawGet(served.origin, path, {
+      "Accept-Encoding": "gzip",
+      "If-None-Match": etag,
+    });
+    expect(notModified.status).toBe(304);
+    expect(notModified.body.byteLength).toBe(0);
+    expect(notModified.headers["etag"]).toBe(etag);
+
+    const health = await rawGet(served.origin, "/api/health", { "Accept-Encoding": "gzip" });
+    expect(health.status).toBe(200);
+    expect(health.headers["content-encoding"]).toBe("gzip");
+    expect(JSON.parse(gunzipSync(health.body).toString("utf8"))).toMatchObject({ app: "nf" });
+
+    const plainBranches = await rawGet(served.origin, "/api/git/branches?project=GZ&repo=.");
+    const branches = await rawGet(served.origin, "/api/git/branches?project=GZ&repo=.", {
+      "Accept-Encoding": "gzip",
+    });
+    expect(branches.status).toBe(200);
+    expect(branches.headers["content-encoding"]).toBe("gzip");
+    expect(gunzipSync(branches.body).toString("utf8")).toBe(plainBranches.body.toString("utf8"));
+    expect(JSON.parse(gunzipSync(branches.body).toString("utf8"))).toEqual([
+      expect.objectContaining({ name: "main" }),
+    ]);
+
+    const refused = await rawGet(served.origin, path, { "Accept-Encoding": "gzip;q=0" });
+    expect(refused.status).toBe(200);
+    expect(refused.headers["content-encoding"]).toBeUndefined();
   });
 
   test("serves every project, and filters by the prefix it is asked for", async () => {
@@ -1696,6 +1757,43 @@ interface Posted {
   status: number;
   body: string;
   headers: Record<string, string | string[] | undefined>;
+}
+
+/** A GET that leaves the encoding and body untouched. */
+function rawGet(
+  origin: string,
+  path: string,
+  headers: Record<string, string> = {},
+): Promise<{
+  status: number;
+  headers: Record<string, string | string[] | undefined>;
+  body: Buffer;
+}> {
+  const url = new URL(path, origin);
+  return new Promise((resume, reject) => {
+    const req = httpRequest(
+      {
+        host: url.hostname,
+        port: url.port,
+        path: url.pathname + url.search,
+        method: "GET",
+        headers,
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on("data", (chunk: Buffer) => chunks.push(chunk));
+        res.on("end", () =>
+          resume({
+            status: res.statusCode ?? 0,
+            headers: res.headers,
+            body: Buffer.concat(chunks),
+          }),
+        );
+      },
+    );
+    req.on("error", reject);
+    req.end();
+  });
 }
 
 /** A POST with headers a browser would not let a test set, such as a foreign Origin. */

@@ -1,6 +1,17 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { gzipSync } from "node:zlib";
 
 const json = (value: unknown): string => JSON.stringify(value);
+
+const acceptsGzip = (req: IncomingMessage): boolean => {
+  const header = req.headers["accept-encoding"];
+  if (typeof header !== "string") return false;
+  return header.split(",").some((part) => {
+    const [coding = "", ...parameters] = part.trim().toLowerCase().split(";");
+    if (coding !== "gzip" && coding !== "x-gzip") return false;
+    return !parameters.some((parameter) => /^\s*q\s*=\s*0(?:\.0*)?\s*$/.test(parameter));
+  });
+};
 
 const send = (
   res: ServerResponse,
@@ -13,12 +24,20 @@ const send = (
 };
 
 const sendJson = (
+  req: IncomingMessage,
   res: ServerResponse,
   status: number,
   value: unknown,
   headers: Record<string, string> = {},
 ): void => {
-  send(res, status, json(value), { "Content-Type": "application/json; charset=utf-8", ...headers });
+  const common = {
+    "Content-Type": "application/json; charset=utf-8",
+    Vary: "Accept-Encoding",
+    ...headers,
+  };
+  const body = json(value);
+  if (!acceptsGzip(req)) return send(res, status, body, common);
+  send(res, status, gzipSync(body), { ...common, "Content-Encoding": "gzip" });
 };
 
 const notModified = (res: ServerResponse, etag: string): void => {
@@ -31,4 +50,4 @@ const ifNoneMatch = (req: IncomingMessage, etag: string): boolean => {
   return header === etag || header === "*";
 };
 
-export { ifNoneMatch, json, notModified, send, sendJson };
+export { acceptsGzip, ifNoneMatch, json, notModified, send, sendJson };

@@ -20,6 +20,8 @@ import {
   gitCompare,
   gitLog,
   gitRepos,
+  gitSupportsAheadBehind,
+  listBranches,
   gitWorktrees,
   gitWorktree,
   taskBranch,
@@ -276,6 +278,89 @@ describe("git API", () => {
       );
       expect(error).toMatchObject({ code: "invalid_value" });
     }
+  });
+
+  test("reads branches in a batch that matches the per-branch reads", async () => {
+    const ws = await workspace();
+    const initial = git(ws.api, ["rev-parse", "HEAD"]);
+    git(ws.api, ["branch", "behind"]);
+    git(ws.api, ["branch", "tracking"]);
+    git(ws.api, ["branch", "--set-upstream-to=origin/main", "tracking"]);
+    git(ws.api, ["branch", "gone"]);
+    git(ws.api, ["push", "-q", "-u", "origin", "gone"]);
+    git(ws.api, ["push", "-q", "origin", "--delete", "gone"]);
+    git(ws.api, ["switch", "-q", "main"]);
+    const mainOne = commit(ws.api, { "main-1.txt": "1\n" }, "Main one");
+    git(ws.api, ["push", "-q", "origin", "main"]);
+    git(ws.api, ["switch", "-q", "-c", "ahead"]);
+    commit(ws.api, { "ahead-1.txt": "1\n" }, "Ahead one");
+    const aheadTip = commit(ws.api, { "ahead-2.txt": "2\n" }, "Ahead two");
+    git(ws.api, ["switch", "-q", "main"]);
+    git(ws.api, ["switch", "-q", "-c", "unpushed"]);
+    git(ws.api, ["push", "-q", "-u", "origin", "unpushed"]);
+    const unpushedTip = commit(ws.api, { "unpushed-1.txt": "1\n" }, "Unpushed one");
+    git(ws.api, ["switch", "-q", "main"]);
+
+    const batched = await ws.opened.run(listBranches(ws.api, null));
+    const perBranch = await ws.opened.run(listBranches(ws.api, null, { aheadBehind: false }));
+    expect(batched).toEqual(perBranch);
+
+    const byName = new Map(batched.map((branch) => [branch.name, branch]));
+    expect(byName.get("main")).toMatchObject({
+      head: mainOne,
+      current: true,
+      upstream: "origin/main",
+      ahead: 0,
+      behind: 0,
+      unpushed: 0,
+      base: "main",
+    });
+    expect(byName.get("ahead")).toMatchObject({
+      head: aheadTip,
+      current: false,
+      upstream: null,
+      ahead: 2,
+      behind: 0,
+      unpushed: null,
+      base: "main",
+    });
+    expect(byName.get("behind")).toMatchObject({
+      head: initial,
+      upstream: null,
+      ahead: 0,
+      behind: 1,
+      unpushed: null,
+      base: "main",
+    });
+    expect(byName.get("tracking")).toMatchObject({
+      upstream: "origin/main",
+      ahead: 0,
+      behind: 1,
+      unpushed: 0,
+      base: "main",
+    });
+    expect(byName.get("unpushed")).toMatchObject({
+      head: unpushedTip,
+      upstream: "origin/unpushed",
+      ahead: 1,
+      behind: 0,
+      unpushed: 1,
+      base: "main",
+    });
+    expect(byName.get("gone")).toMatchObject({
+      upstream: null,
+      ahead: 0,
+      behind: 1,
+      unpushed: null,
+      base: "main",
+    });
+  });
+
+  test("knows which git versions have the ahead-behind atom", () => {
+    expect(gitSupportsAheadBehind("git version 2.40.1")).toBe(false);
+    expect(gitSupportsAheadBehind("git version 2.40.1.windows.1")).toBe(false);
+    expect(gitSupportsAheadBehind("git version 2.41.0")).toBe(true);
+    expect(gitSupportsAheadBehind("git version 2.52.0.windows.1")).toBe(true);
   });
 
   test("marks a local-only branch and counts its unpushed commits", async () => {

@@ -116,6 +116,13 @@ const dataEtag = (data: BoardPageData): string =>
 const asNfError = (error: unknown): NfError =>
   isNfError(error) ? error : new NfError({ code: "serve_failed", message: errorText(error) });
 
+const methodNotAllowed = (
+  req: IncomingMessage,
+  res: ServerResponse,
+  allow: string,
+  error: string,
+): void => sendJson(req, res, 405, { error }, { Allow: allow });
+
 /** What this server's schedule last did: the tab's progress and the failure it shows inline. */
 const syncReport = (scheduler: SyncScheduler): Promise<SyncReport> =>
   Effect.runPromise(
@@ -141,7 +148,9 @@ async function serveBoard(
       : (projects.find((project) => project.prefix === ref.toUpperCase()) ?? null);
   if (ref !== null && selected === null) {
     const known = projects.map((project) => project.prefix).join(", ") || "none";
-    return sendJson(res, 404, { error: `project '${ref}' is not registered (known: ${known})` });
+    return sendJson(req, res, 404, {
+      error: `project '${ref}' is not registered (known: ${known})`,
+    });
   }
   const sync = await syncReport(context.scheduler);
   const data = await Effect.runPromise(
@@ -161,8 +170,7 @@ async function serveBoard(
   );
   const etag = dataEtag(data);
   if (ifNoneMatch(req, etag)) return notModified(res, etag);
-  send(res, 200, json(data), {
-    "Content-Type": "application/json; charset=utf-8",
+  sendJson(req, res, 200, data, {
     "Cache-Control": "no-store",
     ETag: etag,
   });
@@ -177,18 +185,18 @@ async function serveArtifact(
   const store = await Effect.runPromise(cli.store);
   const attachment = await Effect.runPromise(store.findAttachment(id));
   if (attachment === null) {
-    return sendJson(res, 404, { error: `attachment '${id}' is not recorded` });
+    return sendJson(req, res, 404, { error: `attachment '${id}' is not recorded` });
   }
   const root = resolve(cli.home, "artifacts");
   const path = resolve(attachment.path);
   if (!path.startsWith(`${root}${sep}`)) {
-    return sendJson(res, 404, { error: `attachment '${id}' is outside the artifact tree` });
+    return sendJson(req, res, 404, { error: `attachment '${id}' is outside the artifact tree` });
   }
   let bytes: Buffer;
   try {
     bytes = readFileSync(path);
   } catch {
-    return sendJson(res, 404, { error: `attachment '${id}' cannot be read` });
+    return sendJson(req, res, 404, { error: `attachment '${id}' cannot be read` });
   }
   const etag = `"${attachment.sha256}"`;
   if (ifNoneMatch(req, etag)) return notModified(res, etag);
@@ -206,16 +214,11 @@ async function answer(
   res: ServerResponse,
 ): Promise<void> {
   const admission = await admit(guard.access, guard.port, req);
-  if (!admission.admitted) return sendJson(res, admission.status, { error: admission.error });
+  if (!admission.admitted) return sendJson(req, res, admission.status, { error: admission.error });
   const url = new URL(req.url ?? "/", `http://${HOST}`);
   if (url.pathname === SYNC_PATH) {
     if (req.method !== "POST") {
-      return sendJson(
-        res,
-        405,
-        { error: "the telemetry sync answers POST only" },
-        { Allow: "POST" },
-      );
+      return methodNotAllowed(req, res, "POST", "the telemetry sync answers POST only");
     }
     return serveSync(context, guard, req, res);
   }
@@ -224,16 +227,16 @@ async function answer(
     const taskRef = taskAction[1];
     const action = taskAction[2];
     if (req.method !== "POST") {
-      return sendJson(res, 405, { error: "review actions answer POST only" }, { Allow: "POST" });
+      return methodNotAllowed(req, res, "POST", "review actions answer POST only");
     }
     if (taskRef === undefined || (action !== "accept" && action !== "reject")) {
-      return sendJson(res, 404, { error: `'${url.pathname}' is not an nf serve route` });
+      return sendJson(req, res, 404, { error: `'${url.pathname}' is not an nf serve route` });
     }
     return serveTaskAction(context, guard, req, res, taskRef, action);
   }
   if (url.pathname === ANSWERS_PATH) {
     if (req.method !== "POST") {
-      return sendJson(res, 405, { error: "answers are sent with POST" }, { Allow: "POST" });
+      return sendJson(req, res, 405, { error: "answers are sent with POST" }, { Allow: "POST" });
     }
     return serveAnswers(context, guard, req, res);
   }
@@ -241,10 +244,10 @@ async function answer(
   if (messageRetry !== null) {
     const messageId = messageRetry[1];
     if (req.method !== "POST") {
-      return sendJson(res, 405, { error: "message retries answer POST only" }, { Allow: "POST" });
+      return methodNotAllowed(req, res, "POST", "message retries answer POST only");
     }
     if (messageId === undefined) {
-      return sendJson(res, 404, { error: `'${url.pathname}' is not an nf serve route` });
+      return sendJson(req, res, 404, { error: `'${url.pathname}' is not an nf serve route` });
     }
     return serveMessageRetry(context, guard, req, res, messageId);
   }
@@ -253,15 +256,15 @@ async function answer(
     const taskRef = noticeRetry[1];
     const noticeId = noticeRetry[2];
     if (req.method !== "POST") {
-      return sendJson(res, 405, { error: "notice retries answer POST only" }, { Allow: "POST" });
+      return methodNotAllowed(req, res, "POST", "notice retries answer POST only");
     }
     if (taskRef === undefined || noticeId === undefined) {
-      return sendJson(res, 404, { error: `'${url.pathname}' is not an nf serve route` });
+      return sendJson(req, res, 404, { error: `'${url.pathname}' is not an nf serve route` });
     }
     return serveNoticeRetry(context, guard, req, res, taskRef, noticeId);
   }
   if (req.method !== "GET") {
-    return sendJson(res, 405, { error: "nf serve answers GET only" }, { Allow: "GET" });
+    return methodNotAllowed(req, res, "GET", "nf serve answers GET only");
   }
   if (url.pathname === "/") {
     return send(res, 200, context.page, {
@@ -269,14 +272,15 @@ async function answer(
       "Cache-Control": "no-store",
     });
   }
-  if (url.pathname === HEALTH_API) return sendJson(res, 200, context.health);
+  if (url.pathname === HEALTH_API) return sendJson(req, res, 200, context.health);
   if (url.pathname === BOARD_API) {
     return serveBoard(context, req, res, url.searchParams.get("project"));
   }
-  if (url.pathname === QUESTIONS_PATH) return serveQuestions(context.cli, res, url);
+  if (url.pathname === QUESTIONS_PATH) return serveQuestions(context.cli, req, res, url);
   if (
     await serveGit(
       { cli: context.cli, readPullRequest: context.locations.readPullRequest },
+      req,
       res,
       url,
     )
@@ -288,12 +292,12 @@ async function answer(
     const id = artifact[1];
     if (id !== undefined) return serveArtifact(context.cli, req, res, id);
   }
-  return sendJson(res, 404, { error: `'${url.pathname}' is not an nf serve route` });
+  return sendJson(req, res, 404, { error: `'${url.pathname}' is not an nf serve route` });
 }
 
-const failResponse = (res: ServerResponse, error: unknown): void => {
+const failResponse = (req: IncomingMessage, res: ServerResponse, error: unknown): void => {
   if (res.headersSent) res.end();
-  else sendJson(res, 500, { error: errorText(error) });
+  else sendJson(req, res, 500, { error: errorText(error) });
 };
 
 /** Read the next PR facts and git answers after a response, so no poll waits for them. */
@@ -370,7 +374,7 @@ export const serve = Effect.fn("cli.serve")(function* (argv: string[]) {
   const guard = writeGuard(token, port, privateAccess(home, tailscale));
   const server = createServer((req, res) => {
     void answer(context, guard, req, res)
-      .catch((error: unknown) => failResponse(res, error))
+      .catch((error: unknown) => failResponse(req, res, error))
       .then(() => refreshLocations(context.locations));
   });
   server.on("listening", () => {
