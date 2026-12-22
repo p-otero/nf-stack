@@ -404,6 +404,25 @@ describe("nf clean: backups and boards", () => {
     expect(left).toContain("policy-20260101T000000Z.yaml");
   });
 
+  test("keeps the newest pre-migration backup beyond the kept count", () => {
+    const { home, cwd } = setup();
+    const dir = join(home, "backups");
+    mkdirSync(dir, { recursive: true });
+    const older = "nf-pre-v15-20260101T000000Z.db";
+    const newest = "nf-pre-v16-20260102T000000Z.db";
+    const names = [3, 4, 5, 6, 7, 8].map((day) => `nf-2026010${String(day)}T000000Z.db`);
+    for (const name of [older, newest, ...names]) writeFileSync(join(dir, name), "store");
+
+    const dry = cleanJson(home, cwd, ["--keep-backups", "5"]);
+    const backups = dry.items.filter((item) => item.kind === CLEAN_KIND.BACKUP);
+    expect(backups.map((item) => item.path).toSorted()).toEqual(
+      [join(dir, older), join(dir, names[0] ?? "")].toSorted(),
+    );
+
+    nf(home, cwd, ["clean", "--yes", "--keep-backups", "5"]);
+    expect(readdirSync(dir).toSorted()).toEqual([newest, ...names.slice(1)].toSorted());
+  });
+
   test("keeps the newest snapshots of each project", () => {
     const { home, cwd } = setup();
     const dir = join(home, "boards");

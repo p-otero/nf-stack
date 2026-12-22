@@ -201,11 +201,9 @@ describe("pruning backups", () => {
       "restore.db",
     ];
     expect(outdatedBackups(names, 3)).toEqual(["nf-20260101T000000Z.db"]);
+    expect(outdatedBackups(names, 1)).toEqual(["nf-20260103T000000Z.db", "nf-20260101T000000Z.db"]);
     // a clock skew must not drop the copy that was just written
-    expect(outdatedBackups(names, 1, "nf-20260101T000000Z.db")).toEqual([
-      "nf-20260103T000000Z.db",
-      "nf-pre-v3-20260102T000000Z.db",
-    ]);
+    expect(outdatedBackups(names, 1, "nf-20260101T000000Z.db")).toEqual(["nf-20260103T000000Z.db"]);
   });
 
   test("nf backup keeps the newest backups", async () => {
@@ -221,25 +219,38 @@ describe("pruning backups", () => {
     ]);
   });
 
-  test("the pre-migration copy counts toward the kept backups", async () => {
+  test("the newest pre-migration copy survives automatic pruning", async () => {
     const home = tempDir("nf-prune-home-");
     storeAt(home, 6);
+    mkdirSync(join(home, "backups"), { recursive: true });
+    const older = "nf-pre-v5-20200101T000000Z.db";
+    writeFileSync(join(home, "backups", older), "older");
     const opened = await openStore(home, { backupKeep: 2 });
+    const stamps: string[] = [];
     try {
-      expect(backups(home)).toHaveLength(1);
-      expect(backups(home)[0]).toMatch(/^nf-pre-v6-/);
+      expect(backups(home).some((name) => name.startsWith("nf-pre-v6-"))).toBe(true);
       const later = new Date(Date.now() + 3_600_000);
-      for (const minutes of [0, 60]) {
-        await opened.run(
-          backupStore(home, { now: new Date(later.getTime() + minutes * 60_000), keep: 2 }),
+      for (const minutes of [0, 60, 120]) {
+        const at = new Date(later.getTime() + minutes * 60_000);
+        stamps.push(
+          at
+            .toISOString()
+            .replace(/[-:]/g, "")
+            .replace(/\.\d+Z$/, "Z"),
         );
+        await opened.run(backupStore(home, { now: at, keep: 2 }));
       }
     } finally {
       await opened.close();
     }
     const kept = backups(home);
-    expect(kept).toHaveLength(2);
-    expect(kept.some((name) => name.startsWith("nf-pre-v6-"))).toBe(false);
+    expect(kept).toHaveLength(3);
+    expect(kept.filter((name) => name.startsWith("nf-pre-v6-"))).toHaveLength(1);
+    expect(kept).not.toContain(older);
+    expect(kept.filter((name) => /^nf-\d/.test(name))).toEqual([
+      `nf-${stamps[1] ?? ""}.db`,
+      `nf-${stamps[2] ?? ""}.db`,
+    ]);
   });
 
   test("files that are not backups are never pruned", async () => {
