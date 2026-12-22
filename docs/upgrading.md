@@ -23,7 +23,8 @@ store stays at its old schema. A fresh store (no `nf.db` yet) needs no copy.
 
 The store records its schema version in SQLite's `user_version`. If a newer nf has migrated it, an
 older nf refuses it before opening it: it prints the store's version, its own latest version and the
-commands that update a checkout (`git pull && bun install`), and touches nothing.
+command that updates it (`npm i -g @p.otero/nf-stack@latest` from an npm install, or
+`git pull && bun install` from a checkout), and touches nothing.
 
 ## Upgrading from 0.6.0
 

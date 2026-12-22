@@ -18,19 +18,24 @@ const BACKUP_NAME = /^nf-(?:pre-v\d+-)?(\d{8}T\d{6}Z)(?:-(\d+))?\.db$/;
 interface Backup {
   readonly name: string;
   readonly stamp: string;
+  readonly preMigration: boolean;
 }
 
-function backupOrder(name: string): string | null {
+function parseBackup(name: string): Backup | null {
   const match = BACKUP_NAME.exec(name);
   if (match === null) return null;
-  return `${match[1]}-${(match[2] ?? "0").padStart(6, "0")}`;
+  return {
+    name,
+    stamp: `${match[1]}-${(match[2] ?? "0").padStart(6, "0")}`,
+    preMigration: name.startsWith("nf-pre-v"),
+  };
 }
 
 /**
- * The names to delete so that `keep` backups remain, newest first by the stamp in the name.
- * `written` survives even when a clock skew puts an older backup ahead of it, and names that
- * are not backups are left alone. Within one second a plain copy is newer than the
- * pre-migration copy it followed.
+ * The names to delete so that the newest `keep` backups remain; the newest pre-migration copy is
+ * never deleted. Backups are sorted newest first by the stamp in the name. `written` survives even
+ * when a clock skew puts an older backup ahead of it, and names that are not backups are left
+ * alone. Within one second a plain copy is newer than the pre-migration copy it followed.
  */
 export function outdatedBackups(
   names: readonly string[],
@@ -39,18 +44,19 @@ export function outdatedBackups(
 ): string[] {
   const found: Backup[] = [];
   for (const name of names) {
-    const stamp = backupOrder(name);
-    if (stamp !== null) found.push({ name, stamp });
+    const backup = parseBackup(name);
+    if (backup !== null) found.push(backup);
   }
   found.sort((a, b) => {
     if (a.stamp !== b.stamp) return a.stamp < b.stamp ? 1 : -1;
     if (a.name === b.name) return 0;
     return a.name < b.name ? -1 : 1;
   });
+  const newestPreMigration = found.find((backup) => backup.preMigration)?.name;
   return found
     .slice(Math.max(keep, 1))
     .map((backup) => backup.name)
-    .filter((name) => name !== written);
+    .filter((name) => name !== written && name !== newestPreMigration);
 }
 
 function prune(dir: string, keep: number, written: string): void {

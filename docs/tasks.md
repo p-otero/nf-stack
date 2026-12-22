@@ -155,7 +155,8 @@ accept the parent with `--override --reason`.
 
 The store is `$NF_HOME/nf.db` (default `~/.nf`): SQLite in WAL mode through Effect SQL
 (`@effect/sql-sqlite-node`, backed by `node:sqlite`). Migrations run by themselves; see
-[Upgrading](upgrading.md#the-store-migrates-itself).
+[Upgrading](upgrading.md#the-store-migrates-itself). If another nf command holds the store locked past
+the wait, a command fails with `store_busy` and asks you to run it again.
 
 ### Backups
 
@@ -164,8 +165,9 @@ nf backup
 ```
 
 This writes a consistent snapshot to `$NF_HOME/backups/nf-<UTC timestamp>.db`. These and the copies
-made before a migration are pruned to the newest 10 files. `NF_BACKUP_KEEP=n` keeps another number;
-a value that is not a positive integer keeps 10.
+made before a migration are pruned to the newest 10 files, except that the newest copy made before a
+migration is always kept. `NF_BACKUP_KEEP=n` keeps another number; a value that is not a positive
+integer keeps 10.
 
 To restore a backup, stop the board and delete `$NF_HOME/nf.db-wal` and `$NF_HOME/nf.db-shm`, then
 copy the backup to `$NF_HOME/nf.db` while no `nf` command runs. Otherwise the restored store can read
@@ -186,7 +188,7 @@ such as a task that turned 30 days old, is deleted too. Nothing runs it on a sch
 | What | Removed | Flag |
 | --- | --- | --- |
 | Screenshots and files in `$NF_HOME/artifacts/<project>/<task>` | Of tasks done or cancelled and last changed more than 30 days ago | `--older-than <days>` |
-| Store backups in `$NF_HOME/backups` | All but the newest 5; a `.db` goes with its `-shm` and `-wal` | `--keep-backups <n>` (at least 1) |
+| Store backups in `$NF_HOME/backups` | All but the newest 5; the newest pre-migration copy is always kept; a `.db` goes with its `-shm` and `-wal` | `--keep-backups <n>` (at least 1) |
 | Board snapshots in `$NF_HOME/boards` | All but the newest 10 of each project; an `.html` and a `.json` with the same timestamp are one snapshot | `--keep-boards <n>` |
 | Worktree folders git no longer knows | Never: they are only listed | |
 
