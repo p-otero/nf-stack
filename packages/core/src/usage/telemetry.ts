@@ -19,38 +19,23 @@ import type {
 } from "@nf/contracts";
 import type { PriceFile } from "../domain/prices.ts";
 import { colorIndexes } from "../domain/telemetry.ts";
-import { selectCoordinatorThreads } from "../persistence/coordinators.persistence.ts";
-import { TaskStore } from "../persistence/task-store.persistence.ts";
-import {
-  selectCoordinatorSpawnCount,
-  selectSpawnCountsByAttempt,
-  selectSpawnCountsByModel,
-  selectSpawnCountsByStrategy,
-} from "../persistence/subagent.persistence.ts";
-import type { SpawnScope } from "../persistence/subagent.persistence.ts";
-import {
-  selectScopeAttempts,
-  selectStatsEvents,
-  selectTelemetryTasks,
-} from "../persistence/usage-queries.persistence.ts";
 import type {
   ScopeAttemptRow,
   StatsEventRow,
-  StrategyScope,
   TelemetryTaskRow,
 } from "../persistence/usage-queries.persistence.ts";
+import { telemetryInputs } from "./telemetry-inputs.ts";
+import type { TelemetryInputs } from "./telemetry-inputs.ts";
 import { cacheContexts, cacheModels, dailyCosts } from "./telemetry-cache.ts";
 import { NO_COORDINATOR, NO_MODEL, NO_PROFILE, NO_STRATEGY } from "./telemetry-labels.ts";
 import {
-  cacheShare,
   cacheSavings,
   costQuantity,
-  measured,
   medianQuantity,
   perAccepted,
   share,
+  tokenFigures,
   tokenQuantity,
-  tokenValue,
 } from "./telemetry-metrics.ts";
 import { costSummary, priceSources } from "./usage-stats.ts";
 
@@ -108,9 +93,7 @@ function metrics(input: {
     firstPass,
     costToAcceptance,
     costPerAcceptedTask: perAccepted(costToAcceptance, done.size),
-    tokens: tokenQuantity(input.events),
-    cacheRead: measured(tokenValue(input.events, ["cache_read_tokens"])),
-    cacheShare: cacheShare(input.events),
+    ...tokenFigures(input.events),
     repairs: repaired.size,
     spawns: input.spawns,
   };
@@ -144,30 +127,55 @@ export interface TelemetryOptions {
 export const telemetryView = Effect.fn("Telemetry.telemetryView")(function* (
   opts: TelemetryOptions,
 ) {
-  const store = yield* TaskStore;
-  const project = opts.projectId === null ? null : yield* store.getProject(opts.projectId);
-  const scope: StrategyScope =
-    project === null ? { kind: "all" } : { kind: "project", projectId: project.id };
-  const projectId = project?.id ?? null;
-  const coordinatorThreads = project === null ? [] : yield* selectCoordinatorThreads(project.id);
-  const tasks = yield* selectTelemetryTasks(scope);
-  const attempts = yield* selectScopeAttempts(scope);
-  const events = yield* selectStatsEvents(
-    projectId === null ? { kind: "all" } : { kind: "project", projectId, coordinatorThreads },
-  );
-  const spawnScope: SpawnScope =
-    projectId === null ? { kind: "all" } : { kind: "project", projectId, coordinatorThreads };
-  const spawnsByAttempt = yield* selectSpawnCountsByAttempt(spawnScope);
-  const spawnsByStrategy =
-    opts.groupBy === TELEMETRY_GROUP_BY.STRATEGY
-      ? yield* selectSpawnCountsByStrategy(scope)
-      : new Map<string | null, number>();
-  const spawnsByModel =
-    opts.groupBy === TELEMETRY_GROUP_BY.MODEL
-      ? yield* selectSpawnCountsByModel(spawnScope)
-      : new Map<string, number>();
-  const coordinatorSpawns = yield* selectCoordinatorSpawnCount(coordinatorThreads);
+  const inputs = yield* telemetryInputs(opts.projectId, [opts.groupBy]);
+  return yield* telemetryOf(inputs, opts);
+});
 
+/** The telemetry of one scope's rows, grouped by `opts.groupBy`. */
+export const telemetryOf = Effect.fn("Telemetry.of")(function* (
+  inputs: TelemetryInputs,
+  opts: Omit<TelemetryOptions, "projectId">,
+) {
+  return yield* telemetryGroupings(inputs, opts)(opts.groupBy);
+});
+
+/** The telemetry of one scope's rows by any grouping, computing what the groupings share once. */
+export const telemetryGroupings = (
+  inputs: TelemetryInputs,
+  opts: Omit<TelemetryOptions, "projectId" | "groupBy">,
+) => {
+  const shared = sharedView(inputs, opts);
+  return (groupBy: TelemetryGroupBy) => decodeTelemetryView(groupedView(inputs, shared, groupBy));
+};
+
+/** The earliest and latest of these times, without spreading them into one call's arguments. */
+function bounds(times: readonly number[]): { readonly from: number; readonly to: number } | null {
+  let from = Number.POSITIVE_INFINITY;
+  let to = Number.NEGATIVE_INFINITY;
+  for (const time of times) {
+    if (time < from) from = time;
+    if (time > to) to = time;
+  }
+  return times.length === 0 ? null : { from, to };
+}
+
+interface SharedView {
+  readonly taskByKey: ReadonlyMap<string, TelemetryTaskRow>;
+  readonly keyByTaskId: ReadonlyMap<string, string>;
+  readonly attemptsByTask: ReadonlyMap<string, ScopeAttemptRow[]>;
+  readonly coordination: readonly StatsEventRow[];
+  readonly coordinationIds: ReadonlySet<StatsEventRow>;
+  readonly totals: TelemetryViewType["totals"];
+  readonly view: Omit<TelemetryViewType, "groupBy" | "rows">;
+}
+
+/** Everything of the view but its rows: no grouping changes the totals, the cache or the days. */
+function sharedView(
+  inputs: TelemetryInputs,
+  opts: Omit<TelemetryOptions, "projectId" | "groupBy">,
+): SharedView {
+  const { coordinatorThreads, tasks, attempts, events, spawnsByAttempt, coordinatorSpawns } =
+    inputs;
   const taskByKey = new Map(tasks.map((task) => [task.key, task]));
   const keyByTaskId = new Map(tasks.map((task) => [task.id, task.key]));
   const attemptsByTask = new Map<string, ScopeAttemptRow[]>();
@@ -176,6 +184,74 @@ export const telemetryView = Effect.fn("Telemetry.telemetryView")(function* (
     list.push(attempt);
     attemptsByTask.set(attempt.task_id, list);
   }
+  const coordination: StatsEventRow[] = [];
+  const coordinatorSet = new Set(coordinatorThreads);
+  for (const event of events) {
+    // Across projects every coordination thread belongs to the view; one project's view takes only its own.
+    if (
+      event.bucket === USAGE_BUCKET.COORDINATION &&
+      (!inputs.scoped || (event.t3_thread_id !== null && coordinatorSet.has(event.t3_thread_id)))
+    ) {
+      coordination.push(event);
+    }
+  }
+
+  const taskEvents = events.filter(
+    (event) => event.task_key !== null && taskByKey.has(event.task_key),
+  );
+  const taskSpawns = [...spawnsByAttempt.values()].reduce((sum, n) => sum + n, 0);
+  const totals = {
+    ...metrics({ tasks, events: taskEvents, spawns: taskSpawns }),
+    coordination: {
+      cost: costQuantity(costSummary(coordination)),
+      tokens: tokenQuantity(coordination),
+      spawns: coordinatorSpawns,
+    },
+  };
+
+  const timed = [...taskEvents, ...coordination].flatMap((event) => {
+    const at = Date.parse(event.ts);
+    return Number.isNaN(at) ? [] : [at];
+  });
+  const fallback = Number.isNaN(Date.parse(opts.at)) ? 0 : Date.parse(opts.at);
+  const range = bounds(timed) ?? { from: fallback, to: fallback };
+  const unpriced = taskEvents.filter((event) => event.cost_usd === null);
+  const savings = cacheSavings(taskEvents, opts.prices);
+
+  return {
+    taskByKey,
+    keyByTaskId,
+    attemptsByTask,
+    coordination,
+    coordinationIds: new Set(coordination),
+    totals,
+    view: {
+      range: { from: new Date(range.from).toISOString(), to: new Date(range.to).toISOString() },
+      totals,
+      unpriced: { events: unpriced.length, tokens: tokenQuantity(unpriced).value },
+      cache: {
+        contexts: cacheContexts({ tasks, attempts, events: taskEvents, prices: opts.prices }),
+        models: cacheModels(taskEvents, opts.prices),
+        totals: {
+          ...tokenFigures(taskEvents),
+          savings: savings.value,
+          unpriced: savings.unpricedTokens === 0 ? null : savings.unpricedTokens,
+        },
+      },
+      daily: dailyCosts(taskEvents, coordination),
+      price_sources: priceSources([...taskEvents, ...coordination]),
+    },
+  };
+}
+
+/** The view grouped by `groupBy`: its rows, with the parts every grouping shares. */
+function groupedView(
+  inputs: TelemetryInputs,
+  shared: SharedView,
+  groupBy: TelemetryGroupBy,
+): TelemetryViewType {
+  const { tasks, attempts, events, spawnsByAttempt, spawnsByStrategy, spawnsByModel } = inputs;
+  const { taskByKey, keyByTaskId, attemptsByTask, coordination, totals } = shared;
   const attemptsOf = (taskKeys: ReadonlySet<string>): ScopeAttemptRow[] => {
     const out: ScopeAttemptRow[] = [];
     for (const key of taskKeys) {
@@ -188,29 +264,29 @@ export const telemetryView = Effect.fn("Telemetry.telemetryView")(function* (
 
   /** The entity a task (and, for models, one of its events) contributes to. */
   const entityOf = (task: TelemetryTaskRow, event: StatsEventRow | null): Entity => {
-    if (opts.groupBy === "strategy")
+    if (groupBy === "strategy")
       return { id: task.strategy ?? NO_STRATEGY, label: task.strategy ?? "(no strategy)" };
-    if (opts.groupBy === "profile")
+    if (groupBy === "profile")
       return { id: task.profile ?? NO_PROFILE, label: task.profile ?? NO_PROFILE };
-    if (opts.groupBy === "task") return { id: task.key, label: `${task.key} · ${task.title}` };
+    if (groupBy === "task") return { id: task.key, label: `${task.key} · ${task.title}` };
     const model = event?.model ?? NO_MODEL;
     return { id: model, label: model };
   };
   const kind: TelemetryEntityKind =
-    opts.groupBy === TELEMETRY_GROUP_BY.MODEL
+    groupBy === TELEMETRY_GROUP_BY.MODEL
       ? TELEMETRY_ENTITY_KIND.MODEL
-      : opts.groupBy === TELEMETRY_GROUP_BY.PROFILE
+      : groupBy === TELEMETRY_GROUP_BY.PROFILE
         ? TELEMETRY_ENTITY_KIND.PROFILE
-        : opts.groupBy === TELEMETRY_GROUP_BY.TASK
+        : groupBy === TELEMETRY_GROUP_BY.TASK
           ? TELEMETRY_ENTITY_KIND.TASK
-          : opts.groupBy === TELEMETRY_GROUP_BY.COORDINATOR
+          : groupBy === TELEMETRY_GROUP_BY.COORDINATOR
             ? TELEMETRY_ENTITY_KIND.COORDINATOR
             : TELEMETRY_ENTITY_KIND.STRATEGY;
   const spawnsIn = (id: string, taskKeys: ReadonlySet<string>): number => {
-    if (opts.groupBy === TELEMETRY_GROUP_BY.STRATEGY) {
+    if (groupBy === TELEMETRY_GROUP_BY.STRATEGY) {
       return spawnsByStrategy.get(id === NO_STRATEGY ? null : id) ?? 0;
     }
-    if (opts.groupBy === TELEMETRY_GROUP_BY.MODEL) return spawnsByModel.get(id) ?? 0;
+    if (groupBy === TELEMETRY_GROUP_BY.MODEL) return spawnsByModel.get(id) ?? 0;
     let total = 0;
     for (const attempt of attemptsOf(taskKeys)) total += spawnsByAttempt.get(attempt.id) ?? 0;
     return total;
@@ -224,34 +300,22 @@ export const telemetryView = Effect.fn("Telemetry.telemetryView")(function* (
     buckets.set(entity.id, created);
     return created;
   };
-  if (
-    opts.groupBy !== TELEMETRY_GROUP_BY.MODEL &&
-    opts.groupBy !== TELEMETRY_GROUP_BY.COORDINATOR
-  ) {
+  if (groupBy !== TELEMETRY_GROUP_BY.MODEL && groupBy !== TELEMETRY_GROUP_BY.COORDINATOR) {
     for (const task of tasks) bucketOf(entityOf(task, null)).taskKeys.add(task.key);
   }
-  if (opts.groupBy === TELEMETRY_GROUP_BY.COORDINATOR) {
+  if (groupBy === TELEMETRY_GROUP_BY.COORDINATOR) {
     for (const attempt of attempts) {
       const key = keyByTaskId.get(attempt.task_id);
       if (key !== undefined)
         bucketOf(coordinatorEntity(attempt.coordinator_model)).taskKeys.add(key);
     }
   }
-  const coordination: StatsEventRow[] = [];
-  const coordinatorSet = new Set(coordinatorThreads);
   for (const event of events) {
-    // Across projects every coordination thread belongs to the view; one project's view takes only its own.
-    if (
-      event.bucket === USAGE_BUCKET.COORDINATION &&
-      (project === null || (event.t3_thread_id !== null && coordinatorSet.has(event.t3_thread_id)))
-    ) {
-      coordination.push(event);
-      continue;
-    }
+    if (shared.coordinationIds.has(event)) continue;
     const task = event.task_key === null ? undefined : taskByKey.get(event.task_key);
     if (task === undefined) continue;
     const bucket =
-      opts.groupBy === TELEMETRY_GROUP_BY.COORDINATOR
+      groupBy === TELEMETRY_GROUP_BY.COORDINATOR
         ? bucketOf(coordinatorEntity(event.attempt_coordinator_model))
         : bucketOf(entityOf(task, event));
     bucket.taskKeys.add(task.key);
@@ -274,7 +338,7 @@ export const telemetryView = Effect.fn("Telemetry.telemetryView")(function* (
   const rows: TelemetryRow[] = [...buckets.values()].map((bucket) =>
     rowOf(bucket, colors.get(bucket.id) ?? null),
   );
-  if (coordination.length > 0 || coordinatorSpawns > 0) {
+  if (coordination.length > 0 || inputs.coordinatorSpawns > 0) {
     rows.push({
       entity: {
         id: TELEMETRY_COORDINATION_ID,
@@ -285,7 +349,7 @@ export const telemetryView = Effect.fn("Telemetry.telemetryView")(function* (
       ...metrics({
         tasks: [],
         events: coordination,
-        spawns: coordinatorSpawns,
+        spawns: inputs.coordinatorSpawns,
         acceptedExtra: coordination,
       }),
       share: { cost: null, tokens: null },
@@ -293,51 +357,14 @@ export const telemetryView = Effect.fn("Telemetry.telemetryView")(function* (
   }
   rows.sort(compareRows);
 
-  const taskEvents = events.filter(
-    (event) => event.task_key !== null && taskByKey.has(event.task_key),
-  );
-  const taskSpawns = [...spawnsByAttempt.values()].reduce((sum, n) => sum + n, 0);
-  const totals = {
-    ...metrics({ tasks, events: taskEvents, spawns: taskSpawns }),
-    coordination: {
-      cost: costQuantity(costSummary(coordination)),
-      tokens: tokenQuantity(coordination),
-      spawns: coordinatorSpawns,
-    },
-  };
-
-  const timed = [...taskEvents, ...coordination].flatMap((event) => {
-    const at = Date.parse(event.ts);
-    return Number.isNaN(at) ? [] : [at];
-  });
-  const fallback = Number.isNaN(Date.parse(opts.at)) ? 0 : Date.parse(opts.at);
-  const from = timed.length === 0 ? fallback : Math.min(...timed);
-  const to = timed.length === 0 ? fallback : Math.max(...timed);
-  const unpriced = taskEvents.filter((event) => event.cost_usd === null);
-  const savings = cacheSavings(taskEvents, opts.prices);
-
-  const view: TelemetryViewType = {
-    range: { from: new Date(from).toISOString(), to: new Date(to).toISOString() },
-    groupBy: opts.groupBy,
+  const { range, ...rest } = shared.view;
+  return {
+    range,
+    groupBy,
     rows: rows.map((row) => withShare(row, totals)),
-    totals,
-    unpriced: { events: unpriced.length, tokens: tokenQuantity(unpriced).value },
-    cache: {
-      contexts: cacheContexts({ tasks, attempts, events: taskEvents, prices: opts.prices }),
-      models: cacheModels(taskEvents, opts.prices),
-      totals: {
-        tokens: tokenQuantity(taskEvents),
-        cacheRead: measured(tokenValue(taskEvents, ["cache_read_tokens"])),
-        cacheShare: cacheShare(taskEvents),
-        savings: savings.value,
-        unpriced: savings.unpricedTokens === 0 ? null : savings.unpricedTokens,
-      },
-    },
-    daily: dailyCosts(taskEvents, coordination),
-    price_sources: priceSources([...taskEvents, ...coordination]),
+    ...rest,
   };
-  return yield* decodeTelemetryView(view);
-});
+}
 
 /**
  * Named strategies in their canonical order (the tasks without one after them), the coordinator

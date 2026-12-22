@@ -55,12 +55,45 @@ function tokenQuantity(rows: readonly StatsEventRow[]): Quantity {
   return measured(tokenValue(rows, TOKEN_COLUMNS));
 }
 
-/** Cache read over the input side: 0..1, `null` when no event reported input tokens. */
-function cacheShare(rows: readonly StatsEventRow[]): number | null {
-  const cached = tokenValue(rows, ["cache_read_tokens"]);
-  const input = tokenValue(rows, INPUT_COLUMNS);
+/**
+ * `tokenQuantity`, the cache read and `cacheShare` of these events in one pass, each summed in the
+ * order those functions sum.
+ */
+function tokenFigures(rows: readonly StatsEventRow[]): {
+  readonly tokens: Quantity;
+  readonly cacheRead: Quantity;
+  readonly cacheShare: number | null;
+} {
+  let all: number | null = null;
+  let cached: number | null = null;
+  let input: number | null = null;
+  for (const row of rows) {
+    if (isAggregateSourceKey(row.source_key)) continue;
+    for (const key of TOKEN_COLUMNS) {
+      const tokens = row[key];
+      if (tokens !== null) all = (all ?? 0) + tokens;
+    }
+    if (row.cache_read_tokens !== null) cached = (cached ?? 0) + row.cache_read_tokens;
+    for (const key of INPUT_COLUMNS) {
+      const tokens = row[key];
+      if (tokens !== null) input = (input ?? 0) + tokens;
+    }
+  }
+  return {
+    tokens: measured(all),
+    cacheRead: measured(cached),
+    cacheShare: shareOf(cached, input),
+  };
+}
+
+function shareOf(cached: number | null, input: number | null): number | null {
   if (cached === null || input === null || input <= 0) return null;
   return Number((cached / input).toFixed(12));
+}
+
+/** Cache read over the input side: 0..1, `null` when no event reported input tokens. */
+function cacheShare(rows: readonly StatsEventRow[]): number | null {
+  return shareOf(tokenValue(rows, ["cache_read_tokens"]), tokenValue(rows, INPUT_COLUMNS));
 }
 
 /** What the cached input of these events saved at the rates that priced them. */
@@ -123,6 +156,7 @@ export {
   measured,
   perAccepted,
   share,
+  tokenFigures,
   tokenQuantity,
   tokenValue,
   unknown,

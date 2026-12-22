@@ -13,6 +13,7 @@ import type {
   AttachmentTheme,
   StatusSummary,
   Task,
+  TaskDependency,
   TaskEvent,
   TaskKind,
   TaskStatus,
@@ -101,6 +102,54 @@ export interface TransitionOptions {
   previousAcceptance?: readonly AcceptanceItem[] | undefined;
 }
 
+/** Todo tasks `t` of the project with no decision pending, no unfinished need and no live attempt. */
+export const readyTask = (sql: StoreContext["sql"], projectId: string) =>
+  sql`t.project_id = ${projectId} AND t.status = 'todo'
+    AND (t.decision_needed IS NULL OR t.decision_needed = '')
+    AND NOT EXISTS (
+      SELECT 1 FROM task_deps d JOIN tasks dt ON dt.id = d.depends_on_task_id
+      WHERE d.task_id = t.id AND d.kind = 'needs' AND dt.status <> 'done')
+    AND NOT EXISTS (
+      SELECT 1 FROM attempts a
+      WHERE a.task_id = t.id AND a.status IN ('dispatching','active','unknown'))`;
+
+/** A task from its row and the rows it owns: acceptance and dependencies in order, its successor. */
+export function taskOf(
+  row: TaskRow,
+  acceptance: AcceptanceItem[],
+  deps: TaskDependency[],
+  supersededBy: string | null,
+): Task {
+  const task: Task = {
+    id: row.id,
+    project_id: row.project_id,
+    key: row.key,
+    title: row.title,
+    goal: row.goal,
+    status: row.status,
+    kind: row.kind,
+    profile: row.profile,
+    analysis_mode: row.analysis_mode,
+    strategy: row.strategy,
+    ui: row.ui === 1,
+    authorization: row.authorization,
+    decision_needed: row.decision_needed,
+    blocker: fromJson(row.blocker),
+    evidence: row.evidence,
+    accepted_first_pass: row.accepted_first_pass === null ? null : row.accepted_first_pass === 1,
+    human_interventions: row.human_interventions,
+    source: row.source,
+    design_ref: row.design_ref,
+    superseded_by: supersededBy,
+    created_at: row.created_at,
+    updated_at: row.updated_at,
+    acceptance,
+    depends_on: deps.map((dep) => dep.key),
+    dependencies: deps,
+  };
+  return task;
+}
+
 export const taskStore = (ctx: StoreContext, projects: Pick<ProjectStore, "getProject">) => {
   const { sql, machine, now } = ctx;
   const { getProject } = projects;
@@ -124,34 +173,12 @@ export const taskStore = (ctx: StoreContext, projects: Pick<ProjectStore, "getPr
       row.superseded_by === null
         ? undefined
         : yield* one(sql`SELECT key FROM tasks WHERE id = ${row.superseded_by}`);
-    const task: Task = {
-      id: row.id,
-      project_id: row.project_id,
-      key: row.key,
-      title: row.title,
-      goal: row.goal,
-      status: row.status,
-      kind: row.kind,
-      profile: row.profile,
-      analysis_mode: row.analysis_mode,
-      strategy: row.strategy,
-      ui: row.ui === 1,
-      authorization: row.authorization,
-      decision_needed: row.decision_needed,
-      blocker: fromJson(row.blocker),
-      evidence: row.evidence,
-      accepted_first_pass: row.accepted_first_pass === null ? null : row.accepted_first_pass === 1,
-      human_interventions: row.human_interventions,
-      source: row.source,
-      design_ref: row.design_ref,
-      superseded_by: supersededRow === undefined ? null : decodeKey(supersededRow).key,
-      created_at: row.created_at,
-      updated_at: row.updated_at,
+    return taskOf(
+      row,
       acceptance,
-      depends_on: deps.map((dep) => dep.key),
-      dependencies: deps,
-    };
-    return task;
+      deps,
+      supersededRow === undefined ? null : decodeKey(supersededRow).key,
+    );
   });
 
   const getTask = Effect.fn("TaskStore.getTask")(function* (projectId: string, ref: string) {
@@ -281,16 +308,8 @@ export const taskStore = (ctx: StoreContext, projects: Pick<ProjectStore, "getPr
   }, sql.withTransaction);
 
   const readyTasks = Effect.fn("TaskStore.readyTasks")(function* (projectId: string) {
-    const rows = yield* sql`SELECT * FROM tasks t
-      WHERE t.project_id = ${projectId} AND t.status = 'todo'
-        AND (t.decision_needed IS NULL OR t.decision_needed = '')
-        AND NOT EXISTS (
-          SELECT 1 FROM task_deps d JOIN tasks dt ON dt.id = d.depends_on_task_id
-          WHERE d.task_id = t.id AND d.kind = 'needs' AND dt.status <> 'done')
-        AND NOT EXISTS (
-          SELECT 1 FROM attempts a
-          WHERE a.task_id = t.id AND a.status IN ('dispatching','active','unknown'))
-      ORDER BY t.seq`;
+    const rows =
+      yield* sql`SELECT * FROM tasks t WHERE ${readyTask(sql, projectId)} ORDER BY t.seq`;
     return yield* Effect.forEach(rows, (row) => loadTask(decodeTask(row)));
   });
 

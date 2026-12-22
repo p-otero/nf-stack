@@ -7,6 +7,10 @@ What changed for people who use `nf`, newest first. How to update is in
 
 ### Changed
 
+- The board's data answers in about a tenth of a second while the store is unchanged, instead of
+  several seconds on a large store. `nf serve` reads each project in a fixed number of queries,
+  keeps what it derived until the store changes and keeps answering health checks while it builds.
+  (NF-151)
 - nf-meta asks the user through `nf question ask` once instead of repeating questions each turn
   (NF-150).
 - **Notify again** on a review notice first checks whether an earlier try that timed out already

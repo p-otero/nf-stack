@@ -4,22 +4,14 @@ import type { Attempt, AttemptCheck } from "@nf/contracts";
 import { fromJson } from "../domain/validate.ts";
 import { decodeCheck, decodeCommit, decodeKey, one, type AttemptRow } from "./store-rows.ts";
 
-export const loadAttempt = Effect.fnUntraced(function* (
-  sql: SqlClient.SqlClient,
+/** An attempt from its row and the rows it owns: commits and checks in order, the repaired key. */
+export function attemptOf(
   row: AttemptRow,
   taskKey: string,
-) {
-  const commits =
-    (yield* sql`SELECT sha FROM attempt_commits WHERE attempt_id = ${row.id} ORDER BY position`).map(
-      (commitRow) => decodeCommit(commitRow).sha,
-    );
-  const checks: AttemptCheck[] =
-    (yield* sql`SELECT position, command, result, detail FROM attempt_checks
-      WHERE attempt_id = ${row.id} ORDER BY position`).map((checkRow) => decodeCheck(checkRow));
-  const repairedRow =
-    row.repair_of === null
-      ? undefined
-      : yield* one(sql`SELECT key FROM attempts WHERE id = ${row.repair_of}`);
+  commits: string[],
+  checks: AttemptCheck[],
+  repairOf: string | null,
+): Attempt {
   const fallbacks = fromJson(row.fallbacks);
   const attempt: Attempt = {
     id: row.id,
@@ -46,7 +38,7 @@ export const loadAttempt = Effect.fnUntraced(function* (
     fallbacks: Array.isArray(fallbacks) ? fallbacks : [],
     context_mode: row.context_mode,
     source_thread_id: row.source_thread_id,
-    repair_of: repairedRow === undefined ? null : decodeKey(repairedRow).key,
+    repair_of: repairOf,
     started_at: row.started_at,
     ended_at: row.ended_at,
     base_commit: row.base_commit,
@@ -64,6 +56,31 @@ export const loadAttempt = Effect.fnUntraced(function* (
     checks,
   };
   return attempt;
+}
+
+export const loadAttempt = Effect.fnUntraced(function* (
+  sql: SqlClient.SqlClient,
+  row: AttemptRow,
+  taskKey: string,
+) {
+  const commits =
+    (yield* sql`SELECT sha FROM attempt_commits WHERE attempt_id = ${row.id} ORDER BY position`).map(
+      (commitRow) => decodeCommit(commitRow).sha,
+    );
+  const checks: AttemptCheck[] =
+    (yield* sql`SELECT position, command, result, detail FROM attempt_checks
+      WHERE attempt_id = ${row.id} ORDER BY position`).map((checkRow) => decodeCheck(checkRow));
+  const repairedRow =
+    row.repair_of === null
+      ? undefined
+      : yield* one(sql`SELECT key FROM attempts WHERE id = ${row.repair_of}`);
+  return attemptOf(
+    row,
+    taskKey,
+    commits,
+    checks,
+    repairedRow === undefined ? null : decodeKey(repairedRow).key,
+  );
 });
 
 /** Every thread an attempt of the project records, finished attempts included. */

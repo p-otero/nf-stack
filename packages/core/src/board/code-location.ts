@@ -9,7 +9,8 @@ import {
   repositoryTreeUrl,
 } from "../domain/pull-request.ts";
 import type { GitHubRepository } from "../domain/pull-request.ts";
-import { gitTextOrNull } from "../git/git-read.ts";
+import { readTextOrNull } from "../git/git-read.ts";
+import type { GitTextRead } from "../git/git-read.ts";
 import type { ProjectStageSpec, ResolvedProjectConfig } from "../system/project-config.ts";
 import { effectMemo } from "./effect-memo.ts";
 import { ghPullRequestSource } from "./pull-request-source.ts";
@@ -44,14 +45,22 @@ export function boardStages(config: ResolvedProjectConfig): BoardStage[] {
 
 /** One read-only git question; an unreadable repository answers null instead of failing. */
 const git = (root: string, args: readonly string[]): Effect.Effect<string | null> =>
-  gitTextOrNull(root, args);
+  readTextOrNull(root, args);
 
 export interface GitProbe {
   readonly root: string;
   ref(ref: string): Effect.Effect<string | null>;
   contains(commit: string, ref: string): Effect.Effect<boolean>;
   tags(pattern: string, commit: string): Effect.Effect<readonly string[]>;
+  /** Any other read-only question, answered once per argument list. */
+  text(args: readonly string[]): Effect.Effect<string | null>;
 }
+
+/** `gitTextOrNull` for code that asks its own questions: the probe answers those about its root. */
+export const probeReads =
+  (probe: GitProbe): GitTextRead =>
+  (cwd, args) =>
+    cwd === probe.root ? probe.text(args) : readTextOrNull(cwd, args);
 
 /**
  * Git answers memoized per question: every branch tip of a repository costs one `for-each-ref`,
@@ -63,6 +72,7 @@ export function gitProbe(root: string): GitProbe {
   const reachable = effectMemo<ReadonlySet<string>>();
   const single = effectMemo<string | null>();
   const found = effectMemo<readonly string[]>();
+  const texts = effectMemo<string | null>();
   const branchTips = () =>
     snapshots.read("branches", () =>
       Effect.map(
@@ -121,7 +131,8 @@ export function gitProbe(root: string): GitProbe {
                 .filter((tag) => tag.length > 0),
       ),
     );
-  return { root, ref, contains, tags };
+  const text = (args: readonly string[]) => texts.read(args.join("\u0000"), () => git(root, args));
+  return { root, ref, contains, tags, text };
 }
 
 /** The branch merges land on: configured, else `origin/HEAD`, else an existing `main`/`master`. */
@@ -130,7 +141,7 @@ const detectDefaultBranch = Effect.fn("Board.detectDefaultBranch")(function* (
   configured: string | null,
 ) {
   if (configured !== null) return configured;
-  const head = yield* git(probe.root, [
+  const head = yield* probe.text([
     "symbolic-ref",
     "--quiet",
     "--short",

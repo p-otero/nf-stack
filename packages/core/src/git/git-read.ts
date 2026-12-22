@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import { NfError } from "@nf/contracts";
 
@@ -120,12 +121,23 @@ export const readGit = (
 export const gitText = (cwd: string, args: readonly string[]) =>
   readGit(cwd, args).pipe(Effect.map((output) => output.stdout.replace(/\n$/, "")));
 
-/** The output, or null when git refuses (an unknown ref, no upstream, no HEAD yet). */
-export const gitTextOrNull = (cwd: string, args: readonly string[]) =>
+export type GitTextRead = (cwd: string, args: readonly string[]) => Effect.Effect<string | null>;
+
+/** One git read with no answers kept: what a probe asks behind its memo. */
+export const readTextOrNull: GitTextRead = (cwd, args) =>
   gitText(cwd, args).pipe(
     Effect.map((text): string | null => text),
     Effect.catchTags({ NfError: () => Effect.succeed(null) }),
   );
+
+/** Where `gitTextOrNull` asks: git itself, unless a polling caller provides answers it keeps. */
+export const GitTextReads = Context.Reference<GitTextRead>("nf/git/GitTextReads", {
+  defaultValue: () => readTextOrNull,
+});
+
+/** The output, or null when git refuses (an unknown ref, no upstream, no HEAD yet). */
+export const gitTextOrNull: GitTextRead = (cwd, args) =>
+  Effect.flatMap(GitTextReads, (read) => read(cwd, args));
 
 /** `-z` output split into its NUL-terminated fields. */
 export const nulFields = (text: string): string[] => {

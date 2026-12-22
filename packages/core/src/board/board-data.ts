@@ -1,14 +1,14 @@
 import * as Effect from "effect/Effect";
-import { TELEMETRY_GROUP_BY } from "@nf/contracts";
 import type { TaskStage } from "@nf/contracts";
 import type { Project } from "@nf/contracts";
 import type { PriceFile } from "../domain/prices.ts";
 import { TaskStore } from "../persistence/task-store.persistence.ts";
 import { DEFAULT_PROJECT_CONFIG, loadProjectConfig } from "../system/project-config.ts";
 import type { ResolvedProjectConfig } from "../system/project-config.ts";
-import { telemetryView } from "../usage/telemetry.ts";
 import { syncView } from "../usage/sync-status.ts";
 import type { SyncReport } from "../usage/sync-status.ts";
+import { boardTelemetry } from "./board-cache.ts";
+import type { BoardCache } from "./board-cache.ts";
 import { boardViews } from "./board-view.ts";
 import { boardStages } from "./code-location.ts";
 import { inboxView } from "./inbox-view.ts";
@@ -44,6 +44,8 @@ export interface BoardDataOptions {
   readonly gitProbe?: ((root: string) => GitProbe | undefined) | undefined;
   /** What a server's sync schedule last did; a snapshot has no schedule and passes none. */
   readonly sync?: SyncReport | undefined;
+  /** Derived data a polling caller keeps between builds, reused while the store is unchanged. */
+  readonly cache?: BoardCache | undefined;
 }
 
 const projectConfig = (options: BoardDataOptions) => (project: Project) =>
@@ -90,6 +92,7 @@ export const boardData = Effect.fn("Board.boardData")(function* (options: BoardD
         ...(options.gitProbe === undefined
           ? {}
           : { gitProbe: options.gitProbe(project.root_path) }),
+        cache: options.cache,
       }),
     { concurrency: PROJECT_CONCURRENCY },
   );
@@ -99,23 +102,11 @@ export const boardData = Effect.fn("Board.boardData")(function* (options: BoardD
     const latest = notices[index] ?? new Map();
     return projectViews.map((view) => withNotice(view, latest.get(view.id)));
   });
-  const strategy = yield* telemetryView({
+  const telemetry = yield* boardTelemetry({
     projectId: options.projectId,
-    groupBy: TELEMETRY_GROUP_BY.STRATEGY,
     at: options.at,
     prices: options.prices,
-  });
-  const model = yield* telemetryView({
-    projectId: options.projectId,
-    groupBy: TELEMETRY_GROUP_BY.MODEL,
-    at: options.at,
-    prices: options.prices,
-  });
-  const coordinator = yield* telemetryView({
-    projectId: options.projectId,
-    groupBy: TELEMETRY_GROUP_BY.COORDINATOR,
-    at: options.at,
-    prices: options.prices,
+    cache: options.cache,
   });
   const timeZone = machineTimeZone();
   const inbox = yield* inboxView({
@@ -133,7 +124,7 @@ export const boardData = Effect.fn("Board.boardData")(function* (options: BoardD
   const data: BoardPageData = {
     tasks,
     stages: stageUnion(configs),
-    telemetry: { strategy, model, coordinator },
+    telemetry,
     sync,
     inbox,
     project: selected?.prefix ?? null,
