@@ -84,7 +84,7 @@ ejecutarlo aquí.
 | 13 | Un `Vec` local se libera tras su último uso, aunque C conserve su puntero ([#717](https://github.com/anomalyco/blood/issues/717)) | Ninguno: `nf.sqlite` ya pide a SQLite que copie el texto durante la llamada (`SQLITE_TRANSIENT`) | Mantener esa regla en cualquier FFI nuevo | Comprobado en el código |
 | 14 | `std` no convierte fechas a la zona local, aunque sí da su diferencia horaria (`std.sys.Clock.zone_offset`) | Fechas sin zona en `nf route block --reset-at` y en `tasks.json` importados | `nf.usage.instant_ms` lee la fecha y aplica esa diferencia. Las formas sueltas como `Jan 2 2026` no se aceptan, y antes de 1996 puede variar | Resuelto. 35.976 fechas iguales a Node |
 | 15 | `std` no tiene el orden de `Intl.Collator` por idioma | En este PC Node ordena con `es-ES`, que coloca la `ñ` de otra forma | Orden raíz fijo, igual en todas las máquinas | Probado |
-| 16 | No se puede incluir un fichero dentro del programa | Fuentes, `model-traits.yaml` y skills | Guardarlos como constantes generadas en el código | Leído en Vein |
+| 16 | No se puede incluir un fichero dentro del programa | Fuentes, `model-traits.yaml` y skills | La CLI lee `model-traits.yaml` y las skills de la carpeta del paquete: sube desde el ejecutable hasta la que contiene `skills/nf-meta`. Las fuentes, por decidir | Resuelto en la CLI |
 | 17 | `ld_flags` no deja crear un `.exe` sin consola ([#353](https://github.com/anomalyco/blood/issues/353)) | La ventana de NF abriría una consola | Cambiar el tipo de programa después de compilar, como hace Vein | Leído en Vein |
 | 18 | `pkg/http` fija el máximo de cabeceras en 8 KiB y 32 líneas, sin ajuste | El servidor TS admite 16 KiB. Las cookies de `localhost` se comparten entre puertos: con muchas, el tablero respondería 431 | Por decidir: pedir el ajuste a Blood o cambiar el paquete | Probado |
 | 19 | `pkg/http` contesta en texto plano y sin las cabeceras del tablero a peticiones mal formadas | Rutas con `%2F` o `\\`, sin `Host` o con cuerpos troceados de más de 64 KiB. Se rechazan igual, con otro texto o código | Aceptar la diferencia | Probado |
@@ -119,6 +119,8 @@ de algún error del sistema. Las casillas de cada lista se marcan línea a líne
 | Consumo y política, datos inventados | `blood/usage/fixtures/compare-usage.mjs` | 11.956 de 11.956 respuestas y 26.444 de 26.444 filas | `integrations.md` 2.1 a 2.7, 3.1 a 3.4, 4.6 y 4.7 |
 | Consumo, copia de la base real | El mismo, con otra carpeta | 900 de 900 respuestas y 110.848 de 110.848 filas | Las mismas |
 | Intentos, revisión y avisos | `blood/work/fixtures/compare-tests.mjs` | 3.661 de 3.661 operaciones de los propios tests de la TS | `store.md` 3.7 a 3.16, 4.8, 4.14 y 5; `integrations.md` 1.6 a 1.8 |
+| CLI con datos | `blood/cli/fixtures/compare-tests.mjs` | 5.241 de 5.241 llamadas, 9 de ellas con diferencias conocidas | `cli.md` 1.2 a 1.7, 2 sin `board`, `serve` ni `setup`, y 3 |
+| CLI, líneas sueltas | `blood/cli/fixtures/compare-cli.mjs` | 1.663 de 1.663, byte a byte | Las mismas |
 | Diffs del front | `blood/view/fixtures/compare.mjs` | 400 de 400 parches y 55 de 55 ficheros enteros | `ui.md` 6.3 |
 | Store, base real | Grabación y repetición, fuera del repo | 3.189 lecturas y 12.420 escrituras, todas | `store.md` 1.9 a 1.11 y 3.1 a 3.19 |
 | Store, suites de tests | Igual | 15.867 de 16.114. El resto son carreras o cambios hechos con SQL directo en los propios tests | `store.md` 3 |
@@ -146,7 +148,7 @@ Hora local del 2026-12-23. La espera se cuenta aparte.
 | 1e. Intentos y coordinación | 08:18 | 09:25 | 67 min | Un subagente Opus |
 | 1f. Consumo, telemetría y operaciones de política | 08:18 | 09:16 | 58 min | Un subagente Opus. 42 tests |
 | 2a. Base de la CLI: argumentos, ayuda y textos | 07:05 | 07:43 | 38 min | Un subagente Opus. Los comandos que necesitan datos se conectan después |
-| 2b. Comandos con datos | 09:22 | | | Un subagente Opus |
+| 2b. Comandos con datos | 09:22 | 12:10 | 69 min | Un subagente Opus. Sin contar la pausa de 09:41 a 11:20 por el límite de uso |
 | 3a. Servidor HTTP del tablero | 07:06 | 07:59 | 53 min | Un subagente Opus. Los datos del tablero se conectan después |
 | 3a2. Lógica del front sin pantalla | 08:02 | 09:15 | 73 min | Un subagente Opus. 117 tests |
 | 3b. Front: marco y Tasks | 06:57 | 08:10 | 73 min | Un subagente Opus. Ventana nativa y navegador |
@@ -158,10 +160,17 @@ Hora local del 2026-12-23. La espera se cuenta aparte.
 
 ## Mediciones frente a la 0.7.1
 
+Comandos: medianas de 25 ejecuciones contra el paquete de npm, con el PC al 30-36 %. Se repetirán con el PC libre.
+
 | Medida | TypeScript | Blood |
 |---|---|---|
-| Arranque de `nf --version` | | |
+| Arranque de `nf --version` | 80 ms | 9 ms |
+| `nf status`, datos inventados | 120 ms | 23 ms |
+| `nf task list` | 104 ms | 14 ms |
+| `nf task show` | 124 ms | 15 ms |
+| `nf stats` | 140 ms | 26 ms |
 | `nf status` con la copia de la base real | | |
+| Ejecutable de la CLI | | 6,9 MB |
 | Tamaño instalado | | |
 | `GET /api/board` | | |
 | Página del tablero | | |
