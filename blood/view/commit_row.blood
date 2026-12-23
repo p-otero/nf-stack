@@ -1,0 +1,169 @@
+namespace nf.view
+
+/// `2 files`, `1 commit`.
+priv fn counted(count: i64, one: str, many: str) -> str { "${format_count(count)} ${if count == 1 { one } else { many }}" }
+
+pub fn commits_text(count: i64) -> str { counted(count, "commit", "commits") }
+
+pub fn unpushed_text(count: i64) -> str { "${format_count(count)} not pushed" }
+
+@derive(std.Json, Eq, Copy, Show)
+pub enum CommitNode {
+    /// On the main line, with a commit's icon.
+    @std.Json(rename: "commit") Commit,
+    /// A small dot, on a merged branch or on another one.
+    @std.Json(rename: "branch") Branch,
+    @std.Json(rename: "pending") Pending,
+}
+
+/// A row of the history, with all it writes. Its lanes come from the layout.
+@derive(std.Json, Eq, Show)
+pub struct CommitRow {
+    pub id: str,
+    pub node: CommitNode,
+    pub pieces: Vec<MessagePiece>,
+    /// Nested under a merge: it reads quieter.
+    pub nested: bool,
+    pub merge: bool,
+    pub tags: Vec<str>,
+    pub unpushed: bool,
+    /// The short age, and the whole date behind it. A commit being written says so instead.
+    pub when: str,
+    pub instant: str,
+    /// What a screen reader says of the row.
+    pub name: str,
+    /// Columns of the graph before the text, on its line and under it.
+    pub indent: u64,
+    pub indent_below: u64,
+}
+
+/// What a branch at a commit's head is read as.
+pub fn branch_head_name(branch: BranchInfo) -> str {
+    let name = "branch ${branch.name}"
+    if branch.state == .Base { return name }
+    "$name, ${format_count(branch.ahead)} ahead, ${format_count(branch.behind)} behind"
+}
+
+pub fn commit_name(commit: HistoryCommit, now: i64, heads: Vec<BranchInfo> = [], unpushed: bool = false) -> str {
+    let out = commit_subject(commit.message)
+    out.push(", ${if commit.pending { "Committing" } else { format_relative(commit.date, now) }}")
+    for tag in commit.tags { out.push(", $tag") }
+    for head in heads { out.push(", ${branch_head_name(head)}") }
+    if unpushed { out.push(", not pushed") }
+    out
+}
+
+/// A row that shows. `upstream` is the row of the upstream's commit: those before it are not pushed.
+pub fn CommitRow.of(
+    graph: CommitGraph,
+    row: u64,
+    lanes: LaneRow,
+    upstream: Option<u64>,
+    now: i64,
+    zone: Zone,
+    viewer: Zone,
+    heads: Vec<BranchInfo> = [],
+) -> CommitRow {
+    let commit = graph.commits[row]
+    let unpushed = commit.unpushed || (upstream is .Some(at) && row < at)
+    let (indent, indent_below) = text_indent(lanes)
+    CommitRow {
+        id: commit.id.clone(),
+        node: if commit.pending { .Pending } else if graph.depth[row] > 0 || lanes.tag != 0 { .Branch } else { .Commit },
+        pieces: message_pieces(commit.message),
+        nested: graph.depth[row] > 0,
+        merge: graph.is_merge(row),
+        tags: commit.tags.clone(),
+        unpushed,
+        when: if commit.pending { "Committing" } else { format_elapsed(commit.date, now) },
+        instant: format_instant(commit.date, zone, viewer),
+        name: commit_name(commit, now, heads, unpushed),
+        indent,
+        indent_below,
+    }
+}
+
+/// What a row shows under it when it is open.
+@derive(std.Json, Eq, Show)
+pub struct CommitDetails {
+    pub author: Option<str>,
+    pub instant: str,
+    pub hash: str,
+    /// `2 files`, `+18` and `-9`, with the last two as they are read out.
+    pub files: Option<str>,
+    pub additions: str,
+    pub additions_spoken: str,
+    pub deletions: str,
+    pub deletions_spoken: str,
+    pub body: Option<str>,
+}
+
+pub fn CommitDetails.of(commit: HistoryCommit, zone: Zone, viewer: Zone) -> CommitDetails {
+    let out = CommitDetails {
+        author: commit.author.clone(),
+        instant: format_instant(commit.date, zone, viewer),
+        hash: short_hash(commit.id),
+        files: .None,
+        additions: "",
+        additions_spoken: "",
+        deletions: "",
+        deletions_spoken: "",
+        body: commit.body.clone(),
+    }
+    if commit.stats is .Some(stats) {
+        out.files = .Some(counted(stats.files, "file", "files"))
+        out.additions = "+${format_count(stats.additions)}"
+        out.additions_spoken = counted(stats.additions, "addition", "additions")
+        out.deletions = "-${format_count(stats.deletions)}"
+        out.deletions_spoken = counted(stats.deletions, "deletion", "deletions")
+    }
+    out
+}
+
+/// How many commits the upstream does not have.
+pub fn unpushed_count(commits: Vec<HistoryCommit>, upstream: Option<u64>) -> i64 {
+    let from = upstream ?? 0
+    let count = from.to_i64()
+    for row in from..commits.len() { if commits[row].unpushed { count += 1 } }
+    count
+}
+
+/// How many commits are done, for the header when the server gives no total.
+pub fn done_count(commits: Vec<HistoryCommit>) -> i64 {
+    let count: i64 = 0
+    for commit in commits { if !commit.pending { count += 1 } }
+    count
+}
+
+/// The row over the newest commit when the checkout has changes.
+@derive(std.Json, Eq, Show)
+pub struct WorkingTreeRow {
+    pub label: str,
+    pub staged: str,
+    pub unstaged: str,
+    pub name: str,
+}
+
+pub fn WorkingTreeRow.of(counts: WorktreeCounts) -> Option<WorkingTreeRow> {
+    if counts.files == 0 { return .None }
+    let label = "Uncommitted changes"
+    let staged = "${format_count(counts.staged)} staged"
+    let unstaged = "${format_count(counts.unstaged)} unstaged"
+    let name = "$label, $staged, $unstaged"
+    .Some(WorkingTreeRow { label, staged, unstaged, name })
+}
+
+/// What pressing a row does: it selects it, and on the selected one it opens what a merge brought
+/// in or a commit's details.
+@derive(std.Json, Eq, Copy, Show)
+pub enum RowPress {
+    @std.Json(rename: "select") Select,
+    @std.Json(rename: "merge") ToggleMerge,
+    @std.Json(rename: "details") ToggleDetails,
+}
+
+pub fn row_press(graph: CommitGraph, row: u64, selected: Option<str>) -> RowPress {
+    let pressed = graph.commits[row].id
+    if !(selected is .Some(id) && id == pressed) { return .Select }
+    if graph.is_merge(row) { .ToggleMerge } else { .ToggleDetails }
+}

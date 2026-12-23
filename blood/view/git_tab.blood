@@ -1,0 +1,139 @@
+namespace nf.view
+
+/// The checkout the Git tab shows, worked out from what has been read so far.
+@derive(std.Json, Eq, Show)
+pub struct GitCheckout {
+    pub repo: nf.contracts.GitRepo,
+    /// The worktree picked, once git has told which exist.
+    pub picked: Option<nf.contracts.GitWorktreeEntry>,
+    /// The repository's own checkout, which the API reads without a worktree.
+    pub own: bool,
+    pub path: Option<str>,
+    pub branch: Option<str>,
+    /// The address names a worktree and git has not told yet which exist: nothing else is read.
+    pub awaiting: bool,
+}
+
+/// None without repositories. `worktrees` is none until they are read, and `pending` false once
+/// they are or could not be.
+pub fn GitCheckout.of(
+    repos: Vec<nf.contracts.GitRepo>,
+    worktrees: Option<Vec<nf.contracts.GitWorktreeEntry>>,
+    pending: bool,
+    location: GitLocation,
+) -> Option<GitCheckout> {
+    if repos.len() == 0 { return .None }
+    let repo = repos[0].clone()
+    for entry in repos {
+        if entry.id == (location.repo ?? "") {
+            repo = entry.clone()
+            break
+        }
+    }
+    let picked = picked_worktree(worktrees ?? [], location.worktree)
+    let own = true
+    let path: Option<str> = .None
+    let branch = location.branch.clone()
+    if picked is .Some(entry) {
+        own = entry.main
+        if !own { path = .Some(entry.path.clone()) }
+        if branch is .None { branch = entry.branch.clone() }
+    }
+    if branch is .None { branch = repo.branch.clone() }
+    .Some(GitCheckout { repo, picked, own, path, branch, awaiting: location.worktree is .Some(_) && pending })
+}
+
+/// Whether the checkout's uncommitted changes are read at all.
+pub fn GitCheckout.reads_changes(checkout: GitCheckout) -> bool {
+    !checkout.awaiting && (checkout.repo.dirty || !checkout.own)
+}
+
+/// Changes when the default selection must be worked out again.
+pub fn GitCheckout.selection_key(checkout: GitCheckout, project: str) -> str {
+    "$project·${checkout.repo.id}·${checkout.path ?? ""}·${checkout.branch ?? ""}"
+}
+
+/// A checkout whose changes are still unknown counts as one that may have some.
+pub fn GitCheckout.maybe_dirty(checkout: GitCheckout, changes: Option<WorktreeCounts>) -> bool {
+    if !checkout.repo.dirty && checkout.own { return false }
+    if changes is .Some(counts) { counts.files > 0 } else { true }
+}
+
+/// The branch switcher shows only when it lists the branch being read, and there is another.
+pub fn GitCheckout.switcher(checkout: GitCheckout, branches: Vec<nf.contracts.GitBranch>) -> Vec<str> {
+    let names: Vec<str> = [branch.name.clone() for branch in branches]
+    if checkout.branch is .Some(name) { if names.len() > 1 && names.contains(name) { return names } }
+    []
+}
+
+/// The address after picking a worktree in the list.
+pub fn GitCheckout.pick(checkout: GitCheckout, entry: nf.contracts.GitWorktreeEntry) -> GitLocation {
+    GitLocation {
+        repo: .Some(checkout.repo.id.clone()),
+        branch: .None,
+        commit: .None,
+        worktree: if entry.main { .None } else { .Some(entry.path.clone()) },
+    }
+}
+
+/// The address with another branch or commit of the same checkout.
+pub fn GitCheckout.at(checkout: GitCheckout, move branch: Option<str>, move commit: Option<str>) -> GitLocation {
+    GitLocation { repo: .Some(checkout.repo.id.clone()), branch, commit, worktree: checkout.path.clone() }
+}
+
+/// What the history has selected.
+@derive(std.Json, Eq, Show)
+pub enum GitSelection {
+    Nothing,
+    WorkingTree,
+    Commit(str),
+}
+
+/// A selection made by hand, which holds while the checkout is the one it was made in.
+@derive(std.Json, Eq, Show)
+pub struct GitChoice {
+    pub key: str,
+    pub selection: GitSelection,
+}
+
+/// What shows as selected: the choice made here, or else the changes when there may be some, or the
+/// newest commit.
+pub fn git_selection(choice: Option<GitChoice>, key: str, maybe_dirty: bool, newest: Option<str>) -> GitSelection {
+    if choice is .Some(made) { if made.key == key { return made.selection.clone() } }
+    if maybe_dirty { return .WorkingTree }
+    if newest is .Some(sha) { .Commit(sha.clone()) } else { .Nothing }
+}
+
+/// Whether selecting a row keeps it in the pane, or opens the commit's own page: on a narrow screen
+/// there is no pane for commits.
+pub fn selects_in_pane(selection: GitSelection, wide: bool) -> bool { wide || selection == .WorkingTree }
+
+/// What is beside the history, or under it on a narrow screen.
+@derive(std.Json, Eq, Show)
+pub enum GitPane {
+    Hidden,
+    Loading,
+    Empty,
+    Changes,
+    Commit(str),
+}
+
+/// `selection` is none until the history is read.
+pub fn GitPane.of(selection: Option<GitSelection>, wide: bool) -> GitPane {
+    let .Some(selected) = selection else { return if wide { .Loading } else { .Hidden } }
+    match selected {
+        .WorkingTree => .Changes,
+        .Commit(sha) => if wide { .Commit(sha.clone()) } else { .Hidden },
+        .Nothing => if wide { .Empty } else { .Hidden },
+    }
+}
+
+pub const NO_REPOSITORIES: str = "No repositories"
+pub const NO_REPOSITORIES_TEXT: str = "No git repository was found under this project's workspace folder."
+pub const NO_COMMIT_SELECTED: str = "No commit selected"
+pub const NO_PATCH: str = "Git returned no patch for these changes."
+
+pub fn no_changes_text(path: str) -> str { "No uncommitted changes in ${short_worktree_path(path)}." }
+
+/// The title of a failed read; under it goes the error's own message.
+pub fn git_failure_title(what: str) -> str { "The Git tab could not read $what" }

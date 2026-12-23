@@ -1,0 +1,31 @@
+namespace nf.view
+
+test "a selection made by hand holds in the checkout it was made in" {
+    let made: Option<GitChoice> = .Some(GitChoice { key: "a", selection: .Commit("c1") })
+    assert git_selection(made, "a", true, .Some("c0")) == .Commit("c1")
+    assert git_selection(made, "b", true, .Some("c0")) == .WorkingTree
+    assert git_selection(made, "b", false, .Some("c0")) == .Commit("c0")
+    assert git_selection(.None, "b", false, .None) == .Nothing
+    assert !selects_in_pane(.Commit("c1"), false)
+    assert selects_in_pane(.WorkingTree, false)
+}
+
+test "pressing the selected row opens it" {
+    let row = |id: str, parents: Vec<str>| HistoryCommit { id: id.clone(), parents: parents.clone(), message: "", date: "" }
+    let graph = CommitGraph.new([row("m", ["a", "b"]), row("b", ["a"]), row("a", [])])
+    assert row_press(graph, 0, .None) == .Select
+    assert row_press(graph, 0, .Some("m")) == .ToggleMerge
+    assert row_press(graph, 2, .Some("a")) == .ToggleDetails
+}
+
+test "an older page is asked for with the cursor of the one before" {
+    let repo = read<nf.contracts.GitRepo>(
+        r##"{"id":"api","path":"/w/api","branch":"main","head":null,"dirty":false,"uncommitted":0,"ahead":null,"behind":null,"upstream":null,"remote":null,"commits":null}"##,
+    )
+    let checkout = GitCheckout.of([repo], .None, false, GitLocation.default())
+    let .Some(at) = checkout else { assert false }
+    let api = GitApi.of("/api/board", "Ledger")
+    assert log_request(api, at, .Some("p 2")).href == "/api/git/log?project=Ledger&repo=api&branch=main&cursor=p+2"
+    assert git_shape_text(log_request(api, at)) == "the git API answered the history with an unexpected shape"
+    assert at.at(.Some("x"), .Some("c")).commit == .Some("c")
+}

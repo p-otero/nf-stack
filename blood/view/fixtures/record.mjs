@@ -14,6 +14,11 @@ const fixtures = resolve("blood/view/fixtures");
 /** Functions the board keeps to one file, which the recorders need. */
 const PRIVATE = {
   "components/ui/commit-graph-cell.tsx": ["runsOf"],
+  "components/ui/commit-history-row.tsx": ["CommitDetails"],
+  "components/ui/git-tree.tsx": ["fileKinds", "GitTreeRow"],
+  "components/ui/repository-select.tsx": ["RepositoryState"],
+  "components/nf/git/checkout-status.tsx": ["upstreamText"],
+  "components/nf/git/worktree-select.tsx": ["labelOf"],
 };
 
 const expose = {
