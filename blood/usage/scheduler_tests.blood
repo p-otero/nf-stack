@@ -157,6 +157,32 @@ test "without a source a pass is skipped quietly, and runs once there is one" {
     }
 }
 
+test "every pass reads the prices again" {
+    provide { Machine } {
+        let dir = std.r#test.TempDir.with_prefix("nf-schedule")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let target = target_in(dir.path())
+        std.sys.Fs.make_dir_all(target.store.home)?
+        put(target.prices.traits_file, "version: 1\nprofiles: [bounded]\nlimit: 1\nmodels: []\n")?
+        std.sys.Fs.make_dir_all(beside(target.pi_sessions, "demo"))?
+        session(beside(target.pi_sessions, "demo/one.jsonl"), [
+            "{\"type\":\"session\",\"version\":3,\"id\":\"pi-sync\",\"timestamp\":\"2026-01-01T10:00:00Z\"}",
+            pi_turn("resp-sync", "2026-01-01T10:05:00Z", "demo-model", 100, 10, "0"),
+        ])?
+        let scheduler = SyncScheduler.new()
+        defer SyncScheduler.release(move scheduler)
+        let costs: Vec<str> = []
+        provide { SyncWork.OfStore(target.clone()) } {
+            for rate in ["0.001", "0.002"] {
+                put(target.prices.litellm_file, "{\"fetchedAtMs\":1767225600000,\"document\":{\"demo-model\":{\"input_cost_per_token\":$rate,\"output_cost_per_token\":$rate,\"cache_read_input_token_cost\":$rate,\"cache_creation_input_token_cost\":$rate}}}")?
+                let _ = scheduler.request()
+                costs.push(stored_in(target, sql"SELECT cost_quality || ' ' || printf('%.3f', cost_usd) AS cell FROM usage_events")?)
+            }
+        }
+        assert costs == ["estimated 0.110", "estimated 0.220"]
+    }
+}
+
 test "a pass that fails answers with its message, and stays as the last one" {
     provide { Machine } {
         let dir = std.r#test.TempDir.with_prefix("nf-schedule")?

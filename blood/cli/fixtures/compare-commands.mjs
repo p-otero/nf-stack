@@ -113,7 +113,7 @@ async function holding(file, run) {
   }
 }
 const POLICIES = Object.fromEntries(
-  Object.entries({ "written by hand": HAND_WRITTEN, "with a byte order mark": `\uFEFF${HAND_WRITTEN}`, "with Windows line ends": HAND_WRITTEN.replaceAll("\n", "\r\n"), "with an unknown alias": HAND_WRITTEN.replace("*second", "*third") }).map(([name, text]) => [
+  Object.entries({ "written by hand": HAND_WRITTEN, "with a byte order mark": `\uFEFF${HAND_WRITTEN}`, "with Windows line ends": HAND_WRITTEN.replaceAll("\n", "\r\n"), "with a byte that is not UTF-8": Buffer.from(HAND_WRITTEN.replace("a note", "un cami\u00f3n"), "latin1"), "with an unknown alias": HAND_WRITTEN.replace("*second", "*third") }).map(([name, text]) => [
     name,
     async (both) => {
       const code = name.includes("alias") ? 1 : 0;
