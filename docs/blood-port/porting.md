@@ -180,6 +180,15 @@ Trampas de `pkg/ui` ya conocidas:
 - `blood check` no ve un fichero de tests roto; `lint` y `test` sí. `blood test PAQUETE` no pasa sus tests: da la ruta.
 - `provide { ui.WindowHost }` solo se admite en la función de entrada.
 - Un `Runner` sin ventana espera 2 s por vuelta si no llamas a `set_idle_wait_ms(0)`.
+- `v.key` es un atajo de toda la ventana. Para el nodo que se acaba de declarar, `v.on_key`.
+- En una fila, pinta los rectángulos antes que el texto: al revés, el navegador copia la ventana entera.
+- `step_with` no vuelve a dibujar si el estado cambió fuera de `dispatch`.
+- Una tupla de literales que sale de un `if` necesita su tipo.
+- El id de un hijo con índice es `.child("line").index(i)`.
+- `opcion == a ?? b` necesita paréntesis. Un `const` de texto no vale como patrón de un `match`.
+- Las sombras salen de `t.raised()` y `t.floating()`, no de cifras sueltas.
+- `pkg lock` después del último cambio y antes de compilar en una copia. Una carpeta por compilación en paralelo: dos en
+  la misma se cancelan.
 - `blood/desktop --shots` saca las capturas de todos los estados. No pintan la fila de menú con el foco.
 
 ## Seguridad de la máquina

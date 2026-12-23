@@ -104,15 +104,18 @@ ejecutarlo aquí.
 | 33 | La ventana de Windows dibuja hasta 4.096 cajas y 32.768 letras, y quita el resto sin avisar | Un tablero con unas 170 tarjetas las pasaba | Se dibuja solo lo visible. Una ventana de más de unos 14.000 px de alto avisa en Backlog de que no cabe todo | Resuelto |
 | 34 | `pkg/ui` no desplaza la vista hasta un control con el foco que queda fuera, ni deja mover un área desde el programa | Teclado: no se llegaba a las tarjetas de más abajo | `nf.page.place` mueve nuestras vistas. Falta usarlo en Inbox y Telemetry | Resuelto en Tasks y diálogos |
 | 35 | `pkg/ui` no tiene papeles de accesibilidad para tablas, filas, pestañas ni orden ([#352](https://github.com/anomalyco/blood/issues/352)) | Un lector de pantalla no anuncia la tabla como tabla | En el navegador, por ver con la capa de texto | Probado |
-| 36 | `pkg/ui` ignora el botón derecho en Windows y no abre enlaces web en la ventana | Menús del botón derecho y enlaces a GitHub en la ventana | Enlaces: en curso. Botón derecho: por ver | Probado |
-| 37 | La ventana nativa mezcla los colores translúcidos en luz lineal | El fondo de los diálogos se ve más claro y las áreas de las gráficas más fuertes que en el navegador | Mezclar antes con `theme.over` donde deban coincidir | Probado |
+| 36 | `pkg/ui` ignora el botón derecho en Windows | Menús del botón derecho en la ventana. En el navegador sale el del navegador | Por ver. Los enlaces, que tampoco abre, los abren nuestros dos anfitriones | Resuelto en parte |
+| 37 | La ventana nativa mezcla los colores translúcidos en luz lineal; el navegador, en sRGB | Fondos de diálogos, sombras y áreas de gráficas de distinta fuerza | El tema mezcla los colores antes. En el negro corrige la opacidad (`State.linear`). En oscuro el fondo de los diálogos queda algo distinto | Resuelto |
 | 38 | `pkg/image` rechaza un PNG con la suma de comprobación mal o con datos detrás del final | Miniaturas de capturas dañadas | Los datos de detrás se cortan antes. Un PNG dañado se ve sin miniatura | Resuelto en parte |
 | 39 | Pasar a Windows un `Option` de una estructura transparente manda un valor equivocado | Ninguno | Usar `u64` | Probado |
 | 40 | `pkg/ui` no tiene papeles de accesibilidad de opción, aviso, estado ni grupo | Un lector de pantalla no anuncia los errores ni las opciones de Inbox como tales | En el navegador, por ver con la capa de texto | Probado |
 | 41 | El foco que mueve el programa se pinta como si fuera del teclado | Una pestaña queda algo más clara después de pulsarla | Por ver en el repaso final | Probado |
 | 42 | `pkg/ui` no pinta bordes discontinuos ni el brillo superior de las tarjetas | Tarjetas de aviso con borde continuo | Aceptarlo, o dibujar el borde con `nf.page.drawing` | Probado |
-| 43 | La ventana pinta más claros los fondos translúcidos y las sombras; el navegador coincide con React | El fondo tras un diálogo es 188 en la ventana y 128 en React | Por decidir en el repaso final: cambia capturas ya aprobadas | Probado |
-| 44 | `pkg/ui` no tiene cifras de ancho fijo, separación entre letras ni expansión de sombras | Columnas de números de Telemetry algo menos alineadas | Aceptarlo | Probado |
+| 43 | Las sombras no tienen expansión: la de Eskais UI no se puede copiar tal cual | Sombras de tarjetas y diálogos | Dos sombras ajustadas a las de React (`Theme.raised` y `Theme.floating`): unos 10 grises de diferencia como mucho junto al borde | Resuelto |
+| 44 | `pkg/ui` no tiene cifras de ancho fijo ni separación entre letras | Columnas de números de Telemetry algo menos alineadas | Aceptarlo | Probado |
+| 45 | Los atajos de `v.key` valen para toda la ventana mientras el nodo exista | Uno puesto en un botón se come la tecla en todas partes | `v.on_key`, que es del nodo | Resuelto |
+| 46 | `pkg/ui` ignora los márgenes interiores negativos | Ninguno | Calcular la posición | Resuelto |
+| 47 | En el navegador, un rectángulo pintado sobre texto anterior copia la ventana entera a otra textura | Más tiempo por fotograma en diffs largos | Pintar primero los fondos de las filas y después el texto | Resuelto |
 
 Dos puntos no son huecos de Blood, pero cambian con un binario nativo:
 
@@ -173,9 +176,10 @@ Hora local del 2026-12-23. La espera se cuenta aparte.
 | 3f. Inbox | 12:53 | 13:42 | 49 min | Un subagente Opus |
 | 3g. Detalle de tarea y diálogos de revisión | 12:53 | 14:18 | 74 min | Un subagente Opus. Sin contar una pausa de 11 min |
 | 3h. Tablero con muchas tarjetas y foco | 12:52 | 14:21 | 77 min | El agente de 3d. Sin contar una pausa de 11 min |
-| 3i. Git | 13:09 | | | Un subagente Opus |
+| 3i. Git | 13:09 | 14:52 | 91 min | Un subagente Opus. Sin contar una pausa de 12 min |
 | 3j. Telemetry | 13:09 | 13:54 | 45 min | Un subagente Opus |
-| 3k. Peticiones de la página al servidor y ajustes guardados | 13:09 | | | El agente de 3e |
+| 3k. Peticiones de la página al servidor y ajustes guardados | 13:09 | 14:52 | 91 min | El agente de 3e. Sin contar una pausa de 12 min |
+| 3l. Unión de todo, cambios de Git en el detalle y sombras | 14:21 | 15:20 | 59 min | El coordinador |
 | 4. Tests y mediciones | | | | |
 
 ## Repaso final del front
@@ -183,12 +187,16 @@ Hora local del 2026-12-23. La espera se cuenta aparte.
 - La instantánea (`nf board`) enseña Git y las flechas de cambio de proyecto; React los oculta.
 - Con dedo, React da 44 px de alto mínimo a los controles y Blood no.
 - La cuenta de Inbox en la instantánea sale 2 y en React 3.
-- Pestaña con foco tras pulsarla, sombras del navegador y bordes discontinuos (huecos 41, 42 y 43).
-- Telemetry: fechas en UTC hasta que el anfitrión dé la zona horaria, y «hace X» sin avanzar solo.
-- El anillo del foco no sale en el navegador tras el primer tabulador, solo tras otra tecla.
-- En el navegador, el tabulador no llega a los controles fuera de la vista del detalle. En la ventana sí.
+- Pestaña con foco tras pulsarla y bordes discontinuos (huecos 41 y 42).
+- En la ventana, el foco del teclado en los botones no lleva el anillo de React.
+- `nf board` enseña Approve y Reject y no envían nada: comprobar qué hace React ahí.
+- Al imprimir falta el texto que aparece en los campos vacíos.
+- Git, estrecho: la vista completa apila los ficheros, y la cabecera acorta «not pushed».
+- Git: sin colores de sintaxis en Markdown, CSS y HTML; los menús no buscan al escribir; una línea copiada se corta a 2.000 caracteres.
+- Git sigue preguntando con la página oculta, y pierde el foco mientras carga la historia de otra rama.
+- Git conserva el sitio al salir y volver, y Atrás y Adelante lo recorren. React no hace ninguna de las dos. Se queda así.
+- Los indicadores de carga no giran.
 - Location del detalle enseña todas las etapas. En React no sale por un fallo: `nf` no le pasa las etapas. Se queda así.
-- Quitar `Approve`, `Reject`, `NotifyAgain` y `Ask.Reject`, que la página ya no usa.
 - Las filas de la tabla de Telemetry se anuncian como botones y no hacen nada.
 - Inbox y Telemetry no llevan a la vista el control con el foco: falta usar `place.on_page`.
 - Ctrl+F en el navegador solo encuentra las tarjetas dibujadas. En React, todas.
