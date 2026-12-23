@@ -47,7 +47,7 @@ export function fillStore(file, { seed = 1, tasks = 60, events = 1500, spawns = 
       const attempt = {
         id: `attempt-${n}-${seq}`, machine_id: "m", task_id: id, seq, key: `${key}-A${seq}`, kind: pick(["implementation", "research", "review", "design"]),
         status: seq === count && chance(20) ? "active" : pick(["succeeded", "failed", "failed", "cancelled"]), mechanism: pick(["delegate_task", "fork", "direct", "thread_send_reuse"]),
-        environment_id: pick([null, "local", "vps"]), thread_id: pick([null, thread(), thread(), thread(), thread()]), provider_instance_id: pick([null, ...PROVIDERS, ...PROVIDERS]), model: pick([null, ...MODELS]),
+        environment_id: pick([null, "local", "vps"]), thread_link: pick([null, "t3-thread://v2/vps/thread-1", "t3-thread://v2/a%20b/thread-2", "https://example.test/x", "t3-thread://v2/%zz/thread-2"]), thread_id: pick([null, thread(), thread(), thread(), thread()]), provider_instance_id: pick([null, ...PROVIDERS, ...PROVIDERS]), model: pick([null, ...MODELS]),
         executed_model: pick([null, null, ...MODELS]), profile: pick(PROFILES), context_mode: pick(["fresh", "fresh", "fork", "reuse", "compact"]),
         fallbacks: pick(["[]", "[]", "[]", "{", "3", "null", '[{"agent":{"provider":"pi","model":"model-a"},"reason":"x"},{"agent":{"provider":"pi"}},7]', '[{"agent":{"provider":"codex","model":"model-b","effort":{"name":"t","value":3}}}]', '[{"agent":{"provider":"codex","model":"acme/model-b","effort":{"name":"t","value":"x"},"label":"l","environment":"e"}}]']),
         repair_of: previous !== null && chance(35) ? previous : null, started_at: pick([time(from, 1), time(from, 1), time(from, 1), "soon"]), ended_at: null, updated_at: time(),
@@ -72,7 +72,7 @@ export function fillStore(file, { seed = 1, tasks = 60, events = 1500, spawns = 
   const cost = () => pick([null, null, 0, 0.1, 0.2, 0.3, 1e-9, 0.123456789012345, next(1_000_000) / 700_001, next(1_000_000) / 333_667, 1234.5678]);
   for (let n = 0; n < events; n += 1) {
     const bucket = pick(["attempt", "attempt", "attempt", "coordination", "unattributed"]);
-    const parent = bucket === "unattributed" && chance(40);
+    const parent = bucket !== "attempt" && chance(40);
     insert("usage_events", {
       id: `usage-${String(n).padStart(6, "0")}`, source: pick(["t3", "pi"]), source_key: `${chance(8) ? "t3:sub:" : "old:"}${n}`, machine_id: "m", t3_thread_id: bucket === "coordination" ? pick(["thread-0", "thread-1", "thread-2", "thread-3", "thread-9"]) : pick([null, thread()]),
       model: pick([null, ...MODELS]), ts: time(), input_tokens: count(), output_tokens: count(), cache_read_tokens: count(), cache_write_tokens: count(), reasoning_tokens: count(),
@@ -85,6 +85,25 @@ export function fillStore(file, { seed = 1, tasks = 60, events = 1500, spawns = 
       id: `spawn-${n}`, source_key: `old:spawn:${n}`, parent_t3_thread_id: thread(), child_t3_thread_id: pick([null, thread()]), provider: "pi", model: pick([null, ...MODELS]), kind: pick(["app_owned", "app_owned", "native"]),
       started_at: time(), ended_at: pick([null, time()]), attempt_id: pick([null, pick(ids), pick(ids)]), created_at: time(),
     });
+  // A project whose work and coordination have different price layers, and one that spent exactly nothing.
+  for (const [project, prefix, worker, coordinator] of [["p4", "FO", [0.25, "manual", 10], [0.5, "pi", 3]], ["p5", "FI", [0, "openrouter", 0], [0, "pi", 0]]]) {
+    insert("projects", { id: project, machine_id: "m", name: project, root_path: `C:/work/${project}`, coordinator_thread_id: `lead-${project}`, created_at: time(), prefix });
+    const task = { id: `task-${project}`, machine_id: "m", project_id: project, seq: 1, key: `${prefix}-001`, title: "t", goal: "g", status: "done", accepted_first_pass: 1, created_at: time(), updated_at: time() };
+    insert("tasks", task);
+    insert("attempts", { id: `attempt-${project}`, machine_id: "m", task_id: task.id, seq: 1, key: `${task.key}-A1`, kind: "implementation", status: "succeeded", mechanism: "fork", coordinator_model: "model-a", started_at: time(0, 1000), ended_at: time(1000, 1000), updated_at: time() });
+    for (const [name, [amount, source, tokens], owner] of [["work", worker, { attempt_id: `attempt-${project}`, bucket: "attempt" }], ["lead", coordinator, { t3_thread_id: `lead-${project}`, bucket: "coordination" }]])
+      insert("usage_events", { id: `${name}-${project}`, source: "t3", source_key: `old:${name}:${project}`, machine_id: "m", model: "model-a", ts: time(), input_tokens: tokens, output_tokens: tokens, cache_read_tokens: tokens, usage_status: "complete", is_subagent: 0, cost_usd: amount, cost_quality: "reported", price_source: source, created_at: time(), ...owner });
+  }
+  // Two kinds of spawn of one model under one attempt, each with a child that spent something.
+  for (let n = 0; n < 20; n += 1) {
+    const [parent, model] = [pick(ids), pick(MODELS)];
+    for (const kind of ["app_owned", "native"]) {
+      const child = `child-${n}-${kind}`;
+      insert("subagent_spawns", { id: `twin-${n}-${kind}`, source_key: `old:twin:${n}:${kind}`, parent_t3_thread_id: "thread-20", child_t3_thread_id: child, provider: "pi", model, kind, started_at: time(), ended_at: null, attempt_id: parent, created_at: time() });
+      for (let times = 1 + next(3); times > 0; times -= 1)
+        insert("usage_events", { id: `twin-${n}-${kind}-${times}`, source: "t3", source_key: `old:twin:${n}:${kind}:${times}`, machine_id: "m", t3_thread_id: child, model, ts: time(), input_tokens: count(), output_tokens: count(), usage_status: "complete", is_subagent: 1, cost_usd: cost(), cost_quality: "estimated", parent_attempt_id: parent, bucket: "unattributed", created_at: time() });
+    }
+  }
   for (let n = 0; n < blocks; n += 1) {
     const blocked = next(4_000_000);
     const end = pick([null, time(blocked, 900_000), time(blocked, 900_000), time(blocked, 900_000), time(blocked, 90_000), "2026-02-10 12:00", "someday"]);

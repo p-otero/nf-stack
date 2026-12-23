@@ -11,7 +11,9 @@ import { candidates, dice, policyText } from "../../sources/fixtures/odd-policy.
 import { oddSessions, oddState, random } from "../../sources/fixtures/odd-t3.mjs";
 import { MODELS, PROVIDERS, RATES, fillStore } from "./odd-store.mjs";
 
-const probe = process.argv[2];
+/** With a home as second argument the questions are about a copy of its store, and nothing of its text is printed. */
+const [probe, realHome] = process.argv.slice(2);
+const hidden = realHome !== undefined;
 const seed = Number(process.env.SEED ?? 1);
 const only = new RegExp(process.env.ONLY ?? "");
 const next = random(seed * 7919);
@@ -40,10 +42,11 @@ const START = RealDate.UTC(2026, 0, 1);
 const TEMPLATE = join(root, "skills/nf-meta/references/policy.example.yaml");
 const seedHome = join(base, "seed");
 mkdirSync(seedHome, { recursive: true });
+if (hidden) for (const name of ["nf.db", "nf.db-wal", "machine-id"]) if (existsSync(join(realHome, name))) cpSync(join(realHome, name), join(seedHome, name));
 const opened = ManagedRuntime.make(core.storeLayer(seedHome));
 await opened.runPromise(core.listRouteBlocks());
 await opened.dispose();
-const attempts = fillStore(join(seedHome, "nf.db"), { seed });
+const attempts = hidden ? [] : fillStore(join(seedHome, "nf.db"), { seed });
 const sources = join(base, "sources");
 mkdirSync(sources, { recursive: true });
 for (const [name, options] of [["state", { rows: 400, strange: 3 }], ["later", { rows: 520, strange: 3 }], ["odd", { rows: 250, strange: 20 }], ["clean", { rows: 500, strange: 0 }]])
@@ -74,7 +77,7 @@ if (process.env.POLICIES !== undefined)
   for (const [name, text] of Object.entries(POLICIES)) console.log(name, text === null ? "-" : await Effect.runPromise(Effect.match(core.parsePolicy(text, "p"), { onFailure: (error) => error.message, onSuccess: () => "valid" })));
 const questions = [];
 const ask = (at, ...words) => questions.push([String(START + at * 1000), ...words]);
-const GROUPS = ["project", "task", "profile", "model", "attempt", "context", "strategy", "nope", ""];
+const GROUPS = ["project", "month", "task", "profile", "model", "attempt", "context", "strategy", "nope", ""];
 const TELEMETRY = core.TELEMETRY_GROUP_BYS;
 const keys = Object.fromEntries(["p1", "p2"].map((id) => [id, [...new Set(attempts.filter((a) => a.key.startsWith(id === "p1" ? "T-" : "OT-")).map((a) => a.key.replace(/-A\d+$/, "")))]]));
 const parsedPolicies = Object.entries(POLICIES).map(([name, text]) => [`@${join("homes", name)}`, text === null ? {} : (parseDocument(text).toJS()?.profiles ?? {})]);
@@ -82,7 +85,7 @@ const homes = Object.keys(POLICIES).map((name) => `@${join("homes", name)}`);
 const home = () => pick(homes);
 
 const readings = (at) => {
-  for (const project of ["p1", "p2", "p3", "p9", "all", "empty", "-"]) {
+  for (const project of ["p1", "p2", "p3", "p4", "p5", "p9", "all", "empty", "-"]) {
     for (const by of GROUPS) ask(at, "stats", by, project);
     ask(at, "strategy", project);
     ask(at, "context", project);
@@ -90,7 +93,7 @@ const readings = (at) => {
     ask(at, "coordinator", project, "profiles");
     ask(at, "coordinator", project, "-");
   }
-  for (const project of ["p1", "p2", "p3", "p9", "-"]) {
+  for (const project of ["p1", "p2", "p3", "p4", "p5", "p9", "-"]) {
     const instant = new RealDate(START + at * 1000).toISOString();
     for (const group of TELEMETRY) ask(at, "telemetry", project, instant, project === "p2" ? "-" : home(), group);
     ask(at, "telemetry", project, pick(["2026-01-20T10:00:00.000Z", "2026-02-10", "soon"]), homes[3], ...TELEMETRY);
@@ -203,12 +206,39 @@ const routes = (from) => {
   ask(at + 3, "route-list");
 };
 
-readings(1_500_000);
-policies(2_000_000);
-syncs(2_100_000);
-readings(3_000_000);
-routes(2_420_000);
-readings(6_000_000);
+/** The projects of a real store and some of their tasks; sources as large as the store stay invented. */
+const realReadings = (at) => {
+  const db = new DatabaseSync(join(seedHome, "nf.db"), { readOnly: true });
+  const projects = db.prepare("SELECT id FROM projects").all().map((row) => row.id);
+  const tasks = db.prepare("SELECT project_id, key FROM tasks").all();
+  db.close();
+  for (const project of [...projects, "all"]) {
+    for (const by of GROUPS.slice(0, 7)) ask(at, "stats", by, project);
+    for (const name of ["strategy", "context", "review"]) ask(at, name, project);
+    ask(at, "coordinator", project, "profiles");
+  }
+  for (const project of [...projects, "-"]) {
+    for (const group of TELEMETRY) ask(at, "telemetry", project, new RealDate(START + at * 1000).toISOString(), homes[3], group);
+    ask(at, "telemetry", project, new RealDate(START + at * 1000).toISOString(), homes[3], ...TELEMETRY);
+  }
+  for (const task of tasks) if (next(tasks.length) < 60) ask(at, "task", task.project_id, task.key);
+};
+if (hidden) {
+  const at = 31_000_000;
+  for (let times = 0; times < 3; times += 1) realReadings(at);
+  ask(at, "sync", "all", "dry", file("clean"), pi("pi"), homes[3]);
+  ask(at + 1, "sync", "all", "-", file("clean"), pi("pi"), homes[3]);
+  ask(at + 2, "sync", "all", "-", file("clean"), pi("pi"), homes[3]);
+  ask(at + 3, "sync", "all", "-", file("later"), pi("pi-more"), homes[3]);
+  realReadings(at + 4);
+} else {
+  readings(1_500_000);
+  policies(2_000_000);
+  syncs(2_100_000);
+  readings(3_000_000);
+  routes(2_420_000);
+  readings(6_000_000);
+}
 for (const [n, line] of questions.entries()) if (line.some((word) => /[\t\n]/.test(word))) throw new Error(`question ${n} holds a tab or a line end`);
 
 const words = (line, own) => line.map((word) => (word.startsWith("@") ? join(own, word.slice(1)) : word));
@@ -353,7 +383,8 @@ for (const [at, line] of asked.entries()) {
     continue;
   }
   different += 1;
-  if (different > most) continue;
+  if (hidden) console.log(`DIFFERENT ${line[1]} question ${at}, ${expected.length} and ${got.length} characters`);
+  if (hidden || different > most) continue;
   let where = 0;
   while (where < expected.length && expected[where] === got[where]) where += 1;
   console.log(`DIFFERENT ${line.join(" ").slice(0, 260)}\n  ts    ${expected.slice(Math.max(0, where - 120), where + 160)}\n  blood ${got.slice(Math.max(0, where - 120), where + 160)}`);
@@ -390,8 +421,9 @@ for (const row of right)
     count.set(row, count.get(row) - 1);
   } else extra.push(row);
 const missing = [...count].filter(([, times]) => times > 0).map(([row]) => row);
-for (const row of missing.slice(0, 6)) console.log(`ROW ts    ${row.slice(0, 600)}`);
-for (const row of extra.slice(0, 6)) console.log(`ROW blood ${row.slice(0, 600)}`);
+const line = (row) => (hidden ? row.split(" ")[0] : row.slice(0, 600));
+for (const row of missing.slice(0, 6)) console.log(`ROW ts    ${line(row)}`);
+for (const row of extra.slice(0, 6)) console.log(`ROW blood ${line(row)}`);
 
 /** Blood edits a policy in place and TypeScript writes the whole file again, which moves comments and blank lines. */
 const loose = (text) => parseDocument(text ?? "").toString({ lineWidth: 0 }).replaceAll("\r", "").replace(/^ +#/gm, "#").replace(/\n{2,}/g, "\n");
@@ -411,7 +443,7 @@ for (const name of Object.keys(POLICIES))
   }
 
 for (const [name, total] of totals) console.log(`${name.padEnd(16)} ${total.equal} of ${total.asked} equal, ${total.refused} refused, ${total.kinds.size} different answers, ts ${total.ts.toFixed(0)} ms, blood ${total.blood.toFixed(0)} ms`);
-for (const defect of defects) console.log(`ts defect ${defect}`);
+for (const defect of hidden ? [] : defects) console.log(`ts defect ${defect}`);
 const equal = [...totals.values()].reduce((sum, total) => sum + total.equal, 0);
 console.log(`seed ${seed}: ${equal} of ${asked.length} answers equal, ${rowsEqual} of ${Math.max(left.length, right.length)} rows equal, ${filesEqual} of ${files} files equal, blood ran ${bloodMs.toFixed(0)} ms`);
 process.exitCode = equal === asked.length && missing.length === 0 && extra.length === 0 && filesEqual === files ? 0 : 1;
