@@ -101,6 +101,9 @@ ejecutarlo aquí.
 | 30 | `bsqlite` no tiene `data_version`, rechaza uniones grandes y escribe despacio | macOS y Linux: el tablero no notaría cambios de otro proceso y registrar un coordinador tardaría más de 1 s | Por decidir antes de dar soporte a esos sistemas. En Windows no afecta: se usa `winsqlite3` | Probado |
 | 31 | Sin `Intl`, el front no sabe el idioma del navegador | Las fechas de los commits y el orden salen siempre con reglas inglesas. La TS usa ahí el idioma del navegador | Aceptarlo: el resto del tablero ya está en inglés | Probado |
 | 32 | Un código de salida mayor que 255 se recorta a un byte (`std.sys.Exit` es `u8`) | Solo el texto `t3 exited with N`, si T3 no explica el fallo | Aceptarlo | Probado |
+| 33 | Una ventana de `pkg/ui` guarda hasta 4096 nodos | Un tablero con unas 170 tarjetas ya los llena | Dibujar solo las tarjetas visibles de cada columna | En curso |
+| 34 | `pkg/ui` no desplaza la vista hasta un control con el foco que queda fuera | Teclado: no se llega a las tarjetas de más abajo | Desplazar desde nuestras vistas | En curso |
+| 35 | `pkg/ui` no tiene papeles de accesibilidad para tablas, filas, pestañas ni orden ([#352](https://github.com/anomalyco/blood/issues/352)) | Un lector de pantalla no anuncia la tabla como tabla | En el navegador, por ver con la capa de texto | Probado |
 
 Dos puntos no son huecos de Blood, pero cambian con un binario nativo:
 
@@ -153,9 +156,12 @@ Hora local del 2026-12-23. La espera se cuenta aparte.
 | 3a2. Lógica del front sin pantalla | 08:02 | 09:15 | 73 min | Un subagente Opus. 117 tests |
 | 3b. Front: marco y Tasks | 06:57 | 08:10 | 73 min | Un subagente Opus. Ventana nativa y navegador |
 | 3c. Datos del tablero y `nf serve` | 09:22 | | | Un subagente Opus |
-| 3d. Tokens, piezas compartidas, Table y Backlog | 11:42 | | | Un subagente Opus |
+| 3d. Tokens, piezas compartidas, Table y Backlog | 11:42 | 12:48 | 66 min | Un subagente Opus |
 | 3e. Texto y dibujos en el navegador, y ventana nativa | 11:42 | | | Un subagente Opus |
-| 3f. Detalle, Inbox, Git y Telemetry | | | | Después de 3d y 3e |
+| 3f. Inbox | 12:52 | | | Un subagente Opus |
+| 3g. Detalle de tarea | 12:52 | | | Un subagente Opus |
+| 3h. Tablero con muchas tarjetas y foco | 12:52 | | | El agente de 3d |
+| 3i. Git y Telemetry | | | | Después de 3e |
 | 4. Tests y mediciones | | | | |
 
 ## Mediciones frente a la 0.7.1

@@ -148,6 +148,11 @@ Trampas de `pkg/ui` ya conocidas:
 - `v.on_input` se engancha al contenedor que se acaba de cerrar.
 - Un campo de 32 pt o más alinea el texto arriba.
 - Una capa que bloquea toda la ventana esconde los menús posteriores del árbol de accesibilidad.
+- Pasa `check` antes que `test`: una definición rechazada hizo crecer `blood test` hasta 1,6 GB.
+- Tres niveles de cierres anidados no se admiten.
+- Un campo que recibe el foco antes de dibujarse no se entera.
+- Todo nodo que escucha el puntero se vuelve parada del tabulador, también sin nombre.
+- Los tests que leen ficheros necesitan `test_caps: [.Fs]`.
 - `provide { ui.WindowHost }` solo se admite en la función de entrada.
 - Un `Runner` sin ventana espera 2 s por vuelta si no llamas a `set_idle_wait_ms(0)`.
 - `blood/desktop --shots` saca las capturas de todos los estados. No pintan la fila de menú con el foco.
