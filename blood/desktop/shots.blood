@@ -48,6 +48,9 @@ priv fn step_message(word: str) -> Option<nf.page.Msg> {
     if after(word, "sort:") is .Some(id) { return .Some(sorted_by(id)) }
     if after(word, "sheet:") is .Some(by) { return .Some(.Piece(.Scroll("${nf.page.tasks_table.NAME}", nf.page.scroller.Offset { x: number(by, 0) }))) }
     if after(word, "down:") is .Some(by) { return .Some(.Piece(.Scroll("${nf.page.TASKS}", nf.page.scroller.Offset { y: number(by, 0) }))) }
+    if after(word, "cards:") is .Some(by) {
+        return .Some(.Piece(.Shift([nf.page.place.Shift { name: ui.key(nf.page.lane_name(id)), down: true, to: number(by, 0) } for id in nf.page.model.COLUMNS])))
+    }
     if after(word, "pan:") is .Some(by) { return .Some(.Pan(number(by, 0))) }
     match word {
         "rail" => .Some(.Rail),

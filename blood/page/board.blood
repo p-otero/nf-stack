@@ -242,7 +242,7 @@ priv fn summary(mut v: ui.View<Msg>, sum: model.Summary, t: theme.Theme, sp: the
     }
 }
 
-/// A group's title or a card of a column, and where it is under the column's top.
+/// A group's title or a card of a column, and where it is under the top of the column's cards.
 @derive(Copy)
 priv struct Item {
     group: u64
@@ -251,10 +251,16 @@ priv struct Item {
     h: f32
 }
 
-/// A column with its cards measured, so its own height is known before anything is drawn.
+/// The tallest the cards of a column get before they scroll on their own.
+priv const MOST_CARDS: f32 = 640.0
+
+/// A column with its cards measured, so its own height is known before anything is drawn. `inner`
+/// is how tall its cards are and `room` how much of them it shows.
 priv struct Lane {
     column: model.Column
     items: Vec<Item>
+    inner: f32
+    room: f32
     left: f32
     w: f32
     h: f32
@@ -275,12 +281,12 @@ priv fn lanes_of(s: State, board: model.BoardData, columns: Vec<model.Column>, s
     let left: f32 = 0.0
     for column in columns {
         if s.is_folded(column.id) {
-            out.push(Lane { column: column.clone(), items: [], left, w: FOLDED_WIDTH, h: folded_height(column, sp), folded: true })
+            out.push(Lane { column: column.clone(), items: [], inner: 0.0, room: 0.0, left, w: FOLDED_WIDTH, h: folded_height(column, sp), folded: true })
             left += FOLDED_WIDTH + sp.section
             continue
         }
         let items: Vec<Item> = []
-        let top = head_height(sp)
+        let top: f32 = 0.0
         for i in 0..column.groups.len() {
             if column.groups[i].title != "" {
                 items.push(Item { group: i, task: .None, top, h: sp.inline + 22.0 })
@@ -293,7 +299,8 @@ priv fn lanes_of(s: State, board: model.BoardData, columns: Vec<model.Column>, s
             }
         }
         if column.count == 0u64 { top += EMPTY_COLUMN + 2.0 * sp.surface_pad + sp.items }
-        out.push(Lane { column: column.clone(), items: move items, left, w, h: top + 1.0, folded: false })
+        let room = top.min(MOST_CARDS)
+        out.push(Lane { column: column.clone(), items: move items, inner: top, room, left, w, h: head_height(sp) + room + 1.0, folded: false })
         left += w + sp.section
     }
     move out
@@ -368,7 +375,8 @@ priv fn folded_lane(mut v: ui.View<Msg>, lane: Lane, t: theme.Theme, sp: theme.S
     }
 }
 
-priv fn lane_head(mut v: ui.View<Msg>, lane: Lane, t: theme.Theme, sp: theme.Space, touch: bool) {
+/// `first` is what gets the keyboard after the head when the first card is out of sight.
+priv fn lane_head(mut v: ui.View<Msg>, lane: Lane, t: theme.Theme, sp: theme.Space, touch: bool, first: Option<(Msg, Msg)>) {
     v.row("head", ui.Box { w: .Fill, h: .Fixed(sp.control), align: .Center, gap: sp.inline }) { mut v =>
         let shown = touch || v.hover_within(v.scope_id())
         controls.gap_w(mut v, "lead", sp.item_pad_x + 1.0 - sp.inline)
@@ -377,14 +385,16 @@ priv fn lane_head(mut v: ui.View<Msg>, lane: Lane, t: theme.Theme, sp: theme.Spa
         v.spacer("rest", .Fill, .Fixed(1.0))
         controls.badge(mut v, "count", t, lane.column.count, sp.chip_pad)
         fold_button(mut v, lane, t, sp.control_small, sp.control, shown)
-        controls.gap_w(mut v, "trail", sp.item_pad_x + 1.0 - sp.inline)
+        v.row("trail", ui.Box { w: .Fixed(sp.item_pad_x + 1.0 - sp.inline), h: .Fixed(1.0) }) { mut v =>
+            if first is .Some((on, back)) { turn(mut v, "in") { shift => if shift { back.clone() } else { on.clone() } } }
+        }
     }
 }
 
 /// How much of the board is drawn past each edge of the window.
 priv const SPARE: f32 = 240.0
 
-/// The part of the board that is drawn, from its own corner.
+/// The part of the board that is drawn, from the corner of its first card area.
 @derive(Copy)
 priv struct Sight {
     left: f32
@@ -406,8 +416,28 @@ priv fn leave(s: State, board: model.BoardData, grid: grid.Grid, lane: u64, inne
     let cards = grid.lanes[lane].cards.len()
     if cards == 0u64 { return grid.enter(lane) }
     let task = grid.lanes[lane].cards[cards - 1u64].task
-    let own = card.last_stop(grid.card(lane, board.tasks[task].id), board.tasks[task], card.plan(s, board, task, inner, sp))
-    .Piece(.Jump(grid.place.reveal(grid.rect(lane, cards - 1u64)), own))
+    to_end(s, board, grid, lane, cards - 1u64, inner, sp)
+}
+
+/// Goes to the last control of a card.
+priv fn to_end(s: State, board: model.BoardData, grid: grid.Grid, lane: u64, row: u64, inner: f32, sp: theme.Space) -> Msg {
+    let task = grid.lanes[lane].cards[row].task
+    grid.jump(lane, row, card.last_stop(grid.card(lane, board.tasks[task].id), board.tasks[task], card.plan(s, board, task, inner, sp)))
+}
+
+/// Goes to a card.
+priv fn to_card(board: model.BoardData, grid: grid.Grid, lane: u64, row: u64) -> Msg {
+    grid.jump(lane, row, grid.card(lane, board.tasks[grid.lanes[lane].cards[row].task].id).child("open"))
+}
+
+/// The card of a column that has the keyboard.
+priv fn owner_in(s: State, board: model.BoardData, grid: grid.Grid, lane: u64) -> Option<u64> {
+    if s.pieces.owner.is_none() { return .None }
+    let list = grid.list(lane)
+    for row in 0..grid.lanes[lane].cards.len() {
+        if list.child(board.tasks[grid.lanes[lane].cards[row].task].id) == s.pieces.owner { return .Some(row) }
+    }
+    .None
 }
 
 priv fn group_title(mut v: ui.View<Msg>, at: u64, group: model.Group, t: theme.Theme, sp: theme.Space) {
@@ -423,24 +453,20 @@ priv fn group_title(mut v: ui.View<Msg>, at: u64, group: model.Group, t: theme.T
     }
 }
 
-priv const TOO_MANY: str = "This window cannot draw the cards from here on. Make it smaller, or filter the board."
-
-/// The items in sight and the card that has the keyboard, each where it would be among all of them.
-priv fn cards(mut v: ui.View<Msg>, s: State, board: model.BoardData, lane: Lane, at: u64, t: theme.Theme, sp: theme.Space, sight: Sight, grid: grid.Grid) {
+/// The items in sight and the cards around the one that has the keyboard, each where it would be among all of them.
+priv fn cards(mut v: ui.View<Msg>, s: State, board: model.BoardData, lane: Lane, at: u64, t: theme.Theme, sp: theme.Space, sight: Sight, grid: grid.Grid, owner: Option<u64>) {
     let inner = lane.w - 2.0 - 2.0 * sp.items
     let beside = lane.left > sight.right || lane.left + lane.w < sight.left
-    let scope = v.scope_id()
-    let end = head_height(sp)
+    let from = if grid.lanes[at].near is .Some(area) { area.from } else { 0.0 }
+    let top = sight.top.max(0.0 - SPARE) + from
+    let bottom = sight.bottom.min(lane.room + SPARE) + from
+    let end: f32 = 0.0
     let row: u64 = 0u64
     for i in 0..lane.items.len() {
         let item = lane.items[i]
-        let mine = item.task is .Some(own) && !s.pieces.owner.is_none() && scope.child(board.tasks[own].id) == s.pieces.owner
-        if mine || !beside && item.top < sight.bottom && item.top + item.h > sight.top {
+        let mine = item.task is .Some(_) && owner is .Some(own) && row <= own + 1u64 && own <= row + 1u64
+        if mine || !beside && item.top < bottom && item.top + item.h > top {
             if item.top > end + 0.01 { controls.gap_h(mut v, "skip$i", item.top - end - sp.items) }
-            if place.full(v) {
-                prose.draw(mut v, "more", TOO_MANY, theme.TEXT, metrics.REGULAR, t.tint(.Warning).solid, inner)
-                return
-            }
             match item.task {
                 .Some(own) => card.draw(mut v, s, board, card.plan(s, board, own, inner, sp), inner, t, sp, grid, at, row),
                 .None => group_title(mut v, item.group, lane.column.groups[item.group], t, sp),
@@ -456,30 +482,61 @@ priv fn draw_lane(mut v: ui.View<Msg>, s: State, board: model.BoardData, lane: L
         lane_surface(mut v, lane, t, sp)
         let inner = lane.w - 2.0 - 2.0 * sp.items
         if at > 0u64 { turn(mut v, "back") { back => if back { leave(s, board, grid, at - 1u64, inner, sp) } else { grid.enter(at) } } }
+        let owner = owner_in(s, board, grid, at)
         let ends = t.scrolling(grid.place.looking(nf.page.place.FAR, nf.page.place.AHEAD))
         if lane.folded {
             folded_lane(mut v, lane, ends, sp)
         } else {
             v.col("inside", ui.Box { w: .Fill, h: .Fill, gap: sp.inline }) { mut v =>
                 controls.gap_h(mut v, "edge", 2.0)
-                lane_head(mut v, lane, ends, sp, touch)
-                v.col("cards", ui.Box {
-                    w: .Fill, h: .Fill, gap: sp.items
-                    style: v.style(ui.Style { pad: ui.Insets { left: sp.items + 1.0, right: sp.items + 1.0, top: 0.0, bottom: 0.0 } })
-                }) { mut v =>
-                    if lane.column.count == 0u64 {
-                        v.col("empty", ui.Box { w: .Fill, h: .Fixed(EMPTY_COLUMN + 2.0 * sp.surface_pad), align: .Center, justify: .Center }) { mut v =>
-                            controls.line(mut v, "text", "Nothing here.", 14.0, metrics.REGULAR, t.quiet, 20.0)
-                        }
-                    }
-                    cards(mut v, s, board, lane, at, t, sp, sight, grid)
-                }
+                lane_head(mut v, lane, ends, sp, touch, way_in(s, board, grid, at, owner, inner, sp))
+                area(mut v, s, board, lane, at, t, sp, sight, grid, owner)
             }
         }
-        if at + 1u64 < grid.lanes.len() {
+        if way_on(board, grid, at, owner) is .Some(on) {
             v.col("way-on", ui.Box { w: .Fixed(1.0), h: .Fill, justify: .End }) { mut v =>
-                turn(mut v, "on") { back => if back { leave(s, board, grid, at, inner, sp) } else { grid.enter(at + 1u64) } }
+                turn(mut v, "on") { back => if back { leave(s, board, grid, at, inner, sp) } else { on.clone() } }
             }
+        }
+    }
+}
+
+/// From a column's head to its cards when they have moved, and the way back from the card in view that is first.
+priv fn way_in(s: State, board: model.BoardData, grid: grid.Grid, lane: u64, owner: Option<u64>, inner: f32, sp: theme.Space) -> Option<(Msg, Msg)> {
+    let .Some(area) = grid.lanes[lane].near else { return .None }
+    if area.from == 0.0 { return .None }
+    let back = if owner is .Some(row) && row > 0u64 { to_end(s, board, grid, lane, row - 1u64, inner, sp) } else { grid.enter(lane) }
+    .Some((to_card(board, grid, lane, 0u64), back))
+}
+
+/// From the last card in view to the one after it, or to the next column.
+priv fn way_on(board: model.BoardData, grid: grid.Grid, lane: u64, owner: Option<u64>) -> Option<Msg> {
+    if owner is .Some(row) && row + 1u64 < grid.lanes[lane].cards.len() { return .Some(to_card(board, grid, lane, row + 1u64)) }
+    if lane + 1u64 < grid.lanes.len() { .Some(grid.enter(lane + 1u64)) } else { .None }
+}
+
+/// The cards under a column's head, which move on their own when they do not fit.
+priv fn area(mut v: ui.View<Msg>, s: State, board: model.BoardData, lane: Lane, at: u64, t: theme.Theme, sp: theme.Space, sight: Sight, grid: grid.Grid, owner: Option<u64>) {
+    let near = grid.lanes[at].near
+    let from = if near is .Some(own) { own.from } else { 0.0 }
+    v.stack("cards", ui.Box { w: .Fill, h: .Fixed(lane.room), style: v.style(ui.Style { clip_children: near is .Some(_) }) }) { mut v =>
+        v.col("down", ui.Box { w: .Fill, h: .Fixed(lane.inner - from), justify: .End }) { mut v =>
+            v.col("list", ui.Box {
+                w: .Fill, h: .Fixed(lane.inner), gap: sp.items
+                style: v.style(ui.Style { pad: ui.Insets { left: sp.items + 1.0, right: sp.items + 1.0, top: 0.0, bottom: 0.0 } })
+            }) { mut v =>
+                if lane.column.count == 0u64 {
+                    v.col("empty", ui.Box { w: .Fill, h: .Fixed(EMPTY_COLUMN + 2.0 * sp.surface_pad), align: .Center, justify: .Center }) { mut v =>
+                        controls.line(mut v, "text", "Nothing here.", 14.0, metrics.REGULAR, t.quiet, 20.0)
+                    }
+                }
+                cards(mut v, s, board, lane, at, t, sp, sight, grid, owner)
+            }
+        }
+        if near is .Some(_) {
+            let w = lane.w - 1.0
+            let own = scroller.Area { name: lane_name(lane.column.id), label: "", w, h: lane.room, inner_w: w, inner_h: lane.inner }
+            v.stack("bars", ui.Box { w: .Fixed(w), h: .Fill }) { mut v => scroller.bars(mut v, s, own, t, scroller.Offset { y: from }) }
         }
     }
 }
@@ -501,6 +558,19 @@ priv fn track_of(s: State, board: model.BoardData, shown: Vec<u64>, sp: theme.Sp
     Track { column, width: lanes[last].left + lanes[last].w, h, lanes: move lanes }
 }
 
+/// Where the cards of every column that do not fit are in the window, for a board whose corner is at `x`, `y`.
+priv fn areas(s: State, track: Track, x: f32, y: f32, sp: theme.Space, room: f32) -> Vec<Option<place.Axis>> {
+    let left = x - s.pan().min((track.width - room).max(0.0))
+    let out: Vec<Option<place.Axis>> = []
+    for lane in track.lanes {
+        if lane.inner <= lane.room { out.push(.None); continue }
+        let name = lane_name(lane.column.id)
+        let from = s.pieces.offset(name).y.min(lane.inner - lane.room)
+        out.push(.Some(place.Axis { name: ui.key(name), down: true, x: left + lane.left, y: y + head_height(sp), w: lane.w, h: lane.room, inner: lane.inner, from }))
+    }
+    move out
+}
+
 /// The place of what is in the board, whose corner is at `x`, `y` of the window.
 priv fn track_place(s: State, track: Track, x: f32, y: f32, room: f32, page: nf.page.place.Place) -> nf.page.place.Place {
     if track.width <= room { return page }
@@ -516,14 +586,16 @@ priv fn columns(mut v: ui.View<Msg>, s: State, board: model.BoardData, track: Tr
         v.describe(0u8, "Board")
         v.row("track", ui.Box { w: .Fixed(if width > room { width - pan } else { room }), h: .Fill, justify: if width > room { .End } else { .Start } }) { mut v =>
             v.row("columns", ui.Box { w: .Fixed(width), h: .Fill, gap: sp.section }) { mut v =>
+                let near = areas(s, track, x, y, sp, room)
                 let lanes: Vec<grid.Lane> = []
-                for lane in track.lanes {
+                for i in 0..track.lanes.len() {
+                    let lane = track.lanes[i]
                     let cards: Vec<grid.Card> = []
                     for item in lane.items { if item.task is .Some(task) { cards.push(grid.Card { task, top: item.top, h: item.h }) } }
-                    lanes.push(grid.Lane { id: lane.column.id.clone(), left: lane.left, w: lane.w, cards: move cards })
+                    lanes.push(grid.Lane { id: lane.column.id.clone(), left: lane.left, w: lane.w, cards: move cards, near: near[i] })
                 }
                 let grid = grid.Grid { scope: v.scope_id(), x: x - pan, y, head: head_height(sp), side: sp.items + 1.0, lanes: move lanes, place: t.place }
-                let sight = Sight { left: pan - SPARE, right: pan + room + SPARE, top: 0.0 - y - SPARE, bottom: v.height() - y + SPARE }
+                let sight = Sight { left: pan - SPARE, right: pan + room + SPARE, top: 0.0 - y - head_height(sp) - SPARE, bottom: v.height() - y - head_height(sp) + SPARE }
                 for i in 0..track.lanes.len() { draw_lane(mut v, s, board, track.lanes[i], i, t, sp, narrow, sight, grid) }
             }
         }
@@ -605,7 +677,9 @@ pub fn tasks_page(mut v: ui.View<Msg>, s: State, board: model.BoardData, t: them
         .Table(own) => own.table.place(s, whole, sp, room, y),
         .Backlog(_) | .Nothing => whole,
     }
-    place.page(mut v, "main", inside, ends) { mut v => tasks(mut v, s, board, shown, stages, under, t, sp, at, y, whole, inside) }
+    let moving: Vec<place.Axis> = []
+    if under is .Board(own) { for near in areas(s, own, at.x + inset, y, sp, room) { if near is .Some(area) { moving.push(area) } } }
+    place.page_with(mut v, "main", inside, moving, ends) { mut v => tasks(mut v, s, board, shown, stages, under, t, sp, at, y, whole, inside) }
 }
 
 priv fn tasks(

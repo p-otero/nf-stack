@@ -175,7 +175,8 @@ priv fn bar(room: f32, inner: f32, from: f32, down: bool) -> Bar {
     Bar { length, at: (room - length) * from / last, room, last, down }
 }
 
-priv fn bars(mut v: ui.View<nf.page.Msg>, s: nf.page.State, a: Area, t: nf.page.theme.Theme, from: Offset) {
+/// The thumbs of an area that has moved `from`, over what is in the open container, which has the area's box.
+pub fn bars(mut v: ui.View<nf.page.Msg>, s: nf.page.State, a: Area, t: nf.page.theme.Theme, from: Offset) {
     let last = a.last()
     let area = v.scope_id()
     if last.x > 0.0 {

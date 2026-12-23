@@ -409,7 +409,7 @@ pub fn draw(mut v: ui.View<nf.page.Msg>, s: nf.page.State, board: nf.page.model.
         v.button_box("open", "Open ${task.id} ${task.title}", .Fill, .Fill, surface, .Task("${task.id}"))
         let under = v.is_hovered(v.last_id())
         v.on_input { move event => grid.answer(board, lane, row, event, under) }
-        let t = t.scrolling(grid.place.of(v.scope_id()))
+        let t = t.scrolling(grid.around(lane).of(v.scope_id()))
         v.col("face", ui.Box { w: .Fill, h: .Fill, gap: sp.inline, style: v.style(ui.Style { pad: ui.Insets { left: sp.item_pad_x + 1.0, right: sp.item_pad_x + 1.0, top: sp.item_pad_y + 1.0, bottom: sp.item_pad_y + 1.0 } }) }) { mut v =>
             v.row("top", ui.Box { w: .Fill, h: .Fixed(20.0), align: .Center, gap: sp.inline }) { mut v =>
                 nf.page.controls.line(mut v, "id", task.id, CAPTION, nf.page.metrics.MONO, t.quiet, 16.0)

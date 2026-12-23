@@ -34,9 +34,9 @@ test "Tab stops only at controls with a name, on every view and under every over
 }
 
 test "Tab from the bar goes to the page's first control and Shift+Tab back, wherever the page is" {
-    let d = Desk.crowd(1440.0, 900.0, 60u64)
-    d.act(.Wheel { x: 700.0, y: 600.0, dy: 2000.0 })
-    assert d.s.pieces.offset(nf.page.TASKS).y > 500.0
+    let d = Desk.crowd(1440.0, 500.0, 60u64)
+    d.act(.Wheel { x: 700.0, y: 200.0, dy: 2000.0 })
+    assert d.s.pieces.offset(nf.page.TASKS).y > 400.0
     let last = bar().child("appearance").child("hit")
     d.send(.Focus(last))
     d.key(.Tab, ui.Mods {})
@@ -68,7 +68,8 @@ test "a press on a card that is half out of view does not move the page under it
 test "a card wheeled out of view keeps the keyboard, and the next arrow brings it back" {
     let d = Desk.crowd(1440.0, 900.0, 600u64)
     d.start()
-    d.act(.Wheel { x: 700.0, y: 600.0, dy: 4000.0 })
+    let .Some(r) = d.w.rect_of(card_of(1u64)) else { assert false; return }
+    d.act(.Wheel { x: r.x + 20.0, y: 600.0, dy: 4000.0 })
     assert !d.in_sight(card_of(1u64))
     d.key(.Down, ui.Mods {})
     assert d.w.focused() == card_of(11u64)
@@ -76,13 +77,13 @@ test "a card wheeled out of view keeps the keyboard, and the next arrow brings i
 }
 
 test "the page keys move the page" {
-    let d = Desk.crowd(1440.0, 900.0, 200u64)
-    d.start()
-    let from = d.s.pieces.offset(nf.page.TASKS).y
+    let d = Desk.crowd(1440.0, 500.0, 200u64)
+    d.send(.Focus(bar().child("appearance").child("hit")))
+    d.key(.Tab, ui.Mods {})
     d.key(.PageDown, ui.Mods {})
-    assert d.s.pieces.offset(nf.page.TASKS).y > from + 600.0
+    assert d.s.pieces.offset(nf.page.TASKS).y > 300.0
     d.key(.PageUp, ui.Mods {})
-    assert (d.s.pieces.offset(nf.page.TASKS).y - from).abs() < 1.0
+    assert d.s.pieces.offset(nf.page.TASKS).y == 0.0
 }
 
 /// A board with `count` projects, for a palette longer than its window.
@@ -127,9 +128,14 @@ test "a dialog longer than the window follows the keyboard" {
 }
 
 test "a view that is too long for the window says so and stops" {
-    let small = Desk.crowd(3840.0, 2160.0, 1000u64)
-    assert small.w.node_count() < nf.page.place.MOST / 2u64
-    let d = Desk.crowd(2200.0, 9000.0, 1000u64)
-    assert d.w.node_count() < nf.page.place.MOST + 400u64
-    assert d.w.rect_of(columns().child("done").child("inside").child("cards").child("more")) is .Some(_)
+    for (kind, over) in [(nf.page.TasksView.Board, false), (nf.page.TasksView.Table, false), (nf.page.TasksView.Backlog, true)] {
+        let d = Desk.crowd(3840.0, 2160.0, 5000u64)
+        d.send(.Tasks(kind))
+        assert d.w.node_count() < nf.page.place.MOST / 2u64 + 500u64
+        let huge = Desk.crowd(3840.0, 40000.0, 5000u64)
+        if over { huge.send(.Load(board_of([task("TDW-${1000u64 + i}", "Berth $i", "proposed", "") for i in 0u64..1000u64]))) }
+        huge.send(.Tasks(kind))
+        assert huge.w.node_count() < nf.page.place.MOST + 100u64
+        assert (huge.w.rect_of(view().child("backlog").child("more")) is .Some(_)) == over
+    }
 }

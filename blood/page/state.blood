@@ -168,6 +168,15 @@ pub fn State.pan(s: State) -> f32 { s.pieces.offset(BOARD).x }
 
 priv fn State.pan_to(mut s: State, x: f32) { s.pieces.scroll(BOARD, scroller.Offset { x }) }
 
+/// The name under which `pieces` keeps how far the cards of a column have moved.
+pub fn lane_name(column: str) -> str { "$BOARD/$column" }
+
+/// Puts the board back at its first column and every column at its first card.
+priv fn State.rewind(mut s: State) {
+    s.pan_to(0.0)
+    for id in model.COLUMNS { s.pieces.scroll(lane_name(id), scroller.Offset {}) }
+}
+
 pub fn State.take_effects(mut s: State) -> Vec<Effect> {
     let out = move s.effects
     s.effects = []
@@ -233,8 +242,11 @@ pub fn palette_field() -> ui.Id {
 }
 
 /// Where a card's press target is in the scope that holds the columns.
-pub fn card_id(board: ui.Id, column: str, task: str) -> ui.Id {
-    board.child(column).child("inside").child("cards").child(task).child("open")
+pub fn card_id(board: ui.Id, column: str, task: str) -> ui.Id { card_node(board, column, task).child("open") }
+
+/// The node that holds a card and everything in it.
+pub fn card_node(board: ui.Id, column: str, task: str) -> ui.Id {
+    board.child(column).child("inside").child("cards").child("down").child("list").child(task)
 }
 
 pub const FOLDED_WIDTH: f32 = 42.0
@@ -269,6 +281,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Go(screen) => {
             s.screen = screen
             s.pieces.scroll(TASKS, scroller.Offset {})
+            s.rewind()
             if !(s.overlay is .None) { close(mut s, mut cmds) }
             match screen {
                 .Inbox => inbox.on(mut s, .Opened, mut cmds),
@@ -279,7 +292,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Project(project) => {
             s.project = move project
-            s.pan_to(0.0)
+            s.rewind()
             if !(s.overlay is .None) { close(mut s, mut cmds) }
         }
         .Rail => s.rail = !s.rail,
@@ -309,11 +322,11 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             for (own, name) in RADII { if own == corners { keep(mut s, RADIUS_KEY, name) } }
         }
         .Tasks(view) => s.tasks_view = view,
-        .Query(text) => { s.filters.query = move text; s.pan_to(0.0) }
-        .Profile(value) => { s.filters.profile = move value; s.pan_to(0.0); close(mut s, mut cmds) }
-        .Model(value) => { s.filters.model = move value; s.pan_to(0.0); close(mut s, mut cmds) }
-        .Stage(id) => { toggle(mut s.filters.stages, id); s.pan_to(0.0) }
-        .ClearFilters => { s.filters = model.Filters {}; s.pan_to(0.0) }
+        .Query(text) => { s.filters.query = move text; s.rewind() }
+        .Profile(value) => { s.filters.profile = move value; s.rewind(); close(mut s, mut cmds) }
+        .Model(value) => { s.filters.model = move value; s.rewind(); close(mut s, mut cmds) }
+        .Stage(id) => { toggle(mut s.filters.stages, id); s.rewind() }
+        .ClearFilters => { s.filters = model.Filters {}; s.rewind() }
         .Fold(column) => toggle(mut s.folded, column),
         .Task(id) => s.effects.push(.OpenTask(move id)),
         .Approve(id) => s.effects.push(.Approve(move id)),

@@ -53,6 +53,8 @@ priv const LEAST: f32 = 8.0
 
 /// Past this many rows only the ones in sight are drawn, in an area of their own.
 pub const LONG: u64 = 100u64
+/// The tallest the rows of a long table get: a taller window would show more than it can draw.
+priv const MOST: f32 = 4000.0
 
 /// The width a column needs for its title.
 pub fn head_width(title: str, sorts: bool, sp: nf.page.theme.Space) -> f32 {
@@ -94,7 +96,7 @@ priv fn total_width(own: Table, room: f32, sp: nf.page.theme.Space) -> f32 {
 }
 
 /// The height the rows of a long table show in.
-priv fn long_view(own: Table, sp: nf.page.theme.Space, tall: f32) -> f32 { (tall - sp.control - 1.0).max(LEAST * own.row) }
+priv fn long_view(own: Table, sp: nf.page.theme.Space, tall: f32) -> f32 { (tall - sp.control - 1.0).min(MOST).max(LEAST * own.row) }
 
 /// How tall the table is with `tall` left in the window.
 pub fn Table.height(own: Table, sp: nf.page.theme.Space, room: f32) -> f32 {

@@ -124,7 +124,7 @@ pub fn ready(s: nf.page.State, board: nf.page.model.BoardData, shown: Vec<u64>, 
     Ready { h, groups: move groups, plans: move plans, names: move names, tops: move tops }
 }
 
-/// Draws the rows between `top` and `bottom`, from the list's own corner, and the one that has the keyboard.
+/// Draws the rows between `top` and `bottom`, from the list's own corner, and the ones around the one that has the keyboard.
 pub fn draw(mut v: ui.View<nf.page.Msg>, s: nf.page.State, board: nf.page.model.BoardData, own: Ready, t: nf.page.theme.Theme, sp: nf.page.theme.Space, room: f32, top: f32, bottom: f32) {
     if own.groups.is_empty() {
         v.col("backlog-empty", ui.Box { w: .Fixed(room), h: .Fixed(own.h), align: .Center, justify: .Center }) { mut v =>
@@ -141,22 +141,36 @@ pub fn draw(mut v: ui.View<nf.page.Msg>, s: nf.page.State, board: nf.page.model.
             scope: v.scope_id(), names: own.names.clone(), area: .None, rows: nf.page.scroller.Rows { tops: own.tops.clone() }, from: nf.page.scroller.Offset {}
             page, band: nf.page.band(mut v, sp), place: t.place
         }
+        let owner = owner_of(s, v.scope_id(), own.names)
         let i: u64 = 0u64
+        let skipped: f32 = 0.0
         for g in 0..own.groups.len() {
+            if skipped > 0.0 { nf.page.controls.gap_h(mut v, "past$g", skipped); skipped = 0.0 }
             if g > 0u64 { nf.page.controls.gap_h(mut v, "apart$g", sp.inline + sp.group) }
             label(mut v, "label$g", own.groups[g], t, sp)
             nf.page.controls.gap_h(mut v, "under$g", sp.inline)
             for plan in own.plans[g] {
-                let id = board.tasks[plan.task].id.clone()
-                if own.tops[i] < bottom && own.tops[i] + plan.h > top || v.scope_id().child(id) == s.pieces.owner {
+                let mine = owner is .Some(at) && i <= at + 1u64 && at <= i + 1u64
+                if mine || own.tops[i] < bottom && own.tops[i] + plan.h > top {
+                    if skipped > 0.0 { nf.page.controls.gap_h(mut v, "skip$i", skipped); skipped = 0.0 }
+                    if nf.page.place.full(v) {
+                        nf.page.prose.draw(mut v, "more", nf.page.place.TOO_MANY, nf.page.theme.TEXT, REGULAR, t.tint(.Warning).solid, room - 2.0 - 2.0 * sp.inline)
+                        return
+                    }
                     row(mut v, s, board, plan, i, walk, room - 2.0 - 2.0 * sp.inline, t, base, sp)
                 } else {
-                    nf.page.controls.gap_h(mut v, id, plan.h)
+                    skipped += plan.h
                 }
                 i += 1u64
             }
         }
     }
+}
+
+priv fn owner_of(s: nf.page.State, list: ui.Id, names: Vec<str>) -> Option<u64> {
+    if s.pieces.owner.is_none() { return .None }
+    for i in 0..names.len() { if list.child(names[i]) == s.pieces.owner { return .Some(i) } }
+    .None
 }
 
 priv fn label(mut v: ui.View<nf.page.Msg>, key: str, group: Group, t: nf.page.theme.Theme, sp: nf.page.theme.Space) {

@@ -186,6 +186,8 @@ priv fn column(id: str, title: str, tone: nf.page.theme.Tone, tasks: Vec<u64>) -
 }
 
 /// The board's five columns in order, over the tasks at `shown`. To do splits by readiness.
+pub const COLUMNS: [str; 5] = ["todo", "working", "review", "blocked", "done"]
+
 pub fn columns(board: BoardData, shown: Vec<u64>) -> Vec<Column> {
     let ready: Vec<u64> = []
     let waiting: Vec<u64> = []

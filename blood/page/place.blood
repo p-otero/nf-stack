@@ -109,10 +109,14 @@ pub fn Place.step(p: Place, back: bool) -> Vec<Shift> {
     [Shift { name: a.name, down: false, to }]
 }
 
-/// A page key.
+/// A page key: it moves the nearest area that can still move.
 pub fn Place.leaf(p: Place, back: bool) -> Vec<Shift> {
-    let .Some(a) = p.page else { return [] }
-    [Shift { name: a.name, down: true, to: a.within(a.from + (if back { -PAGE } else { PAGE }) * a.h) }]
+    for axis in [p.near, p.page] {
+        let .Some(a) = axis else { continue }
+        let to = a.within(a.from + (if back { -PAGE } else { PAGE }) * a.h)
+        if to != a.from { return [Shift { name: a.name, down: true, to }] }
+    }
+    []
 }
 
 /// What a control in this place does with an event. The press of a mouse gives a control the keyboard
@@ -126,6 +130,12 @@ pub fn Place.answer(p: Place, event: ui.InputEvent, under: bool) -> ui.Reply<nf.
         .Focus => .Send(.Piece(.Look { owner: p.owner, moves: p.reveal(event.rect), late: under })),
         _ => .Pass,
     }
+}
+
+/// The area under the pointer, or else `near`.
+priv fn pointed(areas: Vec<Axis>, near: Option<Axis>, event: ui.InputEvent) -> Option<Axis> {
+    for area in areas { if area.holds(event.rect.x + event.x, event.rect.y + event.y) { return .Some(area) } }
+    near
 }
 
 /// Puts the press target just declared in its place, with a tooltip if `tip` says something.
@@ -147,11 +157,13 @@ pub fn hold(mut v: ui.View<nf.page.Msg>, p: Place, tip: str = "") {
 }
 
 /// The nodes a frame can have before the window leaves some out. The Windows renderer drops, without a
-/// word, what is past 4096 boxes or 32768 letters; the board's cards reach its letters first, at about 10,000 nodes.
+/// word, what is past 4096 boxes or 32768 letters; a view full of text reaches its letters first, at about 10,000 nodes.
 pub const MOST: u64 = 8000u64
 
-/// Whether a list has to stop and say that there is more.
+/// Whether a list that grows with the window has to stop, which it says with [[TOO_MANY]].
 pub fn full(v: ui.View<nf.page.Msg>) -> bool { v.node_count() > MOST }
+
+pub const TOO_MANY: str = "This window cannot draw what comes from here on. Make it smaller, or filter the list."
 
 /// The controls on both sides of a page's own node and of a backdrop, which have no name and pass on the keyboard.
 @derive(Copy)
@@ -180,9 +192,17 @@ pub fn Place.in_box(name: ui.Id, at: ui.Rect, inner: f32, from: f32, ground: ui.
     Place { page: .Some(Axis { from: own.within(from), ..own }), ground }
 }
 
+/// Where an area of its own is in the window.
+pub fn Place.beside(p: Place, near: Option<Axis>) -> Place { Place { near, ..p } }
+
 /// Draws that screen. It moves by the wheel, by the page keys and by what takes the keyboard in it.
 /// `whole` is its place with the areas in it, and `body` draws with a theme that has a place.
 pub fn page(mut v: ui.View<nf.page.Msg>, key: str, whole: Place, ends: Ends, body: |mut ui.View<nf.page.Msg>| -> ()) {
+    page_with(mut v, key, whole, [], ends, body)
+}
+
+/// As [[page]] for a screen with several areas side by side: the wheel moves the one under the pointer.
+pub fn page_with(mut v: ui.View<nf.page.Msg>, key: str, whole: Place, areas: Vec<Axis>, ends: Ends, body: |mut ui.View<nf.page.Msg>| -> ()) {
     let .Some(own) = whole.page else { return }
     let moves = own.inner > own.h
     let clip = v.style(ui.Style { clip_children: true })
@@ -196,7 +216,7 @@ pub fn page(mut v: ui.View<nf.page.Msg>, key: str, whole: Place, ends: Ends, bod
         if event.kind is .Focus {
             ends.pass(event, [Shift { name: own.name, down: true, to: if event.mods.shift { own.from } else { 0.0 } }])
         } else {
-            whole.answer(event, false)
+            whole.beside(pointed(areas, whole.near, event)).answer(event, false)
         }
     }
 }

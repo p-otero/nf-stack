@@ -2,7 +2,7 @@
 /// it is drawn or not.
 namespace nf.page.grid
 
-/// A task of the board. `top` is under the board's own top.
+/// A task of the board. `top` is under the top of its column's cards.
 @derive(Copy)
 pub struct Card {
     pub task: u64
@@ -10,11 +10,13 @@ pub struct Card {
     pub h: f32
 }
 
+/// `near` is the area of the cards when they do not all fit.
 pub struct Lane {
     pub id: str
     pub left: f32
     pub w: f32
     pub cards: Vec<Card>
+    pub near: Option<nf.page.place.Axis>
 }
 
 /// `scope` holds the columns; `x` and `y` are where they start in the window, with `head` over the cards.
@@ -72,23 +74,38 @@ pub fn Grid.landing(g: Grid, lane: u64, row: u64, way: Way) -> Option<(u64, u64)
     }
 }
 
+/// The place of the cards of a column.
+pub fn Grid.around(g: Grid, lane: u64) -> nf.page.place.Place { g.place.beside(g.lanes[lane].near) }
+
 /// The box of a card in the window.
 pub fn Grid.rect(g: Grid, lane: u64, row: u64) -> ui.Rect {
     let own = g.lanes[lane].cards[row]
-    ui.Rect { x: g.x + g.lanes[lane].left + g.side, y: g.y + own.top, w: g.lanes[lane].w - 2.0 * g.side, h: own.h }
+    let from = if g.lanes[lane].near is .Some(area) { area.from } else { 0.0 }
+    ui.Rect { x: g.x + g.lanes[lane].left + g.side, y: g.y + g.head + own.top - from, w: g.lanes[lane].w - 2.0 * g.side, h: own.h }
 }
 
 /// The node that holds a card.
-pub fn Grid.card(g: Grid, lane: u64, task: str) -> ui.Id { g.scope.child(g.lanes[lane].id).child("inside").child("cards").child(task) }
+pub fn Grid.card(g: Grid, lane: u64, task: str) -> ui.Id { nf.page.card_node(g.scope, g.lanes[lane].id, task) }
+
+/// The node that holds the cards of a column.
+pub fn Grid.list(g: Grid, lane: u64) -> ui.Id { g.scope.child(g.lanes[lane].id).child("inside").child("cards").child("down").child("list") }
 
 /// What a card does with an event.
 pub fn Grid.answer(g: Grid, board: nf.page.model.BoardData, lane: u64, row: u64, event: ui.InputEvent, under: bool) -> ui.Reply<nf.page.Msg> {
-    let .Some(key) = nf.page.rows.key_of(event) else { return g.place.of(g.card(lane, board.tasks[g.lanes[lane].cards[row].task].id)).answer(event, under) }
+    let own = g.around(lane)
+    let .Some(key) = nf.page.rows.key_of(event) else { return own.of(g.card(lane, board.tasks[g.lanes[lane].cards[row].task].id)).answer(event, under) }
     if event.mods.opt || event.mods.shift { return .Pass }
+    if key is .PageUp | .PageDown {
+        let moves = own.leaf(key is .PageUp)
+        return if moves.is_empty() { .Pass } else { .Send(.Piece(.Shift(move moves))) }
+    }
     let .Some(way) = way_of(key, event.mods.cmd || event.mods.ctrl) else { return .Pass }
     let .Some((to, at)) = g.landing(lane, row, way) else { return .Pass }
-    .Send(.Piece(.Jump(g.place.reveal(g.rect(to, at)), g.card(to, board.tasks[g.lanes[to].cards[at].task].id).child("open"))))
+    .Send(g.jump(to, at, g.card(to, board.tasks[g.lanes[to].cards[at].task].id).child("open")))
 }
+
+/// Brings a card into view and gives a control in it the keyboard.
+pub fn Grid.jump(g: Grid, lane: u64, row: u64, to: ui.Id) -> nf.page.Msg { .Piece(.Jump(g.around(lane).reveal(g.rect(lane, row)), to)) }
 
 /// The button that folds a column.
 pub fn Grid.fold(g: Grid, lane: u64) -> ui.Id { g.scope.child(g.lanes[lane].id).child("inside").child("head").child("fold").child("hit") }
