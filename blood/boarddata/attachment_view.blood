@@ -1,0 +1,152 @@
+namespace nf.boarddata
+
+/// A snapshot's thumbnails are this wide at most: the strip shows them at 80 px and links the file.
+pub const THUMBNAIL_WIDTH: u32 = 320
+priv const THUMBNAIL_QUALITY: u32 = 72
+
+/// All thumbnails of one snapshot together stay under this, so the page is still one small file.
+pub const MAX_THUMBNAILS_BYTES: u64 = 8_388_608
+
+/// How a view reaches an attachment's bytes: inlined for a snapshot, a URL for a live board.
+@derive(Eq, Show)
+priv struct ImageSource {
+    src: str,
+    thumbnail: Option<str> = .None,
+}
+
+/// `pathToFileURL(path).href` for an absolute path.
+fn file_url(path: str) -> str {
+    let out = "file://"
+    let plain = path.replace("\\", "/")
+    let raw: [u8] = plain
+    if !plain.starts_with("//") && !plain.starts_with("/") { out.push("/") }
+    for at in 0..raw.len {
+        if at < 2 && plain.starts_with("//") { continue }
+        let c = raw[at]
+        if is_path_byte(c) { out.push(plain[at..at + 1]) } else { out.push("%${HEX[(c >> 4).to_u64()..(c >> 4).to_u64() + 1]}${HEX[(c & 15).to_u64()..(c & 15).to_u64() + 1]}") }
+    }
+    out
+}
+
+priv const HEX: str = "0123456789ABCDEF"
+priv const PATH_MARKS: str = "-_.!'()*&;=@+$$,:/"
+
+priv fn is_path_byte(c: u8) -> bool {
+    if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') { return true }
+    let marks: [u8] = PATH_MARKS
+    for mark in marks { if mark == c { return true } }
+    false
+}
+
+/// A downscaled JPEG as a data URI, turned as its EXIF orientation says.
+fn small_jpeg(bytes: [u8]) -> Vec<u8> fails { image.Error } {
+    let whole = image.decode(bytes, image.Caps { max_pixels: image.MAX_RASTER_PIXELS })?
+    let width = std.num.min<u32>(whole.w, THUMBNAIL_WIDTH)
+    let orientation = jpeg_orientation(bytes)
+    let seen = if orientation == 1 { move whole } else { upright(whole, orientation) }
+    if seen.w <= width { return image.jpeg_encode_420(image.flatten_rgba(seen, 0)?, THUMBNAIL_QUALITY)? }
+    let height = (seen.h.to_u64() * width.to_u64() * 2 + seen.w.to_u64()) / (seen.w.to_u64() * 2)
+    let small = image.resample(seen, width, std.num.max<u32>(height.to_u32(), 1), .Lanczos)?
+    image.jpeg_encode_420(image.flatten_rgba(small, 0)?, THUMBNAIL_QUALITY)?
+}
+
+/// None when the file is not an image, cannot be decoded or no longer fits what is left.
+priv fn thumbnail(attachment: nf.contracts.AttemptAttachment, mut remaining: u64) -> Option<str> needs { std.sys.Fs } {
+    if !nf.domain.is_screenshot_file(attachment.path) { return .None }
+    let read: Result<Vec<u8>, std.sys.IoError> = try std.sys.Fs.read(attachment.path)
+    let .Ok(bytes) = read else { return .None }
+    let made: Result<Vec<u8>, image.Error> = try small_jpeg(bytes.view_of())
+    let .Ok(small) = made else { return .None }
+    if small.len() > remaining { return .None }
+    remaining -= small.len()
+    .Some("data:image/jpeg;base64,${std.enc.base64_str(small.view_of(), .Standard)}")
+}
+
+priv fn image_source(attachment: nf.contracts.AttemptAttachment, base: Option<str>, mut remaining: u64) -> ImageSource needs { std.sys.Fs } {
+    if base is .Some(prefix) { return ImageSource { src: "$prefix/${nf.domain.encode_uri_component(attachment.id)}" } }
+    ImageSource { src: file_url(attachment.path), thumbnail: thumbnail(attachment, mut remaining) }
+}
+
+/// An attachment with where its bytes are; `present` when its file is there.
+priv struct Sourced {
+    row: nf.contracts.AttemptAttachment,
+    image: ImageSource,
+    present: bool,
+}
+
+/// One screen in one theme: the first of each.
+priv fn themed(all: Vec<Sourced>, name: str, theme: nf.contracts.AttachmentTheme) -> Option<Sourced> {
+    for item in all {
+        if item.row.kind is .Screenshot && item.row.name == name && item.row.theme == .Some(theme) { return .Some(item.clone()) }
+    }
+    .None
+}
+
+priv fn readable(item: Option<Sourced>) -> Option<ImageSource> {
+    if item is .Some(found) && found.present { .Some(found.image.clone()) } else { .None }
+}
+
+priv fn screenshot_view(all: Vec<Sourced>, name: str) -> Option<nf.contracts.AttachmentView> {
+    let light = themed(all, name, .Light)
+    let dark = themed(all, name, .Dark)
+    let .Some(primary) = (if light is .Some(_) { light.clone() } else { dark.clone() }) else { return .None }
+    let light_image = readable(light)
+    let dark_image = readable(dark)
+    let .Some(first) = (if light_image is .Some(_) { light_image.clone() } else { dark_image.clone() }) else {
+        return .Some(nf.contracts.AttachmentView { id: primary.row.id.clone(), name: name.clone(), kind: .File, src: primary.image.src.clone(), alt: name.clone() })
+    }
+    let src_dark: Option<str> = .None
+    let thumbnail_dark: Option<str> = .None
+    if dark_image is .Some(found) {
+        src_dark = .Some(found.src.clone())
+        thumbnail_dark = found.thumbnail.clone()
+    }
+    .Some(nf.contracts.AttachmentView {
+        id: primary.row.id.clone(),
+        name: name.clone(),
+        kind: .Image,
+        src: first.src.clone(),
+        srcDark: src_dark,
+        thumbnail: first.thumbnail.clone(),
+        thumbnailDark: thumbnail_dark,
+        alt: name.clone(),
+        href: .Some(first.src.clone()),
+    })
+}
+
+priv fn single_view(item: Sourced) -> nf.contracts.AttachmentView {
+    nf.contracts.AttachmentView {
+        id: item.row.id.clone(),
+        name: item.row.name.clone(),
+        kind: if item.present && nf.domain.is_screenshot_file(item.row.path) { .Image } else { .File },
+        src: item.image.src.clone(),
+        thumbnail: if item.present { item.image.thumbnail.clone() } else { .None },
+        alt: item.row.name.clone(),
+        href: if item.present { .Some(item.image.src.clone()) } else { .None },
+    }
+}
+
+/// Screenshots of one screen pair by name and theme; every other attachment stays on its own. With
+/// `base`, images are addressed as `base/id` and served whole by `nf serve`; without it the strip gets
+/// a downscaled data URI and the full-size image stays a `file://` link. `remaining` is what is left
+/// of a snapshot's `MAX_THUMBNAILS_BYTES`.
+fn attachment_views(rows: Vec<nf.contracts.AttemptAttachment>, attempt_key: str, base: Option<str>, mut remaining: u64) -> Vec<nf.contracts.AttachmentView> needs { std.sys.Fs } {
+    let all: Vec<Sourced> = []
+    for row in rows {
+        let present = nf.sources.path_exists(row.path)
+        all.push(Sourced { row: row.clone(), image: image_source(row, base, mut remaining), present })
+    }
+    let paired: Set<str> = Set.new()
+    let out: Vec<nf.contracts.AttachmentView> = []
+    for item in all {
+        if item.row.kind is .Screenshot && item.row.theme is .Some(_) {
+            if paired.contains(item.row.name) { continue }
+            paired.insert(item.row.name.clone())
+            if screenshot_view(all, item.row.name) is .Some(view) { out.push(view.clone()) }
+            continue
+        }
+        out.push(single_view(item))
+    }
+    for view in mut out { view.attempt = .Some(attempt_key.clone()) }
+    out
+}

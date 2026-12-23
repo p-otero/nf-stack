@@ -1,0 +1,216 @@
+namespace nf.boarddata
+
+priv const RUNNING_WINDOW_MS: i64 = 600_000
+priv const IDLE_WINDOW_MS: i64 = 21_600_000
+
+/// The store keeps no heartbeat: liveness follows the status and the newest usage event. Usage
+/// within 10 minutes is running, within 6 hours idle, and older suspect_dead.
+priv fn recorded_liveness(attempt: nf.contracts.Attempt, last_activity_at: Option<str>, now_ms: i64) -> nf.contracts.Liveness needs { std.sys.Clock } {
+    if attempt.status is .Unknown { return .SuspectDead }
+    if attempt.status is .Dispatching { return .Running }
+    let .Some(activity) = nf.usage.instant_ms(last_activity_at ?? attempt.started_at) else { return .SuspectDead }
+    let age = now_ms - activity
+    if age <= RUNNING_WINDOW_MS { .Running } else if age <= IDLE_WINDOW_MS { .Idle } else { .SuspectDead }
+}
+
+/// T3's classes map onto the board's five; a gone thread needs a person, so it is suspect_dead.
+priv fn board_liveness(liveness: nf.contracts.AttemptLiveness) -> nf.contracts.Liveness {
+    match liveness {
+        .Running => .Running,
+        .WaitingInput => .WaitingInput,
+        .FinishedOk | .FinishedFailed => .Finished,
+        .Stalled | .Missing | .StaleDispatch => .SuspectDead,
+    }
+}
+
+/// Liveness from T3's projections when they were read; the recorded heuristic otherwise.
+priv fn liveness_of(attempt: nf.contracts.Attempt, verdict: Option<nf.contracts.AttemptLivenessView>, last_activity_at: Option<str>, now_ms: i64) -> nf.contracts.Liveness needs { std.sys.Clock } {
+    if !attempt.status.is_live() { return .Finished }
+    if verdict is .Some(view) && view.liveness is .Some(liveness) { return board_liveness(liveness) }
+    recorded_liveness(attempt, last_activity_at, now_ms)
+}
+
+priv fn blocker_of(attempt: nf.contracts.Attempt) -> Option<nf.contracts.AttemptBlockerView> {
+    let summary = attempt.failure_detail.clone() ?? attempt.outcome.clone() ?? ""
+    if !(attempt.status is .Failed) || summary.is_empty() { return .None }
+    .Some(nf.contracts.AttemptBlockerView { kind: attempt.failure_class.clone() ?? "failed", summary, retryAt: attempt.retry_at.clone() })
+}
+
+priv fn check_views(checks: Vec<nf.contracts.AttemptCheck>) -> Option<Vec<nf.contracts.AttemptCheckView>> {
+    if checks.is_empty() { return .None }
+    .Some([nf.contracts.AttemptCheckView { name: check.command.clone(), result: check.result, note: check.detail.clone() } for check in checks])
+}
+
+priv fn attempt_view(attempt: nf.contracts.Attempt, task_profile: Option<str>, recorded: RecordedUsage, verdict: Option<nf.contracts.AttemptLivenessView>, now_ms: i64, thread_href: Option<str>) -> nf.contracts.AttemptView needs { std.sys.Clock } {
+    let configured = configured_agent(attempt)
+    let fallbacks = attempt_fallbacks(attempt)
+    let activity = recorded.last_activity_at.clone()
+    let evidence: Option<str> = .None
+    if verdict is .Some(view) {
+        if view.last_activity_at is .Some(_) { activity = view.last_activity_at.clone() }
+        evidence = .Some(view.reason.clone())
+    }
+    let source_thread: Option<nf.contracts.ThreadRef> = if attempt.source_thread_id is .Some(id) { .Some(nf.contracts.ThreadRef { id: id.clone() }) } else { .None }
+    let thread: Option<nf.contracts.ThreadRef> = if attempt.thread_id is .Some(id) { .Some(nf.contracts.ThreadRef { id: id.clone(), href: thread_href.clone() }) } else { .None }
+    nf.contracts.AttemptView {
+        id: attempt.key.clone(),
+        kind: nf.contracts.Literal.text(attempt.kind),
+        status: attempt.status,
+        profile: if attempt.profile is .Some(_) { attempt.profile.clone() } else { task_profile.clone() },
+        executed: executed_agent(attempt, configured),
+        configured,
+        fallbacks: if fallbacks.is_empty() { .None } else { .Some(fallbacks) },
+        contextMode: .Some(attempt.context_mode),
+        sourceThread: source_thread,
+        reason: attempt.reason.clone(),
+        repairOf: attempt.repair_of.clone(),
+        thread,
+        startedAt: attempt.started_at.clone(),
+        endedAt: attempt.ended_at.clone(),
+        liveness: .Some(liveness_of(attempt, verdict, activity, now_ms)),
+        livenessEvidence: evidence,
+        lastActivityAt: activity,
+        usage: recorded.usage.clone(),
+        checks: check_views(attempt.checks),
+        commits: if attempt.commits.is_empty() { .None } else { .Some(attempt.commits.clone()) },
+        blocker: blocker_of(attempt),
+    }
+}
+
+/// One project as the page needs it, read from the store, its config and T3.
+struct ProjectBoard {
+    project: nf.contracts.Project,
+    config: nf.sources.ResolvedProjectConfig,
+    /// By attempt key.
+    verdicts: Map<str, nf.contracts.AttemptLivenessView>,
+    /// By task key.
+    notices: Map<str, nf.contracts.TaskNoticeView>,
+    /// Task places by key.
+    places: Map<str, u64>,
+}
+
+/// Live attempts' liveness from T3's projections by key; an unreadable source leaves it empty.
+priv fn liveness_verdicts(project_id: str, t3_state: str) -> Map<str, nf.contracts.AttemptLivenessView> needs { nf.store.Store, nf.work.T3State } fails { nf.contracts.NfError } {
+    let out: Map<str, nf.contracts.AttemptLivenessView> = Map.new()
+    let report = nf.work.attempt_liveness(project_id, nf.work.AttemptLivenessOptions { t3_state: t3_state.clone(), best_effort: true })?
+    for view in report.attempts { out.insert(view.attempt.clone(), view.clone()) }
+    out
+}
+
+/// The newest notice of every task: what became of the message that wakes its thread.
+priv fn latest_notice_views(project_id: str) -> Map<str, nf.contracts.TaskNoticeView> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let out: Map<str, nf.contracts.TaskNoticeView> = Map.new()
+    for notice in nf.store.list_latest_notices(project_id)? {
+        out.insert(notice.task_key.clone(), nf.contracts.TaskNoticeView { id: notice.id.clone(), state: notice.state, delivery: notice.delivery, reason: notice.reason.clone() })
+    }
+    out
+}
+
+fn project_board(project: nf.contracts.Project, records: ProjectRecords, home: str, t3_state: str) -> ProjectBoard needs { nf.store.Store, nf.work.T3State } fails { nf.contracts.NfError } {
+    let places: Map<str, u64> = Map.new()
+    for at in 0..records.records.tasks.len() { places.insert(records.records.tasks[at].key.clone(), at) }
+    ProjectBoard {
+        project: project.clone(),
+        config: nf.sources.load_project_config(home, project.prefix)?,
+        verdicts: liveness_verdicts(project.id, t3_state)?,
+        notices: latest_notice_views(project.id)?,
+        places,
+    }
+}
+
+/// What git and GitHub say of one task.
+struct TaskCode {
+    evidence: CodeEvidence = CodeEvidence {},
+    ui_change: Option<str> = .None,
+}
+
+priv fn recorded_code(attempt: nf.contracts.Attempt) -> AttemptCode {
+    AttemptCode { branch: attempt.branch.clone(), commits: attempt.commits.clone(), pr_url: attempt.pr_url.clone() ?? .None }
+}
+
+fn task_code(board: ProjectBoard, records: ProjectRecords, at: u64, ctx: LocationContext) -> TaskCode needs { Located, nf.sources.Git } {
+    let id = records.records.tasks[at].id.clone()
+    let attempts = records.records.attempts.lookup(id) ?? []
+    let evidence = code_evidence([recorded_code(attempt) for attempt in attempts], ctx)
+    if !records.records.tasks[at].ui { return TaskCode { evidence } }
+    let events = records.records.ui_events.lookup(id) ?? []
+    let root = board.project.root_path.clone()
+    let ui_change = provide { LocatedGit(root) } { nf.work.task_ui_change(root, attempts, board.config.ui_review, events) }
+    TaskCode { evidence, ui_change }
+}
+
+priv fn acceptance_views(items: Vec<nf.contracts.AcceptanceItem>) -> Vec<nf.contracts.AcceptanceItemView> {
+    [nf.contracts.AcceptanceItemView {
+        text: item.text.clone(),
+        result: item.result,
+        evidence: item.evidence.clone(),
+        attempt: item.attempt.clone(),
+        commit: item.commit.clone(),
+        checkedAt: item.checked_at.clone(),
+        staleSince: item.stale_since.clone(),
+    } for item in items]
+}
+
+fn task_view(board: ProjectBoard, records: ProjectRecords, at: u64, code: TaskCode, now_ms: i64, base: Option<str>, mut remaining: u64) -> nf.contracts.TaskView needs { std.sys.Clock, std.sys.Fs } {
+    let task = records.records.tasks[at]
+    let views: Vec<nf.contracts.AttemptView> = []
+    let attachments: Vec<nf.contracts.AttachmentView> = []
+    let active: Option<str> = .None
+    let counts = nf.contracts.TaskCountsView { attempts: 0, repairs: 0, reviews: 0, humanInterventions: task.human_interventions }
+    if records.records.attempts.get_view(task.id) is .Some(attempts) {
+        for place in 0..attempts.len() {
+            let attempt = attempts[place]
+            views.push(attempt_view(
+                attempt,
+                task.profile,
+                records.attempt_usage.lookup(attempt.id) ?? RecordedUsage {},
+                board.verdicts.lookup(attempt.key),
+                now_ms,
+                thread_href_of(attempt, board.project, board.config.t3_deep_links),
+            ))
+            if records.records.attachments.get_view(attempt.id) is .Some(rows) {
+                for view in attachment_views(rows.clone(), attempt.key, base, mut remaining) { attachments.push(view.clone()) }
+            }
+            if attempt.status.is_live() { active = .Some(attempt.key.clone()) }
+            counts.attempts += 1
+            if attempt.repair_of is .Some(_) { counts.repairs += 1 }
+            if attempt.kind is .Review { counts.reviews += 1 }
+        }
+    }
+    let depends_on: Vec<nf.contracts.TaskDependencyView> = []
+    for key in task.depends_on {
+        let .Some(place) = board.places.lookup(key) else { continue }
+        let other = records.records.tasks[place]
+        depends_on.push(nf.contracts.TaskDependencyView { id: other.key.clone(), title: .Some(other.title.clone()), status: other.status })
+    }
+    let design = task.kind is .Design
+    let labels: Vec<str> = []
+    if task.ui { labels.push("UI") }
+    if design { labels.push("Design") }
+    nf.contracts.TaskView {
+        id: task.key.clone(),
+        title: task.title.clone(),
+        goal: .Some(task.goal.clone()),
+        project: .Some(board.project.name.clone()),
+        status: task.status,
+        ready: if task.status is .Todo { .Some(records.records.ready_keys.contains(task.key)) } else { .None },
+        profile: task.profile.clone(),
+        analysisMode: task.analysis_mode,
+        dependsOn: depends_on,
+        acceptance: acceptance_views(task.acceptance),
+        attempts: views,
+        activeAttemptId: active,
+        decisionNeeded: task.decision_needed.clone(),
+        uiChange: code.ui_change.clone(),
+        awaitingApproval: if task.status is .Review && (task.ui || design) { .Some(true) } else { .None },
+        usage: records.task_usage.lookup(task.id),
+        counts: .Some(counts),
+        acceptedFirstPass: task.accepted_first_pass,
+        labels: if labels.is_empty() { .None } else { .Some(labels) },
+        attachments: if attachments.is_empty() { .None } else { .Some(attachments) },
+        links: if code.evidence.links.is_empty() { .None } else { .Some(code.evidence.links.clone()) },
+        location: code.evidence.location.clone(),
+        updatedAt: task.updated_at.clone(),
+        notice: board.notices.lookup(task.key),
+    }
+}

@@ -1,0 +1,208 @@
+namespace nf.boarddata
+
+priv const BRANCH: str = "branch"
+priv const PR: str = "pr"
+priv const MERGED: str = "merged"
+
+priv fn stage(id: str, label: str, tone: Option<str>) -> nf.contracts.TaskStage {
+    nf.contracts.TaskStage { id: id.clone(), label: label.clone(), tone: tone.clone() }
+}
+
+/// The stages the board shows and filters by. Without a project config: branch, PR, merged. With
+/// environments: branch and PR while the code is still on its way, then the environments in order.
+pub fn board_stages(config: nf.sources.ResolvedProjectConfig) -> Vec<nf.contracts.TaskStage> {
+    let out: Vec<nf.contracts.TaskStage> = [stage(BRANCH, "Branch", .Some("info")), stage(PR, "PR", .Some("warning"))]
+    if config.stages.is_empty() { out.push(stage(MERGED, "Merged", .Some("success"))) }
+    for own in config.stages { out.push(stage(own.id, own.label, own.tone)) }
+    out
+}
+
+/// Everything the derivation needs about the project's repository and config.
+@derive(Eq, Show)
+struct LocationContext {
+    root: str,
+    repository: Option<nf.domain.GitHubRepository>,
+    repo_url: Option<str>,
+    default_branch: Option<str>,
+    stages: Vec<nf.sources.ProjectStageSpec>,
+}
+
+/// The branch merges land on: configured, else `origin/HEAD`, else an existing `main` or `master`.
+priv fn default_branch(root: str, configured: Option<str>) -> Option<str> needs { Located } {
+    if configured is .Some(name) { return .Some(name.clone()) }
+    if git_says_text(root, ["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"]) is .Some(head) && !head.is_empty() {
+        return .Some(if head.starts_with("origin/") { head[7..].clone() } else { head.clone() })
+    }
+    for name in ["main", "master"] {
+        if git_commit(root, "refs/heads/$name") is .Some(_) { return .Some(name.clone()) }
+    }
+    .None
+}
+
+fn location_context(root: str, remote_url: Option<str>, config: nf.sources.ResolvedProjectConfig) -> LocationContext needs { Located } {
+    LocationContext {
+        root: root.clone(),
+        repository: nf.domain.github_repository(remote_url),
+        repo_url: nf.domain.github_repo_url(remote_url),
+        default_branch: default_branch(root, config.default_branch),
+        stages: config.stages.clone(),
+    }
+}
+
+/// What one attempt recorded about its code.
+@derive(Eq, Show)
+struct AttemptCode {
+    branch: Option<str> = .None,
+    commits: Vec<str> = [],
+    pr_url: Option<str> = .None,
+}
+
+/// `location` is none when the task has no code yet.
+@derive(Eq, Show)
+struct CodeEvidence {
+    location: Option<nf.contracts.TaskLocation> = .None,
+    links: Vec<nf.contracts.TaskLink> = [],
+}
+
+priv fn head_commit(evidence: AttemptCode, ctx: LocationContext) -> Option<str> needs { Located } {
+    for back in 0..evidence.commits.len() {
+        let sha = evidence.commits[evidence.commits.len() - 1 - back].clone()
+        if git_commit(ctx.root, "$sha^{commit}") is .Some(_) { return .Some(sha) }
+    }
+    let .Some(branch) = evidence.branch else { return .None }
+    for ref_name in ["refs/heads/$branch", "refs/remotes/origin/$branch"] {
+        if git_commit(ctx.root, "$ref_name^{commit}") is .Some(commit) { return .Some(commit.clone()) }
+    }
+    .None
+}
+
+priv fn at_stage(id: str, href: Option<str>) -> nf.contracts.TaskLocation { nf.contracts.TaskLocation { stage: id.clone(), href: href.clone() } }
+
+priv fn LocationContext.tree_href(ctx: LocationContext, ref_name: Option<str>) -> Option<str> {
+    let .Some(repo) = ctx.repo_url else { return .None }
+    let .Some(name) = ref_name else { return .None }
+    .Some(nf.domain.repository_tree_url(repo, name))
+}
+
+priv fn LocationContext.commit_href(ctx: LocationContext, sha: str) -> Option<str> {
+    let .Some(repo) = ctx.repo_url else { return .None }
+    .Some(nf.domain.repository_commit_url(repo, sha))
+}
+
+/// The ref of an environment that contains the attempt's head, or none.
+priv fn stage_ref(spec: nf.sources.ProjectStageSpec, evidence: AttemptCode, head: Option<str>, pr: Option<PullRequestFact>, ctx: LocationContext) -> Option<str> needs { Located } {
+    if spec.branch is .Some(branch) {
+        if evidence.branch == .Some(branch.clone()) { return .Some(branch.clone()) }
+        if head is .Some(commit) {
+            for ref_name in ["refs/heads/$branch", "refs/remotes/origin/$branch"] {
+                if git_holds(ctx.root, commit, ref_name) { return .Some(branch.clone()) }
+            }
+        }
+        if pr is .Some(fact) && fact.state is .Merged && fact.base_branch == .Some(branch.clone()) { return .Some(branch.clone()) }
+        return .None
+    }
+    let .Some(pattern) = spec.tag else { return .None }
+    let .Some(commit) = head else { return .None }
+    git_first_tag(ctx.root, pattern, commit)
+}
+
+/// The attempt's recorded pull request, else the most recent one its branch opened.
+priv fn attempt_pull_request(evidence: AttemptCode, ctx: LocationContext) -> Option<PullRequestFact> needs { Located } {
+    if evidence.pr_url is .Some(href) { return Located.pull_request(.Href { repository: ctx.repository.clone(), href: href.clone() }) }
+    let .Some(branch) = evidence.branch else { return .None }
+    Located.pull_request(.Head { repository: ctx.repository.clone(), branch: branch.clone() })
+}
+
+/// Where code that reached no environment and no default branch is.
+priv fn on_its_way(evidence: AttemptCode, head: Option<str>, pr: Option<PullRequestFact>, ctx: LocationContext) -> Option<nf.contracts.TaskLocation> {
+    if pr is .Some(fact) { return .Some(at_stage(PR, .Some(fact.href.clone()))) }
+    if evidence.pr_url is .Some(href) { return .Some(at_stage(PR, .Some(href.clone()))) }
+    if evidence.branch is .Some(_) { return .Some(at_stage(BRANCH, ctx.tree_href(evidence.branch))) }
+    if head is .Some(sha) { return .Some(at_stage(BRANCH, ctx.commit_href(sha))) }
+    .None
+}
+
+priv fn merged_in_default(head: Option<str>, ctx: LocationContext) -> bool needs { Located } {
+    let .Some(commit) = head else { return false }
+    let .Some(branch) = ctx.default_branch else { return false }
+    git_holds(ctx.root, commit, "refs/heads/$branch") || git_holds(ctx.root, commit, "refs/remotes/origin/$branch")
+}
+
+priv fn attempt_location(evidence: AttemptCode, pr: Option<PullRequestFact>, ctx: LocationContext) -> Option<nf.contracts.TaskLocation> needs { Located } {
+    let head = head_commit(evidence, ctx)
+    if !ctx.stages.is_empty() {
+        for back in 0..ctx.stages.len() {
+            let spec = ctx.stages[ctx.stages.len() - 1 - back].clone()
+            let reached = stage_ref(spec, evidence, head, pr, ctx)
+            if reached is .Some(_) { return .Some(at_stage(spec.id, ctx.tree_href(reached))) }
+        }
+        return on_its_way(evidence, head, pr, ctx)
+    }
+    let in_default = merged_in_default(head, ctx)
+    let is_merged = pr is .Some(fact) && fact.state is .Merged
+    if is_merged || in_default {
+        let href: Option<str> = if pr is .Some(fact) { .Some(fact.href.clone()) } else if evidence.pr_url is .Some(_) { evidence.pr_url.clone() } else { ctx.tree_href(ctx.default_branch) }
+        return .Some(at_stage(MERGED, href))
+    }
+    on_its_way(evidence, head, pr, ctx)
+}
+
+priv fn scan_links(ctx: LocationContext, evidence: AttemptCode, found: Option<PullRequestFact>) -> Vec<nf.contracts.TaskLink> {
+    let links: Vec<nf.contracts.TaskLink> = []
+    let pr_href = evidence.pr_url.clone()
+    let state: Option<nf.contracts.TaskLinkState> = .None
+    if found is .Some(fact) {
+        if pr_href is .None { pr_href = .Some(fact.href.clone()) }
+        state = .Some(fact.state)
+    }
+    if pr_href is .Some(href) {
+        let label = if nf.domain.pull_request_number(href) is .Some(number) { "#$number" } else { "PR" }
+        links.push(nf.contracts.TaskLink { kind: .PullRequest, href: href.clone(), label, state })
+    }
+    if evidence.branch is .Some(branch) && ctx.tree_href(evidence.branch) is .Some(href) {
+        links.push(nf.contracts.TaskLink { kind: .Branch, href: href.clone(), label: branch.clone() })
+    }
+    for sha in evidence.commits {
+        if ctx.commit_href(sha) is .Some(href) {
+            links.push(nf.contracts.TaskLink { kind: .Commit, href: href.clone(), label: nf.domain.utf16_slice(sha, 0, 7) })
+        }
+    }
+    links
+}
+
+priv fn rank_of_stage(ctx: LocationContext, id: str) -> i64 {
+    let order: Vec<str> = [BRANCH.clone(), PR.clone()]
+    if ctx.stages.is_empty() { order.push(MERGED.clone()) }
+    for spec in ctx.stages { order.push(spec.id.clone()) }
+    for at in 0..order.len() { if order[at] == id { return at.to_i64() } }
+    0 - 1
+}
+
+/// Where the task's code is and where it can be read, from its attempts' recorded branches, commits
+/// and pull requests: git containment decides the environment, GitHub only adds the pull request's
+/// state and a base branch that catches a squash merge git cannot see.
+fn code_evidence(attempts: Vec<AttemptCode>, ctx: LocationContext) -> CodeEvidence needs { Located } {
+    let out = CodeEvidence {}
+    let places: Map<str, u64> = Map.new()
+    let rank: i64 = 0 - 1
+    for recorded in attempts {
+        let found = attempt_pull_request(recorded, ctx)
+        if attempt_location(recorded, found, ctx) is .Some(next) {
+            let own = rank_of_stage(ctx, next.stage)
+            if own > rank {
+                rank = own
+                out.location = .Some(next.clone())
+            }
+        }
+        for link in scan_links(ctx, recorded, found) {
+            let key = "${nf.contracts.Literal.text(link.kind)}\u{0}${link.href}"
+            if places.lookup(key) is .Some(at) {
+                out.links[at] = link.clone()
+            } else {
+                places.insert(key, out.links.len())
+                out.links.push(link.clone())
+            }
+        }
+    }
+    out
+}

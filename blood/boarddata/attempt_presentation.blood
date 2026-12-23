@@ -1,0 +1,73 @@
+namespace nf.boarddata
+
+/// The first plain option, as the effort the route was asked for.
+priv fn options_effort(options: std.json.Value) -> Option<nf.contracts.AgentEffort> {
+    let .Object { keys, values } = options else { return .None }
+    for i in 0..keys.len() {
+        let value: Option<str> = match values[i] {
+            .Str { .. } => values[i].as_str(),
+            .Number { .. } | .Bool { .. } => .Some(nf.contracts.encode(values[i])),
+            _ => .None,
+        }
+        if value is .Some(text) { return .Some(nf.contracts.AgentEffort { name: keys[i].clone(), value: text.clone() }) }
+    }
+    .None
+}
+
+/// The route the attempt was asked to run on, with the effort its options asked for.
+fn configured_agent(attempt: nf.contracts.Attempt) -> nf.contracts.AgentRef {
+    nf.contracts.AgentRef {
+        provider: attempt.provider_instance_id.clone() ?? "unknown",
+        model: attempt.model.clone() ?? attempt.executed_model.clone() ?? "unknown",
+        effort: options_effort(attempt.options),
+    }
+}
+
+/// The model the provider reported, when it is not the one that was asked for.
+fn executed_agent(attempt: nf.contracts.Attempt, configured: nf.contracts.AgentRef) -> Option<nf.contracts.AgentRef> {
+    let asked = attempt.model.clone() ?? ""
+    let ran = attempt.executed_model.clone() ?? ""
+    if asked.is_empty() || ran.is_empty() || asked == ran { return .None }
+    .Some(nf.contracts.AgentRef { model: ran, ..configured.clone() })
+}
+
+priv fn fallback_shape() -> nf.contracts.Shape {
+    let effort = nf.contracts.Shape.Fields([nf.contracts.required("name", .Text), nf.contracts.required("value", .Text)])
+    let agent = nf.contracts.Shape.Fields([
+        nf.contracts.required("provider", .Text),
+        nf.contracts.required("model", .Text),
+        nf.contracts.optional("effort", effort),
+        nf.contracts.optional("environment", .Text),
+        nf.contracts.optional("label", .Text),
+    ])
+    .Fields([nf.contracts.required("agent", agent), nf.contracts.required("reason", .Text)])
+}
+
+/// The routes the attempt fell back from; a malformed entry is left out.
+fn attempt_fallbacks(attempt: nf.contracts.Attempt) -> Vec<nf.contracts.AttemptFallbackView> {
+    let out: Vec<nf.contracts.AttemptFallbackView> = []
+    for entry in attempt.fallbacks {
+        let read: Result<nf.contracts.AttemptFallbackView, nf.contracts.Issue> = try nf.contracts.decode_value<nf.contracts.AttemptFallbackView>(fallback_shape(), entry)
+        if read is .Ok(view) { out.push(view.clone()) }
+    }
+    out
+}
+
+/// The environment the attempt's thread runs on: its own, its link's, or its coordinator's.
+priv fn thread_environment(attempt: nf.contracts.Attempt, project: nf.contracts.Project) -> Option<str> {
+    if attempt.environment_id is .Some(_) { return attempt.environment_id.clone() }
+    if attempt.thread_link is .Some(link) && nf.domain.parse_thread_link(link) is .Some(named) { return .Some(named.environment.clone()) }
+    project.coordinator_environment_id.clone()
+}
+
+fn deep_link(environment: str, thread: str) -> str { "t3code://threads/$environment/${nf.domain.encode_uri_component(thread)}" }
+
+/// The thread's href: the `t3code://threads` deep link when the attempt's environment is known,
+/// otherwise the recorded link. A `t3-thread://` link is never an href: no desktop app registers it.
+fn thread_href_of(attempt: nf.contracts.Attempt, project: nf.contracts.Project, deep_links: bool) -> Option<str> {
+    if deep_links && attempt.thread_id is .Some(thread) && thread_environment(attempt, project) is .Some(environment) {
+        return .Some(deep_link(environment, thread))
+    }
+    let .Some(link) = attempt.thread_link else { return .None }
+    if nf.domain.has_thread_link_scheme(link) { .None } else { .Some(link.clone()) }
+}
