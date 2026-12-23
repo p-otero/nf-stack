@@ -1,0 +1,27 @@
+namespace nf.usage
+
+/// Where the price chain of this machine is read from.
+@derive(Eq, Show)
+pub struct PriceFiles {
+    pub home: str,
+    /// T3's cached LiteLLM rates.
+    pub litellm_file: str,
+    pub traits_file: str,
+    /// Read the cache, never the network: for a command that must answer without waiting.
+    pub offline: bool,
+}
+
+/// The price chain: LiteLLM, then OpenRouter's public catalog, then policy overrides. The policy
+/// commands report an invalid policy.yaml themselves; here it only costs the manual overrides.
+pub fn load_price_chain(files: PriceFiles) -> nf.sources.PriceBook needs { std.sys.Fs, std.sys.Clock, nf.sources.OpenRouter } fails { nf.contracts.NfError } {
+    let traits = nf.sources.load_model_traits(files.traits_file)?
+    let manual = (try nf.sources.load_policy_prices(files.home)).ok() ?? Map.new()
+    nf.sources.load_prices(nf.sources.PricesInput {
+        home: files.home.clone(),
+        litellm_file: files.litellm_file.clone(),
+        manual,
+        traits,
+        now_ms: wall_ms(),
+        offline: files.offline,
+    })?
+}
