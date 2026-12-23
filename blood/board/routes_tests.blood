@@ -261,3 +261,13 @@ test "a response waits for the first send, side by side, and never more than fiv
         assert slow >= 4990 && slow < 5500
     }
 }
+
+test "the page made in Blood is served beside the other, and nothing else of the disk" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live } {
+        assert answer_to(get("/blood"), "/h").starts_with("308 ")
+        assert answer_to(get("/blood/"), "/h").starts_with("404 ")
+        for name in ["host.js", "surface.wasm", "fonts/geist-400.ttf", "ui.wgsl"] { assert is_page_file(name) && page_file_type(name) is .Some(_) }
+        for name in ["", "/", "../host.js", "a/../b.js", "a/b/c.js", "..", ".js", "a..js", "fonts/", "c:x.js", "a%2e.js", r"a\b.js"] { assert !is_page_file(name) }
+        for name in ["index.html", "x.exe", "js"] { assert page_file_type(name) is .None }
+    }
+}
