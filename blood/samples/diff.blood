@@ -1,0 +1,73 @@
+namespace nf.samples
+
+pub const LINES: u64 = 5000u64
+priv const LINE: f32 = 20.0
+
+priv const CODE: [str; 10] = [
+    "export const berthsFor = (harbour: Harbour, night: string) => {",
+    "  const taken = harbour.stays.filter((stay) => stay.covers(night))",
+    "  if (taken.length === 0) return harbour.berths",
+    "",
+    "    // Two boats may share a berth when both ask for it.",
+    "    const shared = taken.flatMap((stay) => (stay.shares ? [stay.berth] : []))",
+    "  return harbour.berths.filter((berth) => !taken.some((stay) => stay.berth === berth) || shared.includes(berth))",
+    "}",
+    "\tif (error) throw new Error(`No berth for $${night}`)",
+    "  \"quoted\" + 'text'   +   3",
+]
+
+priv fn code_of(line: u64) -> str { CODE[line % 10u64] }
+
+/// `text` up to and with the first space after its first word, and the rest.
+priv fn parted(text: str) -> (str, str) {
+    let bytes: [u8] = text
+    let i: u64 = 0u64
+    while i < bytes.len() && (bytes[i] == 32u8 || bytes[i] == 9u8) { i += 1u64 }
+    while i < bytes.len() && bytes[i] != 32u8 { i += 1u64 }
+    while i < bytes.len() && bytes[i] == 32u8 { i += 1u64 }
+    ("${text[0..i]}", "${text[i..bytes.len()]}")
+}
+
+priv fn right(number: u64) -> str {
+    let digits = "$number"
+    "${"     "[0..5u64 - digits.len()]}$digits"
+}
+
+priv fn line(mut v: ui.View<nf.page.Msg>, t: nf.page.theme.Theme, at: u64) {
+    let kind = at % 7u64
+    let tint = t.tint(if kind == 2u64 { .Destructive } else { .Success })
+    let bg: Option<ui.Color> = if kind == 2u64 || kind == 3u64 { .Some(nf.page.theme.over(t.page, tint.soft, 0.6)) } else { .None }
+    v.row_ix(at, ui.Box { w: .Fill, h: .Fixed(LINE), style: v.style(ui.Style { bg }) }) { mut v =>
+        nf.page.controls.gap_w(mut v, "lead", 12.0)
+        nf.page.controls.line(mut v, "gutter", right(at + 1u64), 12.0, nf.page.metrics.MONO, t.quiet, LINE)
+        nf.page.controls.gap_w(mut v, "gap", 16.0)
+        let (first, rest) = parted(code_of(at))
+        if first != "" { nf.page.controls.line(mut v, "first", first, 12.0, nf.page.metrics.MONO, t.tint(.Info).solid, LINE) }
+        if rest != "" { nf.page.controls.line(mut v, "rest", rest, 12.0, nf.page.metrics.MONO, t.ink, LINE) }
+    }
+}
+
+priv fn diff(mut v: ui.View<nf.page.Msg>, t: nf.page.theme.Theme) {
+    v.scroll("main", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.col_rev("lines", if t.dark { 2u64 } else { 1u64 }, ui.Box { w: .Fill, h: .Fixed(LINES.to_f32() * LINE) }) { mut v =>
+            for at in 0u64..LINES { line(mut v, t, at) }
+        }
+    }
+}
+
+/// Only the lines near the window exist, and the page keeps how far it is scrolled.
+priv fn diff_window(mut v: ui.View<nf.page.Msg>, t: nf.page.theme.Theme, pan: f32) {
+    let size = v.vp()
+    let last = (LINES.to_f32() * LINE - size.h).max(0.0)
+    let top = pan.min(last)
+    let anchor = (top / LINE).to_u64()
+    let first = if anchor > 10u64 { anchor - 10u64 } else { 0u64 }
+    let end = std.num.min<u64>(((top + size.h) / LINE).to_u64() + 10u64, LINES)
+    v.list("main", ui.Box { w: .Fill, h: .Fill }, ui.ListAt { first, end, anchor, top: anchor.to_f32() * LINE - top, sticky: .None, count: LINES }) { mut v =>
+        for at in first..end { line(mut v, t, at) }
+    }
+    v.on_input({ move event => match event.kind {
+        .Wheel { dy, .. } => .Send(.Pan((top + dy).max(0.0).min(last))),
+        _ => .Pass,
+    } })
+}

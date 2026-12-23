@@ -74,6 +74,8 @@ priv struct Span {
     /// A real scroll area knows its own offset; a clipped box is measured by its texts.
     scrolls: bool = false
     scroll: f32 = 0.0
+    /// Height of all the rows of a virtual list, or 0.
+    full: f32 = 0.0
 }
 
 struct TextFrame {
@@ -81,6 +83,25 @@ struct TextFrame {
     items: Vec<TextItem> = []
     spans: Vec<Span> = []
     hash: u64 = 0u64
+    /// The page was drawn or laid out since the last `gather`.
+    stale: bool = true
+}
+
+/// Notes what a step did; one that only scrolls or hovers leaves the texts as they were.
+fn TextFrame.note<Msg>(mut f: TextFrame, scene: ui.Scene<Msg>) {
+    for phase in scene.slab.ran { if phase is .Build || phase is .Layout { f.stale = true } }
+}
+
+priv const STALE: u32 = 1u32
+priv const MOVING: u32 = 2u32
+
+/// Writes how far each group gathered last is scrolled now, and says whether there is something new
+/// to gather and whether things are still sliding to their places.
+fn TextFrame.follow<Msg>(f: TextFrame, scene: ui.Scene<Msg>, mut out: [f32]) -> u32 {
+    for i in 0u64..std.num.min<u64>(out.len(), f.groups.len()) {
+        out[i] = if f.spans[i].scrolls && !(f.spans[i].full > 0.0) { scene.eph.scroll_of(ui.Id { bits: f.groups[i].id }) } else { f.groups[i].off_y }
+    }
+    (if f.stale { STALE } else { 0u32 }) | (if scene.slab.shown.moving { MOVING } else { 0u32 })
 }
 
 priv fn step16(v: f32) -> f32 { (v * 16.0).round() / 16.0 }
@@ -133,6 +154,7 @@ priv fn TextFrame.settle(mut f: TextFrame, bytes: [u8]) {
         if wide && s.least_x < FAR { g.off_x = g.x - s.least_x + LEAD }
         if wide { g.size_w = (s.most_x - g.x + g.off_x).max(g.off_x + g.w) }
         if tall || s.scrolls { g.size_h = (s.most_y - g.y + g.off_y).max(g.off_y + g.h) }
+        if s.full > 0.0 { g.size_h = s.full.max(g.h) }
         f.groups[i] = g
     }
     let hash: u64 = 0xCBF29CE484222325u64
@@ -150,10 +172,28 @@ priv fn TextFrame.settle(mut f: TextFrame, bytes: [u8]) {
     f.hash = hash
 }
 
+/// How far a virtual list is scrolled and how tall it is, taking for the rows it leaves out the
+/// height of those it has: exact when all are the same, as lines of code are.
+priv fn list_extent<Msg>(scene: ui.Scene<Msg>, node: u64, at: ui.ListAt) -> (f32, f32) {
+    let decl = scene.slab.v.decl
+    if at.end <= at.first || node + 1u64 >= decl.end[node].to_u64() { return (0.0, 0.0) }
+    let laid = scene.slab.shown.presented
+    let first = node + 1u64
+    let last = first
+    let rows: u64 = 1u64
+    while rows < at.end - at.first && decl.end[last].to_u64() < decl.end[node].to_u64() {
+        last = decl.end[last].to_u64()
+        rows += 1u64
+    }
+    let row = (laid[last].y + laid[last].h - laid[first].y) / rows.to_f32()
+    (at.first.to_f32() * row + laid[node].y - laid[first].y, at.count.to_f32() * row)
+}
+
 fn TextFrame.gather<Msg>(mut f: TextFrame, scene: ui.Scene<Msg>, w: f32, h: f32) {
     f.groups.clear()
     f.items.clear()
     f.spans.clear()
+    f.stale = false
     let decl = scene.slab.v.decl
     let shown = scene.slab.shown
     let bytes: [u8] = decl.bytes.view_of()
@@ -165,6 +205,7 @@ fn TextFrame.gather<Msg>(mut f: TextFrame, scene: ui.Scene<Msg>, w: f32, h: f32)
     let field: u64 = 0u64
     let mark: u64 = 0u64
     let shield_end: u64 = 0u64
+    let gutter_end: u64 = 0u64
     let i: u64 = 0u64
     while i < count {
         while nest.len() > 1u64 && nest[nest.len() - 1u64].1.to_u64() <= i { nest.truncate(nest.len() - 1u64) }
@@ -199,6 +240,7 @@ fn TextFrame.gather<Msg>(mut f: TextFrame, scene: ui.Scene<Msg>, w: f32, h: f32)
         if parent < i {
             blank.box = (decl.id[parent].bits & 0xFFFFFFFFu64).to_u32()
             blank.room = shown.presented[parent].w
+            if i >= gutter_end && id == decl.id[parent].child("gutter") { gutter_end = end.to_u64() }
         }
         if style.overlay && i >= shield_end && (style.blocks_input || style.bg is .Some(_)) && at.w > 0.0 && at.h > 0.0 {
             f.item(TextItem { kind: KIND_SHIELD, ..blank })
@@ -206,9 +248,13 @@ fn TextFrame.gather<Msg>(mut f: TextFrame, scene: ui.Scene<Msg>, w: f32, h: f32)
         }
         let scrolls = kind is .Scroll || kind is .List { at: _ }
         if scrolls || style.clip_children {
-            let scroll = if scrolls { scene.eph.scroll_of(id) } else { 0.0 }
+            let (scroll, full): (f32, f32) = match kind {
+                .List { at: which } => list_extent(scene, i, decl.lists[which.to_u64()]),
+                .Scroll => (scene.eph.scroll_of(id), 0.0),
+                _ => (0.0, 0.0),
+            }
             f.item(TextItem { kind: KIND_GROUP, byte_off: f.groups.len().to_u32(), ..blank })
-            let inner = f.open(id.bits, at, Span { node: i.to_u32(), end, scrolls, scroll }, group + 1u32, f.groups[group.to_u64()].flags)
+            let inner = f.open(id.bits, at, Span { node: i.to_u32(), end, scrolls, scroll, full }, group + 1u32, f.groups[group.to_u64()].flags)
             nest.push((inner, end, style.overlay || above))
         }
         let is_text = kind is .Text
@@ -233,7 +279,7 @@ fn TextFrame.gather<Msg>(mut f: TextFrame, scene: ui.Scene<Msg>, w: f32, h: f32)
                 let flags = 0u8
                 if spoken { flags |= SPOKEN }
                 if !visible { flags |= UNSEEN }
-                if parent < i && id == decl.id[parent].child("gutter") { flags |= GUTTER }
+                if i < gutter_end { flags |= GUTTER }
                 if parent < i && id == decl.id[parent].child("heading") { flags |= HEADING }
                 let left = ui.nonneg_f32(style.pad.left)
                 let top_pad = ui.nonneg_f32(style.pad.top)

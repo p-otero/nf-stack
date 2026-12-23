@@ -19,7 +19,8 @@ const replaceOnce = (name, source, from, to) => {
   return source.replace(from, () => to)
 }
 
-const FACES = `const FACES = {
+const FACES = `const LIFTS = new Map()
+const FACES = {
   16: '400 {s}px Geist,sans-serif',
   17: '500 {s}px Geist,sans-serif',
   18: '600 {s}px Geist,sans-serif',
@@ -28,9 +29,12 @@ const FACES = `const FACES = {
   21: '400 {s}px "NF Icons"',`
 
 const BASELINE = `ink.textBaseline = 'alphabetic'
-    const line = ink.measureText(text)
-    const rise = Math.round(line.fontBoundingBoxAscent), drop = Math.round(line.fontBoundingBoxDescent)
-    ink.fillText(text, x + (align & 3) * w / 2, Math.round((y + h / 2 + (rise - drop) / 2) * scale) / scale)`
+    const key = face * 4096 + size
+    if (!LIFTS.has(key)) {
+      const line = ink.measureText('')
+      LIFTS.set(key, (Math.round(line.fontBoundingBoxAscent) - Math.round(line.fontBoundingBoxDescent)) / 2)
+    }
+    ink.fillText(text, x + (align & 3) * w / 2, Math.round((y + h / 2 + LIFTS.get(key)) * scale) / scale)`
 
 /** Every change to a file of Blood: why, the text it replaces and the new one. */
 const PATCHES = {
@@ -58,6 +62,8 @@ const PATCHES = {
     ["the app's fonts", "const FACES = {", FACES],
     ["the baseline sits where the browser and the native window put it, and a line is never squeezed",
       "ink.fillText(text, x + (align & 3) * w / 2, Math.round((y + h / 2) * scale) / scale, w)", BASELINE],
+    ["the state each text resets is the one its save and restore already keep",
+      "    reset2dPaintState(ink)\n    clip(ink, bounds, radii)", "    clip(ink, bounds, radii)"],
     ["strokes, triangles and images, which reach the browser and nobody paints, are painted in the order of the texts",
       "    ink.font = (FACES[face]", "    if (r.paint) return r.paint(ink)\n    ink.font = (FACES[face]"],
   ],

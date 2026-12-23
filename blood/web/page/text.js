@@ -1,11 +1,14 @@
 const GROUP_BYTES = 48, ITEM_BYTES = 56
 const OVERLAY = 1
+const STALE = 1, MOVING = 2
 const KIND = { text: 0, control: 1, shield: 2, group: 3, picture: 4 }
 const SPOKEN = 1, GUTTER = 2, HEADING = 4, UNSEEN = 8
 const MONO = 20
 const WEIGHT = { 16: 400, 17: 500, 18: 600, 19: 650, 20: 400 }
 const ALIGN = ['left', 'center', 'right']
 const MONO_ADVANCE = 0.6
+/** With this many texts, those of a page that keeps changing wait until it rests or the patience ends. */
+const MANY = 600, QUIET = 60, PATIENCE = 400
 const decoder = new TextDecoder('utf-8', { ignoreBOM: true })
 
 const layer = id => {
@@ -58,6 +61,7 @@ const isWrapped = (a, b) => a.item.face !== MONO && a.item.box === b.item.box &&
 
 const separator = (a, b) => {
   if (!sameLine(a, b) || b.left < a.left) return isWrapped(a, b) ? ' ' : '\n'
+  if (!a.text || !b.text) return ''
   if (/\s$/.test(a.text) || /^\s/.test(b.text)) return ''
   const gap = b.left - a.right
   if (a.item.face === MONO && b.item.face === MONO) return ' '.repeat(Math.max(0, Math.round(gap / (MONO_ADVANCE * a.item.size))))
@@ -77,12 +81,14 @@ export const selectedText = (selection, itemOf) => {
     }
     for (const node of texts) {
       const item = itemOf(node.parentElement)
-      if (!item || item.flags & (GUTTER | UNSEEN)) continue
+      if (!item || item.flags & UNSEEN) continue
       const from = node === range.startContainer ? range.startOffset : 0
       const to = node === range.endContainer ? range.endOffset : node.data.length
       if (to <= from) continue
       const box = node.parentElement.getBoundingClientRect()
-      parts.push({ item, text: node.data.slice(from, to), left: box.left, right: box.right - item.reach, top: box.top, bottom: box.bottom })
+      // The number of an empty line is all that says the line is there.
+      const text = item.flags & GUTTER ? '' : node.data.slice(from, to)
+      parts.push({ item, text, left: box.left, right: box.right - item.reach, top: box.top, bottom: box.bottom })
     }
   }
   return parts.reduce((all, part, at) => all + (at ? separator(parts[at - 1], part) : '') + part.text, '')
@@ -94,10 +100,10 @@ export const selectedText = (selection, itemOf) => {
  */
 export const textLayer = (surface, blood, handle, scrollBy, needPicture) => {
   const head = blood.blood_alloc(16, 16) >>> 0
-  const planes = { groups: { at: 0, room: 0, bytes: GROUP_BYTES }, items: { at: 0, room: 0, bytes: ITEM_BYTES } }
+  const planes = { groups: { at: 0, room: 0, bytes: GROUP_BYTES }, items: { at: 0, room: 0, bytes: ITEM_BYTES }, offsets: { at: 0, room: 0, bytes: 4 } }
   const base = layer('words'), over = layer('words-overlay')
   const nodes = new Map(), itemOf = new WeakMap(), areas = new Map(), areaOf = new WeakMap()
-  let signed = '', items = [], turn = 0, shifted = ''
+  let signed = '', groups = [], items = [], turn = 0, changes = 0
   document.getElementById('access').before(base)
 
   const room = (plane, count) => {
@@ -115,7 +121,7 @@ export const textLayer = (surface, blood, handle, scrollBy, needPicture) => {
       const box = document.createElement('div'), content = document.createElement('div')
       box.className = 'area'
       box.append(content)
-      found = { box, content, x: 0, y: 0 }
+      found = { box, content, x: 0, y: 0, left: 0, top: 0 }
       areas.set(group.id, found)
       areaOf.set(box, found)
     }
@@ -125,7 +131,15 @@ export const textLayer = (surface, blood, handle, scrollBy, needPicture) => {
 
   const put = (style, key, value) => { if (style[key] !== value) style[key] = value }
 
-  const place = (groups) => {
+  const scrollTo = (own, group) => {
+    if (!own) return
+    own.x = group.offX
+    own.y = group.offY
+    if (Math.abs(own.left - group.offX) >= 1) own.box.scrollLeft = own.left = group.offX
+    if (Math.abs(own.top - group.offY) >= 1) own.box.scrollTop = own.top = group.offY
+  }
+
+  const place = () => {
     for (const group of groups) {
       if (group.parent < 0) continue
       const own = areas.get(group.id), parent = groups[group.parent]
@@ -137,10 +151,7 @@ export const textLayer = (surface, blood, handle, scrollBy, needPicture) => {
       put(box.style, 'height', `${group.h}px`)
       put(content.style, 'width', `${group.sizeW}px`)
       put(content.style, 'height', `${group.sizeH}px`)
-      own.x = group.offX
-      own.y = group.offY
-      if (Math.abs(box.scrollLeft - group.offX) >= 1) box.scrollLeft = group.offX
-      if (Math.abs(box.scrollTop - group.offY) >= 1) box.scrollTop = group.offY
+      scrollTo(own, group)
     }
   }
 
@@ -179,7 +190,7 @@ export const textLayer = (surface, blood, handle, scrollBy, needPicture) => {
   }
 
   /** A drag that goes past the end of a line still takes that line: its box reaches the next text of the row. */
-  const reach = groups => {
+  const reach = () => {
     const after = []
     for (let i = items.length - 1; i >= 0; i--) {
       const item = items[i]
@@ -193,11 +204,11 @@ export const textLayer = (surface, blood, handle, scrollBy, needPicture) => {
 
   const keyOf = item => item.kind === KIND.text ? item.id : `${item.kind}:${item.id}`
 
-  const build = (groups) => {
+  const build = () => {
     turn++
     const hosts = groups.map(group => group.parent < 0 && !group.overlay ? base : group.parent < 0 ? over : area(group).content)
     const placed = []
-    reach(groups)
+    reach()
     for (const item of items) {
       if (item.kind === KIND.group) {
         const group = groups[item.from]
@@ -281,35 +292,66 @@ export const textLayer = (surface, blood, handle, scrollBy, needPicture) => {
     }, 60)
   }
 
-  const sync = text => {
+  const read = text => {
     if (!blood.gather_text(handle, head, 4)) return
     const [groupCount, itemCount, low, high] = new Uint32Array(blood.memory.buffer, head, 4)
     const groupsAt = room(planes.groups, groupCount)
     blood.read_text_groups(handle, groupsAt, planes.groups.room)
-    const groups = readGroups(blood.memory.buffer, groupsAt, groupCount)
+    groups = readGroups(blood.memory.buffer, groupsAt, groupCount)
     const sign = `${low}:${high}`
     if (sign !== signed) {
       signed = sign
       const itemsAt = room(planes.items, itemCount)
       blood.read_text_items(handle, itemsAt, planes.items.room)
       items = readItems(blood.memory.buffer, itemsAt, itemCount, text())
-      build(groups)
+      build()
     }
-    place(groups)
-    shifted = groups.map(group => `${group.offX} ${group.offY}`).join()
+    place()
     const modal = document.getElementById('access').inert
     if (base.inert !== modal) base.inert = modal
     ownSoon()
   }
 
+  let waiting = 0, since = 0, latest = null
+  const readNow = () => {
+    clearTimeout(waiting)
+    waiting = 0
+    read(latest)
+    since = performance.now()
+  }
+
+  /** Follows the scrolling at once, and new texts too unless there are many and the page keeps changing. */
+  const sync = text => {
+    latest = text
+    const offsetsAt = room(planes.offsets, groups.length)
+    const news = blood.follow_text(handle, offsetsAt, groups.length)
+    const offsets = new Float32Array(blood.memory.buffer, offsetsAt, groups.length)
+    groups.forEach((group, i) => {
+      if (group.parent < 0 || group.offY === offsets[i]) return
+      group.offY = offsets[i]
+      scrollTo(areas.get(group.id), group)
+      changes++
+    })
+    if (!(news & STALE)) return
+    changes++
+    if (news & MOVING) return
+    if (items.length < MANY || performance.now() - since > PATIENCE) readNow()
+    else {
+      clearTimeout(waiting)
+      waiting = setTimeout(readNow, QUIET)
+    }
+  }
+
   surface.addEventListener('scroll', e => {
     const moved = areaOf.get(e.target)
     if (!moved) return
-    const dx = moved.box.scrollLeft - moved.x, dy = moved.box.scrollTop - moved.y
+    moved.left = moved.box.scrollLeft
+    moved.top = moved.box.scrollTop
+    const dx = moved.left - moved.x, dy = moved.top - moved.y
     if (Math.abs(dx) < 1 && Math.abs(dy) < 1) return
     scrollBy(moved.box, Math.abs(dx) < 1 ? 0 : dx, Math.abs(dy) < 1 ? 0 : dy)
-    if (Math.abs(moved.box.scrollLeft - moved.x) >= 1) moved.box.scrollLeft = moved.x
-    if (Math.abs(moved.box.scrollTop - moved.y) >= 1) moved.box.scrollTop = moved.y
+    if (Math.abs(moved.left - moved.x) >= 1) moved.box.scrollLeft = moved.left = moved.x
+    if (Math.abs(moved.top - moved.y) >= 1) moved.box.scrollTop = moved.top = moved.y
   }, { capture: true, passive: true })
 
   document.addEventListener('copy', e => {
@@ -328,5 +370,5 @@ export const textLayer = (surface, blood, handle, scrollBy, needPicture) => {
     main.box.scrollTop = Math.min(most, Math.max(0, main.y + by))
   }
 
-  return { sync, scrollMain, state: () => `${signed} ${shifted} ${document.activeElement?.dataset.id}`, selected: () => selectedText(getSelection(), node => itemOf.get(node)) }
+  return { sync, scrollMain, state: () => `${changes} ${document.activeElement?.dataset.id}`, selected: () => selectedText(getSelection(), node => itemOf.get(node)) }
 }

@@ -27,6 +27,7 @@ pub fn step_surface(
     let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
     defer { std.hot.box_put<State>(handle, move s) }
     let h = s.surface.step_with(mut s.model, now_ns, kind, mods, a, b, nf.page.draw, on)
+    s.text.note(s.surface.win)
     ui.web.write_header(h, mut header)
 }
 
@@ -36,6 +37,7 @@ pub fn edit_surface(
 ) -> bool {
     let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
     defer { std.hot.box_put<State>(handle, move s) }
+    s.text.stale = true
     s.surface.edit_with(mut s.model, id, time_ns, basis, command, anchor, caret, data, nf.page.draw, on)
 }
 
@@ -183,6 +185,15 @@ pub fn read_surface_surfaces(handle: u64, mut out: [ui.web.SurfaceWire]) -> u32 
     defer { std.hot.box_put<State>(handle, move s) }
     let len = out.len()
     s.surface.copy_surfaces(mut out[0u64..len])
+}
+
+/// Writes the scroll offsets of the groups read last and says, in bits, whether there
+/// are new texts to gather (1) and whether they are still moving (2).
+@export("follow_text")
+pub fn follow_text(handle: u64, mut out: [f32]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.text.follow(s.surface.win, mut out)
 }
 
 /// Gathers the frame's words and says how many groups and items there are; the hash stays the same

@@ -10,6 +10,8 @@ const PLACES = {
 }
 const TYPES = { ".html": "text/html", ".js": "text/javascript", ".wasm": "application/wasm", ".json": "application/json", ".png": "image/png", ".ttf": "font/ttf" }
 
+const READY = "document.querySelectorAll('#access button').length > 3 || document.querySelectorAll('.words span').length > 3 || document.getElementById('error')?.hidden === false"
+
 export const sleep = (ms) => new Promise((done) => setTimeout(done, ms))
 
 export const until = async (what, probe, ms = 15000) => {
@@ -63,7 +65,7 @@ export const launch = async (name = "chrome", flags = []) => {
     child.stdio[3].write(`${JSON.stringify({ id, method, params, sessionId })}\0`)
   })
 
-  const open = async (url, { width = 1440, height = 900, scale = 1, touch = false, media = {}, before = "" } = {}) => {
+  const open = async (url, { width = 1440, height = 900, scale = 1, touch = false, media = {}, before = "", ready = READY } = {}) => {
     const { browserContextId } = await send("Target.createBrowserContext")
     const { targetId } = await send("Target.createTarget", { url: "about:blank", browserContextId, width, height })
     const { sessionId } = await send("Target.attachToTarget", { targetId, flatten: true })
@@ -119,7 +121,7 @@ export const launch = async (name = "chrome", flags = []) => {
       },
       close: () => send("Target.closeTarget", { targetId }),
     }
-    await until(`${url} to be ready`, () => evaluate("document.querySelectorAll('.words span').length > 3 || document.querySelectorAll('#access button').length > 3 || !(document.getElementById('error')?.hidden ?? true)").catch(() => false))
+    await until(`${url} to be ready`, () => evaluate(ready).catch(() => false))
     await page.settle()
     return page
   }

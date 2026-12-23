@@ -32,6 +32,7 @@
   #words-overlay > * { pointer-events: auto }
   .words :is(div, span) { position: absolute }
   .area { overflow: hidden; scrollbar-width: none; contain: strict }
+  .area > div { will-change: transform }
   @media (pointer: coarse) { .area { overflow: auto } }
   .words span { white-space: pre; tab-size: 1; user-select: text; -webkit-user-select: text; cursor: text }
   .words [aria-hidden] { cursor: default }

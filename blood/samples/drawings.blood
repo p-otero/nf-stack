@@ -1,0 +1,132 @@
+namespace nf.samples
+
+priv const LANE: f32 = 14.0
+priv const ROW: f32 = 30.0
+
+priv fn commit(id: str, message: str, move parents: Vec<str>) -> nf.view.HistoryCommit {
+    nf.view.HistoryCommit { id: "$id", parents, message: "$message", date: "2026-12-20T10:00:00.000Z" }
+}
+
+priv fn commits() -> Vec<nf.view.HistoryCommit> {
+    [
+        commit("a9", "Merge the waiting list", ["a8", "b3"]), commit("b3", "Tell the first boat in the list", ["b2"]),
+        commit("c2", "Prices of the high season", ["c1"]), commit("b2", "Keep the order of the list", ["b1"]),
+        commit("a8", "Merge the season prices", ["a7", "c1"]), commit("c1", "Read the price table", ["a6"]),
+        commit("b1", "Waiting list", ["a6"]), commit("a7", "Fix the tide of the last day", ["a6"]),
+        commit("a6", "Berth calendar", ["a5"]), commit("a5", "First harbour map", []),
+    ]
+}
+
+priv fn everything(graph: nf.view.CommitGraph) -> Set<str> {
+    let all: Set<str> = Set.new()
+    for commit in graph.commits { all.insert(commit.id.clone()) }
+    all
+}
+
+priv fn height_of(spot: nf.view.LaneSpot) -> f32 { match spot { .Top => 0.0, .Middle => ROW / 2.0, _ => ROW } }
+
+priv fn graph(mut v: ui.View<nf.page.Msg>, t: nf.page.theme.Theme) {
+    let graph = nf.view.CommitGraph.new(commits())
+    let visible = nf.view.visible_rows(graph, everything(graph))
+    let layout = nf.view.LaneLayout.new()
+    layout.reach(graph, visible, visible.rows.len(), Map.new())
+    v.col("graph", ui.Box { w: .Fixed(460.0), h: .Hug }) { mut v =>
+        for i in 0u64..layout.rows.len() {
+            let row = layout.rows[i].clone()
+            v.row_ix(i, ui.Box { w: .Fill, h: .Fixed(ROW), align: .Center }) { mut v =>
+                v.canvas_static("lanes", ui.Size { w: 5.0 * LANE, h: ROW }) { mut c =>
+                    for run in nf.view.lane_runs(row) {
+                        let x = (run.lane.to_f32() + 0.5) * LANE
+                        if run.from is .Line { continue }
+                        nf.page.drawing.line(mut c, nf.page.drawing.at(x, height_of(run.from)), nf.page.drawing.at(x, height_of(run.to)), nf.page.drawing.Pen { ink: t.chart(run.lane) })
+                    }
+                    for bend in nf.view.lane_curves(row) {
+                        nf.page.drawing.curve(mut c, nf.page.drawing.at(bend.from_x.to_f32(), bend.from_y.to_f32()), bend.first_y.to_f32(), bend.second_y.to_f32()
+                            nf.page.drawing.at(bend.to_x.to_f32(), bend.to_y.to_f32()), nf.page.drawing.Pen { ink: t.chart(std.num.max<u64>(row.lane, 1u64)) })
+                    }
+                    nf.page.drawing.dot(mut c, nf.page.drawing.at((row.lane.to_f32() + 0.5) * LANE, ROW / 2.0), 4.0, t.chart(row.lane))
+                }
+                nf.page.controls.gap_w(mut v, "gap", 8.0)
+                nf.page.controls.line(mut v, "id", graph.commits[i].id, 12.0, nf.page.metrics.MONO, t.quiet, 16.0)
+                nf.page.controls.gap_w(mut v, "gap2", 8.0)
+                nf.page.controls.line(mut v, "message", graph.commits[i].message, 14.0, nf.page.metrics.REGULAR, t.ink, 18.0)
+            }
+        }
+    }
+}
+
+priv const WIDE: f32 = 400.0
+priv const HIGH: f32 = 180.0
+priv const DAYS: [f32; 14] = [22.0, 40.0, 35.0, 80.0, 64.0, 96.0, 90.0, 120.0, 84.0, 60.0, 110.0, 142.0, 128.0, 150.0]
+priv const BEFORE: [f32; 14] = [12.0, 18.0, 30.0, 34.0, 52.0, 41.0, 66.0, 70.0, 58.0, 75.0, 71.0, 88.0, 97.0, 104.0]
+
+priv fn points(values: [f32]) -> Vec<ui.canvas.Pt> {
+    [nf.page.drawing.at(8.0 + i.to_f32() * (WIDE - 16.0) / 13.0, HIGH - values[i]) for i in 0u64..values.len()]
+}
+
+priv fn grid(mut c: ui.canvas.Ctx, t: nf.page.theme.Theme) {
+    for i in 0u64..5u64 {
+        let y = HIGH - i.to_f32() * 40.0
+        nf.page.drawing.line(mut c, nf.page.drawing.at(0.0, y), nf.page.drawing.at(WIDE, y), nf.page.drawing.Pen { ink: t.edge, width: 1.0, dash: if i == 0u64 { 0.0 } else { 6.0 } })
+    }
+}
+
+@inline
+priv fn titled(mut v: ui.View<nf.page.Msg>, key: str, title: str, t: nf.page.theme.Theme, body: |mut ui.View<nf.page.Msg>| -> ()) {
+    v.col(key, ui.Box { w: .Fixed(WIDE), h: .Hug, gap: 8.0 }) { mut v =>
+        nf.page.controls.line(mut v, "heading", title, 14.0, nf.page.metrics.MEDIUM, t.ink, 18.0)
+        body(mut v)
+    }
+}
+
+priv fn charts(mut v: ui.View<nf.page.Msg>, t: nf.page.theme.Theme) {
+    let size = ui.Size { w: WIDE, h: HIGH }
+    v.row("first", ui.Box { w: .Hug, h: .Hug, gap: 32.0 }) { mut v =>
+        titled(mut v, "area", "Lines and areas", t) { mut v =>
+            v.canvas_static("plot", size) { mut c =>
+                grid(mut c, t)
+                let ink = t.chart(0u64)
+                nf.page.drawing.area(mut c, points(DAYS), 20.0, HIGH, ui.Color { a: 0.4, ..ink }, ui.Color { a: 0.02, ..ink })
+                nf.page.drawing.polyline(mut c, points(DAYS), nf.page.drawing.Pen { ink, width: 2.0 })
+                nf.page.drawing.polyline(mut c, points(BEFORE), nf.page.drawing.Pen { ink: t.chart(1u64), width: 2.0, dash: 8.0 })
+            }
+        }
+        titled(mut v, "bars", "Bars", t) { mut v =>
+            v.stack("plot", ui.Box { w: .Fixed(WIDE), h: .Fixed(HIGH) }) { mut v =>
+                v.canvas_static("grid", size) { mut c => grid(mut c, t) }
+                v.row("bars", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .End }) { mut v =>
+                    for i in 0u64..14u64 {
+                        let style = v.style(ui.Style { bg: .Some(t.chart(2u64)), radius: 4.0 })
+                        v.stack_ix(i, ui.Box { w: .Fixed(20.0), h: .Fixed(DAYS[i]), style }) { mut _v => () }
+                    }
+                }
+            }
+        }
+    }
+    v.row("second", ui.Box { w: .Hug, h: .Hug, gap: 32.0 }) { mut v =>
+        titled(mut v, "scatter", "Points", t) { mut v =>
+            v.canvas_static("plot", size) { mut c =>
+                grid(mut c, t)
+                for i in 0u64..14u64 {
+                    let ink = t.chart(i % 5u64)
+                    let center = nf.page.drawing.at(20.0 + BEFORE[i] * 3.4, HIGH - DAYS[i])
+                    nf.page.drawing.dot(mut c, center, 4.0 + (i % 4u64).to_f32() * 2.0, ui.Color { a: 0.35, ..ink })
+                    nf.page.drawing.dot(mut c, center, 4.0 + (i % 4u64).to_f32() * 2.0, ink, .Some(1.5))
+                }
+            }
+        }
+        titled(mut v, "pictures", "Pictures", t) { mut v =>
+            v.row("both", ui.Box { w: .Hug, h: .Hug, gap: 16.0, align: .Center }) { mut v =>
+                nf.page.drawing.picture(mut v, "screen", "pictures/screen.png", ui.Size { w: 288.0, h: 180.0 }, "The harbour map with nine berths", 12.0)
+                nf.page.drawing.picture(mut v, "logo", "pictures/logo.png", ui.Size { w: 64.0, h: 64.0 }, "Tidewater")
+            }
+        }
+    }
+}
+
+priv fn drawings(mut v: ui.View<nf.page.Msg>, t: nf.page.theme.Theme) {
+    v.col("page", ui.Box { w: .Fill, h: .Hug, gap: 24.0, style: v.style(ui.Style { pad: ui.Insets.all(24.0) }) }) { mut v =>
+        graph(mut v, t)
+        charts(mut v, t)
+    }
+}

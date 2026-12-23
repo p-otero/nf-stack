@@ -37,7 +37,9 @@ const selectByPointer = (surface, ownsDrag) => {
   let press = null
   const listen = (type, heard) => window.addEventListener(type, heard, { capture: true })
   listen('pointerdown', e => {
-    if (e.isPrimary && e.button === 0) press = surface.contains(e.target) ? { id: e.pointerId, selecting: false } : null
+    if (!e.isPrimary || e.button !== 0) return
+    press = surface.contains(e.target) ? { id: e.pointerId, selecting: false } : null
+    if (press && e.pointerType !== 'touch' && !e.shiftKey && !isTyping(e.target)) getSelection().removeAllRanges()
   })
   listen('pointermove', e => {
     if (press?.id !== e.pointerId || isTyping(document.activeElement)) return

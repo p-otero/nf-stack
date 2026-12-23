@@ -1,0 +1,18 @@
+/// What the hosts are tried with, in the place of the board: drawings, a diff of 5,000 lines and the
+/// same diff as a virtual list. `run.mjs` builds the hosts with this `draw`; the text the page fails
+/// with says which one shows.
+namespace nf.samples
+
+pub fn draw(s: nf.page.State, mut v: ui.View<nf.page.Msg>) {
+    let t = nf.page.theme.Theme.of(s.dark())
+    let which = match s.load { .Failed(why) => why.clone(), _ => "" }
+    v.stack("samples", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(t.page) }) }) { mut v =>
+        if which.contains("window") {
+            diff_window(mut v, t, s.pan)
+        } else if which.contains("diff") {
+            diff(mut v, t)
+        } else {
+            v.scroll("main", ui.Box { w: .Fill, h: .Fill }) { mut v => drawings(mut v, t) }
+        }
+    }
+}
