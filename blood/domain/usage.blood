@@ -1,0 +1,91 @@
+namespace nf.domain
+
+pub fn is_aggregate_source_key(key: str) -> bool { key.starts_with(nf.contracts.AGGREGATE_SOURCE_PREFIX) }
+
+/// JSON text holding an object, or none.
+pub fn parse_json_object(text: Option<str>) -> Option<std.json.Value> {
+    let .Some(json) = text else { return .None }
+    let .Some(value) = nf.contracts.parse_json(json) else { return .None }
+    if value.is_object() { .Some(value) } else { .None }
+}
+
+/// The object under `key`, or none.
+pub fn object_field(record: std.json.Value, key: str) -> Option<std.json.Value> {
+    if record.get_view(key) is .Some(value) && value.is_object() { .Some(value.to_owned()) } else { .None }
+}
+
+/// The text under `key`, or none.
+pub fn text_field(record: std.json.Value, key: str) -> Option<str> {
+    if record.get_view(key) is .Some(value) { value.as_str() } else { .None }
+}
+
+/// A non-negative amount under `key`; anything else is unknown, never zero.
+pub fn money(record: std.json.Value, key: str) -> Option<f64> {
+    let .Some(value) = record.get_view(key) else { return .None }
+    let .Some(amount) = value.as_f64() else { return .None }
+    if amount >= 0.0 && amount.is_finite() { .Some(amount) } else { .None }
+}
+
+/// A non-negative token count under `key`, truncated; anything else is unknown, never zero.
+pub fn token_count(record: std.json.Value, key: str) -> Option<i64> {
+    let .Some(amount) = money(record, key) else { return .None }
+    .Some(amount.to_i64())
+}
+
+/// Canonical UTC ISO text, or none when the value is not a usable timestamp.
+pub fn utc_timestamp(value: Option<str>) -> Option<str> {
+    let .Some(text) = value else { return .None }
+    let .Some(ms) = date_ms(text) else { return .None }
+    .Some(iso_text(ms))
+}
+
+/// An id trimmed, or none when it is blank.
+pub fn text_id(value: Option<str>) -> Option<str> { opt_text(value) }
+
+/// Whether all priced consumption is known. Reasoning is an optional subset of output, so its
+/// absence does not make otherwise complete usage partial.
+pub fn usage_status(tokens: nf.contracts.TokenFields, reported: Option<str>) -> nf.contracts.UsageStatus {
+    if reported is .Some(text) {
+        let declared: Option<nf.contracts.UsageStatus> = nf.contracts.parse(text)
+        if declared is .Some(status) { return status }
+    }
+    let priced: u64 = 0
+    for count in [tokens.input_tokens, tokens.output_tokens, tokens.cache_read_tokens, tokens.cache_write_tokens] {
+        if count is .Some(_) { priced += 1 }
+    }
+    if priced == 0 { .Unavailable } else if priced == 4 { .Complete } else { .Partial }
+}
+
+pub fn empty_tokens() -> nf.contracts.TokenFields {
+    nf.contracts.TokenFields {
+        input_tokens: .None,
+        output_tokens: .None,
+        cache_read_tokens: .None,
+        cache_write_tokens: .None,
+        reasoning_tokens: .None,
+    }
+}
+
+/// The model id of a route or usage row without the provider prefixes T3 adds to some of them:
+/// `pi/opencode-go/deepseek-v4.1-flash` resolves to `deepseek-v4.1-flash` when that id appears on its
+/// own in `known`. A prefix whose suffix is no model id on its own stays.
+pub fn canonical_model_id(id: str, known: Set<str>) -> str {
+    let found = id.clone()
+    let at = id.find("/") ?? return found
+    let rest = id[at + 1..].clone()
+    loop {
+        if known.contains(rest) { found = rest.clone() }
+        let next = rest.find("/") ?? break
+        rest = rest[next + 1..].clone()
+    }
+    found
+}
+
+/// Every raw model id of a view mapped to the one id its rows group under.
+pub fn model_aliases(ids: Vec<str>) -> Map<str, str> {
+    let known: Set<str> = Set.new()
+    for id in ids { known.insert(id.clone()) }
+    let out: Map<str, str> = Map.new()
+    for id in known.items() { out.insert(id.clone(), canonical_model_id(id, known)) }
+    out
+}

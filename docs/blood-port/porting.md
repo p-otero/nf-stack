@@ -14,7 +14,7 @@ El código TS se queda en `packages/` como referencia hasta que haya paridad. El
 | `nf.store` | `blood/store` | Migraciones, copias y todo el SQL de `nf.db` | `nf.domain`, `sql` |
 | `nf.sources` | `blood/sources` | T3, Pi, precios, git, GitHub, configuración y consumo | `nf.store` |
 | `nf.board` | `blood/board` | Datos del tablero, servidor HTTP y acceso privado | `nf.sources`, `http` |
-| `nf.page` | `blood/page` | Vistas y estado de la página, compilado a WebAssembly | `nf.contracts` |
+| `nf.page` | `blood/page` | Vistas y estado del front con `pkg/ui`, para ventana nativa y navegador | `nf.contracts`, `ui` |
 | `nf` | `blood/cli` | Comandos, ayuda y `main` | todos |
 
 Las dependencias van solo en ese sentido. `nf.page` no puede depender de nada que toque el sistema.
@@ -56,18 +56,30 @@ Comprobado con `blood 0.0.19` en Windows:
 - Dentro de `==`, una llamada genérica lleva su tipo: `sql.scalar<i64>(…)`.
 - En `catch`, cada rama es `patrón => …` y `e => …` recoge el resto. Una rama inalcanzable no compila.
 - Los `caps` de una dependencia no pueden pasar de los del paquete.
-- Un patrón de `Batch` que no encuentra ningún fichero es un error.
+- Un patrón de `Batch` que no encuentra ningún fichero es un error, también en `check`: crea pronto el primer test.
+- `catch` no admite `e: Tipo =>`. Desestructura primero el error conocido; en `e =>` queda el otro.
+- Un `TempDir` se cierra con `defer std.r#test.TempDir.close_quiet(move dir)`, o un `?` posterior no compila.
+- `std.sys.Host` choca con `Stdio.Capture`: enumera las capas una a una.
+- `sql.exec_script` falla dentro de `sql.InTx`: ejecuta las sentencias de una en una.
+- Lee el mensaje de SQLite antes del rollback, que lo borra.
+- Una capa que acaba en `..` reenvía el resto a la que envuelve.
+- Un campo `priv` impide construir el struct desde otro paquete aunque todos tengan valor por defecto: dale un `new()` público.
+- Un fichero a medias bloquea la carga de todos los paquetes. Con dos agentes en la carpeta, reintenta antes de buscar el fallo en lo tuyo.
+- `blood test --dev` compila más rápido. Úsalo mientras trabajas, desde una ruta corta.
 
-## Página
+## Front
 
-- La referencia es el tablero de React de esta rama, con la barra lateral y la superior de Eskais UI.
-- La página no usa unidades de alto de ventana (`vh`, `dvh`): la vista previa de T3 las rechaza. El alto se
-  mide y llega en `--shell-height`.
-- Una vista es una función de datos a un árbol de nodos. Ese árbol se convierte en HTML o en cambios del DOM.
-- Los nodos llevan clave: el refresco cada 5 s no puede perder foco, scroll, borradores ni diálogos.
-- Se emiten las mismas etiquetas, clases y atributos `data-*` y `aria-*` que hoy, porque el CSS es el mismo.
-- El CSS compilado está congelado. Una clase que no exista ahí no pinta nada.
-- El cargador JavaScript solo traduce: DOM, eventos, `fetch`, `Intl`, almacenamiento y portapapeles.
+- Se hace con `pkg/ui` (`ui.View`, `ui.kit`). La misma vista se abre en una ventana nativa y en el navegador con
+  `ui.web`. Las vistas no saben en cuál están.
+- La referencia es el tablero de React de esta rama, con la barra lateral y la superior de Eskais UI: mismos
+  textos, datos, orden, estados y atajos, y un aspecto lo más cercano posible.
+- Colores, radios, espacios y letra salen de un solo tema con los valores de Eskais UI, en claro y en oscuro.
+- Primero `ui.kit`. Si un control no llega, se compone con `ui.View` en un paquete de controles propio; no se
+  dibuja a mano lo que `pkg/ui` ya hace.
+- `v.canvas` solo para gráficas y para el grafo de commits.
+- Cada nodo lleva una clave estable: el refresco cada 5 s no puede perder foco, scroll ni borradores.
+- Las listas largas van con `v.list`.
+- Todo control tiene nombre accesible y se maneja con el teclado.
 
 ## Comprobar
 

@@ -1,0 +1,302 @@
+namespace nf.contracts
+
+@derive(std.Json, Eq, Hash, Copy, Show)
+pub enum Quality {
+    @std.Json(rename: "measured") Measured,
+    @std.Json(rename: "estimated") Estimated,
+    @std.Json(rename: "derived") Derived,
+    @std.Json(rename: "unknown") Unknown,
+}
+
+impl Literal for Quality {
+    fn all() -> Vec<Self> { [.Measured, .Estimated, .Derived, .Unknown] }
+    fn text(x: Self) -> str {
+        match x {
+            .Measured => "measured",
+            .Estimated => "estimated",
+            .Derived => "derived",
+            .Unknown => "unknown",
+        }
+    }
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Quantity {
+    pub value: Option<f64>,
+    pub quality: Quality,
+    @std.Json(omit_empty: true) pub source: Option<str> = .None,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct AgentEffort {
+    pub name: str,
+    pub value: str,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct AgentRef {
+    pub provider: str,
+    pub model: str,
+    @std.Json(omit_empty: true) pub effort: Option<AgentEffort> = .None,
+    @std.Json(omit_empty: true) pub environment: Option<str> = .None,
+    @std.Json(omit_empty: true) pub label: Option<str> = .None,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct UsageSummary {
+    pub inputTokens: Quantity,
+    pub outputTokens: Quantity,
+    pub cacheReadTokens: Quantity,
+    pub cacheWriteTokens: Quantity,
+    pub reasoningTokens: Quantity,
+    pub costUsd: Quantity,
+    @std.Json(omit_empty: true) pub durationMs: Option<Quantity> = .None,
+    @std.Json(omit_empty: true) pub activeMs: Option<Quantity> = .None,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ThreadRef {
+    pub id: str,
+    @std.Json(omit_empty: true) pub title: Option<str> = .None,
+    @std.Json(omit_empty: true) pub href: Option<str> = .None,
+}
+
+@derive(std.Json, Eq, Hash, Copy, Show)
+pub enum Liveness {
+    @std.Json(rename: "running") Running,
+    @std.Json(rename: "idle") Idle,
+    @std.Json(rename: "waiting_input") WaitingInput,
+    @std.Json(rename: "suspect_dead") SuspectDead,
+    @std.Json(rename: "finished") Finished,
+}
+
+impl Literal for Liveness {
+    fn all() -> Vec<Self> { [.Running, .Idle, .WaitingInput, .SuspectDead, .Finished] }
+    fn text(x: Self) -> str {
+        match x {
+            .Running => "running",
+            .Idle => "idle",
+            .WaitingInput => "waiting_input",
+            .SuspectDead => "suspect_dead",
+            .Finished => "finished",
+        }
+    }
+}
+
+@derive(std.Json, Eq, Show)
+pub struct AttemptFallbackView {
+    pub agent: AgentRef,
+    pub reason: str,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct AttemptCheckView {
+    pub name: str,
+    pub result: CheckResult,
+    @std.Json(omit_empty: true) pub note: Option<str> = .None,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct AttemptBlockerView {
+    pub kind: str,
+    pub summary: str,
+    @std.Json(omit_empty: true) pub retryAt: Option<str> = .None,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct AttemptView {
+    pub id: str,
+    pub kind: str,
+    pub status: AttemptStatus,
+    @std.Json(omit_empty: true) pub profile: Option<str> = .None,
+    pub configured: AgentRef,
+    @std.Json(omit_empty: true) pub executed: Option<AgentRef> = .None,
+    @std.Json(omit_empty: true) pub fallbacks: Option<Vec<AttemptFallbackView>> = .None,
+    @std.Json(omit_empty: true) pub contextMode: Option<ContextMode> = .None,
+    @std.Json(omit_empty: true) pub sourceThread: Option<ThreadRef> = .None,
+    @std.Json(omit_empty: true) pub reason: Option<str> = .None,
+    @std.Json(omit_empty: true) pub repairOf: Option<str> = .None,
+    @std.Json(omit_empty: true) pub thread: Option<ThreadRef> = .None,
+    pub startedAt: str,
+    @std.Json(omit_empty: true) pub endedAt: Option<str> = .None,
+    @std.Json(omit_empty: true) pub liveness: Option<Liveness> = .None,
+    @std.Json(omit_empty: true) pub livenessEvidence: Option<str> = .None,
+    @std.Json(omit_empty: true) pub lastActivityAt: Option<str> = .None,
+    @std.Json(omit_empty: true) pub usage: Option<UsageSummary> = .None,
+    @std.Json(omit_empty: true) pub checks: Option<Vec<AttemptCheckView>> = .None,
+    @std.Json(omit_empty: true) pub commits: Option<Vec<str>> = .None,
+    @std.Json(omit_empty: true) pub blocker: Option<AttemptBlockerView> = .None,
+}
+
+@derive(std.Json, Eq, Hash, Copy, Show)
+pub enum AttachmentViewKind {
+    @std.Json(rename: "image") Image,
+    @std.Json(rename: "file") File,
+}
+
+impl Literal for AttachmentViewKind {
+    fn all() -> Vec<Self> { [.Image, .File] }
+    fn text(x: Self) -> str {
+        match x {
+            .Image => "image",
+            .File => "file",
+        }
+    }
+}
+
+@derive(std.Json, Eq, Show)
+pub struct AttachmentView {
+    pub id: str,
+    @std.Json(omit_empty: true) pub attempt: Option<str> = .None,
+    pub name: str,
+    pub kind: AttachmentViewKind,
+    pub src: str,
+    @std.Json(omit_empty: true) pub srcDark: Option<str> = .None,
+    @std.Json(omit_empty: true) pub thumbnail: Option<str> = .None,
+    @std.Json(omit_empty: true) pub thumbnailDark: Option<str> = .None,
+    pub alt: str,
+    @std.Json(omit_empty: true) pub href: Option<str> = .None,
+}
+
+@derive(std.Json, Eq, Hash, Copy, Show)
+pub enum TaskLinkKind {
+    @std.Json(rename: "pull-request") PullRequest,
+    @std.Json(rename: "branch") Branch,
+    @std.Json(rename: "commit") Commit,
+    @std.Json(rename: "issue") Issue,
+    @std.Json(rename: "external") External,
+}
+
+impl Literal for TaskLinkKind {
+    fn all() -> Vec<Self> { [.PullRequest, .Branch, .Commit, .Issue, .External] }
+    fn text(x: Self) -> str {
+        match x {
+            .PullRequest => "pull-request",
+            .Branch => "branch",
+            .Commit => "commit",
+            .Issue => "issue",
+            .External => "external",
+        }
+    }
+}
+
+@derive(std.Json, Eq, Hash, Copy, Show)
+pub enum TaskLinkState {
+    @std.Json(rename: "draft") Draft,
+    @std.Json(rename: "open") Open,
+    @std.Json(rename: "merged") Merged,
+    @std.Json(rename: "closed") Closed,
+}
+
+impl Literal for TaskLinkState {
+    fn all() -> Vec<Self> { [.Draft, .Open, .Merged, .Closed] }
+    fn text(x: Self) -> str {
+        match x {
+            .Draft => "draft",
+            .Open => "open",
+            .Merged => "merged",
+            .Closed => "closed",
+        }
+    }
+}
+
+@derive(std.Json, Eq, Show)
+pub struct TaskLink {
+    pub kind: TaskLinkKind,
+    pub href: str,
+    pub label: str,
+    @std.Json(omit_empty: true) pub state: Option<TaskLinkState> = .None,
+}
+
+@derive(std.Json, Eq, Hash, Copy, Show)
+pub enum LocationStage {
+    @std.Json(rename: "branch") Branch,
+    @std.Json(rename: "pr") Pr,
+    @std.Json(rename: "merged") Merged,
+}
+
+impl Literal for LocationStage {
+    fn all() -> Vec<Self> { [.Branch, .Pr, .Merged] }
+    fn text(x: Self) -> str {
+        match x {
+            .Branch => "branch",
+            .Pr => "pr",
+            .Merged => "merged",
+        }
+    }
+}
+
+@derive(std.Json, Eq, Show)
+pub struct TaskLocation {
+    pub stage: str,
+    @std.Json(omit_empty: true) pub href: Option<str> = .None,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct TaskStage {
+    pub id: str,
+    pub label: str,
+    @std.Json(omit_empty: true) pub tone: Option<str> = .None,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct TaskNoticeView {
+    pub id: str,
+    pub state: CoordinatorNoticeState,
+    pub delivery: Option<NoticeDelivery>,
+    pub reason: Option<str>,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct TaskDependencyView {
+    pub id: str,
+    @std.Json(omit_empty: true) pub title: Option<str> = .None,
+    pub status: TaskStatus,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct AcceptanceItemView {
+    pub text: str,
+    pub result: AcceptanceResult,
+    @std.Json(omit_empty: true) pub evidence: Option<str> = .None,
+    @std.Json(omit_empty: true) pub attempt: Option<str> = .None,
+    @std.Json(omit_empty: true) pub commit: Option<str> = .None,
+    @std.Json(omit_empty: true) pub checkedAt: Option<str> = .None,
+    @std.Json(omit_empty: true) pub staleSince: Option<str> = .None,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct TaskCountsView {
+    pub attempts: i64,
+    pub repairs: i64,
+    pub reviews: i64,
+    pub humanInterventions: i64,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct TaskView {
+    pub id: str,
+    pub title: str,
+    @std.Json(omit_empty: true) pub goal: Option<str> = .None,
+    @std.Json(omit_empty: true) pub project: Option<str> = .None,
+    pub status: TaskStatus,
+    @std.Json(omit_empty: true) pub ready: Option<bool> = .None,
+    @std.Json(omit_empty: true) pub profile: Option<str> = .None,
+    @std.Json(omit_empty: true) pub analysisMode: Option<AnalysisMode> = .None,
+    pub dependsOn: Vec<TaskDependencyView>,
+    pub acceptance: Vec<AcceptanceItemView>,
+    pub attempts: Vec<AttemptView>,
+    @std.Json(omit_empty: true) pub activeAttemptId: Option<str> = .None,
+    @std.Json(omit_empty: true) pub decisionNeeded: Option<str> = .None,
+    @std.Json(omit_empty: true) pub uiChange: Option<str> = .None,
+    @std.Json(omit_empty: true) pub awaitingApproval: Option<bool> = .None,
+    @std.Json(omit_empty: true) pub usage: Option<UsageSummary> = .None,
+    @std.Json(omit_empty: true) pub counts: Option<TaskCountsView> = .None,
+    @std.Json(omit_empty: true) pub acceptedFirstPass: Option<bool> = .None,
+    @std.Json(omit_empty: true) pub labels: Option<Vec<str>> = .None,
+    @std.Json(omit_empty: true) pub attachments: Option<Vec<AttachmentView>> = .None,
+    @std.Json(omit_empty: true) pub links: Option<Vec<TaskLink>> = .None,
+    @std.Json(omit_empty: true) pub notice: Option<TaskNoticeView> = .None,
+    @std.Json(omit_empty: true) pub location: Option<TaskLocation> = .None,
+    pub updatedAt: str,
+}

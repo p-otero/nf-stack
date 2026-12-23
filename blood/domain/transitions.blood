@@ -1,0 +1,102 @@
+namespace nf.domain
+
+/// Legal task transitions, exactly as in skills/nf-meta/references/task-contract.md.
+pub fn legal_targets(from: nf.contracts.TaskStatus) -> Vec<nf.contracts.TaskStatus> {
+    match from {
+        .Proposed => [.Todo, .Cancelled],
+        .Todo => [.Working, .Cancelled],
+        .Working => [.Review, .Blocked, .Cancelled],
+        .Review => [.Done, .Working, .Cancelled],
+        .Blocked => [.Todo, .Cancelled],
+        .Done | .Cancelled => [],
+    }
+}
+
+@derive(Eq, Show)
+pub struct ChildTaskRef {
+    pub key: str,
+    pub status: nf.contracts.TaskStatus,
+    pub kind: nf.contracts.DependencyKind,
+    /// How many `parent` edges the child carries, which tells a mis-stored needs edge apart.
+    pub parent_edges: i64,
+}
+
+/// An accepted parent may close straight from these statuses, without the manual working and review
+/// steps, once its children are done.
+pub fn is_parent_accept_from(status: nf.contracts.TaskStatus) -> bool { status is .Todo | .Working }
+
+/// The children whose readiness gates an acceptance from `status`. From review only `parent` children
+/// count, so an ordinary `needs` chain still closes before its dependent starts; the close shortcut
+/// from todo or working keeps the legacy rule of every dependent when no parent edge exists.
+pub fn children_gating_accept(status: nf.contracts.TaskStatus, dependents: Vec<ChildTaskRef>) -> Vec<ChildTaskRef> {
+    let parents = dependents.filter { child => child.kind is .Parent }
+    if status is .Review { return parents }
+    if !is_parent_accept_from(status) { return [] }
+    if parents.len() > 0 { parents } else { dependents.clone() }
+}
+
+/// One link of a loop: `waiter` cannot finish before `on` does. With `needs`, `waiter` needs `on`;
+/// with `parent`, `on` is a child of `waiter`.
+@derive(Eq, Show)
+pub struct TaskWait {
+    pub waiter: str,
+    pub on: str,
+    pub kind: nf.contracts.DependencyKind,
+}
+
+/// `T-001 waits on its child T-002, T-002 needs T-003, T-003 needs T-001`.
+pub fn wait_loop_text(waits: Vec<TaskWait>) -> str {
+    std.text.join(["${wait.waiter} ${if wait.kind is .Parent { "waits on its child" } else { "needs" }} ${wait.on}" for wait in waits], ", ")
+}
+
+/// What a refusal adds about a loop: the tasks in it, and how to leave it.
+priv fn wait_loop_hint(parent: str, waits: Vec<TaskWait>) -> str {
+    let relink = ""
+    for wait in waits {
+        if wait.kind is .Needs {
+            relink = "make one of those links a parent link, such as 'nf task depend ${wait.waiter} --on ${wait.on} --kind parent', or "
+        }
+    }
+    "; these tasks wait on each other, so none can finish: ${wait_loop_text(waits)}; ${relink}accept it anyway with 'nf task accept $parent --override --reason <text>'"
+}
+
+/// The `children_incomplete` refusal. 0.4.0 stored both edges of `task add --parent X --depends-on Y`
+/// as `parent`, so a mis-stored needs edge blocks an accept from review; a child that carries more
+/// than one `parent` edge is that mistake and names the command that turns the extra edge into
+/// `needs`. A real child of a single parent is left alone.
+pub fn children_refusal(key: str, status: nf.contracts.TaskStatus, children: Vec<ChildTaskRef>, waits: Option<Vec<TaskWait>>) -> str {
+    let listed = std.text.join(["${child.key} (${child.status.text()})" for child in children], ", ")
+    let repairs: Vec<str> = []
+    for child in children {
+        let command = "'nf task depend ${child.key} --on $key --kind needs'"
+        if child.parent_edges > 1 && !repairs.contains(command) { repairs.push(command) }
+    }
+    let hint = if repairs.len() == 0 {
+        ""
+    } else {
+        "; if that extra parent edge was meant as --depends-on and 0.4.0 stored it as parent, repair it with ${std.text.join(repairs, ", ")}"
+    }
+    let looped = if waits is .Some(found) { wait_loop_hint(key, found) } else { "" }
+    "$key: cannot be accepted from ${status.text()}; children not done: $listed$hint$looped"
+}
+
+/// Children that keep a parent open. A cancelled child counts as closed once a sibling is done,
+/// so replaced work does not hold the parent; with no done child it still blocks and is named.
+pub fn unfinished_children(children: Vec<ChildTaskRef>) -> Vec<ChildTaskRef> {
+    let closed_cancellation = false
+    for child in children { closed_cancellation = closed_cancellation || child.status is .Done }
+    let out: Vec<ChildTaskRef> = []
+    for child in children {
+        if child.status is .Done || (closed_cancellation && child.status is .Cancelled) { continue }
+        out.push(child.clone())
+    }
+    out
+}
+
+pub fn is_closed_status(status: nf.contracts.TaskStatus) -> bool { status is .Done | .Cancelled }
+
+/// `done` and `cancelled` reopen to `todo` only on explicit request.
+pub fn is_legal_transition(from: nf.contracts.TaskStatus, to: nf.contracts.TaskStatus, reopen: bool) -> bool {
+    if reopen { return is_closed_status(from) && to is .Todo }
+    legal_targets(from).contains(to)
+}

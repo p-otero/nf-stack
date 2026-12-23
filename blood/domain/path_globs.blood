@@ -1,0 +1,26 @@
+namespace nf.domain
+
+/// Paths fold their case where the file system does: on Windows and macOS.
+priv fn folds_case() -> bool { std.os.target() is .Windows | .MacOs }
+
+/// Ordered globs: a `!` glob removes what an earlier one included.
+pub fn matches_path_globs(path: str, patterns: Vec<str>) -> bool {
+    let included = false
+    for pattern in patterns {
+        let negated = pattern.starts_with("!")
+        let glob = if negated { pattern[1..].clone() } else { pattern.clone() }
+        if glob.len() > 0 && matches_glob(path, glob, folds_case()) { included = !negated }
+    }
+    included
+}
+
+/// A list in a reason, e.g. `a, b and 2 more`.
+pub fn list_paths(paths: Vec<str>, limit: u64) -> str {
+    let listed: Vec<str> = []
+    for path in paths {
+        if listed.len() == limit { break }
+        listed.push(path.clone())
+    }
+    let text = std.text.join(listed, ", ")
+    if paths.len() > limit { "$text and ${paths.len() - limit} more" } else { text }
+}

@@ -1,0 +1,19 @@
+namespace nf.domain
+
+test "ulids match the TS ones, also inside one millisecond" {
+    let wrong = ""
+    wrong.push(differs("ulids([0, 1, 1, 1766000000000, 1766000000000, 1766000000000, 1765999999999, 1766000000001,…", ulids([0, 1, 1, 1766000000000, 1766000000000, 1766000000000, 1765999999999, 1766000000001, 281474976710655], [0, 1, 2, 250, 251, 252, 253, 254, 255, 255]), "0000000000000G5YQVZKYZXZZZ 0000000001000G5YQVZKYZXZZZ 0000000001000G5YQVZKYZY000 01KCPWTZ00000G5YQVZKYZXZZZ 01KCPWTZ00000G5YQVZKYZY000 01KCPWTZ00000G5YQVZKYZY001 01KCPWTZ00000G5YQVZKYZY002 01KCPWTZ01000G5YQVZKYZXZZZ 7ZZZZZZZZZ000G5YQVZKYZXZZZ"))
+    assert wrong == ""
+}
+
+test "a ulid is 26 Crockford characters" {
+    let wrong = ""
+    wrong.push(differs(r##""${is_ulid("01JFGH5T7Z0000000000000000")}""##, "${is_ulid("01JFGH5T7Z0000000000000000")}", "true"))
+    wrong.push(differs(r##""${is_ulid("01JFGH5T7Z000000000000000")}""##, "${is_ulid("01JFGH5T7Z000000000000000")}", "false"))
+    wrong.push(differs(r##""${is_ulid("01jfgh5t7z0000000000000000")}""##, "${is_ulid("01jfgh5t7z0000000000000000")}", "false"))
+    wrong.push(differs(r##""${is_ulid("01JFGH5T7I0000000000000000")}""##, "${is_ulid("01JFGH5T7I0000000000000000")}", "false"))
+    wrong.push(differs(r##""${is_ulid("01JFGH5T7Z00000000000000000")}""##, "${is_ulid("01JFGH5T7Z00000000000000000")}", "false"))
+    wrong.push(differs(r##""${is_ulid("")}""##, "${is_ulid("")}", "false"))
+    wrong.push(differs(r##""${is_ulid("01JFGH5T7ZÑ00000000000000")}""##, "${is_ulid("01JFGH5T7ZÑ00000000000000")}", "false"))
+    assert wrong == ""
+}

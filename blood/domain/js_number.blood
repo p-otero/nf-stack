@@ -1,0 +1,16 @@
+namespace nf.domain
+
+/// `x.toFixed(digits)` in JavaScript.
+pub fn to_fixed(x: f64, digits: u64) -> str {
+    if x.is_nan() || x.abs() >= 1e21 { return nf.contracts.number_text(x) }
+    std.text.fmt_f64_fixed(if x == 0.0 { 0.0 } else { x }, digits)
+}
+
+/// `Number(x.toFixed(digits))`, how NF rounds a sum before it stores or shows it.
+pub fn round_to(x: f64, digits: u64) -> f64 { std.num.parse_f64(to_fixed(x, digits)) ?? x }
+
+/// `Number(digits)` for a run of ASCII digits, held to what an `i64` can say.
+priv fn digits_number(digits: str) -> i64 {
+    let n = std.num.parse_f64(digits) ?? 0.0
+    n.to_i64()
+}

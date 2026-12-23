@@ -1,0 +1,44 @@
+namespace nf.domain
+
+test "ordered globs include and exclude" {
+    let wrong = ""
+    wrong.push(differs(r##""${matches_path_globs("src/a.ts", ["**"])}""##, "${matches_path_globs("src/a.ts", ["**"])}", "true"))
+    wrong.push(differs(r##""${matches_path_globs("src/gen/x.ts", ["**"])}""##, "${matches_path_globs("src/gen/x.ts", ["**"])}", "true"))
+    wrong.push(differs(r##""${matches_path_globs("src/gen/keep.ts", ["**"])}""##, "${matches_path_globs("src/gen/keep.ts", ["**"])}", "true"))
+    wrong.push(differs(r##""${matches_path_globs("docs/a.md", ["**"])}""##, "${matches_path_globs("docs/a.md", ["**"])}", "true"))
+    wrong.push(differs(r##""${matches_path_globs("src/a.ts", ["src/**", "!src/gen/**"])}""##, "${matches_path_globs("src/a.ts", ["src/**", "!src/gen/**"])}", "true"))
+    wrong.push(differs(r##""${matches_path_globs("src/gen/x.ts", ["src/**", "!src/gen/**"])}""##, "${matches_path_globs("src/gen/x.ts", ["src/**", "!src/gen/**"])}", "false"))
+    wrong.push(differs(r##""${matches_path_globs("src/gen/keep.ts", ["src/**", "!src/gen/**"])}""##, "${matches_path_globs("src/gen/keep.ts", ["src/**", "!src/gen/**"])}", "false"))
+    wrong.push(differs(r##""${matches_path_globs("docs/a.md", ["src/**", "!src/gen/**"])}""##, "${matches_path_globs("docs/a.md", ["src/**", "!src/gen/**"])}", "false"))
+    wrong.push(differs(r##""${matches_path_globs("src/a.ts", ["!src/**"])}""##, "${matches_path_globs("src/a.ts", ["!src/**"])}", "false"))
+    wrong.push(differs(r##""${matches_path_globs("src/gen/x.ts", ["!src/**"])}""##, "${matches_path_globs("src/gen/x.ts", ["!src/**"])}", "false"))
+    wrong.push(differs(r##""${matches_path_globs("src/gen/keep.ts", ["!src/**"])}""##, "${matches_path_globs("src/gen/keep.ts", ["!src/**"])}", "false"))
+    wrong.push(differs(r##""${matches_path_globs("docs/a.md", ["!src/**"])}""##, "${matches_path_globs("docs/a.md", ["!src/**"])}", "false"))
+    wrong.push(differs(r##""${matches_path_globs("src/a.ts", ["src/**", "!src/gen/**", "src/gen/keep.ts"])}""##, "${matches_path_globs("src/a.ts", ["src/**", "!src/gen/**", "src/gen/keep.ts"])}", "true"))
+    wrong.push(differs(r##""${matches_path_globs("src/gen/x.ts", ["src/**", "!src/gen/**", "src/gen/keep.ts"])}""##, "${matches_path_globs("src/gen/x.ts", ["src/**", "!src/gen/**", "src/gen/keep.ts"])}", "false"))
+    wrong.push(differs(r##""${matches_path_globs("src/gen/keep.ts", ["src/**", "!src/gen/**", "src/gen/keep.ts"])}""##, "${matches_path_globs("src/gen/keep.ts", ["src/**", "!src/gen/**", "src/gen/keep.ts"])}", "true"))
+    wrong.push(differs(r##""${matches_path_globs("docs/a.md", ["src/**", "!src/gen/**", "src/gen/keep.ts"])}""##, "${matches_path_globs("docs/a.md", ["src/**", "!src/gen/**", "src/gen/keep.ts"])}", "false"))
+    wrong.push(differs(r##""${matches_path_globs("src/a.ts", ["", "!"])}""##, "${matches_path_globs("src/a.ts", ["", "!"])}", "false"))
+    wrong.push(differs(r##""${matches_path_globs("src/gen/x.ts", ["", "!"])}""##, "${matches_path_globs("src/gen/x.ts", ["", "!"])}", "false"))
+    wrong.push(differs(r##""${matches_path_globs("src/gen/keep.ts", ["", "!"])}""##, "${matches_path_globs("src/gen/keep.ts", ["", "!"])}", "false"))
+    wrong.push(differs(r##""${matches_path_globs("docs/a.md", ["", "!"])}""##, "${matches_path_globs("docs/a.md", ["", "!"])}", "false"))
+    wrong.push(differs(r##""${matches_path_globs("src/a.ts", [])}""##, "${matches_path_globs("src/a.ts", [])}", "false"))
+    wrong.push(differs(r##""${matches_path_globs("src/gen/x.ts", [])}""##, "${matches_path_globs("src/gen/x.ts", [])}", "false"))
+    wrong.push(differs(r##""${matches_path_globs("src/gen/keep.ts", [])}""##, "${matches_path_globs("src/gen/keep.ts", [])}", "false"))
+    wrong.push(differs(r##""${matches_path_globs("docs/a.md", [])}""##, "${matches_path_globs("docs/a.md", [])}", "false"))
+    wrong.push(differs(r##""${matches_path_globs("src/a.ts", ["SRC/*.ts"])}""##, "${matches_path_globs("src/a.ts", ["SRC/*.ts"])}", "false"))
+    wrong.push(differs(r##""${matches_path_globs("src/gen/x.ts", ["SRC/*.ts"])}""##, "${matches_path_globs("src/gen/x.ts", ["SRC/*.ts"])}", "false"))
+    wrong.push(differs(r##""${matches_path_globs("src/gen/keep.ts", ["SRC/*.ts"])}""##, "${matches_path_globs("src/gen/keep.ts", ["SRC/*.ts"])}", "false"))
+    wrong.push(differs(r##""${matches_path_globs("docs/a.md", ["SRC/*.ts"])}""##, "${matches_path_globs("docs/a.md", ["SRC/*.ts"])}", "false"))
+    assert wrong == ""
+}
+
+test "long lists are cut" {
+    let wrong = ""
+    wrong.push(differs("list_paths([], 3)", list_paths([], 3), ""))
+    wrong.push(differs(r##"list_paths(["a"], 3)"##, list_paths(["a"], 3), "a"))
+    wrong.push(differs(r##"list_paths(["a", "b", "c"], 3)"##, list_paths(["a", "b", "c"], 3), "a, b, c"))
+    wrong.push(differs(r##"list_paths(["a", "b", "c", "d"], 3)"##, list_paths(["a", "b", "c", "d"], 3), "a, b, c and 1 more"))
+    wrong.push(differs(r##"list_paths(["a", "b", "c", "d"], 2)"##, list_paths(["a", "b", "c", "d"], 2), "a, b and 2 more"))
+    assert wrong == ""
+}

@@ -1,0 +1,19 @@
+namespace nf.domain
+
+priv fn check_text(check: ProposedCheck) -> str { "${check.command}|${check.result.text()}|${check.detail}" }
+
+test "a proposal quotes its item" {
+    let wrong = ""
+    wrong.push(differs(r##"check_text(proposal_check(1, "it builds", "cmd: x"))"##, check_text(proposal_check(1, "it builds", "cmd: x")), "cmd: x|not_run|proposed for acceptance #1: it builds"))
+    wrong.push(differs(r##"check_text(proposal_check(2, "it builds", "cmd: x"))"##, check_text(proposal_check(2, "it builds", "cmd: x")), "cmd: x|not_run|proposed for acceptance #2: it builds"))
+    wrong.push(differs(r##"check_text(proposal_check(1, "it ships ", "cmd: x"))"##, check_text(proposal_check(1, "it ships ", "cmd: x")), "cmd: x|not_run|proposed for acceptance #1: it ships"))
+    assert wrong == ""
+}
+
+test "the newest proposal of an item" {
+    let wrong = ""
+    wrong.push(differs(r##"shown(proposed_evidence(read<Vec<nf.contracts.AttemptCheck>>(r##"[{"position":1,"command":…"##, shown(proposed_evidence(read<Vec<nf.contracts.AttemptCheck>>(r##"[{"position":1,"command":"cmd: old","result":"not_run","detail":"proposed for acceptance #1: it builds"},{"position":2,"command":"cmd: new","result":"not_run","detail":"proposed for acceptance #1: it builds"},{"position":3,"command":"cmd: ship","result":"not_run","detail":"proposed for acceptance #1: it ships"},{"position":4,"command":"passed","result":"pass","detail":"proposed for acceptance #1: it builds"},{"position":5,"command":"x","result":"not_run","detail":null}]"##), 1, "it builds")), "'cmd: new'"))
+    wrong.push(differs(r##"shown(proposed_evidence(read<Vec<nf.contracts.AttemptCheck>>(r##"[{"position":1,"command":…"##, shown(proposed_evidence(read<Vec<nf.contracts.AttemptCheck>>(r##"[{"position":1,"command":"cmd: old","result":"not_run","detail":"proposed for acceptance #1: it builds"},{"position":2,"command":"cmd: new","result":"not_run","detail":"proposed for acceptance #1: it builds"},{"position":3,"command":"cmd: ship","result":"not_run","detail":"proposed for acceptance #1: it ships"},{"position":4,"command":"passed","result":"pass","detail":"proposed for acceptance #1: it builds"},{"position":5,"command":"x","result":"not_run","detail":null}]"##), 2, "it builds")), "none"))
+    wrong.push(differs(r##"shown(proposed_evidence(read<Vec<nf.contracts.AttemptCheck>>(r##"[{"position":1,"command":…"##, shown(proposed_evidence(read<Vec<nf.contracts.AttemptCheck>>(r##"[{"position":1,"command":"cmd: old","result":"not_run","detail":"proposed for acceptance #1: it builds"},{"position":2,"command":"cmd: new","result":"not_run","detail":"proposed for acceptance #1: it builds"},{"position":3,"command":"cmd: ship","result":"not_run","detail":"proposed for acceptance #1: it ships"},{"position":4,"command":"passed","result":"pass","detail":"proposed for acceptance #1: it builds"},{"position":5,"command":"x","result":"not_run","detail":null}]"##), 1, "it ships ")), "'cmd: ship'"))
+    assert wrong == ""
+}

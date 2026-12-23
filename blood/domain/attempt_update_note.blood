@@ -1,0 +1,18 @@
+namespace nf.domain
+
+/// `T-001-A1: branch, commit`, or `T-001-A1 report: ...` when `nf attempt report` recorded it.
+pub fn attempt_update_note(attempt_key: str, changed: Vec<str>, from_report: bool) -> str {
+    "$attempt_key${if from_report { " report" } else { "" }}: ${std.text.join(changed, ", ")}"
+}
+
+/// Whether a report recorded the attempt's current `field` (`branch` or `worktree`), so a later
+/// report may replace it.
+pub fn came_from_report(events: Vec<nf.contracts.TaskEvent>, attempt_id: str, field: str) -> bool {
+    let last = ""
+    for event in events {
+        if event.kind != "attempt_updated" || event.attempt_id != .Some(attempt_id.clone()) { continue }
+        let note = event.note.clone() ?? ""
+        if note.replace(": ", ", ").split(", ").contains(field) { last = note.clone() }
+    }
+    matches("^\\S+ report: ", last)
+}

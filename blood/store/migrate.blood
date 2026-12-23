@@ -1,0 +1,75 @@
+namespace nf.store
+
+priv const PREFIX_VERSION: i64 = 6
+priv const COORDINATOR_VERSION: i64 = 9
+priv const LATEST: i64 = 17
+
+/// Single statements of a migration. A statement ends with `;` at the end of a line; the `;` inside a
+/// one-line trigger body is mid-line and stays in its statement.
+pub fn migration_statements(migration: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let statement = ""
+    for line in migration.lines() {
+        let text = line.trim_end()
+        if text.ends_with(";") {
+            statement.push(text[..text.len() - 1])
+            out.push(statement.trim())
+            statement = ""
+        } else {
+            statement.push(line)
+            statement.push("\n")
+        }
+    }
+    let last = statement.trim()
+    if !last.is_empty() { out.push(last) }
+    out.filter { s => !s.is_empty() }
+}
+
+priv fn corrupt(move message: str) -> nf.contracts.NfError {
+    nf.contracts.NfError { code: "store_corrupt", message }
+}
+
+/// Another process may have migrated while this one waited for the write lock, so the version is read
+/// again inside the transaction.
+priv fn apply_migration(current: i64) needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    if user_version()? != current { return }
+    let next = current + 1
+    for statement in migration_statements(MIGRATIONS[current.to_u64()]) { exec(sql.frag(statement))? }
+    if number(sql"SELECT COUNT(*) FROM pragma_foreign_key_check")? > 0 {
+        fail corrupt("migration to v$next would leave foreign key violations")
+    }
+    exec(sql.frag("PRAGMA user_version = $next"))?
+    if next == PREFIX_VERSION { assign_project_prefixes()? }
+    if next == COORDINATOR_VERSION { backfill_attempt_coordinators()? }
+}
+
+priv fn migrate_from(current: i64) needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    try {
+        sql.tx_write(|mut tx: sql.Tx| -> () {
+            provide { sql.InTx(tx.id()) } { apply_migration(current)? }
+        })?
+    } catch {
+        nf.contracts.NfError { code, message } => fail nf.contracts.NfError { code, message },
+        e => fail sql_error(e),
+    }
+}
+
+priv fn migrate_pending(program: str) needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    loop {
+        let current = user_version()?
+        if current > LATEST { fail newer_store(current, program) }
+        if current == LATEST { return }
+        if current < 0 { fail corrupt("no migration brings the store from v$current to v${current + 1}") }
+        migrate_from(current)?
+    }
+}
+
+/// Apply pending migrations, each in its own write transaction. Foreign keys are off meanwhile
+/// because SQLite cannot rebuild a referenced table under enforcement, so `foreign_key_check` runs
+/// before each commit instead.
+priv fn migrate(program: str) needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    exec(sql"PRAGMA foreign_keys = OFF")?
+    let done = try migrate_pending(program)
+    exec(sql"PRAGMA foreign_keys = ON")?
+    done?
+}

@@ -1,0 +1,75 @@
+namespace nf.domain
+
+/// Rates of one model, with the layer that produced them.
+@derive(Eq, Copy, Show)
+pub struct PricedRates {
+    pub input: Option<f64>,
+    pub output: Option<f64>,
+    pub cache_read: Option<f64>,
+    pub cache_write: Option<f64>,
+    pub source: nf.contracts.PriceSource,
+}
+
+@derive(Eq, Show)
+pub struct CostEstimate {
+    pub cost_usd: Option<f64>,
+    pub cost_quality: nf.contracts.CostQuality,
+    pub price_source: Option<str>,
+    pub price_date: Option<str>,
+}
+
+/// Candidate keys, in T3's lookup order: lowercase, a `[...]` suffix dropped, then without the
+/// provider prefix and in full.
+pub fn price_keys(model: str) -> Vec<str> {
+    let id = js_lower(js_trim(model))
+    if first_match("\\s*\\[[^\\]]*\\]\\s*$", id) is .Some(groups) && groups[0] is .Some(suffix) {
+        id = id[0..id.len() - suffix.len()].clone()
+    }
+    if id.len() == 0 { return [] }
+    let slash = id.find("/") ?? 0
+    if slash > 0 { [id[slash + 1..].clone(), id.clone()] } else { [id] }
+}
+
+pub fn unknown_cost() -> CostEstimate {
+    CostEstimate { cost_usd: .None, cost_quality: .Unknown, price_source: .None, price_date: .None }
+}
+
+/// Layers in lookup order, as the CLI and sync print them.
+pub fn price_source_text(sources: Vec<nf.contracts.PriceSourceStatus>) -> str {
+    let parts: Vec<str> = []
+    for entry in sources {
+        parts.push(if entry.date is .Some(date) { "${entry.source.text()} $date" } else { entry.source.text() })
+    }
+    std.text.join(parts, " · ")
+}
+
+/// API-equivalent cost: each token class at its own rate (input + cache read + cache write + output).
+/// Reasoning is already inside output, and a cache component is charged only when both its token
+/// count and rate are known. `rates` are the ones the price layers gave for the event's model, and
+/// `sources` those layers.
+pub fn estimate_cost(rates: Option<PricedRates>, sources: Vec<nf.contracts.PriceSourceStatus>, tokens: nf.contracts.TokenFields) -> CostEstimate {
+    let .Some(found) = rates else { return unknown_cost() }
+    let .Some(input_rate) = found.input else { return unknown_cost() }
+    let .Some(output_rate) = found.output else { return unknown_cost() }
+    let .Some(input) = tokens.input_tokens else { return unknown_cost() }
+    let .Some(output) = tokens.output_tokens else { return unknown_cost() }
+    let total = input.to_f64() * input_rate + output.to_f64() * output_rate
+    for (count, rate) in [(tokens.cache_read_tokens, found.cache_read), (tokens.cache_write_tokens, found.cache_write)] {
+        let .Some(tokens_read) = count else { continue }
+        if tokens_read > 0 && rate is .None { return unknown_cost() }
+        total += tokens_read.to_f64() * (rate ?? 0.0)
+    }
+    let date: Option<str> = .None
+    for entry in sources {
+        if entry.source == found.source {
+            date = entry.date.clone()
+            break
+        }
+    }
+    CostEstimate {
+        cost_usd: .Some(round_to(total, 12)),
+        cost_quality: .Estimated,
+        price_source: .Some(found.source.text()),
+        price_date: date,
+    }
+}

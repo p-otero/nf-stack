@@ -1,0 +1,51 @@
+namespace nf.domain
+
+/// Reads `value` as one of the allowed values, or rejects it with the CLI's `invalid <what>` message.
+pub fn one_of<T: nf.contracts.Literal + Copy>(what: str, value: Option<str>) -> T fails { nf.contracts.NfError } {
+    let given = value ?? ""
+    let found: Option<T> = nf.contracts.parse(given)
+    if found is .Some(it) { return it.clone() }
+    fail nf.contracts.NfError {
+        code: "invalid_value",
+        message: "invalid $what '$given' (one of ${std.text.join(nf.contracts.texts<T>(), "|")})",
+    }
+}
+
+/// A task kind, `implementation` when none is given.
+pub fn task_kind(value: Option<str>) -> nf.contracts.TaskKind fails { nf.contracts.NfError } {
+    if value is .None { return .Implementation }
+    one_of("kind", value)?
+}
+
+/// T3 thread ids are its own opaque ids; anything else is refused and never reaches a command line.
+pub fn is_t3_thread_id(text: str) -> bool {
+    let raw: [u8] = text
+    for c in raw {
+        if !(is_digit(c) || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == ':' || c == '_' || c == '-') { return false }
+    }
+    raw.len > 0
+}
+
+/// Required, trimmed text.
+pub fn text(what: str, value: Option<str>) -> str fails { nf.contracts.NfError } {
+    let trimmed = js_trim(value ?? "")
+    if trimmed.len() == 0 { fail nf.contracts.NfError { code: "invalid_value", message: "$what must not be empty" } }
+    trimmed
+}
+
+/// Optional text: trimmed, empty becomes none.
+pub fn opt_text(value: Option<str>) -> Option<str> {
+    let trimmed = js_trim(value ?? "")
+    if trimmed.len() == 0 { .None } else { .Some(trimmed) }
+}
+
+/// A value as the store keeps it: JSON text, and nothing for `null`.
+pub fn to_json(value: std.json.Value) -> Option<str> {
+    if value.is_null() { .None } else { .Some(nf.contracts.encode(value)) }
+}
+
+/// Stored JSON text back to a value; text that is not JSON is returned as it is.
+pub fn from_json(stored: Option<str>) -> std.json.Value {
+    let .Some(json) = stored else { return .Null }
+    nf.contracts.parse_json(json) ?? std.json.Value.Str { value: json.clone() }
+}

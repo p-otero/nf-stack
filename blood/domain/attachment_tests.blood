@@ -1,0 +1,44 @@
+namespace nf.domain
+
+test "attachments are told apart by extension" {
+    let wrong = ""
+    wrong.push(differs(r##""${attachment_extension("a.png")} ${is_screenshot_file("a.png")} ${is_recording_file("a.pn…"##, "${attachment_extension("a.png")} ${is_screenshot_file("a.png")} ${is_recording_file("a.png")}", ".png true false"))
+    wrong.push(differs(r##""${attachment_extension("a.PNG")} ${is_screenshot_file("a.PNG")} ${is_recording_file("a.PN…"##, "${attachment_extension("a.PNG")} ${is_screenshot_file("a.PNG")} ${is_recording_file("a.PNG")}", ".png true false"))
+    wrong.push(differs(r##""${attachment_extension("dir/b.jpeg")} ${is_screenshot_file("dir/b.jpeg")} ${is_recording_…"##, "${attachment_extension("dir/b.jpeg")} ${is_screenshot_file("dir/b.jpeg")} ${is_recording_file("dir/b.jpeg")}", ".jpeg true false"))
+    wrong.push(differs(r##""${attachment_extension("dir.x/b")} ${is_screenshot_file("dir.x/b")} ${is_recording_file("…"##, "${attachment_extension("dir.x/b")} ${is_screenshot_file("dir.x/b")} ${is_recording_file("dir.x/b")}", " false false"))
+    wrong.push(differs(r##""${attachment_extension(".png")} ${is_screenshot_file(".png")} ${is_recording_file(".png")…"##, "${attachment_extension(".png")} ${is_screenshot_file(".png")} ${is_recording_file(".png")}", " false false"))
+    wrong.push(differs(r##""${attachment_extension("a.")} ${is_screenshot_file("a.")} ${is_recording_file("a.")}""##, "${attachment_extension("a.")} ${is_screenshot_file("a.")} ${is_recording_file("a.")}", ". false false"))
+    wrong.push(differs(r##""${attachment_extension("a.b.webm")} ${is_screenshot_file("a.b.webm")} ${is_recording_file…"##, "${attachment_extension("a.b.webm")} ${is_screenshot_file("a.b.webm")} ${is_recording_file("a.b.webm")}", ".webm false true"))
+    wrong.push(differs("\u{22}\u{24}{attachment_extension(r##\u{22}x\u{5c}y.mov\u{22}##)} \u{24}{is_screenshot_file(r##\u{22}x\u{5c}y.mov\u{22}##)} \u{24}{is_record…", "${attachment_extension(r##"x\y.mov"##)} ${is_screenshot_file(r##"x\y.mov"##)} ${is_recording_file(r##"x\y.mov"##)}", ".mov false true"))
+    wrong.push(differs("\u{22}\u{24}{attachment_extension(r##\u{22}x.y\u{5c}z\u{22}##)} \u{24}{is_screenshot_file(r##\u{22}x.y\u{5c}z\u{22}##)} \u{24}{is_recording_…", "${attachment_extension(r##"x.y\z"##)} ${is_screenshot_file(r##"x.y\z"##)} ${is_recording_file(r##"x.y\z"##)}", " false false"))
+    wrong.push(differs(r##""${attachment_extension("..")} ${is_screenshot_file("..")} ${is_recording_file("..")}""##, "${attachment_extension("..")} ${is_screenshot_file("..")} ${is_recording_file("..")}", " false false"))
+    wrong.push(differs(r##""${attachment_extension("...")} ${is_screenshot_file("...")} ${is_recording_file("...")}""##, "${attachment_extension("...")} ${is_screenshot_file("...")} ${is_recording_file("...")}", ". false false"))
+    wrong.push(differs(r##""${attachment_extension("a..")} ${is_screenshot_file("a..")} ${is_recording_file("a..")}""##, "${attachment_extension("a..")} ${is_screenshot_file("a..")} ${is_recording_file("a..")}", ". false false"))
+    wrong.push(differs(r##""${attachment_extension("")} ${is_screenshot_file("")} ${is_recording_file("")}""##, "${attachment_extension("")} ${is_screenshot_file("")} ${is_recording_file("")}", " false false"))
+    wrong.push(differs(r##""${attachment_extension("a.mkv ")} ${is_screenshot_file("a.mkv ")} ${is_recording_file("a.…"##, "${attachment_extension("a.mkv ")} ${is_screenshot_file("a.mkv ")} ${is_recording_file("a.mkv ")}", ".mkv  false false"))
+    wrong.push(differs(r##""${attachment_extension("ñ.GIF")} ${is_screenshot_file("ñ.GIF")} ${is_recording_file("ñ.GI…"##, "${attachment_extension("ñ.GIF")} ${is_screenshot_file("ñ.GIF")} ${is_recording_file("ñ.GIF")}", ".gif true false"))
+    assert wrong == ""
+}
+
+test "a copy is named by its content" {
+    let wrong = ""
+    wrong.push(differs(r##"attachment_file_name("Board light", ".png", "0123456789abcdef0123456789abcdef0123456789abc…"##, attachment_file_name("Board light", ".png", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"), "board-light-0123456789ab.png"))
+    wrong.push(differs(r##"attachment_file_name(" My  File -- (v2).final ", ".png", "0123456789abcdef0123456789abcdef…"##, attachment_file_name(" My  File -- (v2).final ", ".png", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"), "my-file----v2-.final-0123456789ab.png"))
+    wrong.push(differs(r##"attachment_file_name("...", ".png", "0123456789abcdef0123456789abcdef0123456789abcdef01234…"##, attachment_file_name("...", ".png", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"), "attachment-0123456789ab.png"))
+    wrong.push(differs(r##"attachment_file_name("", ".png", "0123456789abcdef0123456789abcdef0123456789abcdef01234567…"##, attachment_file_name("", ".png", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"), "attachment-0123456789ab.png"))
+    wrong.push(differs(r##"attachment_file_name("ñandú", ".png", "0123456789abcdef0123456789abcdef0123456789abcdef012…"##, attachment_file_name("ñandú", ".png", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"), "and-0123456789ab.png"))
+    wrong.push(differs(r##"attachment_file_name("-a-", ".png", "0123456789abcdef0123456789abcdef0123456789abcdef01234…"##, attachment_file_name("-a-", ".png", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"), "a-0123456789ab.png"))
+    wrong.push(differs(r##"attachment_file_name("A_b.C", ".png", "0123456789abcdef0123456789abcdef0123456789abcdef012…"##, attachment_file_name("A_b.C", ".png", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"), "a_b.c-0123456789ab.png"))
+    wrong.push(differs(r##"attachment_file_name("日本語 x", ".png", "0123456789abcdef0123456789abcdef0123456789abcdef012…"##, attachment_file_name("日本語 x", ".png", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"), "x-0123456789ab.png"))
+    wrong.push(differs(r##"attachment_file_name("a  -  b", ".png", "0123456789abcdef0123456789abcdef0123456789abcdef0…"##, attachment_file_name("a  -  b", ".png", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"), "a---b-0123456789ab.png"))
+    assert wrong == ""
+}
+
+test "where an attempt's files go" {
+    let wrong = ""
+    wrong.push(differs(r##"artifact_directory("C:/data/nf", "My App", "NF-001", "NF-001-A1")"##, artifact_directory("C:/data/nf", "My App", "NF-001", "NF-001-A1"), r##"C:\data\nf\artifacts\my-app\NF-001\NF-001-A1"##))
+    wrong.push(differs("artifact_directory(r##\u{22}C:\u{5c}data\u{5c}nf\u{5c}\u{22}##, \u{22}My App\u{22}, \u{22}NF-001\u{22}, \u{22}NF-001-A1\u{22})", artifact_directory(r##"C:\data\nf\"##, "My App", "NF-001", "NF-001-A1"), r##"C:\data\nf\artifacts\my-app\NF-001\NF-001-A1"##))
+    wrong.push(differs(r##"artifact_directory("C:/data/../x/./nf", "My App", "NF-001", "NF-001-A1")"##, artifact_directory("C:/data/../x/./nf", "My App", "NF-001", "NF-001-A1"), r##"C:\x\nf\artifacts\my-app\NF-001\NF-001-A1"##))
+    wrong.push(differs("artifact_directory(r##\u{22}\u{5c}\u{5c}host\u{5c}share\u{5c}nf\u{22}##, \u{22}My App\u{22}, \u{22}NF-001\u{22}, \u{22}NF-001-A1\u{22})", artifact_directory(r##"\\host\share\nf"##, "My App", "NF-001", "NF-001-A1"), r##"\\host\share\nf\artifacts\my-app\NF-001\NF-001-A1"##))
+    assert wrong == ""
+}

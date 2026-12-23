@@ -1,0 +1,57 @@
+namespace nf.domain
+
+/// The `task_events` kind that records a worker brief checked against its definer's brief.
+pub const BRIEF_LINT_EVENT: str = "brief_lint"
+
+@derive(std.Json, Eq, Show)
+pub struct AddedConstraint {
+    /// 1-based line number in the worker brief.
+    pub line: i64,
+    pub text: str,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct BriefLintResult {
+    /// Prohibition lines the worker brief has.
+    pub checked: i64,
+    /// Those the definer's brief does not carry.
+    pub added: Vec<AddedConstraint>,
+}
+
+priv const PREFIX: str = r##"^(?:(?:[>#]+|[-*+]|\d+[.)])\s*)?(?:\[[ xX]\]\s*)?"##
+priv const PROHIBITION: str = r##"(?i)\b(?:never|do not|don(?:'|’)t|must not|may not|forbidden|prohibited)\b|\bno\b[^.]*\bbeyond\b"##
+
+priv fn strip_prefixes(line: str) -> str {
+    let text = js_trim(line)
+    loop {
+        let .Some(groups) = first_match(PREFIX, text) else { break }
+        let cut = (groups[0].clone() ?? "").len()
+        if cut == 0 { break }
+        text = text[cut..].clone()
+    }
+    text
+}
+
+/// The words of a line, lowercase and one space apart.
+priv fn normalise(line: str) -> str {
+    let words: Vec<str> = []
+    for groups in all_matches(r##"[\p{L}\p{N}]+"##, js_lower(strip_prefixes(line))) { words.push(groups[0].clone() ?? "") }
+    std.text.join(words, " ")
+}
+
+/// Worker brief lines that forbid something the definer's brief never forbids.
+pub fn lint_brief(source: str, worker: str) -> BriefLintResult {
+    let known: Vec<str> = [normalise(line) for line in source.split("\n")]
+    let result = BriefLintResult { checked: 0, added: [] }
+    let number: i64 = 0
+    for line in worker.split("\n") {
+        number += 1
+        if !matches(PROHIBITION, strip_prefixes(line)) { continue }
+        result.checked += 1
+        let text = normalise(line)
+        let carried = false
+        for from_source in known { carried = carried || from_source.contains(text) }
+        if !carried { result.added.push(AddedConstraint { line: number, text: js_trim(line) }) }
+    }
+    result
+}

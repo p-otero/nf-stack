@@ -1,0 +1,31 @@
+namespace nf.domain
+
+test "URI components encode like Node" {
+    let wrong = ""
+    wrong.push(differs(r##"encode_uri_component("a b")"##, encode_uri_component("a b"), "a%20b"))
+    wrong.push(differs(r##"encode_uri_component("ñ/é")"##, encode_uri_component("ñ/é"), "%C3%B1%2F%C3%A9"))
+    wrong.push(differs(r##"encode_uri_component("!'()*~-_.")"##, encode_uri_component("!'()*~-_."), "!'()*~-_."))
+    wrong.push(differs(r##"encode_uri_component("😀")"##, encode_uri_component("😀"), "%F0%9F%98%80"))
+    wrong.push(differs(r##"encode_uri_component("%")"##, encode_uri_component("%"), "%25"))
+    wrong.push(differs(r##"encode_uri_component("+&=?#")"##, encode_uri_component("+&=?#"), "%2B%26%3D%3F%23"))
+    wrong.push(differs(r##"encode_uri_component("\u{0}\u{a}")"##, encode_uri_component("\u{0}\u{a}"), "%00%0A"))
+    assert wrong == ""
+}
+
+test "URI components decode like Node" {
+    let wrong = ""
+    wrong.push(differs(r##"shown(decode_uri_component("a%20b"))"##, shown(decode_uri_component("a%20b")), "'a b'"))
+    wrong.push(differs(r##"shown(decode_uri_component("%C3%B1"))"##, shown(decode_uri_component("%C3%B1")), "'ñ'"))
+    wrong.push(differs(r##"shown(decode_uri_component("%c3%b1"))"##, shown(decode_uri_component("%c3%b1")), "'ñ'"))
+    wrong.push(differs(r##"shown(decode_uri_component("%"))"##, shown(decode_uri_component("%")), "none"))
+    wrong.push(differs(r##"shown(decode_uri_component("%1"))"##, shown(decode_uri_component("%1")), "none"))
+    wrong.push(differs(r##"shown(decode_uri_component("%zz"))"##, shown(decode_uri_component("%zz")), "none"))
+    wrong.push(differs(r##"shown(decode_uri_component("%ff"))"##, shown(decode_uri_component("%ff")), "none"))
+    wrong.push(differs(r##"shown(decode_uri_component("%C3"))"##, shown(decode_uri_component("%C3")), "none"))
+    wrong.push(differs(r##"shown(decode_uri_component("a+b"))"##, shown(decode_uri_component("a+b")), "'a+b'"))
+    wrong.push(differs(r##"shown(decode_uri_component("%ED%A0%80"))"##, shown(decode_uri_component("%ED%A0%80")), "none"))
+    wrong.push(differs(r##"shown(decode_uri_component("%F0%9F%98%80"))"##, shown(decode_uri_component("%F0%9F%98%80")), "'😀'"))
+    wrong.push(differs(r##"shown(decode_uri_component(""))"##, shown(decode_uri_component("")), "''"))
+    wrong.push(differs(r##"shown(decode_uri_component("ñ%2F"))"##, shown(decode_uri_component("ñ%2F")), "'ñ/'"))
+    assert wrong == ""
+}

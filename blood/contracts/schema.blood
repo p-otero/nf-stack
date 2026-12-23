@@ -1,0 +1,181 @@
+namespace nf.contracts
+
+/// What an outside value must look like. `List` and `Record` hold their one element shape.
+@derive(Eq, Show)
+pub enum Shape {
+    Any,
+    Text,
+    Flag,
+    Number,
+    Int,
+    IntFrom(i64),
+    Null,
+    Undefined,
+    Literal(str),
+    LiteralNumber(i64),
+    List(Vec<Shape>),
+    Record(Vec<Shape>),
+    Fields(Vec<ShapeField>),
+    OneOf(Vec<Shape>),
+}
+
+@derive(Eq, Show)
+pub struct ShapeField {
+    pub name: str,
+    pub optional: bool,
+    pub shape: Shape,
+}
+
+pub fn required(name: str, move shape: Shape) -> ShapeField { ShapeField { name: name.clone(), optional: false, shape } }
+
+pub fn optional(name: str, move shape: Shape) -> ShapeField { ShapeField { name: name.clone(), optional: true, shape } }
+
+pub fn literals<T: Literal>() -> Shape { .OneOf([Shape.Literal(text.clone()) for text in texts<T>()]) }
+
+/// The first problem in a value, with the path that leads to it.
+@derive(Eq, Show)
+pub struct Issue {
+    pub path: Vec<str>,
+    pub message: str,
+}
+
+/// `a.b[0].c: message`, the line nf prints for a validation error.
+pub fn Issue.line(issue: Issue, prefix: str) -> str {
+    let path: Vec<str> = []
+    if prefix.len() > 0 { path.push(prefix.clone()) }
+    for segment in issue.path {
+        if segment.len() > 0 { path.push(segment.clone()) }
+    }
+    let out = ""
+    for i in 0..path.len() {
+        if is_index(path[i]) {
+            out.push("[${path[i]}]")
+        } else {
+            if i > 0 { out.push(".") }
+            out.push(path[i])
+        }
+    }
+    if out.len() == 0 { issue.message.clone() } else { "$out: ${issue.message}" }
+}
+
+priv fn is_index(text: str) -> bool {
+    let raw: [u8] = text
+    for c in raw {
+        if c < '0' || c > '9' { return false }
+    }
+    raw.len > 0
+}
+
+priv fn issue(message: str) -> Option<Issue> { .Some(Issue { path: [], message: message.clone() }) }
+
+priv fn under(segment: str, move found: Issue) -> Option<Issue> {
+    let path: Vec<str> = [segment.clone()]
+    for rest in found.path { path.push(rest.clone()) }
+    .Some(Issue { path, message: found.message.clone() })
+}
+
+priv fn expected(shape: Shape) -> str {
+    match shape {
+        .Any => "unknown",
+        .Text => "string",
+        .Flag => "boolean",
+        .Number | .Int | .IntFrom(_) => "number",
+        .Null => "null",
+        .Undefined => "undefined",
+        .Literal(text) => std.json.encode(text),
+        .LiteralNumber(n) => "$n",
+        .List(_) => "array",
+        .Record(_) | .Fields(_) => "object",
+        .OneOf(shapes) => std.text.join([expected(item) for item in shapes], " | "),
+    }
+}
+
+/// Whether a union tries `shape` for this value: the kind fits, and a literal is that very value.
+priv fn is_candidate(shape: Shape, value: std.json.Value) -> bool {
+    match shape {
+        .Any => true,
+        .Text => value.is_str(),
+        .Flag => value.is_bool(),
+        .Number | .Int | .IntFrom(_) => value.is_number(),
+        .Null => value.is_null(),
+        .Undefined => false,
+        .Literal(text) => value.as_str() == .Some(text.clone()),
+        .LiteralNumber(n) => value.as_f64() == .Some(n.to_f64()),
+        .List(_) => value.is_array(),
+        .Record(_) | .Fields(_) => value.is_object(),
+        .OneOf(shapes) => {
+            for item in shapes {
+                if is_candidate(item, value) || (item is .Literal(_) && value.is_str()) { return true }
+            }
+            false
+        }
+    }
+}
+
+/// The first problem `value` has with `shape`, or none.
+pub fn Shape.check(shape: Shape, value: std.json.Value) -> Option<Issue> {
+    match shape {
+        .Any => .None,
+        .Number => if value.is_number() { .None } else { issue("Expected number") },
+        .Int => check_int(value),
+        .IntFrom(least) => {
+            let found = check_int(value)
+            if found is .Some(_) { return found }
+            if (value.as_f64() ?? 0.0) < least.to_f64() { return issue("Expected a value greater than or equal to $least") }
+            .None
+        }
+        .List(items) => {
+            if !value.is_array() { return issue("Expected array") }
+            for i in 0..value.len() {
+                let .Some(item) = value.at_view(i) else { break }
+                if items[0].check(item) is .Some(found) { return under("$i", found.clone()) }
+            }
+            .None
+        }
+        .Record(items) => {
+            let .Object { keys, values } = value else { return issue("Expected object") }
+            for i in 0..keys.len() {
+                if items[0].check(values[i]) is .Some(found) { return under(keys[i], found.clone()) }
+            }
+            .None
+        }
+        .Fields(fields) => {
+            if !value.is_object() { return issue("Expected object") }
+            for field in fields {
+                if value.get_view(field.name) is .Some(item) {
+                    if field.shape.check(item) is .Some(found) { return under(field.name, found.clone()) }
+                } else if !field.optional {
+                    return .Some(Issue { path: [field.name.clone()], message: "Missing key" })
+                }
+            }
+            .None
+        }
+        .OneOf(shapes) => {
+            let first: Option<Issue> = .None
+            for item in shapes {
+                if !is_candidate(item, value) { continue }
+                let found = item.check(value)
+                if found is .None { return .None }
+                if first is .None { first = found }
+            }
+            if first is .Some(_) { return first }
+            issue("Expected ${expected(shape)}")
+        }
+        _ => if is_candidate(shape, value) { .None } else { issue("Expected ${expected(shape)}") },
+    }
+}
+
+priv fn check_int(value: std.json.Value) -> Option<Issue> {
+    let .Some(n) = value.as_f64() else { return issue("Expected number") }
+    let safe = 9007199254740991.0
+    if n > safe || n < 0.0 - safe || n.to_i64().to_f64() != n { return issue("Expected an integer") }
+    .None
+}
+
+/// Checks `value` like the schema it stands for, then reads it as `T`.
+pub fn decode_value<T: std.Json>(shape: Shape, value: std.json.Value) -> T fails { Issue } {
+    if shape.check(value) is .Some(found) { fail found.clone() }
+    try { std.json.decode<T>(encode(value))? } catch {
+        std.json.Bad { .. } => fail Issue { path: [], message: "Expected ${expected(shape)}" },
+    }
+}

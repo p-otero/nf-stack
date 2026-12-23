@@ -1,0 +1,139 @@
+namespace nf.domain
+
+/// Z.ai's out-of-quota code; the body names its own vendor, whatever model route carried it.
+priv const ZAI_CODE: str = r##"(?i)["']?code["']?\s*[:=]\s*["']?1308\b"##
+
+priv const QUOTA_DETAIL: str = r##"(?i)quota|usage.?limit|limit will reset|billing hard limit"##
+
+/// Whether a failed attempt says the provider is out of quota, not merely throttling.
+pub fn is_quota_failure(failure_class: Option<str>, detail: Option<str>) -> bool {
+    if failure_class is .Some(class) && class == nf.contracts.AttemptFailure.Quota.text() { return true }
+    let .Some(text) = detail else { return false }
+    matches(QUOTA_DETAIL, text) || matches(ZAI_CODE, text)
+}
+
+/// The vendor a route belongs to: the model's prefix, or the provider instance of a bare id.
+pub fn route_vendor(provider_instance_id: str, model: str) -> str {
+    let slash = model.find("/") ?? 0
+    js_lower(if slash > 0 { model[0..slash].clone() } else { provider_instance_id.clone() })
+}
+
+@derive(Eq, Show)
+pub struct QuotaReset {
+    pub reset_at: str,
+    /// The rule that understood the message.
+    pub provider: str,
+}
+
+/// The farthest ahead NF believes a provider reset: a monthly quota states the widest window, and a
+/// farther date is a misread that would block the route, with no probe, for as long as it names.
+priv const MAX_RESET_AHEAD_MS: i64 = 35 * 86_400_000
+
+/// zai reports the reset in UTC+8 unless it states a zone.
+priv const ZAI_OFFSET_MINUTES: i64 = 8 * 60
+priv const ZAI_RESET: str = r##"(?i)(?:limit\s+will\s+reset|limit\s+resets?|resets?|reset)\s*(?:at|on)?\s*(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?\s*(Z(?![A-Za-z])|(?:UTC|GMT)?\s*[+-]\d{1,2}(?::?\d{2})?|UTC|GMT)?"##
+
+/// The offset a stated zone carries: `Z`, `UTC`, `GMT`, `UTC +8`, `GMT-05:00` or a bare `+0800`.
+priv const ZONE_OFFSET: str = r##"(?i)^(?:UTC|GMT)?\s*([+-])(\d{1,2})(?::?(\d{2}))?$"##
+
+priv fn number_at(groups: Vec<Option<str>>, index: u64) -> i64 {
+    if index < groups.len() && groups[index] is .Some(digits) { digits_number(digits) } else { 0 }
+}
+
+priv fn zone_offset_minutes(zone: str) -> Option<i64> {
+    if matches("(?i)^(?:Z|UTC|GMT)$", zone) { return .Some(0) }
+    let .Some(groups) = first_match(ZONE_OFFSET, zone) else { return .None }
+    let hours = number_at(groups, 2)
+    let minutes = number_at(groups, 3)
+    if hours > 14 || minutes > 59 { return .None }
+    let total = hours * 60 + minutes
+    .Some(if groups[1] == .Some("-") { 0 - total } else { total })
+}
+
+/// The instant one match names. A date the calendar does not have names none.
+priv fn zai_instant(groups: Vec<Option<str>>) -> Option<i64> {
+    let day = "${padded(number_at(groups, 1), 4)}-${padded(number_at(groups, 2), 2)}-${padded(number_at(groups, 3), 2)}"
+    let time = "${padded(number_at(groups, 4), 2)}:${padded(number_at(groups, 5), 2)}:${padded(number_at(groups, 6), 2)}.000"
+    if number_at(groups, 4) > 23 { return .None }
+    let stated = "${day}T${time}Z"
+    let .Some(local_ms) = date_ms(stated) else { return .None }
+    if iso_text(local_ms) != stated { return .None }
+    let offset = ZAI_OFFSET_MINUTES
+    if groups[7] is .Some(zone) {
+        let .Some(minutes) = zone_offset_minutes(zone) else { return .None }
+        offset = minutes
+    }
+    .Some(local_ms - offset * 60_000)
+}
+
+/// Every zai instant a message states; which of them counts is the caller's choice.
+priv fn zai_resets(text: str) -> Vec<i64> {
+    let out: Vec<i64> = []
+    for groups in all_matches(ZAI_RESET, text) {
+        if zai_instant(groups) is .Some(ms) { out.push(ms) }
+    }
+    out
+}
+
+/// An ISO instant the message spells out, which needs no timezone table.
+priv const ISO_RESET: str = r##"(?i)(?:resets?|try again)\s+at\s+(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2}))"##
+priv const DURATION_RESET: str = r##"(?i)(?:try again|resets?|reset|available)\s+in\s+([^\n\r]+?)(?:\.(?=\s|$)|[;\n]|$)"##
+priv const DURATION_PART: str = r##"(?i)(\d+(?:\.\d+)?)\s*(milliseconds?|ms|seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h|days?|d)\b"##
+
+priv fn unit_ms(unit: str) -> f64 {
+    let name = std.text.lower(unit)
+    if name == "ms" || name.starts_with("milli") { return 1.0 }
+    if name.starts_with("s") { return 1000.0 }
+    if name.starts_with("m") { return 60_000.0 }
+    if name.starts_with("h") { 3_600_000.0 } else { 86_400_000.0 }
+}
+
+priv fn duration_ms(text: str) -> Option<i64> {
+    let parts = all_matches(DURATION_PART, text)
+    if parts.len() == 0 { return .None }
+    let total: f64 = 0.0
+    for groups in parts {
+        let count = std.num.parse_f64(groups[1].clone() ?? "") ?? 0.0
+        total += count * unit_ms(groups[2].clone() ?? "")
+    }
+    .Some(total.to_i64())
+}
+
+/// OpenAI and Codex state absolute instants, or the time left ("try again in 1h 2m") when they state
+/// none, so a stated instant is never overridden by a shorter retry hint.
+priv fn openai_resets(text: str, now_ms: i64) -> Vec<i64> {
+    let stated: Vec<i64> = []
+    for groups in all_matches(ISO_RESET, text) {
+        if date_ms(groups[1].clone() ?? "") is .Some(ms) { stated.push(ms) }
+    }
+    if stated.len() > 0 { return stated }
+    let .Some(phrase) = first_match(DURATION_RESET, text) else { return [] }
+    let .Some(ms) = duration_ms(phrase[1].clone() ?? "") else { return [] }
+    [now_ms + ms]
+}
+
+/// The earliest reset ahead of now and inside the limit; anything else reads as no reset.
+priv fn next_reset(instants: Vec<i64>, now_ms: i64) -> Option<i64> {
+    let next: Option<i64> = .None
+    for ms in instants {
+        if ms <= now_ms || ms - now_ms > MAX_RESET_AHEAD_MS { continue }
+        if next is .Some(best) && ms >= best { continue }
+        next = .Some(ms)
+    }
+    next
+}
+
+/// The provider reset named by a failure message, in UTC; none when unknown, already past or farther
+/// ahead than the limit. A rule that claims the message but reads no reset leaves the next one its
+/// chance, since the body may carry another vendor's code.
+pub fn parse_quota_reset(provider_instance_id: str, model: str, detail: Option<str>, now_ms: i64) -> Option<QuotaReset> {
+    let .Some(text) = detail else { return .None }
+    let vendor = route_vendor(provider_instance_id, model)
+    if vendor == "zai" || vendor == "z-ai" || vendor == "zhipu" || matches(ZAI_CODE, text) {
+        if next_reset(zai_resets(text), now_ms) is .Some(ms) { return .Some(QuotaReset { reset_at: iso_text(ms), provider: "zai" }) }
+    }
+    if vendor == "openai" || vendor == "openai-codex" || vendor == "codex" {
+        if next_reset(openai_resets(text, now_ms), now_ms) is .Some(ms) { return .Some(QuotaReset { reset_at: iso_text(ms), provider: "openai" }) }
+    }
+    .None
+}

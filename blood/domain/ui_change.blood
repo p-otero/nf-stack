@@ -1,0 +1,94 @@
+namespace nf.domain
+
+/// The `task_events` kind that records what an acceptance decided about a `ui` task's change.
+pub const UI_CHANGE_EVENT: str = "ui_change"
+
+/// The project's `ui.review`: which paths count, the size thresholds and the kinds that never pass
+/// silently.
+@derive(Eq, Show)
+pub struct UiReviewPolicy {
+    pub paths: Vec<str>,
+    pub max_changed_lines: i64 = 150,
+    pub max_changed_files: i64 = 6,
+    pub new_screens: nf.contracts.UiReviewDecision = .Human,
+    pub theme_or_tokens: nf.contracts.UiReviewDecision = .Human,
+}
+
+/// The policy of a `ui.review` block, with its defaults where it leaves something out.
+pub fn ui_review_policy(review: Option<nf.contracts.UiReview>) -> UiReviewPolicy {
+    let policy = UiReviewPolicy { paths: ["**"] }
+    let .Some(given) = review else { return policy }
+    if given.paths is .Some(paths) { policy.paths = paths.clone() }
+    policy.max_changed_lines = given.maxChangedLines ?? policy.max_changed_lines
+    policy.max_changed_files = given.maxChangedFiles ?? policy.max_changed_files
+    policy.new_screens = given.newScreens ?? policy.new_screens
+    policy.theme_or_tokens = given.themeOrTokens ?? policy.theme_or_tokens
+    policy
+}
+
+/// One changed path of a git diff: its line count, and whether the change added the file.
+@derive(std.Json, Eq, Show)
+pub struct ChangedFile {
+    pub path: str,
+    pub lines: i64,
+    pub added: bool,
+}
+
+@derive(Eq, Show)
+pub struct UiChange {
+    pub size: nf.contracts.UiChangeSize,
+    pub lines: i64,
+    pub files: i64,
+    /// What made the change large, e.g. `new screen src/routes/settings.tsx`.
+    pub reasons: Vec<str>,
+    /// One short line, e.g. `small (42 lines, 2 files)`; readers add the `UI change:` label.
+    pub text: str,
+}
+
+priv fn has_screen_word(path: str) -> bool {
+    let text = path.clone()
+    if last_index(text, ".") is .Some(dot) && dot + 1 < text.len() { text = text[0..dot].clone() }
+    let words: Vec<str> = ["page", "pages", "screen", "screens", "route", "routes", "tab", "tabs", "dialog", "dialogs", "modal", "modals"]
+    for groups in all_matches("[a-z0-9]+", js_lower(text)) {
+        if words.contains(groups[0].clone() ?? "") { return true }
+    }
+    false
+}
+
+priv fn is_new_screen(file: ChangedFile) -> bool {
+    let screens: Vec<str> = [".tsx", ".jsx", ".vue", ".svelte"]
+    file.added && screens.contains(js_lower(path_extension(file.path))) && has_screen_word(file.path)
+}
+
+priv fn is_theme_or_tokens(file: ChangedFile) -> bool {
+    matches_path_globs(js_lower(file.path), ["**/*theme*.css", "**/*tokens*.css", "**/globals.css", "**/themes/**"])
+}
+
+/// Small or large over the project's UI paths: a new screen or a theme/token style needs a person, and so
+/// does a change past the line or file limits.
+pub fn classify_ui_change(files: Vec<ChangedFile>, policy: UiReviewPolicy) -> UiChange {
+    let lines: i64 = 0
+    let count: i64 = 0
+    let screens: Vec<str> = []
+    let themes: Vec<str> = []
+    for file in files {
+        if !matches_path_globs(file.path, policy.paths) { continue }
+        lines += file.lines
+        count += 1
+        if is_new_screen(file) { screens.push(file.path.clone()) }
+        if is_theme_or_tokens(file) { themes.push(file.path.clone()) }
+    }
+    let reasons: Vec<str> = []
+    if policy.new_screens is .Human && screens.len() > 0 { reasons.push("new screen ${list_paths(screens, 2)}") }
+    if policy.theme_or_tokens is .Human && themes.len() > 0 { reasons.push("theme or tokens ${list_paths(themes, 2)}") }
+    if lines > policy.max_changed_lines { reasons.push("${counted(lines, "line")} over maxChangedLines ${policy.max_changed_lines}") }
+    if count > policy.max_changed_files { reasons.push("${counted(count, "file")} over maxChangedFiles ${policy.max_changed_files}") }
+    let small = reasons.len() == 0
+    let text = if small { "small (${counted(lines, "line")}, ${counted(count, "file")})" } else { "large (${std.text.join(reasons, "; ")})" }
+    UiChange { size: if small { .Small } else { .Large }, lines, files: count, reasons, text }
+}
+
+/// A change NF could not measure: large, since a missing measurement never accepts it silently.
+pub fn unmeasured_ui_change(reason: str) -> UiChange {
+    UiChange { size: .Large, lines: 0, files: 0, reasons: [reason.clone()], text: "large ($reason)" }
+}

@@ -1,0 +1,46 @@
+namespace nf.domain
+
+priv fn link_text(link: str) -> str {
+    if parse_thread_link(link) is .Some(found) { "${found.environment}|${found.thread}" } else { "none" }
+}
+
+test "thread links name their environment and thread" {
+    let wrong = ""
+    wrong.push(differs(r##"link_text("t3-thread://v2/4c1f0a72-2f6d-4d38-9f59-2a7b2d1c8e11/thread:delegated-task:comma…"##, link_text("t3-thread://v2/4c1f0a72-2f6d-4d38-9f59-2a7b2d1c8e11/thread:delegated-task:command%3Amcp%3A8f2a1c"), "4c1f0a72-2f6d-4d38-9f59-2a7b2d1c8e11|thread:delegated-task:command:mcp:8f2a1c"))
+    wrong.push(differs(r##""${has_thread_link_scheme("t3-thread://v2/4c1f0a72-2f6d-4d38-9f59-2a7b2d1c8e11/thread:dele…"##, "${has_thread_link_scheme("t3-thread://v2/4c1f0a72-2f6d-4d38-9f59-2a7b2d1c8e11/thread:delegated-task:command%3Amcp%3A8f2a1c")}", "true"))
+    wrong.push(differs(r##"link_text("  t3-thread://v2/4c1f0a72-2f6d-4d38-9f59-2a7b2d1c8e11/thread:a/\u{a}")"##, link_text("  t3-thread://v2/4c1f0a72-2f6d-4d38-9f59-2a7b2d1c8e11/thread:a/\u{a}"), "4c1f0a72-2f6d-4d38-9f59-2a7b2d1c8e11|thread:a"))
+    wrong.push(differs(r##""${has_thread_link_scheme("  t3-thread://v2/4c1f0a72-2f6d-4d38-9f59-2a7b2d1c8e11/thread:a/…"##, "${has_thread_link_scheme("  t3-thread://v2/4c1f0a72-2f6d-4d38-9f59-2a7b2d1c8e11/thread:a/\u{a}")}", "true"))
+    wrong.push(differs(r##"link_text("T3-THREAD://V2/4c1f0a72-2f6d-4d38-9f59-2a7b2d1c8e11/x")"##, link_text("T3-THREAD://V2/4c1f0a72-2f6d-4d38-9f59-2a7b2d1c8e11/x"), "4c1f0a72-2f6d-4d38-9f59-2a7b2d1c8e11|x"))
+    wrong.push(differs(r##""${has_thread_link_scheme("T3-THREAD://V2/4c1f0a72-2f6d-4d38-9f59-2a7b2d1c8e11/x")}""##, "${has_thread_link_scheme("T3-THREAD://V2/4c1f0a72-2f6d-4d38-9f59-2a7b2d1c8e11/x")}", "true"))
+    wrong.push(differs(r##"link_text("")"##, link_text(""), "none"))
+    wrong.push(differs(r##""${has_thread_link_scheme("")}""##, "${has_thread_link_scheme("")}", "false"))
+    wrong.push(differs(r##"link_text("t3-thread://v2/")"##, link_text("t3-thread://v2/"), "none"))
+    wrong.push(differs(r##""${has_thread_link_scheme("t3-thread://v2/")}""##, "${has_thread_link_scheme("t3-thread://v2/")}", "true"))
+    wrong.push(differs(r##"link_text("t3-thread://v2/4c1f0a72-2f6d-4d38-9f59-2a7b2d1c8e11")"##, link_text("t3-thread://v2/4c1f0a72-2f6d-4d38-9f59-2a7b2d1c8e11"), "none"))
+    wrong.push(differs(r##""${has_thread_link_scheme("t3-thread://v2/4c1f0a72-2f6d-4d38-9f59-2a7b2d1c8e11")}""##, "${has_thread_link_scheme("t3-thread://v2/4c1f0a72-2f6d-4d38-9f59-2a7b2d1c8e11")}", "true"))
+    wrong.push(differs(r##"link_text("t3-thread://v2/4c1f0a72-2f6d-4d38-9f59-2a7b2d1c8e11/a/b")"##, link_text("t3-thread://v2/4c1f0a72-2f6d-4d38-9f59-2a7b2d1c8e11/a/b"), "none"))
+    wrong.push(differs(r##""${has_thread_link_scheme("t3-thread://v2/4c1f0a72-2f6d-4d38-9f59-2a7b2d1c8e11/a/b")}""##, "${has_thread_link_scheme("t3-thread://v2/4c1f0a72-2f6d-4d38-9f59-2a7b2d1c8e11/a/b")}", "true"))
+    wrong.push(differs(r##"link_text("t3-thread://v3/4c1f0a72-2f6d-4d38-9f59-2a7b2d1c8e11/a")"##, link_text("t3-thread://v3/4c1f0a72-2f6d-4d38-9f59-2a7b2d1c8e11/a"), "none"))
+    wrong.push(differs(r##""${has_thread_link_scheme("t3-thread://v3/4c1f0a72-2f6d-4d38-9f59-2a7b2d1c8e11/a")}""##, "${has_thread_link_scheme("t3-thread://v3/4c1f0a72-2f6d-4d38-9f59-2a7b2d1c8e11/a")}", "true"))
+    wrong.push(differs(r##"link_text("t3-thread://v2/%zz/a")"##, link_text("t3-thread://v2/%zz/a"), "none"))
+    wrong.push(differs(r##""${has_thread_link_scheme("t3-thread://v2/%zz/a")}""##, "${has_thread_link_scheme("t3-thread://v2/%zz/a")}", "true"))
+    wrong.push(differs(r##"link_text("t3-thread://v2/a/%ff")"##, link_text("t3-thread://v2/a/%ff"), "none"))
+    wrong.push(differs(r##""${has_thread_link_scheme("t3-thread://v2/a/%ff")}""##, "${has_thread_link_scheme("t3-thread://v2/a/%ff")}", "true"))
+    wrong.push(differs(r##"link_text("t3-thread://v2/a/%C3%B1+x")"##, link_text("t3-thread://v2/a/%C3%B1+x"), "a|ñ+x"))
+    wrong.push(differs(r##""${has_thread_link_scheme("t3-thread://v2/a/%C3%B1+x")}""##, "${has_thread_link_scheme("t3-thread://v2/a/%C3%B1+x")}", "true"))
+    wrong.push(differs(r##"link_text("t3-thread://v2/a/b?c")"##, link_text("t3-thread://v2/a/b?c"), "none"))
+    wrong.push(differs(r##""${has_thread_link_scheme("t3-thread://v2/a/b?c")}""##, "${has_thread_link_scheme("t3-thread://v2/a/b?c")}", "true"))
+    wrong.push(differs(r##"link_text("t3-thread://v2/a/b#c")"##, link_text("t3-thread://v2/a/b#c"), "none"))
+    wrong.push(differs(r##""${has_thread_link_scheme("t3-thread://v2/a/b#c")}""##, "${has_thread_link_scheme("t3-thread://v2/a/b#c")}", "true"))
+    wrong.push(differs(r##"link_text("t3code://threads/4c1f0a72-2f6d-4d38-9f59-2a7b2d1c8e11/a")"##, link_text("t3code://threads/4c1f0a72-2f6d-4d38-9f59-2a7b2d1c8e11/a"), "none"))
+    wrong.push(differs(r##""${has_thread_link_scheme("t3code://threads/4c1f0a72-2f6d-4d38-9f59-2a7b2d1c8e11/a")}""##, "${has_thread_link_scheme("t3code://threads/4c1f0a72-2f6d-4d38-9f59-2a7b2d1c8e11/a")}", "false"))
+    wrong.push(differs(r##"link_text("https://example.test/threads/a/b")"##, link_text("https://example.test/threads/a/b"), "none"))
+    wrong.push(differs(r##""${has_thread_link_scheme("https://example.test/threads/a/b")}""##, "${has_thread_link_scheme("https://example.test/threads/a/b")}", "false"))
+    wrong.push(differs(r##"link_text("t3-thread:")"##, link_text("t3-thread:"), "none"))
+    wrong.push(differs(r##""${has_thread_link_scheme("t3-thread:")}""##, "${has_thread_link_scheme("t3-thread:")}", "true"))
+    wrong.push(differs(r##"link_text("t3-thread://v2/a/%")"##, link_text("t3-thread://v2/a/%"), "none"))
+    wrong.push(differs(r##""${has_thread_link_scheme("t3-thread://v2/a/%")}""##, "${has_thread_link_scheme("t3-thread://v2/a/%")}", "true"))
+    wrong.push(differs(r##"link_text("t3-thread://v2/ñ/😀")"##, link_text("t3-thread://v2/ñ/😀"), "ñ|😀"))
+    wrong.push(differs(r##""${has_thread_link_scheme("t3-thread://v2/ñ/😀")}""##, "${has_thread_link_scheme("t3-thread://v2/ñ/😀")}", "true"))
+    assert wrong == ""
+}

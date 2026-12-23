@@ -1,0 +1,25 @@
+namespace nf.store
+
+test "the machine id is created once and read back" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("nf-machine")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let home = child(dir.path(), "new home")
+        let id = machine_id(home)?
+        assert nf.domain.is_ulid(id)
+        assert std.sys.Fs.read_text(child(home, "machine-id"))? == "$id\n"
+        assert machine_id(home)? == id
+        std.sys.write_text(child(home, "machine-id"), "  01ARZ3NDEKTSV4RRFFQ69G5FAV\r\n")?
+        assert machine_id(home)? == "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+    }
+}
+
+test "a machine-id file that holds something else is left alone" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("nf-machine-other")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        std.sys.write_text(child(dir.path(), "machine-id"), "not an id")?
+        assert nf.domain.is_ulid(machine_id(dir.path())?)
+        assert std.sys.Fs.read_text(child(dir.path(), "machine-id"))? == "not an id"
+    }
+}

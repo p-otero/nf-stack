@@ -1,0 +1,27 @@
+namespace nf.domain
+
+@derive(Eq, Show)
+pub struct ProposedCheck {
+    pub command: str,
+    pub result: nf.contracts.CheckResult,
+    pub detail: str,
+}
+
+/// How a check names the acceptance item it proposes evidence for. It quotes the item, so a proposal
+/// stops counting once the item is rewritten or moves to another position.
+priv fn proposal_detail(position: i64, text: str) -> str { js_trim("proposed for acceptance #$position: $text") }
+
+/// Nobody but the worker has checked it, so it is stored as not run rather than passed.
+pub fn proposal_check(position: i64, text: str, evidence: str) -> ProposedCheck {
+    ProposedCheck { command: evidence.clone(), result: .NotRun, detail: proposal_detail(position, text) }
+}
+
+/// The newest evidence an attempt proposed for the item, or none.
+pub fn proposed_evidence(checks: Vec<nf.contracts.AttemptCheck>, position: i64, text: str) -> Option<str> {
+    let detail = proposal_detail(position, text)
+    let found: Option<str> = .None
+    for check in checks {
+        if check.result is .NotRun && check.detail == .Some(detail.clone()) { found = .Some(check.command.clone()) }
+    }
+    found
+}

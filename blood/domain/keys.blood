@@ -1,0 +1,172 @@
+namespace nf.domain
+
+/// Keys recorded before project prefixes: `T-001`, `T-001-A1`, still accepted everywhere.
+pub const LEGACY_TASK_PREFIX: str = "T"
+
+priv const MAX_PREFIX_LENGTH: u64 = 8
+
+@derive(Eq, Show)
+pub struct AttemptKeyParts {
+    /// The task part as written; the store normalizes it.
+    pub task_ref: str,
+    pub seq: i64,
+}
+
+pub fn format_task_key(prefix: str, seq: i64) -> str { "$prefix-${padded(seq, 3)}" }
+
+pub fn format_attempt_key(task_key: str, seq: i64) -> str { "$task_key-A$seq" }
+
+priv fn is_digits(text: str) -> bool {
+    let raw: [u8] = text
+    for c in raw {
+        if !is_digit(c) { return false }
+    }
+    raw.len > 0
+}
+
+/// 1 to 8 ASCII letters or digits, in either case.
+priv fn is_prefix(text: str) -> bool {
+    let raw: [u8] = text
+    for c in raw {
+        if !(is_digit(c) || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) { return false }
+    }
+    raw.len > 0 && raw.len <= MAX_PREFIX_LENGTH
+}
+
+/// The prefix and digits of `NF-018`, or none.
+priv fn split_task_key(text: str) -> Option<(str, str)> {
+    let at = text.find("-") ?? return .None
+    let prefix = text[0..at].clone()
+    let digits = text[at + 1..].clone()
+    if is_prefix(prefix) && is_digits(digits) { .Some((prefix, digits)) } else { .None }
+}
+
+priv fn legacy_digits(text: str) -> Option<str> {
+    if !text.starts_with("T") && !text.starts_with("t") { return .None }
+    let digits = text[(if text[1..].starts_with("-") { 2u64 } else { 1u64 })..].clone()
+    if is_digits(digits) { .Some(digits) } else { .None }
+}
+
+/// Accepts the project's own prefixed key (`NF-018`) and the legacy form (`t-18`, `T18`), and
+/// returns the canonical prefixed key.
+pub fn normalize_task_key(prefix: str, input: str) -> str fails { nf.contracts.NfError } {
+    let text = js_trim(input)
+    if legacy_digits(text) is .Some(digits) { return format_task_key(prefix, digits_number(digits)) }
+    if split_task_key(text) is .Some((own, digits)) && js_upper(own) == prefix {
+        return format_task_key(prefix, digits_number(digits))
+    }
+    fail nf.contracts.NfError {
+        code: "bad_key",
+        message: "invalid task key '$input' (expected ${format_task_key(prefix, 1)} or ${format_task_key(LEGACY_TASK_PREFIX, 1)})",
+    }
+}
+
+pub fn task_seq(key: str) -> Option<i64> {
+    let .Some((_, digits)) = split_task_key(key) else { return .None }
+    .Some(digits_number(digits))
+}
+
+/// Where the last `-A<n>` of `text` starts, when `<n>` is all that follows.
+priv fn attempt_suffix(text: str, fold: bool) -> Option<u64> {
+    let raw: [u8] = text
+    let at = raw.len
+    while at > 0 && is_digit(raw[at - 1]) { at -= 1 }
+    if at == raw.len || at < 2 || raw[at - 2] != '-' { return .None }
+    if raw[at - 1] == 'A' || (fold && raw[at - 1] == 'a') { .Some(at - 2) } else { .None }
+}
+
+/// `NF-018-A2` as `NF-018` and 2.
+pub fn split_attempt_key(input: str) -> AttemptKeyParts fails { nf.contracts.NfError } {
+    let text = js_trim(input)
+    if attempt_suffix(text, true) is .Some(at) && at > 0 && !text.contains("\n") {
+        let seq = digits_number(text[at + 2..])
+        return AttemptKeyParts { task_ref: text[0..at].clone(), seq }
+    }
+    fail nf.contracts.NfError {
+        code: "bad_key",
+        message: "invalid attempt key '$input' (expected <prefix>-001-A1 or T-001-A1)",
+    }
+}
+
+pub fn attempt_seq(key: str) -> Option<i64> {
+    let .Some(at) = attempt_suffix(key, false) else { return .None }
+    .Some(digits_number(key[at + 2..]))
+}
+
+/// `xyz` as `XYZ`; prefixes are uppercase letters and digits, unique per store.
+pub fn normalize_prefix(input: str) -> str fails { nf.contracts.NfError } {
+    let prefix = js_upper(js_trim(input))
+    if is_prefix(prefix) { return prefix }
+    fail nf.contracts.NfError {
+        code: "bad_prefix",
+        message: "invalid project prefix '$input' (1-8 uppercase letters or digits)",
+    }
+}
+
+/// The words of a name, uppercase: cut at anything but letters and digits, and at `aB`.
+priv fn name_words(name: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let word = ""
+    let before: u8 = 0
+    let raw: [u8] = name
+    for i in 0..raw.len {
+        let c = raw[i]
+        let upper = c >= 'A' && c <= 'Z'
+        let lower = c >= 'a' && c <= 'z'
+        let joins = upper || lower || is_digit(c)
+        let hump = upper && ((before >= 'a' && before <= 'z') || is_digit(before))
+        if (!joins || hump) && word.len() > 0 {
+            out.push(word)
+            word = ""
+        }
+        if joins { word.push(std.text.upper(name[i..i + 1])) }
+        before = c
+    }
+    if word.len() > 0 { out.push(word) }
+    out
+}
+
+priv fn first_chars(text: str, count: u64) -> str { text[0..(if count < text.len() { count } else { text.len() })].clone() }
+
+/// Letters a derived prefix may grow through. The first word comes first (up to two letters), then
+/// the initials of the other words, then the remaining letters in reading order: `oxlint-rules`
+/// yields `OXRLINTULES`, `nf-stack` yields `NFSTACK`.
+priv fn prefix_stream(name: str) -> str {
+    let words = name_words(name)
+    if words.len() == 0 { return "" }
+    let out = first_chars(words[0], 2)
+    for i in 1..words.len() { out.push(words[i][0..1]) }
+    if words[0].len() > 2 { out.push(words[0][2..]) }
+    for i in 1..words.len() { out.push(words[i][1..]) }
+    first_chars(out, MAX_PREFIX_LENGTH)
+}
+
+/// The documented derivation: a two-letter first word is already an abbreviation and becomes the
+/// prefix (`nf-stack` gives `NF`); otherwise the first two letters of the first word plus the first
+/// letter of the following words (`oxlint-rules` gives `OXR`, `demo` gives `DE`).
+pub fn derive_project_prefix(name: str) -> str {
+    let stream = prefix_stream(name)
+    if stream.len() == 0 { return "NF" }
+    let words = name_words(name)
+    first_chars(stream, if words.len() == 1 || words[0].len() <= 2 { 2 } else { 3 })
+}
+
+priv fn numbered(stem: str, n: u64) -> str {
+    let suffix = "$n"
+    "${first_chars(stem, MAX_PREFIX_LENGTH - suffix.len())}$suffix"
+}
+
+/// `name`'s prefix, extended with its following letters (then a number) until it is free.
+pub fn unique_project_prefix(name: str, taken: Set<str>) -> str {
+    let stream = prefix_stream(name)
+    let base = derive_project_prefix(name)
+    if !taken.contains(base) { return base }
+    for length in base.len() + 1..=stream.len() {
+        let candidate = first_chars(stream, length)
+        if !taken.contains(candidate) { return candidate }
+    }
+    let stem = if stream.len() > 0 { stream } else { base }
+    let n: u64 = 2
+    while taken.contains(numbered(stem, n)) { n += 1 }
+    numbered(stem, n)
+}

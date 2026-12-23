@@ -1,0 +1,45 @@
+namespace nf.store
+
+/// SQLite's text for an error that reached us without one: a failed commit is rolled back before
+/// anyone can read its message.
+priv fn error_text(e: sql.Error) -> str {
+    match e {
+        .Busy | .Timeout => "database is locked",
+        .Connection => "unable to open database file",
+        .UniqueViolation => "UNIQUE constraint failed",
+        .ForeignKeyViolation => "FOREIGN KEY constraint failed",
+        .Constraint => "constraint failed",
+        _ => "$e",
+    }
+}
+
+/// A `sql.Error` as the error the CLI prints.
+pub fn sql_error(e: sql.Error) -> nf.contracts.NfError {
+    nf.contracts.NfError { code: "store_failed", message: error_text(e) }
+}
+
+/// The error of the statement that just failed, in SQLite's own words.
+priv fn statement_error(e: sql.Error) -> nf.contracts.NfError needs { nf.sqlite.Info } {
+    let text = nf.sqlite.Info.last_message()
+    if e is .Busy || text.is_empty() || text == "not an error" { return sql_error(e) }
+    nf.contracts.NfError { code: "store_failed", message: text }
+}
+
+priv fn io_error(e: std.sys.IoError) -> nf.contracts.NfError {
+    nf.contracts.NfError { code: "store_failed", message: "$e" }
+}
+
+priv fn exec(q: sql.Query) needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let done: Result<i64, sql.Error> = try q.exec()
+    if done is .Err(e) { fail statement_error(e) }
+}
+
+priv fn rows<T: sql.Row>(q: sql.Query) -> Vec<T> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let found: Result<Vec<T>, sql.Error> = try q.query_as<T>()
+    match move found { .Ok(v) => move v, .Err(e) => fail statement_error(e) }
+}
+
+priv fn number(q: sql.Query) -> i64 needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let found: Result<i64, sql.Error> = try q.scalar<i64>()
+    match found { .Ok(n) => n, .Err(e) => fail statement_error(e) }
+}

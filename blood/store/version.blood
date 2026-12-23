@@ -1,0 +1,50 @@
+namespace nf.store
+
+priv const HEADER_BYTES: u64 = 64
+/// `user_version` sits at offset 60 of the database header (SQLite file format).
+priv const USER_VERSION_OFFSET: u64 = 60
+priv const NPM_UPDATE: str = "npm i -g @p.otero/nf-stack@latest"
+priv const CHECKOUT_UPDATE: str = "git pull && bun install"
+
+priv fn from_npm(program: str) -> bool {
+    std.text.ascii_lower_str("/$program").replace("\\", "/").contains("/node_modules/")
+}
+
+/// How to update the nf at `program`, from an npm install or a checkout.
+pub fn update_command(program: str) -> str {
+    if from_npm(program) { NPM_UPDATE } else { CHECKOUT_UPDATE }
+}
+
+/// A store written by a newer nf: refuse it instead of reading or writing it.
+priv fn newer_store(current: i64, program: str) -> nf.contracts.NfError {
+    let place = if from_npm(program) { "" } else { " in its checkout" }
+    nf.contracts.NfError {
+        code: "store_too_new",
+        message: "store schema v$current is newer than this nf (v$LATEST_VERSION); update nf with '${update_command(program)}'$place",
+    }
+}
+
+priv fn user_version() -> i64 needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    number(sql"PRAGMA user_version")?
+}
+
+priv fn read_header(file: str) -> std.bytes.Bytes needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(file, .Read)?
+    let header = std.bytes.Bytes.with_capacity(HEADER_BYTES)
+    let read = try std.sys.Fs.read_at(fd, 0, HEADER_BYTES, mut header)
+    std.sys.Fs.close(move fd)?
+    let _ = read?
+    header
+}
+
+/// The version in the header of `file`, read without SQLite so that a store from a newer nf is
+/// refused before any connection can journal, checkpoint or switch it to WAL. A version still in the
+/// write-ahead log reads as the older value and is caught once the store is open.
+priv fn stored_version(file: str) -> Option<i64> needs { std.sys.Fs } {
+    let read = try read_header(file)
+    let Option.Some(header) = read.ok() else { return .None }
+    if header.len() < HEADER_BYTES || !header.view_of().starts_with(b"SQLite format 3\0") { return .None }
+    let version: i64 = 0
+    for i in 0u64..4 { version = version * 256 + header.byte(USER_VERSION_OFFSET + i).to_i64() }
+    .Some(version)
+}

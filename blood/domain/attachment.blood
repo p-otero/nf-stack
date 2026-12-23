@@ -1,0 +1,48 @@
+namespace nf.domain
+
+/// `path.extname`: from the last dot of the file name, unless the name starts with it.
+pub fn path_extension(path: str) -> str {
+    let name = path.clone()
+    if last_index(name, "/") is .Some(at) { name = name[at + 1..].clone() }
+    if std.os.target() is .Windows && last_index(name, "\\") is .Some(at) { name = name[at + 1..].clone() }
+    let dot = name.rfind(".") ?? 0
+    if dot == 0 || name == ".." { "" } else { name[dot..].clone() }
+}
+
+pub fn attachment_extension(file: str) -> str { js_lower(path_extension(file)) }
+
+pub fn is_screenshot_file(file: str) -> bool { nf.contracts.screenshot_extensions().contains(attachment_extension(file)) }
+
+pub fn is_recording_file(file: str) -> bool { nf.contracts.recording_extensions().contains(attachment_extension(file)) }
+
+/// A name kept to characters any file system takes.
+priv fn attachment_slug(name: str) -> str {
+    let out = ""
+    let replaced = false
+    let text = js_lower(js_trim(name))
+    let raw: [u8] = text
+    for i in 0..raw.len {
+        let c = raw[i]
+        if is_digit(c) || (c >= 'a' && c <= 'z') || c == '.' || c == '_' || c == '-' {
+            out.push(text[i..i + 1])
+            replaced = false
+        } else if !replaced {
+            out.push("-")
+            replaced = true
+        }
+    }
+    let slug = out.trim_matches("-.")
+    if slug.len() == 0 { "attachment" } else { slug }
+}
+
+/// Content-hashed: the same file attached twice lands on one path, so a copy never overwrites.
+pub fn attachment_file_name(name: str, extension: str, sha256: str) -> str {
+    "${attachment_slug(name)}-${utf16_slice(sha256, 0, 12)}$extension"
+}
+
+pub fn artifact_directory(home: str, project_name: str, task_key: str, attempt_key: str) -> str {
+    let flavor = std.path.host_flavor()
+    let path = home.clone()
+    for part in ["artifacts", attachment_slug(project_name), task_key.clone(), attempt_key.clone()] { path = std.path.join_in(flavor, path, part) }
+    std.path.normalize_in(flavor, path)
+}

@@ -1,0 +1,196 @@
+namespace nf.domain
+
+/// The farthest instant a JavaScript `Date` holds, either way from the epoch.
+priv const MAX_DATE_MS: i64 = 8_640_000_000_000_000
+priv const DAY_MS: i64 = 86_400_000
+
+/// What a date text says. `Local` names no zone: it is wall time where NF runs, given here as if
+/// that zone were UTC, and whoever has the clock takes its offset away.
+@derive(Eq, Copy, Show)
+pub enum ParsedDate {
+    Utc(i64),
+    Local(i64),
+}
+
+/// Reads one date text from left to right.
+priv struct Reader {
+    text: str,
+    at: u64,
+}
+
+priv fn Reader.peek(r: Reader) -> u8 { if r.at < r.text.len() { r.text.byte(r.at) } else { 0 } }
+
+priv fn Reader.accept(mut r: Reader, c: u8) -> bool {
+    if r.at < r.text.len() && r.peek() == c {
+        r.at += 1
+        return true
+    }
+    false
+}
+
+priv fn Reader.done(r: Reader) -> bool { r.at == r.text.len() }
+
+priv fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+/// A number of `least` to `most` digits.
+priv fn Reader.digits(mut r: Reader, least: u64, most: u64) -> Option<i64> {
+    let from = r.at
+    let value: i64 = 0
+    while r.at - from < most && is_digit(r.peek()) {
+        value = value * 10 + (r.peek() - '0').to_i64()
+        r.at += 1
+    }
+    if r.at - from < least {
+        r.at = from
+        return .None
+    }
+    .Some(value)
+}
+
+/// `Date.UTC(year, month - 1, day)`: a day past the month's end runs into the next month.
+priv fn day_ms(year: i64, month: i64, day: i64) -> i64 {
+    let first = std.time.Date { year: year.to_i32(), month: std.time.Month(month.to_u8()), day: std.time.Day(1) }
+    (std.time.days_from_civil(first) + day - 1) * DAY_MS
+}
+
+priv fn in_range(ms: i64) -> Option<i64> {
+    if ms > MAX_DATE_MS || ms < 0 - MAX_DATE_MS { .None } else { .Some(ms) }
+}
+
+/// The fraction after the seconds, cut to milliseconds.
+priv fn Reader.fraction(mut r: Reader) -> Option<i64> {
+    if !r.accept('.') { return .Some(0) }
+    let from = r.at
+    let ms: i64 = 0
+    while is_digit(r.peek()) {
+        if r.at - from < 3 { ms = ms * 10 + (r.peek() - '0').to_i64() }
+        r.at += 1
+    }
+    let count = r.at - from
+    if count == 0 { return .None }
+    for _i in count..3 { ms *= 10 }
+    .Some(ms)
+}
+
+/// `HH:MM[:SS[.fff]]`, in milliseconds from midnight. `24:00:00` is the next midnight.
+priv fn Reader.time(mut r: Reader) -> Option<i64> {
+    let .Some(hour) = r.digits(2, 2) else { return .None }
+    if !r.accept(':') { return .None }
+    let .Some(minute) = r.digits(2, 2) else { return .None }
+    let second: i64 = 0
+    let ms: i64 = 0
+    if r.accept(':') {
+        let .Some(seconds) = r.digits(2, 2) else { return .None }
+        let .Some(fraction) = r.fraction() else { return .None }
+        second = seconds
+        ms = fraction
+    }
+    let midnight = hour == 24 && minute == 0 && second == 0 && ms == 0
+    if (hour > 23 && !midnight) || minute > 59 || second > 59 { return .None }
+    .Some(((hour * 60 + minute) * 60 + second) * 1000 + ms)
+}
+
+/// `Z`, `UTC`, `GMT` or `+HH[:]MM`, in minutes east; `.None` for anything else.
+priv fn Reader.zone(mut r: Reader) -> Option<i64> {
+    if r.accept('Z') || r.accept('z') { return .Some(0) }
+    let rest = std.text.upper(r.text[r.at..])
+    if rest == "UTC" || rest == "GMT" {
+        r.at += 3
+        return .Some(0)
+    }
+    let west = r.peek() == '-'
+    if !r.accept('+') && !r.accept('-') { return .None }
+    let .Some(hours) = r.digits(2, 2) else { return .None }
+    let _ = r.accept(':')
+    let .Some(minutes) = r.digits(2, 2) else { return .None }
+    if hours > 23 || minutes > 59 { return .None }
+    let offset = hours * 60 + minutes
+    .Some(if west { 0 - offset } else { offset })
+}
+
+priv fn Reader.year(mut r: Reader) -> Option<i64> {
+    let negative = r.peek() == '-'
+    if r.accept('+') || r.accept('-') {
+        let .Some(year) = r.digits(6, 6) else { return .None }
+        if negative && year == 0 { return .None }
+        return .Some(if negative { 0 - year } else { year })
+    }
+    r.digits(4, 4)
+}
+
+/// `Date.parse(text)` for the ISO forms, with a space or a `T` before the time. Node also reads
+/// looser texts such as `Jan 2 2026`; no NF source writes them, and here they are not dates.
+pub fn parse_date(text: str) -> Option<ParsedDate> {
+    let trimmed = js_trim(text)
+    let padded = trimmed.len() != text.len()
+    let r = Reader { text: trimmed, at: 0 }
+    let .Some(year) = r.year() else { return .None }
+    let month: i64 = 1
+    let day: i64 = 1
+    let strict = !padded
+    if r.accept('-') {
+        let from = r.at
+        let .Some(found) = r.digits(1, 2) else { return .None }
+        strict = strict && r.at - from == 2
+        month = found
+        if r.accept('-') {
+            let start = r.at
+            let .Some(number) = r.digits(1, 2) else { return .None }
+            strict = strict && r.at - start == 2
+            day = number
+        } else if !strict {
+            return .None
+        }
+    }
+    if month < 1 || month > 12 || day < 1 || day > 31 { return .None }
+    let date = day_ms(year, month, day)
+    if r.done() { return if strict { utc(date) } else { local(date) } }
+    let spaced = r.peek() == ' '
+    if !r.accept('T') && !r.accept('t') && !r.accept(' ') { return .None }
+    let .Some(time) = r.time() else { return .None }
+    if r.done() { return local(date + time) }
+    if spaced || padded { let _ = r.accept(' ') }
+    let .Some(offset) = r.zone() else { return .None }
+    if !r.done() { return .None }
+    utc(date + time - offset * 60_000)
+}
+
+priv fn utc(ms: i64) -> Option<ParsedDate> { if in_range(ms) is .Some(at) { .Some(.Utc(at)) } else { .None } }
+
+priv fn local(ms: i64) -> Option<ParsedDate> { if in_range(ms) is .Some(at) { .Some(.Local(at)) } else { .None } }
+
+/// `Date.parse(text)` for a text that names its instant; `.None` is `NaN`. Wall time without a
+/// zone is `.None` too: a caller that takes such texts from outside uses `parse_date`.
+pub fn date_ms(text: str) -> Option<i64> {
+    if parse_date(text) is .Some(.Utc(ms)) { .Some(ms) } else { .None }
+}
+
+priv fn padded(n: i64, width: u64) -> str {
+    let digits = "$n"
+    let out = ""
+    for _i in digits.len()..width { out.push("0") }
+    out.push(digits)
+    out
+}
+
+/// `new Date(ms).toISOString()`.
+pub fn iso_text(ms: i64) -> str {
+    let days = ms / DAY_MS
+    let rest = ms % DAY_MS
+    if rest < 0 {
+        rest += DAY_MS
+        days -= 1
+    }
+    let date = std.time.civil_from_days(days)
+    let year = date.year.to_i64()
+    let shown = if year >= 0 && year <= 9999 {
+        padded(year, 4)
+    } else {
+        let size = if year < 0 { 0 - year } else { year }
+        "${if year < 0 { "-" } else { "+" }}${padded(size, 6)}"
+    }
+    let month: u8 = date.month
+    let day: u8 = date.day
+    let seconds = rest / 1000
+    "$shown-${padded(month.to_i64(), 2)}-${padded(day.to_i64(), 2)}T${padded(seconds / 3600, 2)}:${padded(seconds / 60 % 60, 2)}:${padded(seconds % 60, 2)}.${padded(rest % 1000, 3)}Z"
+}

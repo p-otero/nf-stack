@@ -1,0 +1,53 @@
+namespace nf.domain
+
+/// `#1 (it builds), #2 (it ships)`: the items a refusal or a note names.
+pub fn acceptance_refs(items: Vec<nf.contracts.AcceptanceItem>) -> str {
+    std.text.join(["#${item.position} (${item.text})" for item in items], ", ")
+}
+
+/// A result checked before the current implementation or repair started.
+pub fn is_stale_result(item: nf.contracts.AcceptanceItem) -> bool { item.stale_since is .Some(_) }
+
+/// Passed on the current work.
+pub fn is_passing(item: nf.contracts.AcceptanceItem) -> bool { item.result is .Pass && !is_stale_result(item) }
+
+pub fn needs_check(item: nf.contracts.AcceptanceItem) -> bool { item.result is .Unverified || is_stale_result(item) }
+
+/// `checked on T-001-A1, before T-001-A2 started`; empty for a result that is not stale.
+pub fn stale_origin(item: nf.contracts.AcceptanceItem) -> str {
+    let .Some(since) = item.stale_since else { return "" }
+    let on = if item.attempt is .Some(attempt) { " on $attempt," } else { "" }
+    "checked$on before $since started"
+}
+
+pub fn check_command(task_key: str, position: i64, result: str) -> str {
+    "nf task check $task_key --item $position --result $result --evidence \"<evidence>\""
+}
+
+/// `#1 fail`, `#2 stale pass`.
+pub fn result_ref(item: nf.contracts.AcceptanceItem) -> str {
+    "#${item.position} ${if is_stale_result(item) { "stale " } else { "" }}${item.result.text()}"
+}
+
+/// `result_ref`, and for a stale result where it was checked and how to confirm it.
+pub fn unmet_ref(task_key: str, item: nf.contracts.AcceptanceItem) -> str {
+    if !is_stale_result(item) { return result_ref(item) }
+    "${result_ref(item)} (${stale_origin(item)}; confirm it with '${check_command(task_key, item.position, "pass|fail")}')"
+}
+
+/// Why the items in `pending` keep a task out of review.
+pub fn pending_acceptance_text(pending: Vec<nf.contracts.AcceptanceItem>) -> str {
+    let unverified: Vec<nf.contracts.AcceptanceItem> = []
+    let stale: Vec<str> = []
+    for item in pending {
+        if is_stale_result(item) {
+            stale.push("#${item.position} (${item.text}; ${stale_origin(item)})")
+        } else {
+            unverified.push(item.clone())
+        }
+    }
+    let parts: Vec<str> = []
+    if unverified.len() > 0 { parts.push("acceptance unverified: ${acceptance_refs(unverified)}") }
+    if stale.len() > 0 { parts.push("acceptance stale: ${std.text.join(stale, ", ")}") }
+    std.text.join(parts, "; ")
+}

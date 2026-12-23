@@ -1,0 +1,96 @@
+namespace nf.domain
+
+priv fn reset_text(provider: str, model: str, detail: Option<str>) -> str {
+    let .Some(found) = parse_quota_reset(provider, model, detail, 1796551200000) else { return "none" }
+    "${found.reset_at} ${found.provider}"
+}
+
+test "quota failures are told from throttling" {
+    let wrong = ""
+    wrong.push(differs(r##""${is_quota_failure(.Some("quota"), .None)}""##, "${is_quota_failure(.Some("quota"), .None)}", "true"))
+    wrong.push(differs(r##""${is_quota_failure(.Some("throttled"), .None)}""##, "${is_quota_failure(.Some("throttled"), .None)}", "false"))
+    wrong.push(differs(r##""${is_quota_failure(.None, .None)}""##, "${is_quota_failure(.None, .None)}", "false"))
+    wrong.push(differs(r##""${is_quota_failure(.Some("throttled"), .Some(r##"{"error":{"code":"1308","message":"Your …"##, "${is_quota_failure(.Some("throttled"), .Some(r##"{"error":{"code":"1308","message":"Your limit will reset at 2026-12-07 06:54:00"}}"##))}", "true"))
+    wrong.push(differs(r##""${is_quota_failure(.Some("throttled"), .Some("429: Usage limit reached for 5 hour"))}""##, "${is_quota_failure(.Some("throttled"), .Some("429: Usage limit reached for 5 hour"))}", "true"))
+    wrong.push(differs(r##""${is_quota_failure(.Some("throttled"), .Some(r##"{"error":{"type":"insufficient_quota","m…"##, "${is_quota_failure(.Some("throttled"), .Some(r##"{"error":{"type":"insufficient_quota","message":"quota exceeded"}}"##))}", "true"))
+    wrong.push(differs(r##""${is_quota_failure(.Some("throttled"), .Some("You have hit your ChatGPT usage limit (plus…"##, "${is_quota_failure(.Some("throttled"), .Some("You have hit your ChatGPT usage limit (plus plan)."))}", "true"))
+    wrong.push(differs(r##""${is_quota_failure(.Some("throttled"), .Some("429 Too Many Requests. Please slow down."))…"##, "${is_quota_failure(.Some("throttled"), .Some("429 Too Many Requests. Please slow down."))}", "false"))
+    wrong.push(differs(r##""${is_quota_failure(.Some("throttled"), .Some("Rate limit reached for requests"))}""##, "${is_quota_failure(.Some("throttled"), .Some("Rate limit reached for requests"))}", "false"))
+    wrong.push(differs(r##""${is_quota_failure(.Some("throttled"), .Some("billing HARD limit"))}""##, "${is_quota_failure(.Some("throttled"), .Some("billing HARD limit"))}", "true"))
+    wrong.push(differs(r##""${is_quota_failure(.Some("throttled"), .Some("code: 1308"))}""##, "${is_quota_failure(.Some("throttled"), .Some("code: 1308"))}", "true"))
+    wrong.push(differs(r##""${is_quota_failure(.Some("throttled"), .Some("code: 13080"))}""##, "${is_quota_failure(.Some("throttled"), .Some("code: 13080"))}", "false"))
+    wrong.push(differs(r##""${is_quota_failure(.Some("throttled"), .Some("Your limit will\u{a}reset"))}""##, "${is_quota_failure(.Some("throttled"), .Some("Your limit will\u{a}reset"))}", "false"))
+    wrong.push(differs(r##""${is_quota_failure(.Some("throttled"), .Some(""))}""##, "${is_quota_failure(.Some("throttled"), .Some(""))}", "false"))
+    assert wrong == ""
+}
+
+test "the vendor of a route" {
+    let wrong = ""
+    wrong.push(differs(r##"route_vendor("pi", "zai/glm-5.3")"##, route_vendor("pi", "zai/glm-5.3"), "zai"))
+    wrong.push(differs(r##"route_vendor("OpenAI", "gpt-6-luna")"##, route_vendor("OpenAI", "gpt-6-luna"), "openai"))
+    wrong.push(differs(r##"route_vendor("pi", "/x")"##, route_vendor("pi", "/x"), "pi"))
+    wrong.push(differs(r##"route_vendor("pi", "Z-AI/a/b")"##, route_vendor("pi", "Z-AI/a/b"), "z-ai"))
+    assert wrong == ""
+}
+
+test "provider resets are read like the TS" {
+    let wrong = ""
+    wrong.push(differs(r##"reset_text("pi", "zai/glm-5.3", .Some(r##"{"error":{"code":"1308","message":"Your limit wi…"##, reset_text("pi", "zai/glm-5.3", .Some(r##"{"error":{"code":"1308","message":"Your limit will reset at 2026-12-07 06:54:00"}}"##)), "2026-12-06T22:54:00.000Z zai"))
+    wrong.push(differs(r##"reset_text("pi", "zai/glm-5.3", .Some("429: Usage limit reached for 5 hour, your limit wil…"##, reset_text("pi", "zai/glm-5.3", .Some("429: Usage limit reached for 5 hour, your limit will reset at 2026-12-07 06:54.")), "2026-12-06T22:54:00.000Z zai"))
+    wrong.push(differs(r##"reset_text("pi", "zai/glm-5.3", .Some(r##"{"error":{"code":"1308","message":"Your 5-hour u…"##, reset_text("pi", "zai/glm-5.3", .Some(r##"{"error":{"code":"1308","message":"Your 5-hour usage limit will reset at 2026-12-07T06:54:00Z"}}"##)), "2026-12-07T06:54:00.000Z zai"))
+    wrong.push(differs(r##"reset_text("pi", "zai/glm-5.3", .Some(r##"{"error":{"code":"1308","message":"Your 5-hour u…"##, reset_text("pi", "zai/glm-5.3", .Some(r##"{"error":{"code":"1308","message":"Your 5-hour usage limit will reset at 2026-12-07T14:54:00+08:00"}}"##)), "2026-12-07T06:54:00.000Z zai"))
+    wrong.push(differs(r##"reset_text("pi", "opencode-go/glm-5.3-flash", .Some(r##"429 Too Many Requests: {"error":{"…"##, reset_text("pi", "opencode-go/glm-5.3-flash", .Some(r##"429 Too Many Requests: {"error":{"code":"1308","message":"5-hour limit resets at 2026-12-07 06:54:00"}}"##)), "2026-12-06T22:54:00.000Z zai"))
+    wrong.push(differs(r##"reset_text("pi", "openai-codex/gpt-6-luna", .Some("You have hit your usage limit. Resets a…"##, reset_text("pi", "openai-codex/gpt-6-luna", .Some("You have hit your usage limit. Resets at 2026-12-06T12:30:00Z.")), "2026-12-06T12:30:00.000Z openai"))
+    wrong.push(differs(r##"reset_text("pi", "openai-codex/gpt-6-luna", .Some("Usage limit reached. Please try again i…"##, reset_text("pi", "openai-codex/gpt-6-luna", .Some("Usage limit reached. Please try again in 1 hour 23 minutes.")), "2026-12-06T11:23:00.000Z openai"))
+    wrong.push(differs(r##"reset_text("pi", "openai/gpt-6.1-sol", .Some("Rate limit reached for requests. Please try …"##, reset_text("pi", "openai/gpt-6.1-sol", .Some("Rate limit reached for requests. Please try again in 1.5s.")), "2026-12-06T10:00:01.500Z openai"))
+    wrong.push(differs(r##"reset_text("pi", "openai-codex/gpt-6-luna", .Some("You have hit your usage limit. Try agai…"##, reset_text("pi", "openai-codex/gpt-6-luna", .Some("You have hit your usage limit. Try again at 10:48 PM.")), "none"))
+    wrong.push(differs(r##"reset_text("claudeAgent", "claude-sonnet-5-5", .Some("Usage limit reached. Try again in 1 …"##, reset_text("claudeAgent", "claude-sonnet-5-5", .Some("Usage limit reached. Try again in 1 hour.")), "none"))
+    wrong.push(differs(r##"reset_text("codex", "gpt-6", .Some("available in 2d 3h 4m 5s 6ms; or later in 1s"))"##, reset_text("codex", "gpt-6", .Some("available in 2d 3h 4m 5s 6ms; or later in 1s")), "2026-12-08T13:04:05.006Z openai"))
+    wrong.push(differs(r##"reset_text("codex", "gpt-6", .Some("resets in 3 days, 2 hrs and 1 min.\u{a}Then 5h"))"##, reset_text("codex", "gpt-6", .Some("resets in 3 days, 2 hrs and 1 min.\u{a}Then 5h")), "2026-12-09T12:01:00.000Z openai"))
+    wrong.push(differs(r##"reset_text("codex", "gpt-6", .Some("try again in a while"))"##, reset_text("codex", "gpt-6", .Some("try again in a while")), "none"))
+    wrong.push(differs(r##"reset_text("codex", "gpt-6", .Some("try again in 40 days"))"##, reset_text("codex", "gpt-6", .Some("try again in 40 days")), "none"))
+    wrong.push(differs(r##"reset_text("codex", "gpt-6", .Some("try again at 2026-12-06T09:00:00Z or reset at 2026-12-…"##, reset_text("codex", "gpt-6", .Some("try again at 2026-12-06T09:00:00Z or reset at 2026-12-06T11:00+01:30 or resets at 2026-12-08T00:00:00.5-0200, try again in 1h")), "2026-12-08T02:00:00.500Z openai"))
+    wrong.push(differs(r##"reset_text("codex", "gpt-6", .Some("try again at 2026-02-31T09:00:00Z, try again in 1h"))"##, reset_text("codex", "gpt-6", .Some("try again at 2026-02-31T09:00:00Z, try again in 1h")), "none"))
+    wrong.push(differs(r##"reset_text("pi", "zai/glm-5.3", .Some(r##"{"error":{"code":"1308","message":"Your limit wi…"##, reset_text("pi", "zai/glm-5.3", .Some(r##"{"error":{"code":"1308","message":"Your limit will reset at 2126-12-07 18:00:00"}}"##)), "none"))
+    wrong.push(differs(r##"reset_text("pi", "zai/glm-5.3", .Some(r##"{"error":{"code":"1308","message":"Your limit wi…"##, reset_text("pi", "zai/glm-5.3", .Some(r##"{"error":{"code":"1308","message":"Your limit will reset at 2027-01-11 18:00:00"}}"##)), "none"))
+    wrong.push(differs(r##"reset_text("pi", "zai/glm-5.3", .Some(r##"{"error":{"code":"1308","message":"Your limit wi…"##, reset_text("pi", "zai/glm-5.3", .Some(r##"{"error":{"code":"1308","message":"Your limit will reset at 2027-01-09 18:00:00"}}"##)), "2027-01-09T10:00:00.000Z zai"))
+    wrong.push(differs(r##"reset_text("pi", "zai/glm-5.3", .Some(r##"{"error":{"code":"1308","message":"Your limit wi…"##, reset_text("pi", "zai/glm-5.3", .Some(r##"{"error":{"code":"1308","message":"Your limit will reset at 2026-12-05 06:54:00"}}"##)), "none"))
+    wrong.push(differs(r##"reset_text("pi", "zai/glm-5.3", .Some(r##"{"error":{"code":"1308","message":"Your limit wi…"##, reset_text("pi", "zai/glm-5.3", .Some(r##"{"error":{"code":"1308","message":"Your limit will reset at 2026-12-10 07:18:02 UTC"}}"##)), "2026-12-10T07:18:02.000Z zai"))
+    wrong.push(differs(r##"reset_text("pi", "zai/glm-5.3", .Some(r##"{"error":{"code":"1308","message":"Your limit wi…"##, reset_text("pi", "zai/glm-5.3", .Some(r##"{"error":{"code":"1308","message":"Your limit will reset at 2026-12-10 07:18:02 GMT"}}"##)), "2026-12-10T07:18:02.000Z zai"))
+    wrong.push(differs(r##"reset_text("pi", "zai/glm-5.3", .Some("Your 5-hour usage limit will reset at 2026-12-10 07…"##, reset_text("pi", "zai/glm-5.3", .Some("Your 5-hour usage limit will reset at 2026-12-10 07:18:02 zai time")), "2026-12-09T23:18:02.000Z zai"))
+    wrong.push(differs(r##"reset_text("pi", "zai/glm-5.3", .Some("Your last reset at 2026-12-05 06:00:00 UTC is spent…"##, reset_text("pi", "zai/glm-5.3", .Some("Your last reset at 2026-12-05 06:00:00 UTC is spent; your next reset at 2026-12-07 06:54:00 UTC.")), "2026-12-07T06:54:00.000Z zai"))
+    wrong.push(differs(r##"reset_text("pi", "openai/gpt-6.1-sol", .Some(r##"429 Too Many Requests: {"error":{"code":"…"##, reset_text("pi", "openai/gpt-6.1-sol", .Some(r##"429 Too Many Requests: {"error":{"code":"1308","message":"try again in 3h"}}"##)), "2026-12-06T13:00:00.000Z openai"))
+    wrong.push(differs(r##"reset_text("pi", "zai/glm-5.3", .Some("limit resets 2026-12-31 24:00:00"))"##, reset_text("pi", "zai/glm-5.3", .Some("limit resets 2026-12-31 24:00:00")), "none"))
+    wrong.push(differs(r##"reset_text("pi", "zai/glm-5.3", .Some("limit resets 2026-13-01 10:00:00"))"##, reset_text("pi", "zai/glm-5.3", .Some("limit resets 2026-13-01 10:00:00")), "none"))
+    wrong.push(differs(r##"reset_text("pi", "zai/glm-5.3", .Some("limit resets 2026-12-32 10:00:00"))"##, reset_text("pi", "zai/glm-5.3", .Some("limit resets 2026-12-32 10:00:00")), "none"))
+    wrong.push(differs(r##"reset_text("pi", "zai/glm-5.3", .Some("limit resets on 2026-12-31 23:59:60"))"##, reset_text("pi", "zai/glm-5.3", .Some("limit resets on 2026-12-31 23:59:60")), "none"))
+    wrong.push(differs(r##"reset_text("pi", "zai/glm-5.3", .Some("Your 5-hour usage limit will reset at 2026-12-10 12…"##, reset_text("pi", "zai/glm-5.3", .Some("Your 5-hour usage limit will reset at 2026-12-10 12:18:02, from 2026-12-10 12:00:00")), "2026-12-10T04:18:02.000Z zai"))
+    wrong.push(differs(r##"reset_text("pi", "zai/glm-5.3", .None)"##, reset_text("pi", "zai/glm-5.3", .None), "none"))
+    assert wrong == ""
+}
+
+test "a stated zone keeps its offset" {
+    let wrong = ""
+    wrong.push(differs(r##"reset_text("pi", "zai/glm-5.3", .Some("Your 5-hour usage limit will reset at 2026-12-10 12…"##, reset_text("pi", "zai/glm-5.3", .Some("Your 5-hour usage limit will reset at 2026-12-10 12:18:02 UTC+8")), "2026-12-10T04:18:02.000Z zai"))
+    wrong.push(differs(r##"reset_text("pi", "zai/glm-5.3", .Some("Your 5-hour usage limit will reset at 2026-12-10 12…"##, reset_text("pi", "zai/glm-5.3", .Some("Your 5-hour usage limit will reset at 2026-12-10 12:18:02 UTC+08")), "2026-12-10T04:18:02.000Z zai"))
+    wrong.push(differs(r##"reset_text("pi", "zai/glm-5.3", .Some("Your 5-hour usage limit will reset at 2026-12-10 12…"##, reset_text("pi", "zai/glm-5.3", .Some("Your 5-hour usage limit will reset at 2026-12-10 12:18:02 UTC+08:00")), "2026-12-10T04:18:02.000Z zai"))
+    wrong.push(differs(r##"reset_text("pi", "zai/glm-5.3", .Some("Your 5-hour usage limit will reset at 2026-12-10 12…"##, reset_text("pi", "zai/glm-5.3", .Some("Your 5-hour usage limit will reset at 2026-12-10 12:18:02 GMT+0800")), "2026-12-10T04:18:02.000Z zai"))
+    wrong.push(differs(r##"reset_text("pi", "zai/glm-5.3", .Some("Your 5-hour usage limit will reset at 2026-12-10 12…"##, reset_text("pi", "zai/glm-5.3", .Some("Your 5-hour usage limit will reset at 2026-12-10 12:18:02 +0800")), "2026-12-10T04:18:02.000Z zai"))
+    wrong.push(differs(r##"reset_text("pi", "zai/glm-5.3", .Some("Your 5-hour usage limit will reset at 2026-12-10 12…"##, reset_text("pi", "zai/glm-5.3", .Some("Your 5-hour usage limit will reset at 2026-12-10 12:18:02 +08:00")), "2026-12-10T04:18:02.000Z zai"))
+    wrong.push(differs(r##"reset_text("pi", "zai/glm-5.3", .Some("Your 5-hour usage limit will reset at 2026-12-10 12…"##, reset_text("pi", "zai/glm-5.3", .Some("Your 5-hour usage limit will reset at 2026-12-10 12:18:02 UTC-5")), "2026-12-10T17:18:02.000Z zai"))
+    wrong.push(differs(r##"reset_text("pi", "zai/glm-5.3", .Some("Your 5-hour usage limit will reset at 2026-12-10 12…"##, reset_text("pi", "zai/glm-5.3", .Some("Your 5-hour usage limit will reset at 2026-12-10 12:18:02 UTC +8")), "2026-12-10T04:18:02.000Z zai"))
+    wrong.push(differs(r##"reset_text("pi", "zai/glm-5.3", .Some("Your 5-hour usage limit will reset at 2026-12-10 12…"##, reset_text("pi", "zai/glm-5.3", .Some("Your 5-hour usage limit will reset at 2026-12-10 12:18:02 UTC -5")), "2026-12-10T17:18:02.000Z zai"))
+    wrong.push(differs(r##"reset_text("pi", "zai/glm-5.3", .Some("Your 5-hour usage limit will reset at 2026-12-10 12…"##, reset_text("pi", "zai/glm-5.3", .Some("Your 5-hour usage limit will reset at 2026-12-10 12:18:02 GMT +0530")), "2026-12-10T06:48:02.000Z zai"))
+    wrong.push(differs(r##"reset_text("pi", "zai/glm-5.3", .Some("Your 5-hour usage limit will reset at 2026-12-10 12…"##, reset_text("pi", "zai/glm-5.3", .Some("Your 5-hour usage limit will reset at 2026-12-10 12:18:02 GMT-0530")), "2026-12-10T17:48:02.000Z zai"))
+    wrong.push(differs(r##"reset_text("pi", "zai/glm-5.3", .Some("Your 5-hour usage limit will reset at 2026-12-10 12…"##, reset_text("pi", "zai/glm-5.3", .Some("Your 5-hour usage limit will reset at 2026-12-10 12:18:02 UTC")), "2026-12-10T12:18:02.000Z zai"))
+    wrong.push(differs(r##"reset_text("pi", "zai/glm-5.3", .Some("Your 5-hour usage limit will reset at 2026-12-10 12…"##, reset_text("pi", "zai/glm-5.3", .Some("Your 5-hour usage limit will reset at 2026-12-10 12:18:02 GMT")), "2026-12-10T12:18:02.000Z zai"))
+    wrong.push(differs(r##"reset_text("pi", "zai/glm-5.3", .Some("Your 5-hour usage limit will reset at 2026-12-10 12…"##, reset_text("pi", "zai/glm-5.3", .Some("Your 5-hour usage limit will reset at 2026-12-10 12:18:02 Z")), "2026-12-10T12:18:02.000Z zai"))
+    wrong.push(differs(r##"reset_text("pi", "zai/glm-5.3", .Some("Your 5-hour usage limit will reset at 2026-12-10 12…"##, reset_text("pi", "zai/glm-5.3", .Some("Your 5-hour usage limit will reset at 2026-12-10 12:18:02 z")), "2026-12-10T12:18:02.000Z zai"))
+    wrong.push(differs(r##"reset_text("pi", "zai/glm-5.3", .Some("Your 5-hour usage limit will reset at 2026-12-10 12…"##, reset_text("pi", "zai/glm-5.3", .Some("Your 5-hour usage limit will reset at 2026-12-10 12:18:02")), "2026-12-10T04:18:02.000Z zai"))
+    wrong.push(differs(r##"reset_text("pi", "zai/glm-5.3", .Some("Your 5-hour usage limit will reset at 2026-12-10 12…"##, reset_text("pi", "zai/glm-5.3", .Some("Your 5-hour usage limit will reset at 2026-12-10 12:18:02 UTC + 8")), "2026-12-10T12:18:02.000Z zai"))
+    wrong.push(differs(r##"reset_text("pi", "zai/glm-5.3", .Some("Your 5-hour usage limit will reset at 2026-12-10 12…"##, reset_text("pi", "zai/glm-5.3", .Some("Your 5-hour usage limit will reset at 2026-12-10 12:18:02 UTC+99")), "none"))
+    wrong.push(differs(r##"reset_text("pi", "zai/glm-5.3", .Some("Your 5-hour usage limit will reset at 2026-12-10 12…"##, reset_text("pi", "zai/glm-5.3", .Some("Your 5-hour usage limit will reset at 2026-12-10 12:18:02 +0860")), "none"))
+    wrong.push(differs(r##"reset_text("pi", "zai/glm-5.3", .Some("Your 5-hour usage limit will reset at 2026-12-10 12…"##, reset_text("pi", "zai/glm-5.3", .Some("Your 5-hour usage limit will reset at 2026-12-10 12:18:02 +14")), "2026-12-09T22:18:02.000Z zai"))
+    wrong.push(differs(r##"reset_text("pi", "zai/glm-5.3", .Some("Your 5-hour usage limit will reset at 2026-12-10 12…"##, reset_text("pi", "zai/glm-5.3", .Some("Your 5-hour usage limit will reset at 2026-12-10 12:18:02 +15")), "none"))
+    assert wrong == ""
+}

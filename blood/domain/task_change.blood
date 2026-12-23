@@ -1,0 +1,31 @@
+namespace nf.domain
+
+/// What these rules read of an attempt, so a caller needs no whole `Attempt`.
+@derive(Eq, Show)
+pub struct AttemptWork {
+    pub key: str,
+    pub kind: nf.contracts.AttemptKind,
+    pub repair_of: Option<str>,
+    pub status: nf.contracts.AttemptStatus,
+}
+
+/// Implementations and their repairs deliver the task's change; reviews and integrations never do.
+pub fn delivers_task_change(kind: nf.contracts.AttemptKind, repair_of: Option<str>) -> bool {
+    kind is .Implementation || (repair_of is .Some(_) && !(kind is .Review | .Integration))
+}
+
+/// The attempt whose work a review or an integration takes: the newest succeeded implementation or
+/// repair, else the newest, so its missing records are asked for instead of an older attempt's.
+pub fn review_subject(attempts: Vec<AttemptWork>) -> Option<AttemptWork> {
+    let newest: Option<AttemptWork> = .None
+    let succeeded: Option<AttemptWork> = .None
+    for attempt in attempts {
+        if !delivers_task_change(attempt.kind, attempt.repair_of) { continue }
+        newest = .Some(attempt.clone())
+        if attempt.status is .Succeeded { succeeded = .Some(attempt.clone()) }
+    }
+    if succeeded is .Some(_) { succeeded } else { newest }
+}
+
+/// The same commit, which either side may have recorded abbreviated.
+pub fn same_commit(a: str, b: str) -> bool { a.starts_with(b) || b.starts_with(a) }

@@ -1,0 +1,561 @@
+namespace nf.contracts
+
+@derive(std.Json, Eq, Show)
+pub struct PolicyCandidate {
+    pub provider: str,
+    pub model: str,
+    @std.Json(omit_empty: true) pub options: Option<Map<str, OptionScalar>> = .None,
+    @std.Json(omit_empty: true) pub max_options: Option<Map<str, OptionScalar>> = .None,
+    @std.Json(omit_empty: true) pub pinned: Option<bool> = .None,
+}
+
+pub fn PolicyCandidate.shape() -> Shape {
+    .Fields([
+        required("provider", .Text),
+        required("model", .Text),
+        optional("options", .OneOf([.Record([.OneOf([.Text, .Flag, .Number])]), .Undefined])),
+        optional("max_options", .OneOf([.Record([.OneOf([.Text, .Flag, .Number])]), .Undefined])),
+        optional("pinned", .OneOf([.Flag, .Undefined])),
+    ])
+}
+
+@derive(std.Json, Eq, Show)
+pub struct PolicyContextTransfer {
+    pub default: ContextMode,
+    pub never_reuse_for: Vec<str>,
+}
+
+pub fn PolicyContextTransfer.shape() -> Shape {
+    .Fields([
+        required("default", literals<ContextMode>()),
+        required("never_reuse_for", .List([.Text])),
+    ])
+}
+
+@derive(std.Json, Eq, Show)
+pub struct PolicyRecovery {
+    pub pi_usage_limit_with_reset: str,
+    pub max_repair_cycles: i64,
+    pub reasoning_escalations: i64,
+    @std.Json(omit_empty: true) pub quota_block_minutes: Option<i64> = .None,
+    @std.Json(omit_empty: true) pub quota_probe_minutes: Option<i64> = .None,
+    @std.Json(omit_empty: true) pub dispatch_timeout_minutes: Option<i64> = .None,
+}
+
+pub fn PolicyRecovery.shape() -> Shape {
+    .Fields([
+        required("pi_usage_limit_with_reset", .Text),
+        required("max_repair_cycles", .Int),
+        required("reasoning_escalations", .Int),
+        optional("quota_block_minutes", .OneOf([.IntFrom(1), .Undefined])),
+        optional("quota_probe_minutes", .OneOf([.IntFrom(1), .Undefined])),
+        optional("dispatch_timeout_minutes", .OneOf([.IntFrom(1), .Undefined])),
+    ])
+}
+
+@derive(std.Json, Eq, Hash, Copy, Show)
+pub enum ReviewGateDefault {
+    @std.Json(rename: "always") Always,
+    @std.Json(rename: "never") Never,
+    @std.Json(rename: "sample") Sample,
+}
+
+impl Literal for ReviewGateDefault {
+    fn all() -> Vec<Self> { [.Always, .Never, .Sample] }
+    fn text(x: Self) -> str {
+        match x {
+            .Always => "always",
+            .Never => "never",
+            .Sample => "sample",
+        }
+    }
+}
+
+@derive(std.Json, Eq, Hash, Copy, Show)
+pub enum ManifestChanged {
+    @std.Json(rename: "any") Any,
+    @std.Json(rename: "non_registry") NonRegistry,
+}
+
+impl Literal for ManifestChanged {
+    fn all() -> Vec<Self> { [.Any, .NonRegistry] }
+    fn text(x: Self) -> str {
+        match x {
+            .Any => "any",
+            .NonRegistry => "non_registry",
+        }
+    }
+}
+
+@derive(std.Json, Eq, Hash, Copy, Show)
+pub enum ReviewRule {
+    @std.Json(rename: "always_when.kinds") AlwaysWhenKinds,
+    @std.Json(rename: "always_when.strategy") AlwaysWhenStrategy,
+    @std.Json(rename: "always_when.paths") AlwaysWhenPaths,
+    @std.Json(rename: "always_when.manifest_changed") AlwaysWhenManifestChanged,
+    @std.Json(rename: "always_when.lockfile_changed") AlwaysWhenLockfileChanged,
+    @std.Json(rename: "always_when.module_collision") AlwaysWhenModuleCollision,
+    @std.Json(rename: "always_when.diff_lines_over") AlwaysWhenDiffLinesOver,
+    @std.Json(rename: "always_when.unverified_acceptance") AlwaysWhenUnverifiedAcceptance,
+    @std.Json(rename: "never_when.diff_lines_under") NeverWhenDiffLinesUnder,
+    @std.Json(rename: "never_when.all_acceptance_by_command") NeverWhenAllAcceptanceByCommand,
+    @std.Json(rename: "default") Default,
+}
+
+impl Literal for ReviewRule {
+    fn all() -> Vec<Self> { [.AlwaysWhenKinds, .AlwaysWhenStrategy, .AlwaysWhenPaths, .AlwaysWhenManifestChanged, .AlwaysWhenLockfileChanged, .AlwaysWhenModuleCollision, .AlwaysWhenDiffLinesOver, .AlwaysWhenUnverifiedAcceptance, .NeverWhenDiffLinesUnder, .NeverWhenAllAcceptanceByCommand, .Default] }
+    fn text(x: Self) -> str {
+        match x {
+            .AlwaysWhenKinds => "always_when.kinds",
+            .AlwaysWhenStrategy => "always_when.strategy",
+            .AlwaysWhenPaths => "always_when.paths",
+            .AlwaysWhenManifestChanged => "always_when.manifest_changed",
+            .AlwaysWhenLockfileChanged => "always_when.lockfile_changed",
+            .AlwaysWhenModuleCollision => "always_when.module_collision",
+            .AlwaysWhenDiffLinesOver => "always_when.diff_lines_over",
+            .AlwaysWhenUnverifiedAcceptance => "always_when.unverified_acceptance",
+            .NeverWhenDiffLinesUnder => "never_when.diff_lines_under",
+            .NeverWhenAllAcceptanceByCommand => "never_when.all_acceptance_by_command",
+            .Default => "default",
+        }
+    }
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ReviewGateAlwaysWhen {
+    @std.Json(omit_empty: true) pub kinds: Option<Vec<TaskKind>> = .None,
+    @std.Json(omit_empty: true) pub strategy: Option<Vec<Strategy>> = .None,
+    @std.Json(omit_empty: true) pub paths: Option<Vec<str>> = .None,
+    @std.Json(omit_empty: true) pub manifest_changed: Option<ManifestChanged> = .None,
+    @std.Json(omit_empty: true) pub lockfile_changed: Option<LockfileChanged> = .None,
+    @std.Json(omit_empty: true) pub module_collision: Option<bool> = .None,
+    @std.Json(omit_empty: true) pub diff_lines_over: Option<i64> = .None,
+    @std.Json(omit_empty: true) pub unverified_acceptance: Option<bool> = .None,
+}
+
+pub fn ReviewGateAlwaysWhen.shape() -> Shape {
+    .Fields([
+        optional("kinds", .OneOf([.List([literals<TaskKind>()]), .Undefined])),
+        optional("strategy", .OneOf([.List([literals<Strategy>()]), .Undefined])),
+        optional("paths", .OneOf([.List([.Text]), .Undefined])),
+        optional("manifest_changed", .OneOf([literals<ManifestChanged>(), .Undefined])),
+        optional("lockfile_changed", .OneOf([.OneOf([.Flag, .Literal("created_too")]), .Undefined])),
+        optional("module_collision", .OneOf([.Flag, .Undefined])),
+        optional("diff_lines_over", .OneOf([.Int, .Undefined])),
+        optional("unverified_acceptance", .OneOf([.Flag, .Undefined])),
+    ])
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ReviewGateNeverWhen {
+    @std.Json(omit_empty: true) pub diff_lines_under: Option<i64> = .None,
+    @std.Json(omit_empty: true) pub all_acceptance_by_command: Option<bool> = .None,
+}
+
+pub fn ReviewGateNeverWhen.shape() -> Shape {
+    .Fields([
+        optional("diff_lines_under", .OneOf([.Int, .Undefined])),
+        optional("all_acceptance_by_command", .OneOf([.Flag, .Undefined])),
+    ])
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ReviewGate {
+    @std.Json(omit_empty: true) pub default: Option<ReviewGateDefault> = .None,
+    @std.Json(omit_empty: true) pub sample_rate: Option<f64> = .None,
+    @std.Json(omit_empty: true) pub ignore_paths: Option<Vec<str>> = .None,
+    @std.Json(omit_empty: true) pub always_when: Option<ReviewGateAlwaysWhen> = .None,
+    @std.Json(omit_empty: true) pub never_when: Option<ReviewGateNeverWhen> = .None,
+    @std.Json(omit_empty: true) pub note_paths: Option<Vec<str>> = .None,
+}
+
+pub fn ReviewGate.shape() -> Shape {
+    .Fields([
+        optional("default", .OneOf([literals<ReviewGateDefault>(), .Undefined])),
+        optional("sample_rate", .OneOf([.Number, .Undefined])),
+        optional("ignore_paths", .OneOf([.List([.Text]), .Undefined])),
+        optional("always_when", .OneOf([ReviewGateAlwaysWhen.shape(), .Undefined])),
+        optional("never_when", .OneOf([ReviewGateNeverWhen.shape(), .Undefined])),
+        optional("note_paths", .OneOf([.List([.Text]), .Undefined])),
+    ])
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ModuleCollision {
+    pub module: str,
+    pub paths: Vec<str>,
+}
+
+pub fn ModuleCollision.shape() -> Shape {
+    .Fields([
+        required("module", .Text),
+        required("paths", .List([.Text])),
+    ])
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ReviewDecision {
+    pub review: bool,
+    pub rule: str,
+    pub reason: str,
+    pub diff_lines: i64,
+    pub touched_note_paths: Vec<str>,
+    @std.Json(omit_empty: true) pub base: Option<Option<str>> = .None,
+    @std.Json(omit_empty: true) pub head: Option<Option<str>> = .None,
+    @std.Json(omit_empty: true) pub module_collisions: Option<Vec<ModuleCollision>> = .None,
+}
+
+pub fn ReviewDecision.shape() -> Shape {
+    .Fields([
+        required("review", .Flag),
+        required("rule", .Text),
+        required("reason", .Text),
+        required("diff_lines", .Int),
+        required("touched_note_paths", .List([.Text])),
+        optional("base", .OneOf([.Text, .Null])),
+        optional("head", .OneOf([.Text, .Null])),
+        optional("module_collisions", .List([ModuleCollision.shape()])),
+    ])
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ProfilePolicy {
+    pub candidates: Vec<PolicyCandidate>,
+    @std.Json(omit_empty: true) pub max_input_per_m: Option<f64> = .None,
+    @std.Json(omit_empty: true) pub max_output_per_m: Option<f64> = .None,
+    @std.Json(omit_empty: true) pub models: Option<Vec<str>> = .None,
+    @std.Json(omit_empty: true) pub requires_approval: Option<bool> = .None,
+}
+
+pub fn ProfilePolicy.shape() -> Shape {
+    .Fields([
+        required("candidates", .List([PolicyCandidate.shape()])),
+        optional("max_input_per_m", .OneOf([.Number, .Undefined])),
+        optional("max_output_per_m", .OneOf([.Number, .Undefined])),
+        optional("models", .OneOf([.List([.Text]), .Undefined])),
+        optional("requires_approval", .OneOf([.Flag, .Undefined])),
+    ])
+}
+
+@derive(std.Json, Eq, Show)
+pub struct PolicyLimits {
+    @std.Json(omit_empty: true) pub max_writers: Option<i64> = .None,
+    @std.Json(omit_empty: true) pub max_reviews: Option<i64> = .None,
+    @std.Json(omit_empty: true) pub per_route: Option<Map<str, i64>> = .None,
+}
+
+pub fn PolicyLimits.shape() -> Shape {
+    .Fields([
+        optional("max_writers", .OneOf([.Int, .Undefined])),
+        optional("max_reviews", .OneOf([.Int, .Undefined])),
+        optional("per_route", .OneOf([.Record([.Int]), .Undefined])),
+    ])
+}
+
+@derive(std.Json, Eq, Hash, Copy, Show)
+pub enum AttemptLimit {
+    @std.Json(rename: "max_writers") MaxWriters,
+    @std.Json(rename: "max_reviews") MaxReviews,
+    @std.Json(rename: "per_route") PerRoute,
+    @std.Json(rename: "branch") Branch,
+    @std.Json(rename: "integration") Integration,
+    @std.Json(rename: "review_required") ReviewRequired,
+    @std.Json(rename: "dependency_not_done") DependencyNotDone,
+    @std.Json(rename: "route_unresolved") RouteUnresolved,
+}
+
+impl Literal for AttemptLimit {
+    fn all() -> Vec<Self> { [.MaxWriters, .MaxReviews, .PerRoute, .Branch, .Integration, .ReviewRequired, .DependencyNotDone, .RouteUnresolved] }
+    fn text(x: Self) -> str {
+        match x {
+            .MaxWriters => "max_writers",
+            .MaxReviews => "max_reviews",
+            .PerRoute => "per_route",
+            .Branch => "branch",
+            .Integration => "integration",
+            .ReviewRequired => "review_required",
+            .DependencyNotDone => "dependency_not_done",
+            .RouteUnresolved => "route_unresolved",
+        }
+    }
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Policy {
+    pub version: i64,
+    pub analysis_mode: AnalysisMode,
+    pub profiles: Map<str, ProfilePolicy>,
+    pub disabled: Vec<str>,
+    @std.Json(omit_empty: true) pub prices: Option<Map<str, ManualPrice>> = .None,
+    @std.Json(omit_empty: true) pub limits: Option<PolicyLimits> = .None,
+    pub context_transfer: PolicyContextTransfer,
+    pub recovery: PolicyRecovery,
+    @std.Json(omit_empty: true) pub review_gate: Option<ReviewGate> = .None,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct PolicyFile {
+    pub version: i64,
+    pub analysis_mode: AnalysisMode,
+    pub profiles: Map<str, ProfileEntry>,
+    pub disabled: Vec<str>,
+    @std.Json(omit_empty: true) pub prices: Option<Map<str, ManualPrice>> = .None,
+    @std.Json(omit_empty: true) pub limits: Option<PolicyLimits> = .None,
+    pub context_transfer: PolicyContextTransfer,
+    pub recovery: PolicyRecovery,
+    @std.Json(omit_empty: true) pub review_gate: Option<ReviewGate> = .None,
+}
+
+pub fn PolicyFile.shape() -> Shape {
+    .Fields([
+        required("version", .LiteralNumber(1)),
+        required("analysis_mode", literals<AnalysisMode>()),
+        required("profiles", .Record([.OneOf([.List([PolicyCandidate.shape()]), ProfilePolicy.shape()])])),
+        required("disabled", .List([.Text])),
+        optional("prices", .OneOf([.Record([ManualPrice.shape()]), .Undefined])),
+        optional("limits", .OneOf([PolicyLimits.shape(), .Undefined])),
+        required("context_transfer", PolicyContextTransfer.shape()),
+        required("recovery", PolicyRecovery.shape()),
+        optional("review_gate", .OneOf([ReviewGate.shape(), .Undefined])),
+    ])
+}
+
+@derive(std.Json, Eq, Show)
+pub struct CatalogOption {
+    pub id: str,
+    pub values: Vec<OptionScalar>,
+    @std.Json(omit_empty: true) pub default: Option<OptionScalar> = .None,
+}
+
+pub fn CatalogOption.shape() -> Shape {
+    .Fields([
+        required("id", .Text),
+        required("values", .List([.OneOf([.Text, .Flag, .Number])])),
+        optional("default", .OneOf([.OneOf([.Text, .Flag, .Number]), .Undefined])),
+    ])
+}
+
+@derive(std.Json, Eq, Show)
+pub struct CatalogModel {
+    pub id: str,
+    pub label: Option<str>,
+    pub options: Vec<CatalogOption>,
+}
+
+pub fn CatalogModel.shape() -> Shape {
+    .Fields([
+        required("id", .Text),
+        required("label", .OneOf([.Text, .Null])),
+        required("options", .List([CatalogOption.shape()])),
+    ])
+}
+
+@derive(std.Json, Eq, Show)
+pub struct CatalogProvider {
+    pub provider_instance_id: str,
+    pub display_name: Option<str>,
+    pub can_run_child_task: bool,
+    pub disabled: bool,
+    pub constraints: Vec<str>,
+    pub models: Vec<CatalogModel>,
+}
+
+pub fn CatalogProvider.shape() -> Shape {
+    .Fields([
+        required("provider_instance_id", .Text),
+        required("display_name", .OneOf([.Text, .Null])),
+        required("can_run_child_task", .Flag),
+        required("disabled", .Flag),
+        required("constraints", .List([.Text])),
+        required("models", .List([CatalogModel.shape()])),
+    ])
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Catalog {
+    pub environment_id: str,
+    pub checked_at: str,
+    pub providers: Vec<CatalogProvider>,
+}
+
+@derive(std.Json, Eq, Hash, Copy, Show)
+pub enum RouteBlockReason {
+    @std.Json(rename: "quota") Quota,
+    @std.Json(rename: "auth") Auth,
+    @std.Json(rename: "availability") Availability,
+    @std.Json(rename: "other") Other,
+}
+
+impl Literal for RouteBlockReason {
+    fn all() -> Vec<Self> { [.Quota, .Auth, .Availability, .Other] }
+    fn text(x: Self) -> str {
+        match x {
+            .Quota => "quota",
+            .Auth => "auth",
+            .Availability => "availability",
+            .Other => "other",
+        }
+    }
+}
+
+@derive(std.Json, Eq, Hash, Copy, Show)
+pub enum RouteBlockSource {
+    @std.Json(rename: "manual") Manual,
+    @std.Json(rename: "auto") Auto,
+}
+
+impl Literal for RouteBlockSource {
+    fn all() -> Vec<Self> { [.Manual, .Auto] }
+    fn text(x: Self) -> str {
+        match x {
+            .Manual => "manual",
+            .Auto => "auto",
+        }
+    }
+}
+
+@derive(std.Json, Eq, Show)
+pub struct RouteBlock {
+    pub provider_instance_id: str,
+    pub model: str,
+    pub reason: RouteBlockReason,
+    pub source: RouteBlockSource,
+    pub attempt: Option<str>,
+    pub reset_at: Option<str>,
+    pub ends_at: Option<str>,
+    pub probe_after: Option<str>,
+    pub evidence: Option<str>,
+    pub blocked_at: str,
+}
+
+@derive(std.Json, Eq, Hash, Copy, Show)
+pub enum RouteProbeResult {
+    @std.Json(rename: "ok") Ok,
+    @std.Json(rename: "fail") Fail,
+}
+
+impl Literal for RouteProbeResult {
+    fn all() -> Vec<Self> { [.Ok, .Fail] }
+    fn text(x: Self) -> str {
+        match x {
+            .Ok => "ok",
+            .Fail => "fail",
+        }
+    }
+}
+
+@derive(std.Json, Eq, Show)
+pub struct RouteProbe {
+    pub provider_instance_id: str,
+    pub model: str,
+    pub result: RouteProbeResult,
+    pub note: Option<str>,
+    pub probed_at: str,
+}
+
+/// The only policy file layout nf understands; a different version is a validation error.
+pub const POLICY_VERSION: i64 = 1
+/// Label of this machine's catalog; other labels are linked environments.
+pub const LOCAL_ENVIRONMENT: str = "local"
+
+/// A provider-native option value, e.g. `max` for Pi's `thinking`.
+@derive(Eq, Show)
+pub enum OptionScalar {
+    Text(str),
+    Flag(bool),
+    Number(f64),
+}
+
+impl std.Json for OptionScalar {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .Text(v) => std.Json.to_json(v, mut out, mut at),
+            .Flag(v) => std.Json.to_json(v, mut out, mut at),
+            .Number(v) => std.Json.to_json(v, mut out, mut at),
+        }
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } { std.Json.from_json_at(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        match first_byte(bytes, at) {
+            '"' => .Text(std.Json.from_json_at(bytes, mut at, depth)?),
+            't' | 'f' => .Flag(std.Json.from_json_at(bytes, mut at, depth)?),
+            _ => .Number(std.Json.from_json_at(bytes, mut at, depth)?),
+        }
+    }
+    fn absent() -> Self fails { std.json.Bad } { .Number(0.0) }
+}
+
+/// `always_when.lockfile_changed`: `true` for an existing lockfile, `created_too` for a new one as well.
+@derive(Eq, Copy, Show)
+pub enum LockfileChanged {
+    Flag(bool),
+    CreatedToo,
+}
+
+impl std.Json for LockfileChanged {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .Flag(v) => std.Json.to_json(v, mut out, mut at),
+            .CreatedToo => std.json.put_str(mut out, mut at, "created_too"),
+        }
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } { std.Json.from_json_at(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        if first_byte(bytes, at) != '"' { return .Flag(std.Json.from_json_at(bytes, mut at, depth)?) }
+        let start = at
+        let text: str = std.Json.from_json_at(bytes, mut at, depth)?
+        if text != "created_too" { fail std.json.Bad { at: start, expected: "created_too", found: .Str } }
+        .CreatedToo
+    }
+    fn absent() -> Self fails { std.json.Bad } { .Flag(false) }
+}
+
+/// A profile as `policy.yaml` may write it: the rule-free candidate list, or both together.
+@derive(Eq, Show)
+pub enum ProfileEntry {
+    Candidates(Vec<PolicyCandidate>),
+    Profile(ProfilePolicy),
+}
+
+impl std.Json for ProfileEntry {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .Candidates(v) => std.Json.to_json(v, mut out, mut at),
+            .Profile(v) => std.Json.to_json(v, mut out, mut at),
+        }
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } { std.Json.from_json_at(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        if first_byte(bytes, at) == '[' {
+            .Candidates(std.Json.from_json_at(bytes, mut at, depth)?)
+        } else {
+            .Profile(std.Json.from_json_at(bytes, mut at, depth)?)
+        }
+    }
+    fn absent() -> Self fails { std.json.Bad } { .Candidates([]) }
+}
+
+@derive(Eq, Show)
+pub struct RouteRef {
+    pub provider: str,
+    pub model: str,
+}
+
+/// A route is the exact provider instance plus model id, e.g. `pi:openai-codex/gpt-6-luna`.
+pub fn route_key(provider: str, model: str) -> str { "$provider:$model" }
+
+/// Parse `provider:model`, rejecting anything without both halves.
+pub fn parse_route_ref(ref_text: str) -> Option<RouteRef> {
+    let at = ref_text.find(":") ?? 0
+    if at == 0 || at + 1 == ref_text.len() { return .None }
+    .Some(RouteRef { provider: ref_text[0..at].clone(), model: ref_text[at + 1..].clone() })
+}
+
+/// Reads a recorded decision. `std.json` takes a `null` for an absent key, and these two keys tell
+/// one from the other.
+pub fn ReviewDecision.read(value: std.json.Value) -> ReviewDecision fails { Issue } {
+    let decision = decode_value<ReviewDecision>(ReviewDecision.shape(), value)?
+    if value.get_view("base") is .Some(base) && base.is_null() { decision.base = .Some(.None) }
+    if value.get_view("head") is .Some(head) && head.is_null() { decision.head = .Some(.None) }
+    decision
+}

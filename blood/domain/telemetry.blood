@@ -1,0 +1,29 @@
+namespace nf.domain
+
+/// FNV-1a over the id's UTF-16 units: small, stable, and independent of row order.
+priv fn id_hash(id: str) -> u64 {
+    let value: u64 = 0x811c9dc5
+    for unit in utf16_units(id) { value = ((value ^ unit.to_u64()) * 0x01000193) & 0xffffffff }
+    value
+}
+
+/// The 1-based `--chart-<n>` token an id hashes to. Used for the views that hold more entities than
+/// the palette has colours, where an entity should keep its colour as others come and go.
+pub fn hashed_color_index(id: str) -> i64 {
+    (id_hash(id) % nf.contracts.TELEMETRY_COLORS.to_u64() + 1).to_i64()
+}
+
+/// The `--chart-<n>` index of every entity of one view. While the ids fit the palette they are numbered
+/// in sorted order, so one view never paints two entities the same; beyond that they fall back to their
+/// own hash, which can repeat.
+pub fn color_indexes(ids: Vec<str>) -> Map<str, i64> {
+    let unique: Set<str> = Set.new()
+    for id in ids { unique.insert(id.clone()) }
+    let sorted = sorted_units(unique.items())
+    let fits = sorted.len() <= nf.contracts.TELEMETRY_COLORS.to_u64()
+    let out: Map<str, i64> = Map.new()
+    for i in 0u64..sorted.len() {
+        out.insert(sorted[i].clone(), if fits { i.to_i64() + 1 } else { hashed_color_index(sorted[i]) })
+    }
+    out
+}

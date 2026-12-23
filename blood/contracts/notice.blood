@@ -1,0 +1,83 @@
+namespace nf.contracts
+
+@derive(std.Json, Eq, Hash, Copy, Show)
+pub enum CoordinatorNoticeState {
+    @std.Json(rename: "pending") Pending,
+    @std.Json(rename: "sending") Sending,
+    @std.Json(rename: "sent") Sent,
+    @std.Json(rename: "failed") Failed,
+    @std.Json(rename: "no_coordinator") NoCoordinator,
+    @std.Json(rename: "expired") Expired,
+}
+
+impl Literal for CoordinatorNoticeState {
+    fn all() -> Vec<Self> { [.Pending, .Sending, .Sent, .Failed, .NoCoordinator, .Expired] }
+    fn text(x: Self) -> str {
+        match x {
+            .Pending => "pending",
+            .Sending => "sending",
+            .Sent => "sent",
+            .Failed => "failed",
+            .NoCoordinator => "no_coordinator",
+            .Expired => "expired",
+        }
+    }
+}
+
+@derive(std.Json, Eq, Hash, Copy, Show)
+pub enum NoticeErrorKind {
+    @std.Json(rename: "t3_missing") T3Missing,
+    @std.Json(rename: "server_not_running") ServerNotRunning,
+    @std.Json(rename: "unreachable") Unreachable,
+    @std.Json(rename: "thread_not_found") ThreadNotFound,
+    @std.Json(rename: "rejected") Rejected,
+}
+
+impl Literal for NoticeErrorKind {
+    fn all() -> Vec<Self> { [.T3Missing, .ServerNotRunning, .Unreachable, .ThreadNotFound, .Rejected] }
+    fn text(x: Self) -> str {
+        match x {
+            .T3Missing => "t3_missing",
+            .ServerNotRunning => "server_not_running",
+            .Unreachable => "unreachable",
+            .ThreadNotFound => "thread_not_found",
+            .Rejected => "rejected",
+        }
+    }
+}
+
+@derive(std.Json, Eq, Hash, Copy, Show)
+pub enum NoticeDelivery {
+    @std.Json(rename: "started") Started,
+    @std.Json(rename: "queued") Queued,
+}
+
+impl Literal for NoticeDelivery {
+    fn all() -> Vec<Self> { [.Started, .Queued] }
+    fn text(x: Self) -> str {
+        match x {
+            .Started => "started",
+            .Queued => "queued",
+        }
+    }
+}
+
+@derive(std.Json, Eq, Show)
+pub struct CoordinatorNotice {
+    pub id: str,
+    pub project_id: str,
+    pub task_id: str,
+    pub task_key: str,
+    pub task_event_id: str,
+    pub thread_id: Option<str>,
+    pub text: str,
+    pub state: CoordinatorNoticeState,
+    pub error_kind: Option<NoticeErrorKind>,
+    pub reason: Option<str>,
+    pub delivery: Option<NoticeDelivery>,
+    pub t3_message_id: Option<str>,
+    pub t3_run_id: Option<str>,
+    pub tries: i64,
+    pub created_at: str,
+    pub updated_at: str,
+}

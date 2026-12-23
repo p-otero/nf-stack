@@ -1,0 +1,185 @@
+namespace nf.contracts
+
+@derive(std.Json, Eq, Hash, Copy, Show)
+pub enum QuestionState {
+    @std.Json(rename: "waiting") Waiting,
+    @std.Json(rename: "answered") Answered,
+    @std.Json(rename: "answered_in_chat") AnsweredInChat,
+    @std.Json(rename: "withdrawn") Withdrawn,
+}
+
+impl Literal for QuestionState {
+    fn all() -> Vec<Self> { [.Waiting, .Answered, .AnsweredInChat, .Withdrawn] }
+    fn text(x: Self) -> str {
+        match x {
+            .Waiting => "waiting",
+            .Answered => "answered",
+            .AnsweredInChat => "answered_in_chat",
+            .Withdrawn => "withdrawn",
+        }
+    }
+}
+
+@derive(std.Json, Eq, Hash, Copy, Show)
+pub enum CoordinatorMessageState {
+    @std.Json(rename: "pending") Pending,
+    @std.Json(rename: "sending") Sending,
+    @std.Json(rename: "sent") Sent,
+    @std.Json(rename: "failed") Failed,
+}
+
+impl Literal for CoordinatorMessageState {
+    fn all() -> Vec<Self> { [.Pending, .Sending, .Sent, .Failed] }
+    fn text(x: Self) -> str {
+        match x {
+            .Pending => "pending",
+            .Sending => "sending",
+            .Sent => "sent",
+            .Failed => "failed",
+        }
+    }
+}
+
+@derive(std.Json, Eq, Show)
+pub struct QuestionOption {
+    pub id: str,
+    pub label: str,
+    pub detail: Option<str>,
+}
+
+pub fn QuestionOption.shape() -> Shape {
+    .Fields([
+        required("id", .Text),
+        required("label", .Text),
+        required("detail", .OneOf([.Text, .Null])),
+    ])
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Question {
+    pub id: str,
+    pub key: str,
+    pub project_id: str,
+    pub seq: i64,
+    pub machine_id: str,
+    pub environment_id: Option<str>,
+    pub thread_id: str,
+    pub thread_title: Option<str>,
+    pub title: str,
+    pub context: Option<str>,
+    pub options: Vec<QuestionOption>,
+    pub recommended: Option<str>,
+    pub recommendation_reason: Option<str>,
+    pub blocks: Vec<str>,
+    pub state: QuestionState,
+    pub answer_option: Option<str>,
+    pub answer_text: Option<str>,
+    pub closed_by: Option<ActorRole>,
+    pub close_reason: Option<str>,
+    pub message_id: Option<str>,
+    pub asked_at: str,
+    pub closed_at: Option<str>,
+    pub updated_at: str,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct CoordinatorMessage {
+    pub id: str,
+    pub project_id: str,
+    pub machine_id: str,
+    pub thread_id: str,
+    pub text: str,
+    pub state: CoordinatorMessageState,
+    pub error_kind: Option<NoticeErrorKind>,
+    pub reason: Option<str>,
+    pub delivery: Option<NoticeDelivery>,
+    pub t3_message_id: Option<str>,
+    pub t3_run_id: Option<str>,
+    pub tries: i64,
+    pub created_at: str,
+    pub updated_at: str,
+}
+
+pub fn CoordinatorMessage.shape() -> Shape {
+    .Fields([
+        required("id", .Text),
+        required("project_id", .Text),
+        required("machine_id", .Text),
+        required("thread_id", .Text),
+        required("text", .Text),
+        required("state", literals<CoordinatorMessageState>()),
+        required("error_kind", .OneOf([literals<NoticeErrorKind>(), .Null])),
+        required("reason", .OneOf([.Text, .Null])),
+        required("delivery", .OneOf([literals<NoticeDelivery>(), .Null])),
+        required("t3_message_id", .OneOf([.Text, .Null])),
+        required("t3_run_id", .OneOf([.Text, .Null])),
+        required("tries", .Number),
+        required("created_at", .Text),
+        required("updated_at", .Text),
+    ])
+}
+
+@derive(std.Json, Eq, Show)
+pub struct QuestionOptionView {
+    pub id: str,
+    pub label: str,
+    @std.Json(omit_empty: true) pub detail: Option<str> = .None,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct QuestionBlockView {
+    pub id: str,
+    @std.Json(omit_empty: true) pub title: Option<str> = .None,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct QuestionAnswerView {
+    @std.Json(omit_empty: true) pub option: Option<str> = .None,
+    @std.Json(omit_empty: true) pub text: Option<str> = .None,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct QuestionView {
+    pub id: str,
+    pub key: str,
+    pub project: str,
+    pub thread: str,
+    pub title: str,
+    @std.Json(omit_empty: true) pub context: Option<str> = .None,
+    pub options: Vec<QuestionOptionView>,
+    @std.Json(omit_empty: true) pub recommended: Option<str> = .None,
+    @std.Json(omit_empty: true) pub recommendationReason: Option<str> = .None,
+    pub blocks: Vec<QuestionBlockView>,
+    pub state: QuestionState,
+    @std.Json(omit_empty: true) pub answer: Option<QuestionAnswerView> = .None,
+    @std.Json(omit_empty: true) pub closeReason: Option<str> = .None,
+    @std.Json(omit_empty: true) pub message: Option<str> = .None,
+    pub askedAt: str,
+    @std.Json(omit_empty: true) pub closedAt: Option<str> = .None,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct MessageView {
+    pub id: str,
+    pub thread: str,
+    pub state: CoordinatorMessageState,
+    pub delivery: Option<NoticeDelivery>,
+    pub reason: Option<str>,
+    pub createdAt: str,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct CoordinatorView {
+    pub thread: str,
+    pub project: str,
+    pub title: str,
+    @std.Json(omit_empty: true) pub href: Option<str> = .None,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct InboxView {
+    pub questions: Vec<QuestionView>,
+    pub messages: Vec<MessageView>,
+    pub coordinators: Vec<CoordinatorView>,
+    pub waiting: Map<str, i64>,
+}

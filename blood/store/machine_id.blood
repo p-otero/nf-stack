@@ -1,0 +1,29 @@
+namespace nf.store
+
+priv fn read_machine_id(file: str) -> Option<str> needs { std.sys.Fs } {
+    let read: Option<str> = try std.sys.Fs.read_text(file)
+    let id = nf.domain.js_trim(read ?? "")
+    if nf.domain.is_ulid(id) { .Some(id) } else { .None }
+}
+
+priv fn write_new(file: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(file, .CreateNew)?
+    let written = try std.sys.Fs.write_all(fd, text)
+    std.sys.Fs.close(move fd)?
+    written?
+}
+
+/// The ULID kept in `<home>/machine-id`, created once. A process that loses the creation race uses
+/// the winner's.
+pub fn machine_id(home: str) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { nf.contracts.NfError } {
+    let file = child(home, "machine-id")
+    if read_machine_id(file) is .Some(id) { return id }
+    try { std.sys.Fs.make_dir_all(home)? } catch { e => fail io_error(e) }
+    let random = try { std.sys.Random.bytes(10)? } catch {
+        e => fail nf.contracts.NfError { code: "store_failed", message: "$e" },
+    }
+    let clock = nf.domain.UlidClock.new()
+    let fresh = clock.next(std.sys.Clock.wall().ns / 1_000_000, random)
+    let written = try write_new(file, "$fresh\n")
+    if written.is_ok() { fresh } else { read_machine_id(file) ?? fresh }
+}

@@ -1,0 +1,255 @@
+namespace nf.domain
+
+/// A cached catalog older than this is stale: `nf policy status` exits 3 and the skills re-check.
+pub const STALE_AFTER_MS: i64 = 24 * 60 * 60 * 1000
+
+@derive(Eq, Show)
+pub struct PolicyRoute {
+    pub provider: str,
+    pub model: str,
+    /// Profiles that list the route, in policy order.
+    pub profiles: Vec<str>,
+}
+
+/// The distinct routes a policy lists, in first-appearance order.
+pub fn policy_routes(policy: nf.contracts.Policy) -> Vec<PolicyRoute> {
+    let routes: Vec<PolicyRoute> = []
+    let places: Map<str, u64> = Map.new()
+    for (profile, entry) in policy.profiles.entries() {
+        for candidate in entry.candidates {
+            let key = nf.contracts.route_key(candidate.provider, candidate.model)
+            if places.lookup(key) is .Some(at) {
+                routes[at].profiles.push(profile.clone())
+            } else {
+                places.insert(key, routes.len())
+                routes.push(PolicyRoute { provider: candidate.provider.clone(), model: candidate.model.clone(), profiles: [profile.clone()] })
+            }
+        }
+    }
+    routes
+}
+
+/// Routes the policy disables, as `provider:model` keys.
+pub fn disabled_routes(policy: nf.contracts.Policy) -> Set<str> {
+    let out: Set<str> = Set.new()
+    for route in policy.disabled { out.insert(route.clone()) }
+    out
+}
+
+pub fn find_provider(catalog: nf.contracts.Catalog, provider_id: str) -> Option<nf.contracts.CatalogProvider> {
+    catalog.providers.find { provider => provider.provider_instance_id == provider_id }
+}
+
+pub fn find_model(provider: nf.contracts.CatalogProvider, model_id: str) -> Option<nf.contracts.CatalogModel> {
+    provider.models.find { model => model.id == model_id }
+}
+
+pub fn find_option(model: nf.contracts.CatalogModel, id: str) -> Option<nf.contracts.CatalogOption> {
+    model.options.find { option => option.id == id }
+}
+
+/// Whether a route can be delegated in `catalog`: the provider runs children and lists the model.
+pub fn route_available(catalog: nf.contracts.Catalog, provider_id: str, model_id: str) -> bool {
+    let .Some(provider) = find_provider(catalog, provider_id) else { return false }
+    !provider.disabled && provider.can_run_child_task && find_model(provider, model_id) is .Some(_)
+}
+
+priv fn merge_options(previous: Vec<nf.contracts.CatalogOption>, incoming: Vec<nf.contracts.CatalogOption>) -> Vec<nf.contracts.CatalogOption> {
+    let merged = previous.clone()
+    for option in incoming {
+        let .Some(at) = merged.find_index { known => known.id == option.id } else {
+            merged.push(option.clone())
+            continue
+        }
+        for value in option.values {
+            if !merged[at].values.contains(value) { merged[at].values.push(value.clone()) }
+        }
+        if option.default is .Some(_) { merged[at].default = option.default.clone() }
+    }
+    merged
+}
+
+priv fn merge_models(previous: Vec<nf.contracts.CatalogModel>, incoming: Vec<nf.contracts.CatalogModel>) -> Vec<nf.contracts.CatalogModel> {
+    let merged = previous.clone()
+    for model in incoming {
+        let .Some(at) = merged.find_index { known => known.id == model.id } else {
+            merged.push(model.clone())
+            continue
+        }
+        if model.label is .Some(_) { merged[at].label = model.label.clone() }
+        merged[at].options = merge_options(merged[at].options.clone(), model.options)
+    }
+    merged
+}
+
+/// Fold one `orchestrator_capabilities` payload into the environment's snapshot. Instance-level state
+/// (constraints, child-task support) reflects the newest payload; models and their option values
+/// accumulate, so a `search` result for one model never drops the rest of the catalog.
+pub fn merge_catalog(previous: Option<nf.contracts.Catalog>, environment_id: str, incoming: Vec<nf.contracts.CatalogProvider>, checked_at: str) -> nf.contracts.Catalog {
+    let providers: Vec<nf.contracts.CatalogProvider> = []
+    if previous is .Some(catalog) && catalog.environment_id == environment_id { providers = catalog.providers.clone() }
+    for provider in incoming {
+        let .Some(at) = providers.find_index { known => known.provider_instance_id == provider.provider_instance_id } else {
+            providers.push(provider.clone())
+            continue
+        }
+        let merged = provider.clone()
+        if merged.display_name is .None { merged.display_name = providers[at].display_name.clone() }
+        merged.models = merge_models(providers[at].models.clone(), provider.models)
+        providers[at] = merged
+    }
+    nf.contracts.Catalog { environment_id: environment_id.clone(), checked_at: checked_at.clone(), providers }
+}
+
+/// A block that still applies: no end, or an end in the future. A manual block wins over an auto one.
+pub fn active_block(blocks: Vec<nf.contracts.RouteBlock>, provider: str, model: str, now_ms: i64) -> Option<nf.contracts.RouteBlock> {
+    let automatic: Option<nf.contracts.RouteBlock> = .None
+    for block in blocks {
+        if block.provider_instance_id != provider || block.model != model { continue }
+        if block.ends_at is .Some(text) && date_ms(text) is .Some(end) && now_ms >= end { continue }
+        if block.source is .Manual { return .Some(block.clone()) }
+        if automatic is .None { automatic = .Some(block.clone()) }
+    }
+    automatic
+}
+
+@derive(Eq, Show)
+pub struct CandidateContext {
+    pub environment_id: str,
+    pub catalog: nf.contracts.Catalog,
+    pub blocks: Vec<nf.contracts.RouteBlock>,
+    pub disabled: Set<str>,
+    pub excluded: Set<str>,
+    pub now_ms: i64,
+}
+
+/// Whether a quota block's next probe window has opened; another reason is never probed.
+pub fn probe_due(block: nf.contracts.RouteBlock, now_ms: i64) -> bool {
+    if !(block.reason is .Quota) { return false }
+    let .Some(after) = block.probe_after else { return false }
+    let .Some(at) = date_ms(after) else { return false }
+    now_ms >= at
+}
+
+@derive(Eq, Show)
+pub struct CandidateVerdict {
+    pub candidate: nf.contracts.PolicyCandidate,
+    pub eligible: bool,
+    /// Why the candidate is not eligible; none when it is.
+    pub reason: Option<str>,
+    /// Whether the refusal is a quota block whose probe window is open.
+    pub probe_due: bool,
+}
+
+priv fn option_reason(model: nf.contracts.CatalogModel, label: str, given: Option<Map<str, nf.contracts.OptionScalar>>) -> Option<str> {
+    let .Some(options) = given else { return .None }
+    for (id, value) in options.entries() {
+        let .Some(offered) = find_option(model, id) else { return .Some("$label '$id' not offered") }
+        if !offered.values.contains(value) { return .Some("$label '$id' value ${nf.contracts.encode(value)} not accepted") }
+    }
+    .None
+}
+
+/// What the catalog itself says against `candidate`.
+priv fn catalog_reason(candidate: nf.contracts.PolicyCandidate, context: CandidateContext) -> Option<str> {
+    let environment = context.environment_id
+    let .Some(provider) = find_provider(context.catalog, candidate.provider) else {
+        return .Some("provider '${candidate.provider}' not in $environment catalog")
+    }
+    if provider.disabled { return .Some("provider '${candidate.provider}' disabled in $environment catalog") }
+    if !provider.can_run_child_task { return .Some("provider '${candidate.provider}' cannot run child tasks") }
+    let .Some(model) = find_model(provider, candidate.model) else { return .Some("model not in $environment catalog") }
+    let reason = option_reason(model, "option", candidate.options)
+    if reason is .Some(_) { reason } else { option_reason(model, "max_options", candidate.max_options) }
+}
+
+/// `candidate` judged in `context`. `price_reason` is one more check after the catalog ones, for rules
+/// like a profile's price caps.
+pub fn judge_candidate(candidate: nf.contracts.PolicyCandidate, context: CandidateContext, price_reason: |nf.contracts.PolicyCandidate| -> Option<str>) -> CandidateVerdict {
+    let key = nf.contracts.route_key(candidate.provider, candidate.model)
+    let reason: Option<str> = .None
+    let due = false
+    if context.disabled.contains(key) {
+        reason = .Some("disabled in policy")
+    } else if context.excluded.contains(key) {
+        reason = .Some("excluded by --exclude")
+    } else if active_block(context.blocks, candidate.provider, candidate.model, context.now_ms) is .Some(block) {
+        let until = if block.ends_at is .Some(end) { "until $end" } else { "no reset" }
+        reason = .Some("route blocked (${block.reason.text()}, $until)")
+        due = probe_due(block, context.now_ms)
+    } else {
+        reason = catalog_reason(candidate, context)
+        if reason is .None { reason = price_reason(candidate) }
+    }
+    CandidateVerdict { candidate: candidate.clone(), eligible: reason is .None, reason, probe_due: due }
+}
+
+/// The verdicts of a profile in order, up to the first eligible candidate, which is then the last.
+pub fn resolve_profile(candidates: Vec<nf.contracts.PolicyCandidate>, context: CandidateContext, price_reason: |nf.contracts.PolicyCandidate| -> Option<str>) -> Vec<CandidateVerdict> {
+    let verdicts: Vec<CandidateVerdict> = []
+    for candidate in candidates {
+        let verdict = judge_candidate(candidate, context, price_reason)
+        let eligible = verdict.eligible
+        verdicts.push(verdict)
+        if eligible { break }
+    }
+    verdicts
+}
+
+/// The candidate a resolved profile delegates to.
+pub fn eligible_candidate(verdicts: Vec<CandidateVerdict>) -> Option<nf.contracts.PolicyCandidate> {
+    let .Some(verdict) = verdicts.find { it => it.eligible } else { return .None }
+    .Some(verdict.candidate.clone())
+}
+
+@derive(Eq, Show)
+pub struct RouteElsewhere {
+    pub route: PolicyRoute,
+    pub environments: Vec<str>,
+}
+
+@derive(Eq, Show)
+pub struct PolicyDrift {
+    pub missing: Vec<PolicyRoute>,
+    pub elsewhere: Vec<RouteElsewhere>,
+}
+
+/// Policy routes absent from every catalog, and routes only cached for another environment.
+pub fn policy_drift(policy: nf.contracts.Policy, catalogs: Vec<nf.contracts.Catalog>, local_environment: str) -> PolicyDrift {
+    let disabled = disabled_routes(policy)
+    let drift = PolicyDrift { missing: [], elsewhere: [] }
+    for route in policy_routes(policy) {
+        if disabled.contains(nf.contracts.route_key(route.provider, route.model)) { continue }
+        let environments: Vec<str> = []
+        for catalog in catalogs {
+            if route_available(catalog, route.provider, route.model) { environments.push(catalog.environment_id.clone()) }
+        }
+        if environments.len() == 0 {
+            drift.missing.push(route.clone())
+        } else if !environments.contains(local_environment) {
+            drift.elsewhere.push(RouteElsewhere { route: route.clone(), environments })
+        }
+    }
+    drift
+}
+
+/// Compact age for one-line status, e.g. `just now`, `42m ago`, `3h ago`, `2d ago`.
+pub fn relative_age(age_ms: Option<i64>) -> str {
+    let .Some(ms) = age_ms else { return "unknown" }
+    if ms < 60_000 { return "just now" }
+    let minutes = ms / 60_000
+    if minutes < 60 { return "${minutes}m ago" }
+    let hours = ms / 3_600_000
+    if hours < 48 { "${hours}h ago" } else { "${ms / 86_400_000}d ago" }
+}
+
+/// Age in ms, or none when `checked_at` is not a timestamp.
+pub fn age_of(checked_at: str, now_ms: i64) -> Option<i64> {
+    let .Some(at) = date_ms(checked_at) else { return .None }
+    .Some(if now_ms > at { now_ms - at } else { 0 })
+}
+
+pub fn is_stale(checked_at: str, now_ms: i64) -> bool {
+    let .Some(age) = age_of(checked_at, now_ms) else { return true }
+    age > STALE_AFTER_MS
+}

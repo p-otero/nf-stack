@@ -1,0 +1,28 @@
+namespace nf.domain
+
+priv fn colors_text(ids: Vec<str>) -> str { std.text.join(["$id=$color" for (id, color) in color_indexes(ids).entries()], " ") }
+
+test "an id keeps its hashed colour" {
+    let wrong = ""
+    wrong.push(differs(r##""${hashed_color_index("")}""##, "${hashed_color_index("")}", "2"))
+    wrong.push(differs(r##""${hashed_color_index("a")}""##, "${hashed_color_index("a")}", "1"))
+    wrong.push(differs(r##""${hashed_color_index("cheap")}""##, "${hashed_color_index("cheap")}", "4"))
+    wrong.push(differs(r##""${hashed_color_index("claude-sonnet-5-5")}""##, "${hashed_color_index("claude-sonnet-5-5")}", "4"))
+    wrong.push(differs(r##""${hashed_color_index("zai/glm-5.3")}""##, "${hashed_color_index("zai/glm-5.3")}", "3"))
+    wrong.push(differs(r##""${hashed_color_index("ñandú")}""##, "${hashed_color_index("ñandú")}", "1"))
+    wrong.push(differs(r##""${hashed_color_index("😀")}""##, "${hashed_color_index("😀")}", "3"))
+    wrong.push(differs(r##""${hashed_color_index("日本")}""##, "${hashed_color_index("日本")}", "2"))
+    wrong.push(differs(r##""${hashed_color_index("xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…"##, "${hashed_color_index("xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx")}", "4"))
+    assert wrong == ""
+}
+
+test "the entities of a view get colours" {
+    let wrong = ""
+    wrong.push(differs("colors_text([])", colors_text([]), ""))
+    wrong.push(differs(r##"colors_text(["plan", "auto", "cheap"])"##, colors_text(["plan", "auto", "cheap"]), "auto=1 cheap=2 plan=3"))
+    wrong.push(differs(r##"colors_text(["b", "a", "b"])"##, colors_text(["b", "a", "b"]), "a=1 b=2"))
+    wrong.push(differs(r##"colors_text(["a", "b", "c", "d", "e"])"##, colors_text(["a", "b", "c", "d", "e"]), "a=1 b=2 c=3 d=4 e=5"))
+    wrong.push(differs(r##"colors_text(["f", "e", "d", "c", "b", "a"])"##, colors_text(["f", "e", "d", "c", "b", "a"]), "a=1 b=3 c=4 d=4 e=5 f=2"))
+    wrong.push(differs(r##"colors_text(["😀", "￮", "Z", "z", "é", "1"])"##, colors_text(["😀", "￮", "Z", "z", "é", "1"]), "1=5 Z=1 z=4 é=1 😀=3 ￮=5"))
+    assert wrong == ""
+}

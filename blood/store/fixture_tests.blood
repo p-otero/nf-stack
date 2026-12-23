@@ -1,0 +1,70 @@
+namespace nf.store
+
+priv const SEED_V5: str = r#"
+INSERT INTO projects (id, machine_id, name, root_path, coordinator_thread_id, created_at) VALUES
+  ('p1', 'm', 'nf-stack', 'C:/one', ' thread-a ', '2026-01-01T00:00:00.000Z'),
+  ('p2', 'm', 'nf-stack-tools', 'C:/two', NULL, '2026-01-02T00:00:00.000Z');
+INSERT INTO tasks (id, machine_id, project_id, seq, key, title, goal, status, created_at, updated_at) VALUES
+  ('t1', 'm', 'p1', 18, 'T-018', 'first', 'g', 'review', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'),
+  ('t2', 'm', 'p2', 2, 'T-002', 'second', 'g', 'todo', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');
+INSERT INTO task_acceptance (task_id, position, text, result, evidence) VALUES
+  ('t1', 1, 'works', 'pass', 'seen'), ('t1', 2, 'is fast', 'unverified', NULL);
+INSERT INTO task_deps (task_id, depends_on_task_id) VALUES ('t1', 't2');
+INSERT INTO task_events (id, machine_id, task_id, kind, actor_role, note, created_at) VALUES
+  ('e1', 'm', 't1', 'check', 'coordinator', '#1 pass: seen', '2026-01-03T12:00:00.000Z');
+INSERT INTO attempts (id, machine_id, task_id, seq, key, kind, status, mechanism, started_at, updated_at) VALUES
+  ('a1', 'm', 't1', 1, 'T-018-A1', 'implementation', 'succeeded', 'fork', '2026-01-03T10:00:00.000Z', '2026-01-03T11:00:00.000Z'),
+  ('a2', 'm', 't1', 2, 'T-018-A2', 'review', 'active', 'fork', '2026-01-03T09:00:00.000Z', '2026-01-03T11:00:00.000Z');
+"#
+
+/// A store of `home` at `version`, holding the invented rows above when it is at least v5. Like a
+/// store left by the SQL alone, it has not run the data steps.
+priv fn store_at(home: str, version: u64) needs { nf.sqlite.Sys } fails { sql.Error } {
+    provide { nf.sqlite.Open(db_path(home), journal_wal: false) } {
+        for i in 0u64..version {
+            for statement in migration_statements(MIGRATIONS[i]) { let _ = sql.exec(statement, [])? }
+            if i == 4 { sql.exec_script(SEED_V5)? }
+        }
+        sql.exec_script("PRAGMA user_version = $version")?
+    }
+}
+
+priv fn raw(home: str, script: str) needs { nf.sqlite.Sys } fails { sql.Error } {
+    provide { nf.sqlite.Open(db_path(home), journal_wal: false) } { sql.exec_script(script)? }
+}
+
+/// One text cell of a database file, read without migrating it.
+priv fn cell(file: str, query: str) -> str needs { nf.sqlite.Sys } fails { sql.Error } {
+    provide { nf.sqlite.Open(file, read_only: true) } { sql.scalar<str>("SELECT CAST(($query) AS TEXT)", [])? }
+}
+
+priv fn version_of(file: str) -> str needs { nf.sqlite.Sys } fails { sql.Error } {
+    cell(file, "SELECT user_version FROM pragma_user_version")?
+}
+
+priv fn columns(file: str, table: str) -> str needs { nf.sqlite.Sys } fails { sql.Error } {
+    cell(file, "SELECT coalesce(group_concat(name), '') FROM pragma_table_info('$table')")?
+}
+
+priv fn names(dir: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<str> = []
+    for entry in std.sys.Fs.list(dir)? { out.push(entry.name.clone()) }
+    out.sort()
+    out
+}
+
+/// Opens the store of `options.home` and runs `script` on it.
+priv fn open_and(options: Options, script: str) needs { nf.sqlite.Sys, std.sys.Fs, std.sys.Clock, Notice } fails { nf.contracts.NfError, sql.Error } {
+    let file = database(options)?
+    provide { nf.sqlite.Open(file, connection()), Migrated(options) } { sql.exec_script(script)? }
+}
+
+priv fn refusal(options: Options) -> nf.contracts.NfError needs { nf.sqlite.Sys, std.sys.Fs, std.sys.Clock, Notice } {
+    try {
+        open_and(options, "")?
+        nf.contracts.NfError { code: "opened", message: "" }
+    } catch {
+        nf.contracts.NfError { code, message } => nf.contracts.NfError { code, message },
+        e => sql_error(e),
+    }
+}

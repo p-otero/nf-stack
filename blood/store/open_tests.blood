@@ -1,0 +1,118 @@
+namespace nf.store
+
+test "a fresh store reaches the latest version without a backup, enforcing foreign keys in WAL" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, nf.sqlite.Sys, Notice.Stderr, std.sys.Stdio.Capture } {
+        let dir = std.r#test.TempDir.with_prefix("nf-fresh")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let options = Options { home: child(dir.path(), "año nuevo") }
+        let file = database(options)?
+        provide { nf.sqlite.Open(file, connection()), Migrated(options) } {
+            assert user_version()? == LATEST
+            assert sql.scalar<i64>("PRAGMA foreign_keys", [])? == 1
+            assert sql.scalar<i64>("PRAGMA synchronous", [])? == 1
+            assert sql.scalar<str>("PRAGMA journal_mode", [])? == "wal"
+            assert (try sql.exec("INSERT INTO question_blocks (question_id, task_id) VALUES ('q', 't')", [])) is .Err(.ForeignKeyViolation)
+        }
+        assert names(options.home)? == ["nf.db"]
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+        open_and(options, "")?
+        assert names(options.home)? == ["nf.db"]
+    }
+}
+
+test "the copy before a migration holds the schema the store had, and the line names it" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, nf.sqlite.Sys, Notice.Stderr, std.sys.Stdio.Capture } {
+        let dir = std.r#test.TempDir.with_prefix("nf-copy")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let home = dir.path()
+        store_at(home, 6)?
+        open_and(Options { home: home.clone() }, "")?
+        let copies = names(backups_dir(home))?
+        assert copies.len() == 1
+        assert parse_backup(copies[0]) is .Some(_)
+        assert copies[0].starts_with("nf-pre-v6-")
+        let copy = child(backups_dir(home), copies[0])
+        assert std.sys.Stdio.Capture.stderr_text()? == "nf: backed up store schema v6 to $copy; migrating to v17\n"
+        assert version_of(copy)? == "6"
+        assert !columns(copy, "attempts")?.contains("coordinator_model")
+        assert columns(db_path(home), "attempts")?.contains("coordinator_model")
+    }
+}
+
+test "a store that cannot be backed up is not migrated" {
+    provide { std.sys.Host, nf.sqlite.Sys, Notice.Silent } {
+        let dir = std.r#test.TempDir.with_prefix("nf-nobackup")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let home = dir.path()
+        store_at(home, 6)?
+        std.sys.write_text(backups_dir(home), "a file where the backups directory belongs")?
+        let error = refusal(Options { home: home.clone() })
+        assert error.code == "backup_failed"
+        assert error.message.starts_with("cannot write a backup into ${backups_dir(home)}: ")
+        assert error.message.ends_with("; the store was not migrated")
+        assert version_of(db_path(home))? == "6"
+    }
+}
+
+test "a store from a newer nf is refused without touching it" {
+    provide { std.sys.Host, nf.sqlite.Sys, Notice.Silent } {
+        let dir = std.r#test.TempDir.with_prefix("nf-newer")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let home = dir.path()
+        store_at(home, 6)?
+        raw(home, "PRAGMA user_version = 18")?
+        let before = std.sys.Fs.read(db_path(home))?
+        let error = refusal(Options { home: home.clone() })
+        assert error == nf.contracts.NfError {
+            code: "store_too_new",
+            message: "store schema v18 is newer than this nf (v17); update nf with 'git pull && bun install' in its checkout",
+        }
+        let npm = refusal(Options { home: home.clone(), program: r"C:\apps\Node_Modules\nf\nf.exe" })
+        assert npm.message == "store schema v18 is newer than this nf (v17); update nf with 'npm i -g @p.otero/nf-stack@latest'"
+        assert std.sys.Fs.read(db_path(home))? == before
+        assert names(home)? == ["nf.db"]
+    }
+}
+
+test "a newer version that is still in the write-ahead log is refused once open" {
+    provide { std.sys.Host, nf.sqlite.Sys, Notice.Silent } {
+        let dir = std.r#test.TempDir.with_prefix("nf-newer-wal")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let home = dir.path()
+        store_at(home, 17)?
+        provide { nf.sqlite.Open(db_path(home), nf.sqlite.Options {}) } {
+            sql.exec_script("PRAGMA wal_autocheckpoint = 0; PRAGMA user_version = 18")?
+            assert stored_version(db_path(home)) is .Some(17)
+            assert refusal(Options { home: home.clone() }).code == "store_too_new"
+        }
+    }
+}
+
+test "a file that is not a database is refused in SQLite's words" {
+    provide { std.sys.Host, nf.sqlite.Sys, Notice.Silent } {
+        let dir = std.r#test.TempDir.with_prefix("nf-other-file")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let text = "this is plain text, long enough to be mistaken for the header of a database file"
+        std.sys.write_text(db_path(dir.path()), text)?
+        assert refusal(Options { home: dir.path() }) == nf.contracts.NfError { code: "store_failed", message: "file is not a database" }
+        assert std.sys.Fs.read_text(db_path(dir.path()))? == text
+    }
+}
+
+test "the generation moves with this connection's writes and with another's" {
+    provide { std.sys.Host, nf.sqlite.Sys, Notice.Silent, Connection.Live } {
+        let dir = std.r#test.TempDir.with_prefix("nf-generation")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let options = Options { home: dir.path() }
+        let file = database(options)?
+        provide { nf.sqlite.Open(file, connection()), Migrated(options) } {
+            let first = generation()?
+            assert generation()? == first
+            let _ = sql.exec("INSERT INTO sync_state (source, last_run_at, last_status) VALUES ('t3', 't', 'ok')", [])?
+            let second = generation()?
+            assert second != first
+            raw(options.home, "INSERT INTO sync_state (source, last_run_at, last_status) VALUES ('pi', 't', 'ok')")?
+            assert generation()? != second
+        }
+    }
+}

@@ -1,0 +1,19 @@
+namespace nf.domain
+
+/// The environment and thread a T3 thread link names.
+@derive(Eq, Show)
+pub struct ThreadLink {
+    pub environment: str,
+    pub thread: str,
+}
+
+/// What a `t3-thread://v2/<environment>/<thread>` link names, or none for any other form.
+pub fn parse_thread_link(link: str) -> Option<ThreadLink> {
+    let .Some(groups) = first_match(r##"(?i)^t3-thread:\/\/v2\/([^\/?#]+)\/([^\/?#]+)\/?\z"##, js_trim(link)) else { return .None }
+    let .Some(environment) = decode_uri_component(groups[1].clone() ?? "") else { return .None }
+    let .Some(thread) = decode_uri_component(groups[2].clone() ?? "") else { return .None }
+    .Some(ThreadLink { environment, thread })
+}
+
+/// Whether the URL uses the scheme T3 returns for a thread; no desktop app registers it.
+pub fn has_thread_link_scheme(link: str) -> bool { matches("(?i)^t3-thread:", js_trim(link)) }

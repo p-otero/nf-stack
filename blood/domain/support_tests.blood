@@ -1,0 +1,56 @@
+namespace nf.domain
+
+/// Nothing when both agree, or a line that says what was found.
+priv fn differs(what: str, found: str, wanted: str) -> str {
+    if found == wanted { "" } else { "\n[$what]\n  found  $found\n  wanted $wanted" }
+}
+
+priv fn read<T: std.Json>(json: str) -> T {
+    try { std.json.decode<T>(json)? } catch { _ => assert false }
+}
+
+/// An optional text, told apart from an empty one.
+priv fn shown(value: Option<str>) -> str { if value is .Some(text) { "'$text'" } else { "none" } }
+
+priv fn shown_number(value: Option<i64>) -> str { if value is .Some(number) { "$number" } else { "none" } }
+
+priv fn ulids(times: Vec<i64>, random: Vec<u8>) -> str {
+    let clock = UlidClock.new()
+    std.text.join([UlidClock.next(mut clock, ms, random) for ms in times], " ")
+}
+
+priv fn split_text(input: str) -> str {
+    try {
+        let parts = split_attempt_key(input)?
+        "${parts.task_ref}|${parts.seq}"
+    } catch { nf.contracts.NfError { code, message } => "$code: $message" }
+}
+
+/// The prefixes fourteen projects of one name get, one after another.
+priv fn fourteen_prefixes(name: str) -> str {
+    let taken: Set<str> = Set.new()
+    let out: Vec<str> = []
+    for _ in 0u64..14 {
+        let prefix = unique_project_prefix(name, taken)
+        out.push(prefix.clone())
+        taken.insert(prefix)
+    }
+    std.text.join(out, " ")
+}
+
+priv fn moves(from: nf.contracts.TaskStatus) -> str {
+    let all: Vec<nf.contracts.TaskStatus> = nf.contracts.Literal.all()
+    std.text.join(["${to.text()}:${is_legal_transition(from, to, false)}/${is_legal_transition(from, to, true)}" for to in all], " ")
+}
+
+priv fn child_keys(children: Vec<ChildTaskRef>) -> str { std.text.join([child.key.clone() for child in children], " ") }
+
+priv fn shown_amount(value: Option<f64>) -> str { if value is .Some(amount) { nf.contracts.number_text(amount) } else { "none" } }
+
+priv fn object_text(json: Option<str>) -> Option<str> {
+    if parse_json_object(json) is .Some(value) { .Some(nf.contracts.encode(value)) } else { .None }
+}
+
+priv fn aliases_text(ids: Vec<str>) -> str {
+    std.text.join(["$raw=$grouped" for (raw, grouped) in model_aliases(ids).entries()], " ")
+}

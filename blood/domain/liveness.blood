@@ -1,0 +1,287 @@
+namespace nf.domain
+
+/// `payload.failure` of a run's newest error turn item.
+@derive(std.Json, Eq, Show)
+pub struct RunError {
+    pub class: Option<str>,
+    pub message: Option<str>,
+}
+
+/// One T3 run of a thread, as its `statev2` projection reports it.
+@derive(std.Json, Eq, Show)
+pub struct RunActivity {
+    pub run_id: str,
+    pub ordinal: Option<i64>,
+    pub status: str,
+    pub requested_at: str,
+    pub completed_at: Option<str>,
+    /// Newest turn item, provider turn or message of this run.
+    pub last_activity_at: Option<str>,
+    pub last_activity_source: Option<str>,
+    pub failure: Option<RunError>,
+}
+
+/// An unresolved runtime request of a thread.
+@derive(std.Json, Eq, Show)
+pub struct InputRequest {
+    pub runtime_request_id: str,
+    pub kind: str,
+    pub created_at: str,
+    pub run_id: Option<str>,
+}
+
+/// The T3 thread behind an attempt, with the activity its projections recorded.
+@derive(std.Json, Eq, Show)
+pub struct ThreadActivity {
+    pub thread_id: str,
+    pub deleted_at: Option<str>,
+    pub archived_at: Option<str>,
+    /// All runs, oldest first.
+    pub runs: Vec<RunActivity>,
+    /// The oldest unresolved runtime request of the thread, if any.
+    pub waiting_input: Option<InputRequest>,
+}
+
+/// What the attempt itself tells the judgement.
+@derive(std.Json, Eq, Show)
+pub struct AttemptActivity {
+    pub started_at: str,
+    /// `thread_send_reuse` shares a thread with earlier runs; only later ones belong to it.
+    pub reuse: bool,
+    /// The run T3 created for the attempt's own command, when T3 recorded it.
+    pub run_id: Option<str> = .None,
+    pub thread_id: Option<str> = .None,
+}
+
+@derive(Eq, Show)
+pub struct LivenessVerdict {
+    pub liveness: nf.contracts.AttemptLiveness,
+    pub run_id: Option<str> = .None,
+    pub run_status: Option<str> = .None,
+    pub run_requested_at: Option<str> = .None,
+    pub last_activity_at: Option<str> = .None,
+    pub waiting_input: Option<nf.contracts.WaitingInput> = .None,
+    pub failure: Option<nf.contracts.RunFailure> = .None,
+    pub evidence: str,
+    /// The same verdict in a person's terms, for the board.
+    pub reason: str,
+}
+
+/// Run statuses that already decided the attempt, with the class to report for each.
+priv fn decided_class(status: str) -> Option<nf.contracts.AttemptFailure> {
+    if status == "cancelled" { return .Some(.Cancelled) }
+    if status == "interrupted" { return .Some(.Interrupted) }
+    if status == "rolled_back" { .Some(.RolledBack) } else { .None }
+}
+
+/// The failure class NF records for a run T3 finished with a non-success status. Order matters: a
+/// usage limit is usually wrapped in a 429, so quota wins over throttling.
+pub fn run_failure_class(status: str, message: Option<str>) -> nf.contracts.AttemptFailure {
+    if decided_class(status) is .Some(known) { return known }
+    let .Some(text) = message else { return .Failed }
+    if matches(r##"(?i)usage limit|quota|limit will reset|insufficient_quota|subscription"##, text) { return .Quota }
+    if matches(r##"(?i)rate.?limit|throttl|too many requests|\b429\b"##, text) { return .Throttled }
+    if matches(r##"(?i)\b401\b|\b403\b|unauthor|forbidden|permission|authenticat|api key"##, text) { return .Auth }
+    if matches(r##"(?i)context (length|window|limit)|too many tokens|maximum context"##, text) { return .ContextExhausted }
+    if matches(r##"(?i)timed? ?out|aborted|overload|unavailable|\b50[0234]\b|econn|socket|network"##, text) { return .Availability }
+    .Failed
+}
+
+priv fn newest_run(runs: Vec<RunActivity>) -> Option<RunActivity> {
+    if runs.len() == 0 { .None } else { .Some(runs[runs.len() - 1].clone()) }
+}
+
+/// The run that speaks for the attempt: the one T3 created for its command when known, else the newest
+/// one, except for a reuse attempt, whose thread already ran earlier work, so there only a run
+/// requested after it started can be its own. No such run means T3 has not started it yet, not that it
+/// failed.
+pub fn attempt_run(runs: Vec<RunActivity>, attempt: AttemptActivity) -> Option<RunActivity> {
+    if attempt.run_id is .Some(wanted) { return runs.find { run => run.run_id == wanted } }
+    if !attempt.reuse { return newest_run(runs) }
+    let .Some(start_ms) = date_ms(attempt.started_at) else { return newest_run(runs) }
+    let newest: Option<RunActivity> = .None
+    for run in runs {
+        if date_ms(run.requested_at) is .Some(ms) && ms >= start_ms { newest = .Some(run.clone()) }
+    }
+    newest
+}
+
+priv fn counted(count: i64, word: str) -> str { "$count $word${if count == 1 { "" } else { "s" }}" }
+
+priv fn whole_minutes(ms: i64) -> i64 { if ms < 0 { 0 } else { ms / 60_000 } }
+
+priv fn minutes_text(ms: i64) -> str { counted(whole_minutes(ms), "minute") }
+
+priv fn age_text(ms: i64) -> str {
+    let minutes = whole_minutes(ms)
+    if minutes < 60 { counted(minutes, "minute") } else { counted(minutes / 60, "hour") }
+}
+
+/// Time from `text` to now, or none when it is not a timestamp.
+priv fn since_ms(text: str, now_ms: i64) -> Option<i64> {
+    let .Some(at) = date_ms(text) else { return .None }
+    .Some(now_ms - at)
+}
+
+priv fn run_name(run: RunActivity) -> str { if run.ordinal is .Some(ordinal) { "$ordinal" } else { "?" } }
+
+priv fn running_verdict(run: RunActivity, now_ms: i64, stall_ms: i64) -> LivenessVerdict {
+    let name = run_name(run)
+    let source = run.last_activity_source.clone() ?? "activity"
+    let quiet = since_ms(run.last_activity_at.clone() ?? run.requested_at.clone(), now_ms)
+    let what = ""
+    let reason = "Run $name is ${run.status}"
+    let stalled = false
+    if quiet is .Some(ms) {
+        stalled = ms > stall_ms
+        if run.last_activity_at is .None {
+            what = "no turn item, provider turn or message for ${minutes_text(ms)} since it was requested"
+            reason = "$reason; no activity for ${age_text(ms)}"
+        } else {
+            what = "last $source ${minutes_text(ms)} ago"
+            reason = "$reason; last $source ${age_text(ms)} ago"
+        }
+        if stalled { reason = "No activity for ${age_text(ms)}; run $name still open" }
+    } else {
+        what = if run.last_activity_at is .Some(at) {
+            "last $source at $at"
+        } else {
+            "no turn item, provider turn or message since it was requested at ${run.requested_at}"
+        }
+    }
+    LivenessVerdict {
+        liveness: if stalled { .Stalled } else { .Running },
+        last_activity_at: run.last_activity_at.clone(),
+        evidence: "run $name ${run.status}; $what",
+        reason,
+    }
+}
+
+/// A delegated attempt T3 has not created a thread for. T3 makes the thread when it commands the
+/// dispatch, so right after `attempt start` its absence is not evidence that the worker is gone; the
+/// dispatch timeout decides when it is.
+pub fn pending_thread_verdict(client_request_id: str, started_at: str, now_ms: i64) -> LivenessVerdict {
+    let sent = "Sent"
+    if since_ms(started_at, now_ms) is .Some(ms) {
+        sent = if ms < 60_000 { "Sent just now" } else { "Sent ${age_text(ms)} ago" }
+    }
+    LivenessVerdict {
+        liveness: .Running,
+        evidence: "T3 has not created the delegated thread for client request $client_request_id yet",
+        reason: "$sent; T3 has not started it yet",
+    }
+}
+
+/// Whether a live attempt has waited for its T3 thread longer than the dispatch timeout.
+pub fn dispatch_is_stale(started_at: str, now_ms: i64, timeout_minutes: i64) -> bool {
+    let .Some(waited) = since_ms(started_at, now_ms) else { return false }
+    waited > timeout_minutes * 60_000
+}
+
+/// A live attempt that waited for its T3 thread past the dispatch timeout: the command that should have
+/// created a conversation never did, so the attempt holds its locks without doing any work.
+pub fn stale_dispatch_verdict(started_at: str, now_ms: i64, timeout_minutes: i64) -> LivenessVerdict {
+    let .Some(waited) = since_ms(started_at, now_ms) else {
+        return LivenessVerdict {
+            liveness: .StaleDispatch,
+            evidence: "no T3 thread and an unreadable start time (dispatch timeout ${timeout_minutes}m)",
+            reason: "No conversation was ever recorded for this attempt",
+        }
+    }
+    LivenessVerdict {
+        liveness: .StaleDispatch,
+        evidence: "no T3 thread ${age_text(waited)} after the attempt started at $started_at (dispatch timeout ${timeout_minutes}m)",
+        reason: "No conversation ${age_text(waited)} after it started; the dispatch is lost",
+    }
+}
+
+priv fn missing_verdict(evidence: str, reason: str) -> LivenessVerdict {
+    LivenessVerdict { liveness: .Missing, evidence: evidence.clone(), reason: reason.clone() }
+}
+
+priv fn no_run_verdict(thread_id: str, attempt: AttemptActivity) -> LivenessVerdict {
+    let evidence = "thread $thread_id has no runs yet"
+    let reason = "Its conversation has no runs yet"
+    if attempt.run_id is .Some(_) {
+        evidence = "T3 has not recorded the run for this attempt yet"
+        reason = "T3 has not recorded this attempt's run yet"
+    } else if attempt.reuse {
+        evidence = "no run requested since the attempt started at ${attempt.started_at}"
+        reason = "T3 has not started this send yet"
+    }
+    LivenessVerdict { liveness: .Running, evidence, reason }
+}
+
+/// `, 5 minutes ago` for a time the clock can place, or nothing.
+priv fn ago(at: Option<str>, now_ms: i64) -> str {
+    let .Some(text) = at else { return "" }
+    let .Some(ms) = since_ms(text, now_ms) else { return "" }
+    " ${age_text(ms)} ago"
+}
+
+priv fn waiting_verdict(request: InputRequest, now_ms: i64) -> LivenessVerdict {
+    let what = request.kind.replace("_", " ")
+    let waited = if since_ms(request.created_at, now_ms) is .Some(ms) { " for ${age_text(ms)}" } else { "" }
+    LivenessVerdict {
+        liveness: .WaitingInput,
+        last_activity_at: .Some(request.created_at.clone()),
+        waiting_input: .Some(nf.contracts.WaitingInput { kind: request.kind.clone(), created_at: request.created_at.clone() }),
+        evidence: "${request.kind} request ${request.runtime_request_id} has been unresolved since ${request.created_at}",
+        reason: "Waiting for $what$waited",
+    }
+}
+
+priv fn ended_verdict(run: RunActivity, now_ms: i64, ok: bool) -> LivenessVerdict {
+    let name = run_name(run)
+    let when = run.completed_at.clone() ?? "an unknown time"
+    let evidence = "run $name ${run.status} at $when"
+    if !ok {
+        let message = "no error message"
+        if run.failure is .Some(failure) && failure.message is .Some(text) { message = text.clone() }
+        evidence = "$evidence: $message"
+    }
+    LivenessVerdict {
+        liveness: if ok { .FinishedOk } else { .FinishedFailed },
+        last_activity_at: if run.completed_at is .Some(_) { run.completed_at.clone() } else { run.last_activity_at.clone() },
+        evidence,
+        reason: "Run $name ${run.status}${ago(run.completed_at, now_ms)}",
+    }
+}
+
+/// Classify one live attempt from its T3 thread. A thread is finished when its judged run ended, waiting
+/// when that run has an unresolved runtime request, stalled when it is still running but silent for
+/// `stall_minutes`, and missing when T3 has no (undeleted) thread for it.
+pub fn classify_thread(thread: Option<ThreadActivity>, attempt: AttemptActivity, now_ms: i64, stall_minutes: i64) -> LivenessVerdict {
+    let .Some(found) = thread else {
+        if attempt.thread_id is .Some(id) { return missing_verdict("thread $id is not in T3", "Its conversation is no longer in T3") }
+        return missing_verdict("the attempt has no T3 thread id", "No conversation is recorded for this attempt")
+    }
+    if found.deleted_at is .Some(deleted) {
+        let .Some(ms) = since_ms(deleted, now_ms) else {
+            return missing_verdict("thread ${found.thread_id} was deleted", "Its conversation was deleted")
+        }
+        return missing_verdict("thread ${found.thread_id} was deleted ${minutes_text(ms)} ago", "Its conversation was deleted ${age_text(ms)} ago")
+    }
+    let .Some(run) = attempt_run(found.runs, attempt) else { return no_run_verdict(found.thread_id, attempt) }
+    let failed = run.status == "failed" || decided_class(run.status) is .Some(_)
+    let asks: Option<InputRequest> = .None
+    if found.waiting_input is .Some(request) && (request.run_id is .None || request.run_id == .Some(run.run_id.clone())) {
+        asks = .Some(request.clone())
+    }
+    let verdict = if asks is .Some(request) {
+        waiting_verdict(request, now_ms)
+    } else if run.status == "completed" || failed {
+        ended_verdict(run, now_ms, !failed)
+    } else {
+        running_verdict(run, now_ms, stall_minutes * 60_000)
+    }
+    verdict.run_id = .Some(run.run_id.clone())
+    verdict.run_status = .Some(run.status.clone())
+    verdict.run_requested_at = .Some(run.requested_at.clone())
+    if failed {
+        let message: Option<str> = .None
+        if run.failure is .Some(failure) { message = failure.message.clone() }
+        verdict.failure = .Some(nf.contracts.RunFailure { class: run_failure_class(run.status, message).text(), message })
+    }
+    verdict
+}

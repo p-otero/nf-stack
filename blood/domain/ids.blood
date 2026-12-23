@@ -1,0 +1,62 @@
+namespace nf.domain
+
+/// Crockford base32.
+priv const ALPHABET: str = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+
+/// The last ULID handed out, so the next one in the same millisecond still sorts after it.
+@derive(Eq, Show)
+pub struct UlidClock {
+    priv last_ms: i64 = -1,
+    priv random: Vec<u8> = [],
+}
+
+pub fn UlidClock.new() -> UlidClock { UlidClock {} }
+
+/// Monotonic ULID: 26 chars, sortable by creation time. `random` holds ten fresh bytes, used only
+/// when the clock moved on.
+pub fn UlidClock.next(mut clock: UlidClock, now_ms: i64, random: [u8]) -> str {
+    if now_ms <= clock.last_ms {
+        let i = clock.random.len()
+        while i > 0 {
+            i -= 1
+            if clock.random[i] == 255 {
+                clock.random[i] = 0
+            } else {
+                clock.random[i] += 1
+                break
+            }
+        }
+    } else {
+        clock.last_ms = now_ms
+        clock.random = []
+        for i in 0u64..10 { clock.random.push(random[i]) }
+    }
+    let out = ""
+    push_base32(mut out, [(clock.last_ms >> 40).to_u8(), (clock.last_ms >> 32).to_u8(), (clock.last_ms >> 24).to_u8(), (clock.last_ms >> 16).to_u8(), (clock.last_ms >> 8).to_u8(), clock.last_ms.to_u8()], 2)
+    push_base32(mut out, clock.random, 0)
+    out
+}
+
+/// Five bits a character, with `lead` zero bits in front.
+priv fn push_base32(mut out: str, bytes: Vec<u8>, lead: u64) {
+    let held: u64 = 0
+    let bits = lead
+    for byte in bytes {
+        held = (held << 8) | byte.to_u64()
+        bits += 8
+        while bits >= 5 {
+            bits -= 5
+            let at = (held >> bits) & 31
+            out.push(ALPHABET[at..at + 1])
+        }
+    }
+}
+
+pub fn is_ulid(value: str) -> bool {
+    if value.len() != 26 { return false }
+    let raw: [u8] = value
+    for c in raw {
+        if !((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z')) || c == 'I' || c == 'L' || c == 'O' || c == 'U' { return false }
+    }
+    true
+}

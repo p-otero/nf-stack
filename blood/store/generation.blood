@@ -1,0 +1,31 @@
+namespace nf.store
+
+/// Names one open connection.
+pub service Connection {
+    fn id() -> u64
+}
+
+priv fn random_id() -> u64 needs { std.sys.Random } fails { std.os.Errno } {
+    let id: u64 = 0
+    for b in std.sys.Random.bytes(7)? { id = id * 256 + b.to_u64() }
+    id
+}
+
+pub layer Connection.Live: Connection needs { std.sys.Random } fails { std.os.Errno } {
+    let own: u64 = random_id()?
+    fn id() -> u64 { own }
+}
+
+@derive(Copy, sql.Row)
+priv struct Counters {
+    priv version: i64,
+    priv changes: i64,
+}
+
+/// A token that changes whenever the store's rows may have: `data_version` moves when another
+/// connection commits and `total_changes()` when this one writes. Both count per connection, so the
+/// token names the connection too.
+pub fn generation() -> str needs { sql.Db, nf.sqlite.Info, Connection } fails { nf.contracts.NfError } {
+    let found = rows<Counters>(sql"SELECT (SELECT data_version FROM pragma_data_version) AS version, total_changes() AS changes")?
+    "${Connection.id()}:${found[0].version}:${found[0].changes}"
+}

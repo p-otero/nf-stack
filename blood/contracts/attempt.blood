@@ -1,0 +1,422 @@
+namespace nf.contracts
+
+@derive(std.Json, Eq, Hash, Copy, Show)
+pub enum AttemptKind {
+    @std.Json(rename: "implementation") Implementation,
+    @std.Json(rename: "integration") Integration,
+    @std.Json(rename: "research") Research,
+    @std.Json(rename: "design") Design,
+    @std.Json(rename: "review") Review,
+}
+
+impl Literal for AttemptKind {
+    fn all() -> Vec<Self> { [.Implementation, .Integration, .Research, .Design, .Review] }
+    fn text(x: Self) -> str {
+        match x {
+            .Implementation => "implementation",
+            .Integration => "integration",
+            .Research => "research",
+            .Design => "design",
+            .Review => "review",
+        }
+    }
+}
+
+@derive(std.Json, Eq, Hash, Copy, Show)
+pub enum AttemptStatus {
+    @std.Json(rename: "dispatching") Dispatching,
+    @std.Json(rename: "active") Active,
+    @std.Json(rename: "succeeded") Succeeded,
+    @std.Json(rename: "failed") Failed,
+    @std.Json(rename: "cancelled") Cancelled,
+    @std.Json(rename: "superseded") Superseded,
+    @std.Json(rename: "unknown") Unknown,
+}
+
+impl Literal for AttemptStatus {
+    fn all() -> Vec<Self> { [.Dispatching, .Active, .Succeeded, .Failed, .Cancelled, .Superseded, .Unknown] }
+    fn text(x: Self) -> str {
+        match x {
+            .Dispatching => "dispatching",
+            .Active => "active",
+            .Succeeded => "succeeded",
+            .Failed => "failed",
+            .Cancelled => "cancelled",
+            .Superseded => "superseded",
+            .Unknown => "unknown",
+        }
+    }
+}
+
+@derive(std.Json, Eq, Hash, Copy, Show)
+pub enum AttemptLiveness {
+    @std.Json(rename: "running") Running,
+    @std.Json(rename: "stalled") Stalled,
+    @std.Json(rename: "waiting_input") WaitingInput,
+    @std.Json(rename: "finished_ok") FinishedOk,
+    @std.Json(rename: "finished_failed") FinishedFailed,
+    @std.Json(rename: "missing") Missing,
+    @std.Json(rename: "stale_dispatch") StaleDispatch,
+}
+
+impl Literal for AttemptLiveness {
+    fn all() -> Vec<Self> { [.Running, .Stalled, .WaitingInput, .FinishedOk, .FinishedFailed, .Missing, .StaleDispatch] }
+    fn text(x: Self) -> str {
+        match x {
+            .Running => "running",
+            .Stalled => "stalled",
+            .WaitingInput => "waiting_input",
+            .FinishedOk => "finished_ok",
+            .FinishedFailed => "finished_failed",
+            .Missing => "missing",
+            .StaleDispatch => "stale_dispatch",
+        }
+    }
+}
+
+@derive(std.Json, Eq, Hash, Copy, Show)
+pub enum AttemptFailure {
+    @std.Json(rename: "quota") Quota,
+    @std.Json(rename: "throttled") Throttled,
+    @std.Json(rename: "auth") Auth,
+    @std.Json(rename: "availability") Availability,
+    @std.Json(rename: "context_exhausted") ContextExhausted,
+    @std.Json(rename: "cancelled") Cancelled,
+    @std.Json(rename: "interrupted") Interrupted,
+    @std.Json(rename: "rolled_back") RolledBack,
+    @std.Json(rename: "failed") Failed,
+    @std.Json(rename: "dispatch_lost") DispatchLost,
+}
+
+impl Literal for AttemptFailure {
+    fn all() -> Vec<Self> { [.Quota, .Throttled, .Auth, .Availability, .ContextExhausted, .Cancelled, .Interrupted, .RolledBack, .Failed, .DispatchLost] }
+    fn text(x: Self) -> str {
+        match x {
+            .Quota => "quota",
+            .Throttled => "throttled",
+            .Auth => "auth",
+            .Availability => "availability",
+            .ContextExhausted => "context_exhausted",
+            .Cancelled => "cancelled",
+            .Interrupted => "interrupted",
+            .RolledBack => "rolled_back",
+            .Failed => "failed",
+            .DispatchLost => "dispatch_lost",
+        }
+    }
+}
+
+@derive(std.Json, Eq, Hash, Copy, Show)
+pub enum Mechanism {
+    @std.Json(rename: "delegate_task") DelegateTask,
+    @std.Json(rename: "t3_thread_launch") T3ThreadLaunch,
+    @std.Json(rename: "thread_send_reuse") ThreadSendReuse,
+    @std.Json(rename: "fork") Fork,
+    @std.Json(rename: "direct") Direct,
+}
+
+impl Literal for Mechanism {
+    fn all() -> Vec<Self> { [.DelegateTask, .T3ThreadLaunch, .ThreadSendReuse, .Fork, .Direct] }
+    fn text(x: Self) -> str {
+        match x {
+            .DelegateTask => "delegate_task",
+            .T3ThreadLaunch => "t3_thread_launch",
+            .ThreadSendReuse => "thread_send_reuse",
+            .Fork => "fork",
+            .Direct => "direct",
+        }
+    }
+}
+
+@derive(std.Json, Eq, Hash, Copy, Show)
+pub enum ContextMode {
+    @std.Json(rename: "fresh") Fresh,
+    @std.Json(rename: "fork") Fork,
+    @std.Json(rename: "reuse") Reuse,
+    @std.Json(rename: "compact") Compact,
+}
+
+impl Literal for ContextMode {
+    fn all() -> Vec<Self> { [.Fresh, .Fork, .Reuse, .Compact] }
+    fn text(x: Self) -> str {
+        match x {
+            .Fresh => "fresh",
+            .Fork => "fork",
+            .Reuse => "reuse",
+            .Compact => "compact",
+        }
+    }
+}
+
+@derive(std.Json, Eq, Hash, Copy, Show)
+pub enum AttemptVerdict {
+    @std.Json(rename: "accept") Accept,
+    @std.Json(rename: "changes") Changes,
+}
+
+impl Literal for AttemptVerdict {
+    fn all() -> Vec<Self> { [.Accept, .Changes] }
+    fn text(x: Self) -> str {
+        match x {
+            .Accept => "accept",
+            .Changes => "changes",
+        }
+    }
+}
+
+@derive(std.Json, Eq, Hash, Copy, Show)
+pub enum ReportKind {
+    @std.Json(rename: "checkpoint") Checkpoint,
+    @std.Json(rename: "result") Result,
+}
+
+impl Literal for ReportKind {
+    fn all() -> Vec<Self> { [.Checkpoint, .Result] }
+    fn text(x: Self) -> str {
+        match x {
+            .Checkpoint => "checkpoint",
+            .Result => "result",
+        }
+    }
+}
+
+@derive(std.Json, Eq, Hash, Copy, Show)
+pub enum CheckResult {
+    @std.Json(rename: "pass") Pass,
+    @std.Json(rename: "fail") Fail,
+    @std.Json(rename: "not_run") NotRun,
+}
+
+impl Literal for CheckResult {
+    fn all() -> Vec<Self> { [.Pass, .Fail, .NotRun] }
+    fn text(x: Self) -> str {
+        match x {
+            .Pass => "pass",
+            .Fail => "fail",
+            .NotRun => "not_run",
+        }
+    }
+}
+
+@derive(std.Json, Eq, Hash, Copy, Show)
+pub enum AttachmentKind {
+    @std.Json(rename: "screenshot") Screenshot,
+    @std.Json(rename: "recording") Recording,
+    @std.Json(rename: "file") File,
+}
+
+impl Literal for AttachmentKind {
+    fn all() -> Vec<Self> { [.Screenshot, .Recording, .File] }
+    fn text(x: Self) -> str {
+        match x {
+            .Screenshot => "screenshot",
+            .Recording => "recording",
+            .File => "file",
+        }
+    }
+}
+
+@derive(std.Json, Eq, Hash, Copy, Show)
+pub enum AttachmentTheme {
+    @std.Json(rename: "light") Light,
+    @std.Json(rename: "dark") Dark,
+}
+
+impl Literal for AttachmentTheme {
+    fn all() -> Vec<Self> { [.Light, .Dark] }
+    fn text(x: Self) -> str {
+        match x {
+            .Light => "light",
+            .Dark => "dark",
+        }
+    }
+}
+
+@derive(std.Json, Eq, Show)
+pub struct AttemptCheck {
+    pub position: i64,
+    pub command: str,
+    pub result: CheckResult,
+    pub detail: Option<str>,
+}
+
+@derive(std.Json, Eq)
+pub struct Attempt {
+    pub id: str,
+    pub task_id: str,
+    pub task_key: str,
+    pub key: str,
+    pub kind: AttemptKind,
+    pub status: AttemptStatus,
+    pub mechanism: Mechanism,
+    pub environment_id: Option<str>,
+    pub thread_id: Option<str>,
+    pub thread_link: Option<str>,
+    pub t3_task_id: Option<str>,
+    pub client_request_id: Option<str>,
+    pub provider_instance_id: Option<str>,
+    pub model: Option<str>,
+    pub options: std.json.Value,
+    pub executed_model: Option<str>,
+    pub profile: Option<str>,
+    pub strategy: Option<Strategy>,
+    pub coordinator_thread_id: Option<str>,
+    pub coordinator_model: Option<str>,
+    pub reason: Option<str>,
+    pub fallbacks: Vec<std.json.Value>,
+    pub context_mode: ContextMode,
+    pub source_thread_id: Option<str>,
+    pub repair_of: Option<str>,
+    pub started_at: str,
+    pub ended_at: Option<str>,
+    pub base_commit: Option<str>,
+    pub worktree: Option<str>,
+    pub branch: Option<str>,
+    @std.Json(omit_empty: true) pub pr_url: Option<Option<str>> = .None,
+    pub commits: Vec<str>,
+    pub diff_location: Option<str>,
+    pub outcome: Option<str>,
+    @std.Json(omit_empty: true) pub verdict: Option<AttemptVerdict> = .None,
+    @std.Json(omit_empty: true) pub reviewed_head: Option<str> = .None,
+    pub failure_class: Option<str>,
+    pub failure_detail: Option<str>,
+    pub retry_at: Option<str>,
+    pub last_verified: Option<str>,
+    pub remaining: Option<str>,
+    pub checks: Vec<AttemptCheck>,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct AttemptAttachment {
+    pub id: str,
+    pub attempt_id: str,
+    pub attempt_key: str,
+    pub kind: AttachmentKind,
+    pub theme: Option<AttachmentTheme>,
+    pub name: str,
+    pub path: str,
+    pub bytes: i64,
+    pub sha256: str,
+    pub created_at: str,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Report {
+    pub id: str,
+    pub attempt_id: str,
+    pub attempt_key: str,
+    pub kind: ReportKind,
+    pub body: str,
+    pub created_at: str,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct WaitingInput {
+    pub kind: str,
+    pub created_at: str,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct RunFailure {
+    pub class: str,
+    pub message: Option<str>,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct AttemptLivenessView {
+    pub attempt: str,
+    pub task: str,
+    pub status: AttemptStatus,
+    pub liveness: Option<AttemptLiveness>,
+    pub thread_id: Option<str>,
+    pub run_id: Option<str>,
+    pub run_status: Option<str>,
+    pub run_requested_at: Option<str>,
+    pub last_activity_at: Option<str>,
+    pub waiting_input: Option<WaitingInput>,
+    pub failure: Option<RunFailure>,
+    pub evidence: str,
+    pub reason: str,
+    pub applied_status: Option<str>,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct AttemptLivenessChange {
+    pub attempt: str,
+    pub from: AttemptStatus,
+    pub to: AttemptStatus,
+    pub liveness: AttemptLiveness,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ProjectRef {
+    pub id: str,
+    pub name: str,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct AttemptLivenessReport {
+    pub project: ProjectRef,
+    pub applied: bool,
+    pub stall_minutes: i64,
+    pub dispatch_timeout_minutes: i64,
+    pub attempts: Vec<AttemptLivenessView>,
+    pub changes: Vec<AttemptLivenessChange>,
+    pub warnings: Vec<str>,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct StatusCounts {
+    pub proposed: i64,
+    pub todo: i64,
+    pub working: i64,
+    pub review: i64,
+    pub blocked: i64,
+    pub done: i64,
+    pub cancelled: i64,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct LiveAttempt {
+    pub key: str,
+    pub task: str,
+    pub kind: AttemptKind,
+    pub status: AttemptStatus,
+    pub thread_id: Option<str>,
+    pub started_at: str,
+    @std.Json(omit_empty: true) pub liveness: Option<Option<AttemptLiveness>> = .None,
+    @std.Json(omit_empty: true) pub last_activity_at: Option<Option<str>> = .None,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct TaskRef {
+    pub key: str,
+    pub title: str,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct StatusSummary {
+    pub counts: StatusCounts,
+    pub total: i64,
+    pub live_attempts: Vec<LiveAttempt>,
+    pub ready: Vec<TaskRef>,
+    pub proposals: Vec<TaskRef>,
+}
+
+pub const DEFAULT_STALL_MINUTES: i64 = 20
+pub const DEFAULT_DISPATCH_TIMEOUT_MINUTES: i64 = 15
+pub const MAX_ATTACHMENT_BYTES: i64 = 15_728_640
+
+/// Kinds that write product code: at most one live attempt per task.
+pub fn AttemptKind.is_writing(kind: AttemptKind) -> bool { kind is .Implementation | .Integration }
+
+/// Independent reviews always get a new thread, never a previous attempt's conversation.
+pub fn AttemptKind.forbids_reuse(kind: AttemptKind) -> bool { kind is .Review }
+
+pub fn AttemptStatus.is_live(status: AttemptStatus) -> bool { status is .Dispatching | .Active | .Unknown }
+
+pub fn AttemptStatus.is_final(status: AttemptStatus) -> bool { !status.is_live() }
+
+pub fn screenshot_extensions() -> Vec<str> { [".png", ".jpg", ".jpeg", ".webp", ".gif"] }
+
+pub fn recording_extensions() -> Vec<str> { [".webm", ".mp4", ".mov", ".mkv"] }

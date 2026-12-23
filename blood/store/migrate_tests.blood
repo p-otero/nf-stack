@@ -1,0 +1,116 @@
+namespace nf.store
+
+test "a statement ends at a line's semicolon and a one-line trigger body stays whole" {
+    let found = migration_statements("CREATE TABLE a (x);  \r\n\nCREATE TRIGGER t BEFORE DELETE ON a BEGIN SELECT RAISE(ABORT, 'no'); END;\nDROP TABLE a")
+    assert found == ["CREATE TABLE a (x)", "CREATE TRIGGER t BEFORE DELETE ON a BEGIN SELECT RAISE(ABORT, 'no'); END", "DROP TABLE a"]
+    assert LATEST_VERSION.to_i64() == LATEST
+    assert MIGRATIONS.len == LATEST_VERSION
+}
+
+test "a v5 store gets prefixes, keys, coordinators and checks without losing rows" {
+    provide { std.sys.Host, nf.sqlite.Sys, Notice.Silent } {
+        let dir = std.r#test.TempDir.with_prefix("nf-v5")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let home = dir.path()
+        store_at(home, 5)?
+        raw(home, "INSERT INTO usage_events (id, source_key, source, machine_id, t3_thread_id, model, ts, bucket, cost_quality, usage_status, created_at) VALUES
+            ('u1', 'k1', 't3', 'm', 'thread-a', 'model-early', '2026-01-03T09:30:00.000Z', 'unattributed', 'unknown', 'complete', 't'),
+            ('u2', 'k2', 't3', 'm', 'thread-a', 'model-late', '2026-01-03T10:30:00.000Z', 'unattributed', 'unknown', 'complete', 't')")?
+        open_and(Options { home: home.clone() }, "")?
+        let file = db_path(home)
+        assert version_of(file)? == "17"
+        assert cell(file, "SELECT group_concat(prefix) FROM (SELECT prefix FROM projects ORDER BY id)")? == "NF,NFS"
+        assert cell(file, "SELECT group_concat(key) FROM (SELECT key FROM tasks ORDER BY id)")? == "NF-018,NFS-002"
+        assert cell(file, "SELECT group_concat(key) FROM (SELECT key FROM attempts ORDER BY id)")? == "NF-018-A1,NF-018-A2"
+        assert cell(file, "SELECT group_concat(coordinator_thread_id || '=' || coordinator_model) FROM (SELECT * FROM attempts ORDER BY id)")? == "thread-a=model-early,thread-a=model-early"
+        assert cell(file, "SELECT group_concat(kind) FROM task_deps")? == "needs"
+        assert cell(file, "SELECT attempt_id || ' ' || checked_at || ' ' || typeof(stale_attempt_id) FROM task_acceptance WHERE position = 1")? == "a1 2026-01-03T12:00:00.000Z null"
+        assert cell(file, "SELECT count(*) FROM sqlite_master WHERE name = 'projects_prefix'")? == "1"
+    }
+}
+
+test "every older version reaches the latest one" {
+    provide { std.sys.Host, nf.sqlite.Sys, Notice.Silent } {
+        for version in 1u64..LATEST_VERSION {
+            let dir = std.r#test.TempDir.with_prefix("nf-each")?
+            defer std.r#test.TempDir.close_quiet(move dir)
+            store_at(dir.path(), version)?
+            open_and(Options { home: dir.path() }, "")?
+            assert version_of(db_path(dir.path()))? == "17"
+            assert cell(db_path(dir.path()), "SELECT count(*) FROM tasks")? == (if version < 5 { "0" } else { "2" })
+        }
+    }
+}
+
+test "a v13 store gains the probe window of the quota periods it holds" {
+    provide { std.sys.Host, nf.sqlite.Sys, Notice.Silent } {
+        let dir = std.r#test.TempDir.with_prefix("nf-v13")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let home = dir.path()
+        store_at(home, 13)?
+        raw(home, "INSERT INTO route_blocks (id, machine_id, provider_instance_id, model, reason, source, blocked_at, updated_at) VALUES
+            ('quota', 'm', 'pi', 'zai/glm-5.3', 'quota', 'auto', '2026-12-06T10:00:00.000Z', '2026-12-06T10:00:00.000Z'),
+            ('auth', 'm', 'pi', 'openai/gpt-6.1-sol', 'auth', 'manual', '2026-12-06T10:00:00.000Z', '2026-12-06T10:00:00.000Z')")?
+        open_and(Options { home: home.clone() }, "")?
+        assert cell(db_path(home), "SELECT group_concat(id || '=' || coalesce(probe_after, 'none')) FROM (SELECT * FROM route_blocks ORDER BY id)")? == "auth=none,quota=2026-12-06T10:45:00.000Z"
+        assert cell(db_path(home), "SELECT count(*) FROM route_probes")? == "0"
+    }
+}
+
+test "a migration that fails halfway leaves the store at its version, without the step's changes" {
+    provide { std.sys.Host, nf.sqlite.Sys, Notice.Silent } {
+        let dir = std.r#test.TempDir.with_prefix("nf-halfway")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let home = dir.path()
+        store_at(home, 15)?
+        raw(home, "CREATE TABLE questions (mine TEXT); INSERT INTO questions VALUES ('kept')")?
+        let schema = "SELECT group_concat(sql) FROM (SELECT sql FROM sqlite_master ORDER BY name)"
+        let before = cell(db_path(home), schema)?
+        let error = refusal(Options { home: home.clone() })
+        assert error.code == "store_failed"
+        assert error.message == "table questions already exists"
+        assert version_of(db_path(home))? == "15"
+        assert cell(db_path(home), schema)? == before
+        assert columns(db_path(home), "coordinator_messages")? == ""
+        assert cell(db_path(home), "SELECT mine FROM questions")? == "kept"
+        raw(home, "DROP TABLE questions")?
+        open_and(Options { home: home.clone() }, "")?
+        assert version_of(db_path(home))? == "17"
+    }
+}
+
+test "a migration that would leave a broken reference is refused" {
+    provide { std.sys.Host, nf.sqlite.Sys, Notice.Silent } {
+        let dir = std.r#test.TempDir.with_prefix("nf-orphan")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let home = dir.path()
+        store_at(home, 5)?
+        raw(home, "PRAGMA foreign_keys = OFF; DELETE FROM projects WHERE id = 'p2'")?
+        let error = refusal(Options { home: home.clone() })
+        assert error == nf.contracts.NfError { code: "store_corrupt", message: "migration to v6 would leave foreign key violations" }
+        assert version_of(db_path(home))? == "5"
+        assert cell(db_path(home), "SELECT group_concat(key) FROM (SELECT key FROM tasks ORDER BY id)")? == "T-018,T-002"
+    }
+}
+
+test "an attempt goes to the coordinator whose turn was closest before it, else to the first after it" {
+    provide { std.sys.Host, nf.sqlite.Sys, Notice.Silent } {
+        let dir = std.r#test.TempDir.with_prefix("nf-turns")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let options = Options { home: dir.path() }
+        store_at(options.home, 5)?
+        open_and(options, "UPDATE attempts SET coordinator_thread_id = NULL;
+            UPDATE attempts SET coordinator_model = 'kept' WHERE id = 'a2';
+            INSERT INTO coordinator_threads VALUES ('p1', 'thread-b', 't'), ('p1', 'thread-c', 't');
+            INSERT INTO usage_events (id, source_key, source, machine_id, t3_thread_id, model, ts, bucket, cost_quality, usage_status, created_at) VALUES
+                ('u1', 'k1', 't3', 'm', 'thread-a', 'model-a', '2026-01-03T09:30:00.000Z', 'unattributed', 'unknown', 'complete', 't'),
+                ('u2', 'k2', 't3', 'm', 'thread-b', 'model-b', '2026-01-03T09:45:00.000Z', 'unattributed', 'unknown', 'complete', 't'),
+                ('u3', 'k3', 't3', 'm', 'thread-c', 'model-c', '2026-01-03T09:45:00.000Z', 'unattributed', 'unknown', 'complete', 't')")?
+        let file = database(options)?
+        provide { nf.sqlite.Open(file, connection()), Migrated(options) } {
+            backfill_attempt_coordinators()?
+            assert sql.scalar<str>("SELECT coordinator_thread_id || ' ' || coordinator_model FROM attempts WHERE id = 'a1'", [])? == "thread-b model-b"
+            assert sql.scalar<str>("SELECT coordinator_thread_id || ' ' || coordinator_model FROM attempts WHERE id = 'a2'", [])? == "thread-a kept"
+        }
+    }
+}

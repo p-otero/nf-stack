@@ -1,0 +1,25 @@
+namespace nf.domain
+
+test "criteria that ask a person to approve" {
+    let wrong = ""
+    wrong.push(differs(r##""${asks_for_person_approval("Approved by the user")}""##, "${asks_for_person_approval("Approved by the user")}", "true"))
+    wrong.push(differs(r##""${asks_for_person_approval("The user's explicit approval is recorded")}""##, "${asks_for_person_approval("The user's explicit approval is recorded")}", "true"))
+    wrong.push(differs(r##""${asks_for_person_approval("The customer’s final sign-off")}""##, "${asks_for_person_approval("The customer’s final sign-off")}", "true"))
+    wrong.push(differs(r##""${asks_for_person_approval("Reviewer approves the copy")}""##, "${asks_for_person_approval("Reviewer approves the copy")}", "true"))
+    wrong.push(differs(r##""${asks_for_person_approval("Needs sign off from a stakeholder")}""##, "${asks_for_person_approval("Needs sign off from a stakeholder")}", "true"))
+    wrong.push(differs(r##""${asks_for_person_approval("A stakeholder signs off on the flow")}""##, "${asks_for_person_approval("A stakeholder signs off on the flow")}", "true"))
+    wrong.push(differs(r##""${asks_for_person_approval("signed-off by an owner")}""##, "${asks_for_person_approval("signed-off by an owner")}", "true"))
+    wrong.push(differs(r##""${asks_for_person_approval("Approval, after a long discussion about it, from the client")…"##, "${asks_for_person_approval("Approval, after a long discussion about it, from the client")}", "true"))
+    wrong.push(differs(r##""${asks_for_person_approval("Approval of every one of the many screens that we show, by th…"##, "${asks_for_person_approval("Approval of every one of the many screens that we show, by the user")}", "false"))
+    wrong.push(differs(r##""${asks_for_person_approval("approved. By the user")}""##, "${asks_for_person_approval("approved. By the user")}", "false"))
+    wrong.push(differs(r##""${asks_for_person_approval("approved\u{a}by the user")}""##, "${asks_for_person_approval("approved\u{a}by the user")}", "false"))
+    wrong.push(differs(r##""${asks_for_person_approval("The board lists design tasks")}""##, "${asks_for_person_approval("The board lists design tasks")}", "false"))
+    wrong.push(differs(r##""${asks_for_person_approval("The user can filter the list")}""##, "${asks_for_person_approval("The user can filter the list")}", "false"))
+    wrong.push(differs(r##""${asks_for_person_approval("The user can approve requests from the settings page")}""##, "${asks_for_person_approval("The user can approve requests from the settings page")}", "false"))
+    wrong.push(differs(r##""${asks_for_person_approval("superuser approval")}""##, "${asks_for_person_approval("superuser approval")}", "false"))
+    wrong.push(differs(r##""${asks_for_person_approval("The users approval")}""##, "${asks_for_person_approval("The users approval")}", "false"))
+    wrong.push(differs(r##""${asks_for_person_approval("Approved by users")}""##, "${asks_for_person_approval("Approved by users")}", "false"))
+    wrong.push(differs(r##""${asks_for_person_approval("human written approval")}""##, "${asks_for_person_approval("human written approval")}", "true"))
+    wrong.push(differs(r##""${asks_for_person_approval("APPROVED BY A PERSON")}""##, "${asks_for_person_approval("APPROVED BY A PERSON")}", "true"))
+    assert wrong == ""
+}

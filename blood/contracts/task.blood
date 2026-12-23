@@ -1,0 +1,249 @@
+namespace nf.contracts
+
+@derive(std.Json, Eq, Hash, Copy, Show)
+pub enum TaskStatus {
+    @std.Json(rename: "proposed") Proposed,
+    @std.Json(rename: "todo") Todo,
+    @std.Json(rename: "working") Working,
+    @std.Json(rename: "review") Review,
+    @std.Json(rename: "blocked") Blocked,
+    @std.Json(rename: "done") Done,
+    @std.Json(rename: "cancelled") Cancelled,
+}
+
+impl Literal for TaskStatus {
+    fn all() -> Vec<Self> { [.Proposed, .Todo, .Working, .Review, .Blocked, .Done, .Cancelled] }
+    fn text(x: Self) -> str {
+        match x {
+            .Proposed => "proposed",
+            .Todo => "todo",
+            .Working => "working",
+            .Review => "review",
+            .Blocked => "blocked",
+            .Done => "done",
+            .Cancelled => "cancelled",
+        }
+    }
+}
+
+@derive(std.Json, Eq, Hash, Copy, Show)
+pub enum TaskKind {
+    @std.Json(rename: "implementation") Implementation,
+    @std.Json(rename: "design") Design,
+}
+
+impl Literal for TaskKind {
+    fn all() -> Vec<Self> { [.Implementation, .Design] }
+    fn text(x: Self) -> str {
+        match x {
+            .Implementation => "implementation",
+            .Design => "design",
+        }
+    }
+}
+
+@derive(std.Json, Eq, Hash, Copy, Show)
+pub enum AnalysisMode {
+    @std.Json(rename: "review") Review,
+    @std.Json(rename: "autonomous") Autonomous,
+}
+
+impl Literal for AnalysisMode {
+    fn all() -> Vec<Self> { [.Review, .Autonomous] }
+    fn text(x: Self) -> str {
+        match x {
+            .Review => "review",
+            .Autonomous => "autonomous",
+        }
+    }
+}
+
+@derive(std.Json, Eq, Hash, Copy, Show)
+pub enum Strategy {
+    @std.Json(rename: "direct") Direct,
+    @std.Json(rename: "plan") Plan,
+    @std.Json(rename: "cheap") Cheap,
+    @std.Json(rename: "review") Review,
+    @std.Json(rename: "auto") Auto,
+}
+
+impl Literal for Strategy {
+    fn all() -> Vec<Self> { [.Direct, .Plan, .Cheap, .Review, .Auto] }
+    fn text(x: Self) -> str {
+        match x {
+            .Direct => "direct",
+            .Plan => "plan",
+            .Cheap => "cheap",
+            .Review => "review",
+            .Auto => "auto",
+        }
+    }
+}
+
+@derive(std.Json, Eq, Hash, Copy, Show)
+pub enum AcceptanceResult {
+    @std.Json(rename: "pass") Pass,
+    @std.Json(rename: "fail") Fail,
+    @std.Json(rename: "unverified") Unverified,
+}
+
+impl Literal for AcceptanceResult {
+    fn all() -> Vec<Self> { [.Pass, .Fail, .Unverified] }
+    fn text(x: Self) -> str {
+        match x {
+            .Pass => "pass",
+            .Fail => "fail",
+            .Unverified => "unverified",
+        }
+    }
+}
+
+@derive(std.Json, Eq, Hash, Copy, Show)
+pub enum ActorRole {
+    @std.Json(rename: "coordinator") Coordinator,
+    @std.Json(rename: "worker") Worker,
+    @std.Json(rename: "reviewer") Reviewer,
+    @std.Json(rename: "user") User,
+    @std.Json(rename: "system") System,
+}
+
+impl Literal for ActorRole {
+    fn all() -> Vec<Self> { [.Coordinator, .Worker, .Reviewer, .User, .System] }
+    fn text(x: Self) -> str {
+        match x {
+            .Coordinator => "coordinator",
+            .Worker => "worker",
+            .Reviewer => "reviewer",
+            .User => "user",
+            .System => "system",
+        }
+    }
+}
+
+@derive(std.Json, Eq, Hash, Copy, Show)
+pub enum UiChangeSize {
+    @std.Json(rename: "small") Small,
+    @std.Json(rename: "large") Large,
+}
+
+impl Literal for UiChangeSize {
+    fn all() -> Vec<Self> { [.Small, .Large] }
+    fn text(x: Self) -> str {
+        match x {
+            .Small => "small",
+            .Large => "large",
+        }
+    }
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Project {
+    pub id: str,
+    pub machine_id: str,
+    pub name: str,
+    pub prefix: str,
+    pub root_path: str,
+    pub remote_url: Option<str>,
+    pub coordinator_environment_id: Option<str>,
+    pub coordinator_thread_id: Option<str>,
+    pub coordinator_thread_link: Option<str>,
+    pub created_at: str,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct AcceptanceItem {
+    pub position: i64,
+    pub text: str,
+    pub result: AcceptanceResult,
+    pub evidence: Option<str>,
+    @std.Json(omit_empty: true) pub attempt: Option<str> = .None,
+    @std.Json(omit_empty: true) pub commit: Option<str> = .None,
+    @std.Json(omit_empty: true) pub checked_at: Option<str> = .None,
+    @std.Json(omit_empty: true) pub stale_since: Option<str> = .None,
+}
+
+@derive(std.Json, Eq, Hash, Copy, Show)
+pub enum DependencyKind {
+    @std.Json(rename: "parent") Parent,
+    @std.Json(rename: "needs") Needs,
+}
+
+impl Literal for DependencyKind {
+    fn all() -> Vec<Self> { [.Parent, .Needs] }
+    fn text(x: Self) -> str {
+        match x {
+            .Parent => "parent",
+            .Needs => "needs",
+        }
+    }
+}
+
+@derive(std.Json, Eq, Show)
+pub struct TaskDependency {
+    pub key: str,
+    pub kind: DependencyKind,
+}
+
+@derive(std.Json, Eq)
+pub struct Task {
+    pub id: str,
+    pub project_id: str,
+    pub key: str,
+    pub title: str,
+    pub goal: str,
+    pub status: TaskStatus,
+    pub kind: TaskKind,
+    pub profile: Option<str>,
+    pub analysis_mode: Option<AnalysisMode>,
+    pub strategy: Option<Strategy>,
+    pub ui: bool,
+    pub authorization: Option<str>,
+    pub decision_needed: Option<str>,
+    pub blocker: std.json.Value,
+    pub evidence: Option<str>,
+    pub accepted_first_pass: Option<bool>,
+    pub human_interventions: i64,
+    pub source: Option<str>,
+    pub design_ref: Option<str>,
+    pub superseded_by: Option<str>,
+    pub created_at: str,
+    pub updated_at: str,
+    pub acceptance: Vec<AcceptanceItem>,
+    pub depends_on: Vec<str>,
+    pub dependencies: Vec<TaskDependency>,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct TaskEvent {
+    pub id: str,
+    pub task_id: str,
+    pub attempt_id: Option<str>,
+    pub kind: str,
+    pub actor_role: ActorRole,
+    pub from_status: Option<str>,
+    pub to_status: Option<str>,
+    pub note: Option<str>,
+    pub created_at: str,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ImportResult {
+    pub schema_version: i64,
+    pub tasks_created: i64,
+    pub tasks_skipped: i64,
+    pub attempts_created: i64,
+    pub attempts_skipped: i64,
+    pub warnings: Vec<str>,
+}
+
+pub fn StatusCounts.get(c: StatusCounts, status: TaskStatus) -> i64 {
+    match status {
+        .Proposed => c.proposed,
+        .Todo => c.todo,
+        .Working => c.working,
+        .Review => c.review,
+        .Blocked => c.blocked,
+        .Done => c.done,
+        .Cancelled => c.cancelled,
+    }
+}

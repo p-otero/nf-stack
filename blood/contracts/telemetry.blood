@@ -1,0 +1,189 @@
+namespace nf.contracts
+
+@derive(std.Json, Eq, Hash, Copy, Show)
+pub enum TelemetryGroupBy {
+    @std.Json(rename: "strategy") Strategy,
+    @std.Json(rename: "model") Model,
+    @std.Json(rename: "profile") Profile,
+    @std.Json(rename: "task") Task,
+    @std.Json(rename: "coordinator") Coordinator,
+}
+
+impl Literal for TelemetryGroupBy {
+    fn all() -> Vec<Self> { [.Strategy, .Model, .Profile, .Task, .Coordinator] }
+    fn text(x: Self) -> str {
+        match x {
+            .Strategy => "strategy",
+            .Model => "model",
+            .Profile => "profile",
+            .Task => "task",
+            .Coordinator => "coordinator",
+        }
+    }
+}
+
+@derive(std.Json, Eq, Hash, Copy, Show)
+pub enum TelemetryEntityKind {
+    @std.Json(rename: "strategy") Strategy,
+    @std.Json(rename: "model") Model,
+    @std.Json(rename: "profile") Profile,
+    @std.Json(rename: "task") Task,
+    @std.Json(rename: "coordinator") Coordinator,
+    @std.Json(rename: "coordination") Coordination,
+}
+
+impl Literal for TelemetryEntityKind {
+    fn all() -> Vec<Self> { [.Strategy, .Model, .Profile, .Task, .Coordinator, .Coordination] }
+    fn text(x: Self) -> str {
+        match x {
+            .Strategy => "strategy",
+            .Model => "model",
+            .Profile => "profile",
+            .Task => "task",
+            .Coordinator => "coordinator",
+            .Coordination => "coordination",
+        }
+    }
+}
+
+@derive(std.Json, Eq, Show)
+pub struct TelemetryEntity {
+    pub id: str,
+    pub label: str,
+    pub kind: TelemetryEntityKind,
+    pub color: Option<i64>,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct TelemetryFirstPass {
+    pub accepted: i64,
+    pub total: i64,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct TelemetryCost {
+    @std.Json(flatten: true) pub cost: Quantity,
+    pub base: Quantity,
+    pub repair: Quantity,
+    pub median: Quantity,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct TelemetryShare {
+    pub cost: Option<f64>,
+    pub tokens: Option<f64>,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct TelemetryMetrics {
+    pub tasks: i64,
+    pub n: i64,
+    pub firstPass: TelemetryFirstPass,
+    pub costToAcceptance: TelemetryCost,
+    pub costPerAcceptedTask: Quantity,
+    pub tokens: Quantity,
+    pub cacheRead: Quantity,
+    pub cacheShare: Option<f64>,
+    pub repairs: i64,
+    pub spawns: i64,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct TelemetryRow {
+    pub entity: TelemetryEntity,
+    @std.Json(flatten: true) pub metrics: TelemetryMetrics,
+    pub share: TelemetryShare,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct TelemetryCoordinationTotals {
+    pub cost: Quantity,
+    pub tokens: Quantity,
+    pub spawns: i64,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct TelemetryTotals {
+    @std.Json(flatten: true) pub metrics: TelemetryMetrics,
+    pub coordination: TelemetryCoordinationTotals,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct TelemetryContextAttempts {
+    pub newWork: i64,
+    pub repair: i64,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct TelemetryCacheContext {
+    pub mode: ContextMode,
+    pub tasks: i64,
+    pub n: i64,
+    pub firstPass: TelemetryFirstPass,
+    pub costToAcceptance: TelemetryCost,
+    pub costPerAcceptedTask: Quantity,
+    pub tokens: Quantity,
+    pub cacheRead: Quantity,
+    pub cacheShare: Option<f64>,
+    pub attempts: TelemetryContextAttempts,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct TelemetryCacheModel {
+    pub id: str,
+    pub tokens: Quantity,
+    pub cacheRead: Quantity,
+    pub cacheShare: Option<f64>,
+    pub unpriced: i64,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct TelemetryCacheTotals {
+    pub tokens: Quantity,
+    pub cacheRead: Quantity,
+    pub cacheShare: Option<f64>,
+    pub savings: Quantity,
+    pub unpriced: Option<i64>,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct TelemetryCache {
+    pub contexts: Vec<TelemetryCacheContext>,
+    pub models: Vec<TelemetryCacheModel>,
+    pub totals: TelemetryCacheTotals,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct TelemetryDay {
+    pub date: str,
+    pub workers: Quantity,
+    pub coordination: Quantity,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct TelemetryRange {
+    pub from: str,
+    pub to: str,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct TelemetryUnpriced {
+    pub events: i64,
+    pub tokens: Option<f64>,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct TelemetryView {
+    pub range: TelemetryRange,
+    pub groupBy: TelemetryGroupBy,
+    pub rows: Vec<TelemetryRow>,
+    pub totals: TelemetryTotals,
+    pub unpriced: TelemetryUnpriced,
+    pub cache: TelemetryCache,
+    pub daily: Vec<TelemetryDay>,
+    pub price_sources: Vec<str>,
+}
+
+/// Number of `--chart-<n>` tokens an entity's color index can name.
+pub const TELEMETRY_COLORS: u32 = 5
+pub const TELEMETRY_COORDINATION_ID: str = "coordination"

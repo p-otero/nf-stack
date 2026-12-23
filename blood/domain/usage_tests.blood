@@ -1,0 +1,140 @@
+namespace nf.domain
+
+priv const RECORD: str = r##"{"zero":0,"one":1,"half":1.9,"minus":-1,"text":"3","blank":"  ","id":" x-1 ","none":null,"yes":true,"list":[1],"map":{"a":1},"huge":1e400,"big":123456789012,"tiny":1e-9}"##
+
+test "aggregate source keys" {
+    let wrong = ""
+    wrong.push(differs(r##""${is_aggregate_source_key("t3:sub:1")}""##, "${is_aggregate_source_key("t3:sub:1")}", "true"))
+    wrong.push(differs(r##""${is_aggregate_source_key("t3:1")}""##, "${is_aggregate_source_key("t3:1")}", "false"))
+    wrong.push(differs(r##""${is_aggregate_source_key("")}""##, "${is_aggregate_source_key("")}", "false"))
+    wrong.push(differs(r##""${is_aggregate_source_key("T3:SUB:1")}""##, "${is_aggregate_source_key("T3:SUB:1")}", "false"))
+    assert wrong == ""
+}
+
+test "JSON text must hold an object" {
+    let wrong = ""
+    wrong.push(differs("shown(object_text(.None))", shown(object_text(.None)), "none"))
+    wrong.push(differs(r##"shown(object_text(.Some("")))"##, shown(object_text(.Some(""))), "none"))
+    wrong.push(differs(r##"shown(object_text(.Some("{}")))"##, shown(object_text(.Some("{}"))), "'{}'"))
+    wrong.push(differs("shown(object_text(.Some(r##\u{22}{\u{22}a\u{22}:[1]}\u{22}##)))", shown(object_text(.Some(r##"{"a":[1]}"##))), r##"'{"a":[1]}'"##))
+    wrong.push(differs(r##"shown(object_text(.Some("[]")))"##, shown(object_text(.Some("[]"))), "none"))
+    wrong.push(differs(r##"shown(object_text(.Some("null")))"##, shown(object_text(.Some("null"))), "none"))
+    wrong.push(differs(r##"shown(object_text(.Some("3")))"##, shown(object_text(.Some("3"))), "none"))
+    wrong.push(differs(r##"shown(object_text(.Some("{")))"##, shown(object_text(.Some("{"))), "none"))
+    wrong.push(differs("shown(object_text(.Some(r##\u{22}\u{22}{}\u{22}\u{22}##)))", shown(object_text(.Some(r##""{}""##))), "none"))
+    assert wrong == ""
+}
+
+test "fields of an untrusted record" {
+    let wrong = ""
+    wrong.push(differs(r##"shown_number(token_count(read<std.json.Value>(RECORD), "zero"))"##, shown_number(token_count(read<std.json.Value>(RECORD), "zero")), "0"))
+    wrong.push(differs(r##"shown_amount(money(read<std.json.Value>(RECORD), "zero"))"##, shown_amount(money(read<std.json.Value>(RECORD), "zero")), "0"))
+    wrong.push(differs(r##"shown(text_id(text_field(read<std.json.Value>(RECORD), "zero")))"##, shown(text_id(text_field(read<std.json.Value>(RECORD), "zero"))), "none"))
+    wrong.push(differs(r##""${object_field(read<std.json.Value>(RECORD), "zero") is .Some(_)}""##, "${object_field(read<std.json.Value>(RECORD), "zero") is .Some(_)}", "false"))
+    wrong.push(differs(r##"shown_number(token_count(read<std.json.Value>(RECORD), "one"))"##, shown_number(token_count(read<std.json.Value>(RECORD), "one")), "1"))
+    wrong.push(differs(r##"shown_amount(money(read<std.json.Value>(RECORD), "one"))"##, shown_amount(money(read<std.json.Value>(RECORD), "one")), "1"))
+    wrong.push(differs(r##"shown(text_id(text_field(read<std.json.Value>(RECORD), "one")))"##, shown(text_id(text_field(read<std.json.Value>(RECORD), "one"))), "none"))
+    wrong.push(differs(r##""${object_field(read<std.json.Value>(RECORD), "one") is .Some(_)}""##, "${object_field(read<std.json.Value>(RECORD), "one") is .Some(_)}", "false"))
+    wrong.push(differs(r##"shown_number(token_count(read<std.json.Value>(RECORD), "half"))"##, shown_number(token_count(read<std.json.Value>(RECORD), "half")), "1"))
+    wrong.push(differs(r##"shown_amount(money(read<std.json.Value>(RECORD), "half"))"##, shown_amount(money(read<std.json.Value>(RECORD), "half")), "1.9"))
+    wrong.push(differs(r##"shown(text_id(text_field(read<std.json.Value>(RECORD), "half")))"##, shown(text_id(text_field(read<std.json.Value>(RECORD), "half"))), "none"))
+    wrong.push(differs(r##""${object_field(read<std.json.Value>(RECORD), "half") is .Some(_)}""##, "${object_field(read<std.json.Value>(RECORD), "half") is .Some(_)}", "false"))
+    wrong.push(differs(r##"shown_number(token_count(read<std.json.Value>(RECORD), "minus"))"##, shown_number(token_count(read<std.json.Value>(RECORD), "minus")), "none"))
+    wrong.push(differs(r##"shown_amount(money(read<std.json.Value>(RECORD), "minus"))"##, shown_amount(money(read<std.json.Value>(RECORD), "minus")), "none"))
+    wrong.push(differs(r##"shown(text_id(text_field(read<std.json.Value>(RECORD), "minus")))"##, shown(text_id(text_field(read<std.json.Value>(RECORD), "minus"))), "none"))
+    wrong.push(differs(r##""${object_field(read<std.json.Value>(RECORD), "minus") is .Some(_)}""##, "${object_field(read<std.json.Value>(RECORD), "minus") is .Some(_)}", "false"))
+    wrong.push(differs(r##"shown_number(token_count(read<std.json.Value>(RECORD), "text"))"##, shown_number(token_count(read<std.json.Value>(RECORD), "text")), "none"))
+    wrong.push(differs(r##"shown_amount(money(read<std.json.Value>(RECORD), "text"))"##, shown_amount(money(read<std.json.Value>(RECORD), "text")), "none"))
+    wrong.push(differs(r##"shown(text_id(text_field(read<std.json.Value>(RECORD), "text")))"##, shown(text_id(text_field(read<std.json.Value>(RECORD), "text"))), "'3'"))
+    wrong.push(differs(r##""${object_field(read<std.json.Value>(RECORD), "text") is .Some(_)}""##, "${object_field(read<std.json.Value>(RECORD), "text") is .Some(_)}", "false"))
+    wrong.push(differs(r##"shown_number(token_count(read<std.json.Value>(RECORD), "blank"))"##, shown_number(token_count(read<std.json.Value>(RECORD), "blank")), "none"))
+    wrong.push(differs(r##"shown_amount(money(read<std.json.Value>(RECORD), "blank"))"##, shown_amount(money(read<std.json.Value>(RECORD), "blank")), "none"))
+    wrong.push(differs(r##"shown(text_id(text_field(read<std.json.Value>(RECORD), "blank")))"##, shown(text_id(text_field(read<std.json.Value>(RECORD), "blank"))), "none"))
+    wrong.push(differs(r##""${object_field(read<std.json.Value>(RECORD), "blank") is .Some(_)}""##, "${object_field(read<std.json.Value>(RECORD), "blank") is .Some(_)}", "false"))
+    wrong.push(differs(r##"shown_number(token_count(read<std.json.Value>(RECORD), "id"))"##, shown_number(token_count(read<std.json.Value>(RECORD), "id")), "none"))
+    wrong.push(differs(r##"shown_amount(money(read<std.json.Value>(RECORD), "id"))"##, shown_amount(money(read<std.json.Value>(RECORD), "id")), "none"))
+    wrong.push(differs(r##"shown(text_id(text_field(read<std.json.Value>(RECORD), "id")))"##, shown(text_id(text_field(read<std.json.Value>(RECORD), "id"))), "'x-1'"))
+    wrong.push(differs(r##""${object_field(read<std.json.Value>(RECORD), "id") is .Some(_)}""##, "${object_field(read<std.json.Value>(RECORD), "id") is .Some(_)}", "false"))
+    wrong.push(differs(r##"shown_number(token_count(read<std.json.Value>(RECORD), "none"))"##, shown_number(token_count(read<std.json.Value>(RECORD), "none")), "none"))
+    wrong.push(differs(r##"shown_amount(money(read<std.json.Value>(RECORD), "none"))"##, shown_amount(money(read<std.json.Value>(RECORD), "none")), "none"))
+    wrong.push(differs(r##"shown(text_id(text_field(read<std.json.Value>(RECORD), "none")))"##, shown(text_id(text_field(read<std.json.Value>(RECORD), "none"))), "none"))
+    wrong.push(differs(r##""${object_field(read<std.json.Value>(RECORD), "none") is .Some(_)}""##, "${object_field(read<std.json.Value>(RECORD), "none") is .Some(_)}", "false"))
+    wrong.push(differs(r##"shown_number(token_count(read<std.json.Value>(RECORD), "yes"))"##, shown_number(token_count(read<std.json.Value>(RECORD), "yes")), "none"))
+    wrong.push(differs(r##"shown_amount(money(read<std.json.Value>(RECORD), "yes"))"##, shown_amount(money(read<std.json.Value>(RECORD), "yes")), "none"))
+    wrong.push(differs(r##"shown(text_id(text_field(read<std.json.Value>(RECORD), "yes")))"##, shown(text_id(text_field(read<std.json.Value>(RECORD), "yes"))), "none"))
+    wrong.push(differs(r##""${object_field(read<std.json.Value>(RECORD), "yes") is .Some(_)}""##, "${object_field(read<std.json.Value>(RECORD), "yes") is .Some(_)}", "false"))
+    wrong.push(differs(r##"shown_number(token_count(read<std.json.Value>(RECORD), "list"))"##, shown_number(token_count(read<std.json.Value>(RECORD), "list")), "none"))
+    wrong.push(differs(r##"shown_amount(money(read<std.json.Value>(RECORD), "list"))"##, shown_amount(money(read<std.json.Value>(RECORD), "list")), "none"))
+    wrong.push(differs(r##"shown(text_id(text_field(read<std.json.Value>(RECORD), "list")))"##, shown(text_id(text_field(read<std.json.Value>(RECORD), "list"))), "none"))
+    wrong.push(differs(r##""${object_field(read<std.json.Value>(RECORD), "list") is .Some(_)}""##, "${object_field(read<std.json.Value>(RECORD), "list") is .Some(_)}", "false"))
+    wrong.push(differs(r##"shown_number(token_count(read<std.json.Value>(RECORD), "map"))"##, shown_number(token_count(read<std.json.Value>(RECORD), "map")), "none"))
+    wrong.push(differs(r##"shown_amount(money(read<std.json.Value>(RECORD), "map"))"##, shown_amount(money(read<std.json.Value>(RECORD), "map")), "none"))
+    wrong.push(differs(r##"shown(text_id(text_field(read<std.json.Value>(RECORD), "map")))"##, shown(text_id(text_field(read<std.json.Value>(RECORD), "map"))), "none"))
+    wrong.push(differs(r##""${object_field(read<std.json.Value>(RECORD), "map") is .Some(_)}""##, "${object_field(read<std.json.Value>(RECORD), "map") is .Some(_)}", "true"))
+    wrong.push(differs(r##"shown_number(token_count(read<std.json.Value>(RECORD), "huge"))"##, shown_number(token_count(read<std.json.Value>(RECORD), "huge")), "none"))
+    wrong.push(differs(r##"shown_amount(money(read<std.json.Value>(RECORD), "huge"))"##, shown_amount(money(read<std.json.Value>(RECORD), "huge")), "none"))
+    wrong.push(differs(r##"shown(text_id(text_field(read<std.json.Value>(RECORD), "huge")))"##, shown(text_id(text_field(read<std.json.Value>(RECORD), "huge"))), "none"))
+    wrong.push(differs(r##""${object_field(read<std.json.Value>(RECORD), "huge") is .Some(_)}""##, "${object_field(read<std.json.Value>(RECORD), "huge") is .Some(_)}", "false"))
+    wrong.push(differs(r##"shown_number(token_count(read<std.json.Value>(RECORD), "big"))"##, shown_number(token_count(read<std.json.Value>(RECORD), "big")), "123456789012"))
+    wrong.push(differs(r##"shown_amount(money(read<std.json.Value>(RECORD), "big"))"##, shown_amount(money(read<std.json.Value>(RECORD), "big")), "123456789012"))
+    wrong.push(differs(r##"shown(text_id(text_field(read<std.json.Value>(RECORD), "big")))"##, shown(text_id(text_field(read<std.json.Value>(RECORD), "big"))), "none"))
+    wrong.push(differs(r##""${object_field(read<std.json.Value>(RECORD), "big") is .Some(_)}""##, "${object_field(read<std.json.Value>(RECORD), "big") is .Some(_)}", "false"))
+    wrong.push(differs(r##"shown_number(token_count(read<std.json.Value>(RECORD), "tiny"))"##, shown_number(token_count(read<std.json.Value>(RECORD), "tiny")), "0"))
+    wrong.push(differs(r##"shown_amount(money(read<std.json.Value>(RECORD), "tiny"))"##, shown_amount(money(read<std.json.Value>(RECORD), "tiny")), "1e-9"))
+    wrong.push(differs(r##"shown(text_id(text_field(read<std.json.Value>(RECORD), "tiny")))"##, shown(text_id(text_field(read<std.json.Value>(RECORD), "tiny"))), "none"))
+    wrong.push(differs(r##""${object_field(read<std.json.Value>(RECORD), "tiny") is .Some(_)}""##, "${object_field(read<std.json.Value>(RECORD), "tiny") is .Some(_)}", "false"))
+    wrong.push(differs(r##"shown_number(token_count(read<std.json.Value>(RECORD), "missing"))"##, shown_number(token_count(read<std.json.Value>(RECORD), "missing")), "none"))
+    wrong.push(differs(r##"shown_amount(money(read<std.json.Value>(RECORD), "missing"))"##, shown_amount(money(read<std.json.Value>(RECORD), "missing")), "none"))
+    wrong.push(differs(r##"shown(text_id(text_field(read<std.json.Value>(RECORD), "missing")))"##, shown(text_id(text_field(read<std.json.Value>(RECORD), "missing"))), "none"))
+    wrong.push(differs(r##""${object_field(read<std.json.Value>(RECORD), "missing") is .Some(_)}""##, "${object_field(read<std.json.Value>(RECORD), "missing") is .Some(_)}", "false"))
+    assert wrong == ""
+}
+
+test "timestamps become UTC ISO text" {
+    let wrong = ""
+    wrong.push(differs("shown(utc_timestamp(.None))", shown(utc_timestamp(.None)), "none"))
+    wrong.push(differs(r##"shown(utc_timestamp(.Some("")))"##, shown(utc_timestamp(.Some(""))), "none"))
+    wrong.push(differs(r##"shown(utc_timestamp(.Some("x")))"##, shown(utc_timestamp(.Some("x"))), "none"))
+    wrong.push(differs(r##"shown(utc_timestamp(.Some("2026-01-02T03:04:05Z")))"##, shown(utc_timestamp(.Some("2026-01-02T03:04:05Z"))), "'2026-01-02T03:04:05.000Z'"))
+    wrong.push(differs(r##"shown(utc_timestamp(.Some("2026-01-02T03:04:05.123456+02:00")))"##, shown(utc_timestamp(.Some("2026-01-02T03:04:05.123456+02:00"))), "'2026-01-02T01:04:05.123Z'"))
+    wrong.push(differs(r##"shown(utc_timestamp(.Some("2026-01-02")))"##, shown(utc_timestamp(.Some("2026-01-02"))), "'2026-01-02T00:00:00.000Z'"))
+    wrong.push(differs(r##"shown(utc_timestamp(.Some("2026-13-01T00:00:00Z")))"##, shown(utc_timestamp(.Some("2026-13-01T00:00:00Z"))), "none"))
+    assert wrong == ""
+}
+
+test "usage is complete, partial or unavailable" {
+    let wrong = ""
+    wrong.push(differs(r##"usage_status(read<nf.contracts.TokenFields>(r##"{"input_tokens":1,"output_tokens":2,"cache…"##, usage_status(read<nf.contracts.TokenFields>(r##"{"input_tokens":1,"output_tokens":2,"cache_read_tokens":3,"cache_write_tokens":4,"reasoning_tokens":null}"##), .None).text(), "complete"))
+    wrong.push(differs(r##"usage_status(read<nf.contracts.TokenFields>(r##"{"input_tokens":1,"output_tokens":2,"cache…"##, usage_status(read<nf.contracts.TokenFields>(r##"{"input_tokens":1,"output_tokens":2,"cache_read_tokens":3,"cache_write_tokens":4,"reasoning_tokens":null}"##), .Some("complete")).text(), "complete"))
+    wrong.push(differs(r##"usage_status(read<nf.contracts.TokenFields>(r##"{"input_tokens":1,"output_tokens":2,"cache…"##, usage_status(read<nf.contracts.TokenFields>(r##"{"input_tokens":1,"output_tokens":2,"cache_read_tokens":3,"cache_write_tokens":4,"reasoning_tokens":null}"##), .Some("partial")).text(), "partial"))
+    wrong.push(differs(r##"usage_status(read<nf.contracts.TokenFields>(r##"{"input_tokens":1,"output_tokens":2,"cache…"##, usage_status(read<nf.contracts.TokenFields>(r##"{"input_tokens":1,"output_tokens":2,"cache_read_tokens":3,"cache_write_tokens":4,"reasoning_tokens":null}"##), .Some("unavailable")).text(), "unavailable"))
+    wrong.push(differs(r##"usage_status(read<nf.contracts.TokenFields>(r##"{"input_tokens":1,"output_tokens":2,"cache…"##, usage_status(read<nf.contracts.TokenFields>(r##"{"input_tokens":1,"output_tokens":2,"cache_read_tokens":3,"cache_write_tokens":4,"reasoning_tokens":null}"##), .Some("other")).text(), "complete"))
+    wrong.push(differs(r##"usage_status(read<nf.contracts.TokenFields>(r##"{"input_tokens":0,"output_tokens":0,"cache…"##, usage_status(read<nf.contracts.TokenFields>(r##"{"input_tokens":0,"output_tokens":0,"cache_read_tokens":0,"cache_write_tokens":0,"reasoning_tokens":null}"##), .None).text(), "complete"))
+    wrong.push(differs(r##"usage_status(read<nf.contracts.TokenFields>(r##"{"input_tokens":0,"output_tokens":0,"cache…"##, usage_status(read<nf.contracts.TokenFields>(r##"{"input_tokens":0,"output_tokens":0,"cache_read_tokens":0,"cache_write_tokens":0,"reasoning_tokens":null}"##), .Some("complete")).text(), "complete"))
+    wrong.push(differs(r##"usage_status(read<nf.contracts.TokenFields>(r##"{"input_tokens":0,"output_tokens":0,"cache…"##, usage_status(read<nf.contracts.TokenFields>(r##"{"input_tokens":0,"output_tokens":0,"cache_read_tokens":0,"cache_write_tokens":0,"reasoning_tokens":null}"##), .Some("partial")).text(), "partial"))
+    wrong.push(differs(r##"usage_status(read<nf.contracts.TokenFields>(r##"{"input_tokens":0,"output_tokens":0,"cache…"##, usage_status(read<nf.contracts.TokenFields>(r##"{"input_tokens":0,"output_tokens":0,"cache_read_tokens":0,"cache_write_tokens":0,"reasoning_tokens":null}"##), .Some("unavailable")).text(), "unavailable"))
+    wrong.push(differs(r##"usage_status(read<nf.contracts.TokenFields>(r##"{"input_tokens":0,"output_tokens":0,"cache…"##, usage_status(read<nf.contracts.TokenFields>(r##"{"input_tokens":0,"output_tokens":0,"cache_read_tokens":0,"cache_write_tokens":0,"reasoning_tokens":null}"##), .Some("other")).text(), "complete"))
+    wrong.push(differs(r##"usage_status(read<nf.contracts.TokenFields>(r##"{"input_tokens":1,"output_tokens":null,"ca…"##, usage_status(read<nf.contracts.TokenFields>(r##"{"input_tokens":1,"output_tokens":null,"cache_read_tokens":3,"cache_write_tokens":4,"reasoning_tokens":null}"##), .None).text(), "partial"))
+    wrong.push(differs(r##"usage_status(read<nf.contracts.TokenFields>(r##"{"input_tokens":1,"output_tokens":null,"ca…"##, usage_status(read<nf.contracts.TokenFields>(r##"{"input_tokens":1,"output_tokens":null,"cache_read_tokens":3,"cache_write_tokens":4,"reasoning_tokens":null}"##), .Some("complete")).text(), "complete"))
+    wrong.push(differs(r##"usage_status(read<nf.contracts.TokenFields>(r##"{"input_tokens":1,"output_tokens":null,"ca…"##, usage_status(read<nf.contracts.TokenFields>(r##"{"input_tokens":1,"output_tokens":null,"cache_read_tokens":3,"cache_write_tokens":4,"reasoning_tokens":null}"##), .Some("partial")).text(), "partial"))
+    wrong.push(differs(r##"usage_status(read<nf.contracts.TokenFields>(r##"{"input_tokens":1,"output_tokens":null,"ca…"##, usage_status(read<nf.contracts.TokenFields>(r##"{"input_tokens":1,"output_tokens":null,"cache_read_tokens":3,"cache_write_tokens":4,"reasoning_tokens":null}"##), .Some("unavailable")).text(), "unavailable"))
+    wrong.push(differs(r##"usage_status(read<nf.contracts.TokenFields>(r##"{"input_tokens":1,"output_tokens":null,"ca…"##, usage_status(read<nf.contracts.TokenFields>(r##"{"input_tokens":1,"output_tokens":null,"cache_read_tokens":3,"cache_write_tokens":4,"reasoning_tokens":null}"##), .Some("other")).text(), "partial"))
+    wrong.push(differs(r##"usage_status(read<nf.contracts.TokenFields>(r##"{"input_tokens":null,"output_tokens":null,…"##, usage_status(read<nf.contracts.TokenFields>(r##"{"input_tokens":null,"output_tokens":null,"cache_read_tokens":null,"cache_write_tokens":null,"reasoning_tokens":5}"##), .None).text(), "unavailable"))
+    wrong.push(differs(r##"usage_status(read<nf.contracts.TokenFields>(r##"{"input_tokens":null,"output_tokens":null,…"##, usage_status(read<nf.contracts.TokenFields>(r##"{"input_tokens":null,"output_tokens":null,"cache_read_tokens":null,"cache_write_tokens":null,"reasoning_tokens":5}"##), .Some("complete")).text(), "complete"))
+    wrong.push(differs(r##"usage_status(read<nf.contracts.TokenFields>(r##"{"input_tokens":null,"output_tokens":null,…"##, usage_status(read<nf.contracts.TokenFields>(r##"{"input_tokens":null,"output_tokens":null,"cache_read_tokens":null,"cache_write_tokens":null,"reasoning_tokens":5}"##), .Some("partial")).text(), "partial"))
+    wrong.push(differs(r##"usage_status(read<nf.contracts.TokenFields>(r##"{"input_tokens":null,"output_tokens":null,…"##, usage_status(read<nf.contracts.TokenFields>(r##"{"input_tokens":null,"output_tokens":null,"cache_read_tokens":null,"cache_write_tokens":null,"reasoning_tokens":5}"##), .Some("unavailable")).text(), "unavailable"))
+    wrong.push(differs(r##"usage_status(read<nf.contracts.TokenFields>(r##"{"input_tokens":null,"output_tokens":null,…"##, usage_status(read<nf.contracts.TokenFields>(r##"{"input_tokens":null,"output_tokens":null,"cache_read_tokens":null,"cache_write_tokens":null,"reasoning_tokens":5}"##), .Some("other")).text(), "unavailable"))
+    assert wrong == ""
+}
+
+test "empty tokens are unknown" {
+    let wrong = ""
+    wrong.push(differs("nf.contracts.encode(empty_tokens())", nf.contracts.encode(empty_tokens()), r##"{"input_tokens":null,"output_tokens":null,"cache_read_tokens":null,"cache_write_tokens":null,"reasoning_tokens":null}"##))
+    assert wrong == ""
+}
+
+test "model ids group without T3's provider prefixes" {
+    let wrong = ""
+    wrong.push(differs(r##"aliases_text(["pi/opencode-go/deepseek-v4.1-flash", "opencode-go/deepseek-v4.1-flash", "de…"##, aliases_text(["pi/opencode-go/deepseek-v4.1-flash", "opencode-go/deepseek-v4.1-flash", "deepseek-v4.1-flash", "combo/worker", "a/b/c", "b/c", "/x", "x", "x/", "", "zai/glm-5.3", "zai/glm-5.3"]), "pi/opencode-go/deepseek-v4.1-flash=deepseek-v4.1-flash opencode-go/deepseek-v4.1-flash=deepseek-v4.1-flash deepseek-v4.1-flash=deepseek-v4.1-flash combo/worker=combo/worker a/b/c=b/c b/c=b/c /x=x x=x x/= = zai/glm-5.3=zai/glm-5.3"))
+    assert wrong == ""
+}

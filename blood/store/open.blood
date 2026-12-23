@@ -1,0 +1,72 @@
+namespace nf.store
+
+priv const BUSY_NS: u64 = 5_000_000_000
+priv const WAL_RETRY_MS: i64 = 10
+
+/// `program` is the path of the running nf: an npm install and a checkout update differently.
+@derive(Eq, Show)
+pub struct Options {
+    pub home: str,
+    pub keep: u64 = BACKUP_KEEP_DEFAULT,
+    pub program: str = "",
+}
+
+/// Receives the line naming a pre-migration backup.
+pub service Notice {
+    fn backed_up(line: str)
+}
+
+pub layer Notice.Silent: Notice {
+    fn backed_up(_line: str) { () }
+}
+
+pub layer Notice.Stderr: Notice needs { std.sys.Stdio } {
+    fn backed_up(line: str) { std.sys.Stdio.eprintln(line) }
+}
+
+/// The database of `options.home`, ready to connect to: its folder exists and it is not from a newer
+/// nf. Connect with `connection()` and wrap the connection in `Migrated`.
+pub fn database(options: Options) -> str needs { std.sys.Fs } fails { nf.contracts.NfError } {
+    let file = db_path(options.home)
+    try { std.sys.Fs.make_dir_all(options.home)? } catch { e => fail io_error(e) }
+    if stored_version(file) is .Some(version) {
+        if version > LATEST { fail newer_store(version, options.program) }
+    }
+    file
+}
+
+/// WAL is left to `Migrated`, which waits for it.
+pub fn connection() -> nf.sqlite.Options { nf.sqlite.Options { journal_wal: false } }
+
+/// SQLite can answer BUSY to the switch without waiting, so it is retried for as long as any other
+/// statement would wait.
+priv fn use_wal() needs { sql.Db, nf.sqlite.Info, std.sys.Clock } fails { nf.contracts.NfError } {
+    let until = std.sys.Clock.now() + BUSY_NS
+    loop {
+        let set: Result<i64, sql.Error> = try sql.exec("PRAGMA journal_mode = WAL", [])
+        let .Err(e) = set else { return }
+        if !(e is .Busy) || std.sys.Clock.now() >= until { fail statement_error(e) }
+        std.sys.Clock.sleep(std.time.millis(WAL_RETRY_MS))
+    }
+}
+
+priv fn prepare(options: Options) -> i64 needs { sql.Db, nf.sqlite.Info, std.sys.Fs, std.sys.Clock, Notice } fails { nf.contracts.NfError } {
+    use_wal()?
+    let version = user_version()?
+    if version > LATEST { fail newer_store(version, options.program) }
+    if version > 0 && version < LATEST {
+        let file = backup_before_migration(options.home, version, options.keep)?
+        Notice.backed_up("nf: backed up store schema v$version to $file; migrating to v$LATEST")
+    }
+    exec(sql"PRAGMA foreign_keys = ON")?
+    exec(sql"PRAGMA synchronous = NORMAL")?
+    migrate(options.program)?
+    version
+}
+
+/// The store of one home over an open connection to its database: in WAL, copied when a migration is
+/// pending, and migrated to the latest schema.
+pub layer Migrated(options: Options): sql.Db needs { sql.Db, nf.sqlite.Info, std.sys.Fs, std.sys.Clock, Notice } fails { nf.contracts.NfError } {
+    let _opened_at: i64 = prepare(options)?
+    ..
+}

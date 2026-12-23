@@ -44,7 +44,9 @@ Algunas reglas salen en más de una lista, así que los totales no se pueden sum
 | El alcance es la paridad con la 0.7.1. La revisión guiada y la app nativa van aparte | Pablo |
 | El tablero estrena diseño antes del port: barra lateral y barra superior de Eskais UI (`Shell`). La versión de Blood sale ya así | Pablo |
 | La referencia visual es el tablero de React de esta rama con ese diseño, no el de la 0.7.1. Es solo referencia y no se empaqueta | Propuesta del port |
-| El tablero genera el mismo DOM con el mismo CSS, desde Blood compilado a WebAssembly, con un cargador JavaScript mínimo | Propuesta del port |
+| El front va con `pkg/ui`, la interfaz de Blood, no con HTML propio ni con un lienzo dibujado a mano (2026-12-23). La misma vista sirve en una ventana nativa y en el navegador (`ui.web`) | Pablo |
+| La paridad del front es de contenido, comportamiento y aspecto. El HTML y el CSS del tablero de React ya no se copian | Consecuencia de lo anterior |
+| El detalle de una tarea pasa de diálogo a pantalla propia, pero después de migrar | Pablo |
 | El store se escribe contra `sql.Db`: `winsqlite3` en Windows, `bsqlite` en macOS y Linux | Propuesta del port |
 | Las rarezas actuales se conservan, aunque parezcan errores, y se anotan | Propuesta del port |
 
@@ -64,9 +66,9 @@ ejecutarlo aquí.
 
 | # | Hueco | Efecto en NF | Qué se hace | Estado |
 |---|---|---|---|---|
-| 1 | `bsqlite` no comparte en Windows una base WAL abierta por otro proceso (`pkg/bsqlite/storage/snapshot_guard.blood:499`) | `nf.db` la usan a la vez el tablero y los comandos, y la base de T3 se lee mientras T3 la usa | Enlazar `winsqlite3.dll`, el SQLite que trae Windows. Es una biblioteca en C | Probado. 370 procesos de Blood escribiendo, de cuatro en cuatro, con el tablero, la CLI y otro proceso usando la base a la vez: 9326 filas de 9326, sin errores e integridad correcta |
+| 1 | `bsqlite` no comparte en Windows una base WAL abierta por otro proceso (`pkg/bsqlite/storage/snapshot_guard.blood:499`) | `nf.db` la usan a la vez el tablero y los comandos, y la base de T3 se lee mientras T3 la usa | Enlazar `winsqlite3.dll`, el SQLite que trae Windows. Es una biblioteca en C. Pedido en [#1423](https://github.com/anomalyco/blood/issues/1423) | Probado. 370 procesos de Blood escribiendo, de cuatro en cuatro, con el tablero, la CLI y otro proceso usando la base a la vez: 9326 filas de 9326, sin errores e integridad correcta |
 | 2 | No hay binario de Blood para Windows ([#187](https://github.com/anomalyco/blood/issues/187)) | Hay que compilar el compilador | Usar el que ya se compiló aquí el 2026-12-23 en otro proyecto (`blood 0.0.19`) | Resuelto en esta máquina |
-| 3 | Blood se ejecuta en el navegador como WebAssembly, pero necesita JavaScript para arrancar y llegar a la página. Su propio `ui.web` trae 122 KB sin comprimir y pinta la interfaz él mismo, sin el HTML ni el CSS de NF | El tablero necesita un cargador | Toda la lógica en Blood y un cargador JavaScript mínimo. Se anotará su tamaño | Leído |
+| 3 | En el navegador, `pkg/ui` necesita JavaScript para arrancar y pinta en un lienzo. Los controles y los campos llevan HTML por encima, pero el resto del texto no es HTML | Seleccionar y copiar texto, buscar en la página, contraste alto e impresión | Usar `ui.web` y su JavaScript. Medir su tamaño y probar cada efecto | Leído |
 | 4 | `bsqlite` no admite subconsultas correlacionadas generales | Doce sentencias del store, solo en macOS y Linux | Reescribirlas como `JOIN` o bucle, con el mismo resultado | Leído |
 | 5 | No hay equivalente a `Intl` ni a `localeCompare` en lo revisado | Fechas, plurales y orden alfabético | En el navegador, `Intl` a través del cargador. En la CLI, reglas propias | Leído |
 | 6 | `pkg/syntax` no es lezer | Los colores del código pueden cambiar en los diffs | Usar `pkg/syntax` y enseñar las diferencias | Leído |
@@ -74,6 +76,8 @@ ejecutarlo aquí.
 | 8 | TLS en alfa temprana y sin auditar, según Blood | Precios de OpenRouter, que se piden por HTTPS | Usarlo solo para ese catálogo público. Nunca con credenciales | Leído |
 | 9 | `pkg/yaml` descarta los comentarios al leer (`pkg/yaml/parse/state.blood:135`) | `nf policy apply` conserva los de `policy.yaml` | Editar el texto por tramos y usar `pkg/yaml` solo para leer | Leído |
 | 10 | Un `package.lock` escrito en Windows se rechaza en Linux ([#633](https://github.com/anomalyco/blood/issues/633)) | CI en Linux | Generarlo en Linux | Leído |
+| 11 | Desde una ruta de carpeta larga, `blood build` y `blood test` fallan en Windows con `emit: I/O errno 2` | Tests y compilación en carpetas profundas | Trabajar desde una ruta corta. [#142](https://github.com/anomalyco/blood/issues/142) figura como cerrado después de la 0.0.19 | Probado |
+| 12 | Un paquete que solo pasa una capa con FFI de otro debe declarar también `ffi` | `nf.store` lo declara con la lista de símbolos vacía | Ninguna. No enlaza nada | Probado |
 
 Dos puntos no son huecos de Blood, pero cambian con un binario nativo:
 
@@ -91,7 +95,10 @@ Hora local del 2026-12-23. La espera se cuenta aparte.
 | Código sin compilar: `nf.sqlite`, prueba y migraciones | 02:00 | 02:07 | 7 min | |
 | Espera | 02:07 | 03:20 | | Pablo levanta la espera hasta las 09:00 |
 | 0. Herramientas, prueba de SQLite y rediseño | 03:20 | 03:49 | 29 min | Las dos cosas a la vez |
-| 1. Store y migraciones | | | | |
+| Parada por el límite de uso de Claude | 03:58 | 06:20 | | No cuenta como trabajo |
+| 1a. Motor del store: abrir, copiar y migrar | 06:20 | 06:38 | 18 min | Un subagente Opus. 26 de 27 casos iguales a la TS; el otro cambia el texto de un error |
+| 1b. Tipos y reglas | 06:20 | | | Un subagente Opus, a la vez que 1a |
+| 1c. Consultas del store | | | | |
 | 2. CLI | | | | |
 | 3. Tablero | | | | |
 | 4. Tests y mediciones | | | | |

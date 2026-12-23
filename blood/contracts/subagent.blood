@@ -1,0 +1,38 @@
+namespace nf.contracts
+
+@derive(std.Json, Eq, Hash, Copy, Show)
+pub enum SubagentKind {
+    @std.Json(rename: "app_owned") AppOwned,
+    @std.Json(rename: "native") Native,
+}
+
+impl Literal for SubagentKind {
+    fn all() -> Vec<Self> { [.AppOwned, .Native] }
+    fn text(x: Self) -> str {
+        match x {
+            .AppOwned => "app_owned",
+            .Native => "native",
+        }
+    }
+}
+
+@derive(std.Json, Eq, Show)
+pub struct SubagentSpawnInput {
+    pub source_key: str,
+    pub parent_t3_thread_id: str,
+    pub parent_run_id: Option<str>,
+    pub child_t3_thread_id: Option<str>,
+    pub provider: Option<str>,
+    pub model: Option<str>,
+    pub kind: SubagentKind,
+    pub started_at: str,
+    pub ended_at: Option<str>,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct SubagentSpawn {
+    @std.Json(flatten: true) pub input: SubagentSpawnInput,
+    pub id: str,
+    pub attempt_id: Option<str>,
+    pub created_at: str,
+}

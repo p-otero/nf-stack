@@ -1,0 +1,29 @@
+namespace nf.store
+
+@derive(sql.Row)
+priv struct ProjectName {
+    priv id: str,
+    priv name: str,
+}
+
+@derive(sql.Row)
+priv struct TaskKey {
+    priv id: str,
+    priv key: str,
+}
+
+/// Every existing project gets a unique prefix derived from its name, then its tasks and attempts
+/// are re-keyed to it; numbers never change.
+priv fn assign_project_prefixes() needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let taken: Set<str> = Set.new()
+    for project in rows<ProjectName>(sql"SELECT id, name FROM projects ORDER BY created_at, id")? {
+        let prefix = nf.domain.unique_project_prefix(project.name, taken)
+        exec(sql"UPDATE projects SET prefix = $prefix WHERE id = ${project.id}")?
+        exec(sql"UPDATE tasks SET key = $prefix || '-' || printf('%03d', seq) WHERE project_id = ${project.id}")?
+        let _ = taken.insert(prefix)
+    }
+    for task in rows<TaskKey>(sql"SELECT id, key FROM tasks")? {
+        exec(sql"UPDATE attempts SET key = ${task.key} || '-A' || seq WHERE task_id = ${task.id}")?
+    }
+    exec(sql"CREATE UNIQUE INDEX projects_prefix ON projects (prefix)")?
+}

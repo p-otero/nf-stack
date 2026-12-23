@@ -1,0 +1,180 @@
+namespace nf.contracts
+
+@derive(std.Json, Eq, Hash, Copy, Show)
+pub enum GitFileStatus {
+    @std.Json(rename: "added") Added,
+    @std.Json(rename: "modified") Modified,
+    @std.Json(rename: "deleted") Deleted,
+    @std.Json(rename: "renamed") Renamed,
+    @std.Json(rename: "copied") Copied,
+    @std.Json(rename: "type_changed") TypeChanged,
+    @std.Json(rename: "unmerged") Unmerged,
+    @std.Json(rename: "unknown") Unknown,
+}
+
+impl Literal for GitFileStatus {
+    fn all() -> Vec<Self> { [.Added, .Modified, .Deleted, .Renamed, .Copied, .TypeChanged, .Unmerged, .Unknown] }
+    fn text(x: Self) -> str {
+        match x {
+            .Added => "added",
+            .Modified => "modified",
+            .Deleted => "deleted",
+            .Renamed => "renamed",
+            .Copied => "copied",
+            .TypeChanged => "type_changed",
+            .Unmerged => "unmerged",
+            .Unknown => "unknown",
+        }
+    }
+}
+
+@derive(std.Json, Eq, Show)
+pub struct GitRepo {
+    pub id: str,
+    pub path: str,
+    pub branch: Option<str>,
+    pub head: Option<str>,
+    pub dirty: bool,
+    pub uncommitted: i64,
+    pub ahead: Option<i64>,
+    pub behind: Option<i64>,
+    pub upstream: Option<str>,
+    pub remote: Option<str>,
+    pub commits: Option<i64>,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct GitBranch {
+    pub name: str,
+    pub head: str,
+    pub current: bool,
+    pub upstream: Option<str>,
+    pub ahead: Option<i64>,
+    pub behind: Option<i64>,
+    pub unpushed: Option<i64>,
+    pub base: Option<str>,
+    pub updatedAt: Option<str>,
+    pub author: Option<str>,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct GitCommit {
+    pub sha: str,
+    pub parents: Vec<str>,
+    pub author: str,
+    pub email: str,
+    pub date: str,
+    pub subject: str,
+    pub body: str,
+    pub refs: Vec<str>,
+    pub filesChanged: Option<i64>,
+    pub insertions: Option<i64>,
+    pub deletions: Option<i64>,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct GitLogPage {
+    pub commits: Vec<GitCommit>,
+    pub total: Option<i64>,
+    pub next: Option<str>,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct GitFileChange {
+    pub path: str,
+    pub status: GitFileStatus,
+    pub from: Option<str>,
+    pub additions: Option<i64>,
+    pub deletions: Option<i64>,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct GitChangeSet {
+    pub files: Vec<GitFileChange>,
+    pub patch: str,
+    pub truncated: bool,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct GitCommitDetail {
+    pub commit: GitCommit,
+    pub parent: Option<str>,
+    pub files: Vec<GitFileChange>,
+    pub patch: str,
+    pub truncated: bool,
+    pub tree: Vec<str>,
+    pub treeTruncated: bool,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct GitCompare {
+    pub base: str,
+    pub head: str,
+    pub mergeBase: Option<str>,
+    pub ahead: Option<i64>,
+    pub behind: Option<i64>,
+    pub commits: Vec<GitCommit>,
+    pub commitsTruncated: bool,
+    pub files: Vec<GitFileChange>,
+    pub patch: str,
+    pub truncated: bool,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct GitWorktreeEntry {
+    pub path: str,
+    pub branch: Option<str>,
+    pub head: Option<str>,
+    pub main: bool,
+    pub locked: bool,
+    pub prunable: bool,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct GitWorktree {
+    pub repo: str,
+    pub path: str,
+    pub branch: Option<str>,
+    pub head: Option<str>,
+    pub staged: GitChangeSet,
+    pub unstaged: GitChangeSet,
+    pub untracked: GitChangeSet,
+    pub untrackedTruncated: bool,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct GitBranchCommit {
+    @std.Json(flatten: true) pub commit: GitCommit,
+    pub pushed: bool,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct TaskPullRequest {
+    pub url: str,
+    pub number: Option<i64>,
+    pub state: Option<str>,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct TaskBranch {
+    pub task: str,
+    pub attempt: str,
+    pub repo: str,
+    pub repoPath: str,
+    pub name: str,
+    pub head: Option<str>,
+    pub base: Option<str>,
+    pub upstream: Option<str>,
+    pub ahead: Option<i64>,
+    pub behind: Option<i64>,
+    pub unpushed: Option<i64>,
+    pub worktree: Option<str>,
+    pub uncommitted: Option<i64>,
+    pub commits: Vec<GitBranchCommit>,
+    pub commitsTruncated: bool,
+    pub pullRequest: Option<TaskPullRequest>,
+}
+
+/// Most patch bytes and files one response carries before it is cut with `truncated: true`.
+pub const GIT_PATCH_LIMIT_BYTES: i64 = 2_097_152
+pub const GIT_PATCH_LIMIT_FILES: i64 = 300

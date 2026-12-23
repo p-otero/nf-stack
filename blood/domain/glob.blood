@@ -1,0 +1,206 @@
+namespace nf.domain
+
+/// `path.matchesGlob(path, glob)` of Node, with `/` as separator. `fold` ignores case in the parts
+/// that hold a wildcard, as Node does on Windows and macOS.
+pub fn matches_glob(path: str, glob: str, fold: bool) -> bool {
+    if glob.trim() == "" { return path == "" }
+    let files = split_path(path)
+    for expanded in expand_braces(glob.replace("\\", "/")) {
+        if match_parts(files, 0, resolve_parents(split_path(expanded)), 0, fold) { return true }
+    }
+    false
+}
+
+priv fn split_path(path: str) -> Vec<str> {
+    let parts = path.split("/")
+    let out: Vec<str> = []
+    for i in 0..parts.len() {
+        let repeated = parts[i] == "" && i > 0 && i + 1 < parts.len()
+        if !repeated { out.push(parts[i].clone()) }
+    }
+    out
+}
+
+/// `a/../b` as `b`.
+priv fn resolve_parents(parts: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for part in parts {
+        let last = if out.len() > 0 { out[out.len() - 1].clone() } else { "" }
+        if part == ".." && last != "" && last != "." && last != ".." && last != "**" {
+            out.truncate(out.len() - 1)
+        } else {
+            out.push(part.clone())
+        }
+    }
+    out
+}
+
+/// Where the group opened just before `from` closes, or the end of the text.
+priv fn closing(text: str, from: u64, open: u8, close: u8) -> u64 {
+    let depth: u64 = 1
+    let raw: [u8] = text
+    for i in from..raw.len {
+        if raw[i] == open { depth += 1 }
+        if raw[i] == close {
+            depth -= 1
+            if depth == 0 { return i }
+        }
+    }
+    raw.len
+}
+
+/// `text` cut at each `separator` outside nested groups.
+priv fn split_top(text: str, separator: u8, open: u8, close: u8) -> Vec<str> {
+    let out: Vec<str> = []
+    let depth: u64 = 0
+    let from: u64 = 0
+    let raw: [u8] = text
+    for i in 0..raw.len {
+        if raw[i] == open { depth += 1 }
+        if raw[i] == close && depth > 0 { depth -= 1 }
+        if raw[i] == separator && depth == 0 {
+            out.push(text[from..i].clone())
+            from = i + 1
+        }
+    }
+    out.push(text[from..].clone())
+    out
+}
+
+priv fn brace_range(body: str) -> Vec<str> {
+    let ends = body.split("..")
+    if ends.len() != 2 { return [] }
+    let from: Option<i64> = try std.num.parse_i64(ends[0])
+    let to: Option<i64> = try std.num.parse_i64(ends[1])
+    let (.Some(first), .Some(last)) = (from, to) else { return [] }
+    let out: Vec<str> = []
+    if first <= last {
+        for n in first..=last { out.push("$n") }
+    } else {
+        for back in 0i64..=first - last { out.push("${first - back}") }
+    }
+    out
+}
+
+/// `a{b,c}d` as `abd` and `acd`; braces that hold neither a list nor a range stay as they are.
+priv fn expand_braces(glob: str) -> Vec<str> {
+    let open = glob.find("{") ?? return [glob.clone()]
+    let close = closing(glob, open + 1, '{', '}')
+    if close == glob.len() { return [glob.clone()] }
+    let body = glob[open + 1..close].clone()
+    let head = glob[0..open].clone()
+    let choices = split_top(body, ',', '{', '}')
+    if choices.len() == 1 { choices = brace_range(body) }
+    let tails = expand_braces(glob[close + 1..].clone())
+    if choices.len() == 0 { return ["$head{$body}$tail" for tail in tails] }
+    let out: Vec<str> = []
+    for choice in choices {
+        for middle in expand_braces(choice) {
+            for tail in tails { out.push("$head$middle$tail") }
+        }
+    }
+    out
+}
+
+priv fn match_parts(files: Vec<str>, file: u64, parts: Vec<str>, part: u64, fold: bool) -> bool {
+    if part == parts.len() { return file == files.len() || (file + 1 == files.len() && files[file] == "") }
+    if parts[part] == "**" {
+        if part + 1 == parts.len() {
+            if file == files.len() { return false }
+            for i in file..files.len() {
+                if files[i].starts_with(".") { return false }
+            }
+            return true
+        }
+        let at = file
+        while true {
+            if match_parts(files, at, parts, part + 1, fold) { return true }
+            if at == files.len() || files[at].starts_with(".") { return false }
+            at += 1
+        }
+    }
+    if file == files.len() { return false }
+    match_part(files[file], parts[part], fold) && match_parts(files, file + 1, parts, part + 1, fold)
+}
+
+priv fn has_magic(part: str) -> bool {
+    part.contains("*") || part.contains("?") || part.contains("[") || part.contains("(")
+}
+
+/// A wildcard never takes a leading dot; a group that may stay empty leaves it to what follows.
+priv fn allows_dot(part: str) -> bool { part.starts_with(".") || part.starts_with("*(") || part.starts_with("?(") }
+
+priv fn match_part(file: str, part: str, fold: bool) -> bool {
+    if !has_magic(part) { return file == part }
+    if file.len() == 0 || (file.starts_with(".") && !allows_dot(part)) { return false }
+    if fold { match_text(std.text.lower(file), 0, std.text.lower(part), 0) } else { match_text(file, 0, part, 0) }
+}
+
+priv fn match_text(file: str, at: u64, part: str, from: u64) -> bool {
+    if from == part.len() { return at == file.len() }
+    let c = part.byte(from)
+    if from + 1 < part.len() && part.byte(from + 1) == '(' && (c == '@' || c == '!' || c == '+' || c == '?' || c == '*') {
+        let close = closing(part, from + 2, '(', ')')
+        if close < part.len() {
+            let choices = split_top(part[from + 2..close].clone(), '|', '(', ')')
+            return match_group(file, at, c, choices, part, close + 1)
+        }
+    }
+    if c == '*' {
+        for end in at..=file.len() {
+            if file.is_char_boundary(end) && match_text(file, end, part, from + 1) { return true }
+        }
+        return false
+    }
+    if at == file.len() { return false }
+    let shown = std.text.decode_char(file, at)
+    if c == '?' { return match_text(file, at + shown.len, part, from + 1) }
+    if c == '[' {
+        let close = class_end(part, from)
+        if close > 0 { return in_class(shown.c, part[from + 1..close].clone()) && match_text(file, at + shown.len, part, close + 1) }
+    }
+    file.byte(at) == c && match_text(file, at + 1, part, from + 1)
+}
+
+/// The `]` that ends the class opened at `from`, or 0; one right after the opening is a member.
+priv fn class_end(part: str, from: u64) -> u64 {
+    let first = from + 1
+    if first < part.len() && (part.byte(first) == '!' || part.byte(first) == '^') { first += 1 }
+    for i in first + 1..part.len() {
+        if part.byte(i) == ']' { return i }
+    }
+    0
+}
+
+priv fn in_class(c: u32, body: str) -> bool {
+    let members = [member for member in body.chars()]
+    let from: u64 = 0
+    let negated = members[0] == '!' || members[0] == '^'
+    if negated { from = 1 }
+    while from < members.len() {
+        let to = from
+        if from + 2 < members.len() && members[from + 1] == '-' { to = from + 2 }
+        if c >= members[from] && c <= members[to] { return !negated }
+        from = to + 1
+    }
+    negated
+}
+
+/// Matches an extended group such as `@(a|b)` at `at`, then the rest of `part` from `rest`.
+priv fn match_group(file: str, at: u64, kind: u8, choices: Vec<str>, part: str, rest: u64) -> bool {
+    if (kind == '?' || kind == '*') && match_text(file, at, part, rest) { return true }
+    for end in at..=file.len() {
+        if !file.is_char_boundary(end) { continue }
+        let taken = file[at..end].clone()
+        let chosen = false
+        for choice in choices { chosen = chosen || match_text(taken, 0, choice, 0) }
+        if kind == '!' {
+            if !chosen && match_text(file, end, part, rest) { return true }
+            continue
+        }
+        if !chosen { continue }
+        if match_text(file, end, part, rest) { return true }
+        if (kind == '+' || kind == '*') && end > at && match_group(file, end, kind, choices, part, rest) { return true }
+    }
+    false
+}

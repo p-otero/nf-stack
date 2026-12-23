@@ -1,0 +1,47 @@
+namespace nf.domain
+
+@derive(Eq, Show)
+pub struct AttemptWindow {
+    pub id: str,
+    pub thread_id: str,
+    pub start: i64,
+    pub end: Option<i64>,
+}
+
+@derive(Eq, Show)
+pub struct AttributionIndex {
+    pub coordinators: Set<str>,
+    /// Attempt windows per T3 thread, ordered by start.
+    pub attempts: Map<str, Vec<AttemptWindow>>,
+}
+
+@derive(Eq, Show)
+pub struct Attribution {
+    pub attempt_id: Option<str>,
+    pub bucket: nf.contracts.UsageBucket,
+}
+
+/// Coordinator threads are coordination. Otherwise the latest attempt on the same thread whose
+/// window contains the timestamp owns the event (a reused thread hosts several attempts).
+pub fn attribute(index: AttributionIndex, thread: Option<str>, ts_text: str) -> Attribution {
+    let nobody = Attribution { attempt_id: .None, bucket: .Unattributed }
+    let .Some(id) = thread else { return nobody }
+    if id.len() == 0 { return nobody }
+    if index.coordinators.contains(id) { return Attribution { attempt_id: .None, bucket: .Coordination } }
+    let .Some(ts) = date_ms(ts_text) else { return nobody }
+    let found: Option<str> = .None
+    for window in index.attempts.lookup(id) ?? [] {
+        if window.start > ts { break }
+        if window.end is .Some(end) && ts > end { continue }
+        found = .Some(window.id.clone())
+    }
+    if found is .None { nobody } else { Attribution { attempt_id: found, bucket: .Attempt } }
+}
+
+/// The attempt that spawned an app-owned child thread, for usage that has no attempt of its own.
+/// A child thread that hosts an NF attempt keeps its events on that attempt, and coordination or
+/// attributed usage never moves to a parent, so nothing is counted twice.
+pub fn attribute_parent(index: AttributionIndex, child_attempts: Map<str, str>, own: Attribution, thread: Option<str>) -> Option<str> {
+    let .Some(id) = thread else { return .None }
+    if own.bucket is .Unattributed && !index.attempts.contains(id) { child_attempts.lookup(id) } else { .None }
+}

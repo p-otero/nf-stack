@@ -1,0 +1,10 @@
+namespace nf.domain
+
+priv const PERSON: str = "(?:user|human|person|reviewer|operator|stakeholder|customer|client|owner)"
+
+/// An acceptance criterion a person, not an agent, has to meet: approval, sign-off or a verdict.
+pub fn asks_for_person_approval(text: str) -> bool {
+    let attributive = r##"(?:(?:'|’)s)?\s+(?:(?:explicit|final|manual|written|formal)\s+)?(?:approv(?:al|ed|es?)|sign(?:s|ed)?[- ]?off)\b"##
+    let by_person = r##"\b(?:approv(?:ed|al)|sign(?:ed)?[- ]?off)\b[^.;\n]{0,40}?\b(?:by|from)\s+(?:the\s+|a\s+|an\s+)?"##
+    matches("(?i)\\b$PERSON$attributive", text) || matches("(?i)$by_person$PERSON\\b", text)
+}

@@ -1,0 +1,186 @@
+namespace nf.domain
+
+test "task and attempt keys print like the TS" {
+    let wrong = ""
+    wrong.push(differs(r##"format_task_key("NF", 1)"##, format_task_key("NF", 1), "NF-001"))
+    wrong.push(differs(r##"format_task_key("NF", 18)"##, format_task_key("NF", 18), "NF-018"))
+    wrong.push(differs(r##"format_task_key("T", 999)"##, format_task_key("T", 999), "T-999"))
+    wrong.push(differs(r##"format_task_key("OXR", 1000)"##, format_task_key("OXR", 1000), "OXR-1000"))
+    wrong.push(differs(r##"format_task_key("A", 123456)"##, format_task_key("A", 123456), "A-123456"))
+    wrong.push(differs(r##"format_attempt_key("NF-018", 2)"##, format_attempt_key("NF-018", 2), "NF-018-A2"))
+    assert wrong == ""
+}
+
+test "task keys normalize or are refused like the TS" {
+    let wrong = ""
+    wrong.push(differs(r##"(try { normalize_task_key("NF", "NF-018")? } catch { nf.contracts.NfError { code, message …"##, (try { normalize_task_key("NF", "NF-018")? } catch { nf.contracts.NfError { code, message } => "$code: $message" }), "NF-018"))
+    wrong.push(differs(r##"(try { normalize_task_key("T", "NF-018")? } catch { nf.contracts.NfError { code, message }…"##, (try { normalize_task_key("T", "NF-018")? } catch { nf.contracts.NfError { code, message } => "$code: $message" }), "bad_key: invalid task key 'NF-018' (expected T-001 or T-001)"))
+    wrong.push(differs(r##"(try { normalize_task_key("TT", "NF-018")? } catch { nf.contracts.NfError { code, message …"##, (try { normalize_task_key("TT", "NF-018")? } catch { nf.contracts.NfError { code, message } => "$code: $message" }), "bad_key: invalid task key 'NF-018' (expected TT-001 or T-001)"))
+    wrong.push(differs(r##"(try { normalize_task_key("NF", "nf-18")? } catch { nf.contracts.NfError { code, message }…"##, (try { normalize_task_key("NF", "nf-18")? } catch { nf.contracts.NfError { code, message } => "$code: $message" }), "NF-018"))
+    wrong.push(differs(r##"(try { normalize_task_key("T", "nf-18")? } catch { nf.contracts.NfError { code, message } …"##, (try { normalize_task_key("T", "nf-18")? } catch { nf.contracts.NfError { code, message } => "$code: $message" }), "bad_key: invalid task key 'nf-18' (expected T-001 or T-001)"))
+    wrong.push(differs(r##"(try { normalize_task_key("TT", "nf-18")? } catch { nf.contracts.NfError { code, message }…"##, (try { normalize_task_key("TT", "nf-18")? } catch { nf.contracts.NfError { code, message } => "$code: $message" }), "bad_key: invalid task key 'nf-18' (expected TT-001 or T-001)"))
+    wrong.push(differs(r##"(try { normalize_task_key("NF", " NF-7 ")? } catch { nf.contracts.NfError { code, message …"##, (try { normalize_task_key("NF", " NF-7 ")? } catch { nf.contracts.NfError { code, message } => "$code: $message" }), "NF-007"))
+    wrong.push(differs(r##"(try { normalize_task_key("T", " NF-7 ")? } catch { nf.contracts.NfError { code, message }…"##, (try { normalize_task_key("T", " NF-7 ")? } catch { nf.contracts.NfError { code, message } => "$code: $message" }), "bad_key: invalid task key ' NF-7 ' (expected T-001 or T-001)"))
+    wrong.push(differs(r##"(try { normalize_task_key("TT", " NF-7 ")? } catch { nf.contracts.NfError { code, message …"##, (try { normalize_task_key("TT", " NF-7 ")? } catch { nf.contracts.NfError { code, message } => "$code: $message" }), "bad_key: invalid task key ' NF-7 ' (expected TT-001 or T-001)"))
+    wrong.push(differs(r##"(try { normalize_task_key("NF", "t-18")? } catch { nf.contracts.NfError { code, message } …"##, (try { normalize_task_key("NF", "t-18")? } catch { nf.contracts.NfError { code, message } => "$code: $message" }), "NF-018"))
+    wrong.push(differs(r##"(try { normalize_task_key("T", "t-18")? } catch { nf.contracts.NfError { code, message } =…"##, (try { normalize_task_key("T", "t-18")? } catch { nf.contracts.NfError { code, message } => "$code: $message" }), "T-018"))
+    wrong.push(differs(r##"(try { normalize_task_key("TT", "t-18")? } catch { nf.contracts.NfError { code, message } …"##, (try { normalize_task_key("TT", "t-18")? } catch { nf.contracts.NfError { code, message } => "$code: $message" }), "TT-018"))
+    wrong.push(differs(r##"(try { normalize_task_key("NF", "T18")? } catch { nf.contracts.NfError { code, message } =…"##, (try { normalize_task_key("NF", "T18")? } catch { nf.contracts.NfError { code, message } => "$code: $message" }), "NF-018"))
+    wrong.push(differs(r##"(try { normalize_task_key("T", "T18")? } catch { nf.contracts.NfError { code, message } =>…"##, (try { normalize_task_key("T", "T18")? } catch { nf.contracts.NfError { code, message } => "$code: $message" }), "T-018"))
+    wrong.push(differs(r##"(try { normalize_task_key("TT", "T18")? } catch { nf.contracts.NfError { code, message } =…"##, (try { normalize_task_key("TT", "T18")? } catch { nf.contracts.NfError { code, message } => "$code: $message" }), "TT-018"))
+    wrong.push(differs(r##"(try { normalize_task_key("NF", "T-")? } catch { nf.contracts.NfError { code, message } =>…"##, (try { normalize_task_key("NF", "T-")? } catch { nf.contracts.NfError { code, message } => "$code: $message" }), "bad_key: invalid task key 'T-' (expected NF-001 or T-001)"))
+    wrong.push(differs(r##"(try { normalize_task_key("T", "T-")? } catch { nf.contracts.NfError { code, message } => …"##, (try { normalize_task_key("T", "T-")? } catch { nf.contracts.NfError { code, message } => "$code: $message" }), "bad_key: invalid task key 'T-' (expected T-001 or T-001)"))
+    wrong.push(differs(r##"(try { normalize_task_key("TT", "T-")? } catch { nf.contracts.NfError { code, message } =>…"##, (try { normalize_task_key("TT", "T-")? } catch { nf.contracts.NfError { code, message } => "$code: $message" }), "bad_key: invalid task key 'T-' (expected TT-001 or T-001)"))
+    wrong.push(differs(r##"(try { normalize_task_key("NF", "t")? } catch { nf.contracts.NfError { code, message } => …"##, (try { normalize_task_key("NF", "t")? } catch { nf.contracts.NfError { code, message } => "$code: $message" }), "bad_key: invalid task key 't' (expected NF-001 or T-001)"))
+    wrong.push(differs(r##"(try { normalize_task_key("T", "t")? } catch { nf.contracts.NfError { code, message } => "…"##, (try { normalize_task_key("T", "t")? } catch { nf.contracts.NfError { code, message } => "$code: $message" }), "bad_key: invalid task key 't' (expected T-001 or T-001)"))
+    wrong.push(differs(r##"(try { normalize_task_key("TT", "t")? } catch { nf.contracts.NfError { code, message } => …"##, (try { normalize_task_key("TT", "t")? } catch { nf.contracts.NfError { code, message } => "$code: $message" }), "bad_key: invalid task key 't' (expected TT-001 or T-001)"))
+    wrong.push(differs(r##"(try { normalize_task_key("NF", "18")? } catch { nf.contracts.NfError { code, message } =>…"##, (try { normalize_task_key("NF", "18")? } catch { nf.contracts.NfError { code, message } => "$code: $message" }), "bad_key: invalid task key '18' (expected NF-001 or T-001)"))
+    wrong.push(differs(r##"(try { normalize_task_key("T", "18")? } catch { nf.contracts.NfError { code, message } => …"##, (try { normalize_task_key("T", "18")? } catch { nf.contracts.NfError { code, message } => "$code: $message" }), "bad_key: invalid task key '18' (expected T-001 or T-001)"))
+    wrong.push(differs(r##"(try { normalize_task_key("TT", "18")? } catch { nf.contracts.NfError { code, message } =>…"##, (try { normalize_task_key("TT", "18")? } catch { nf.contracts.NfError { code, message } => "$code: $message" }), "bad_key: invalid task key '18' (expected TT-001 or T-001)"))
+    wrong.push(differs(r##"(try { normalize_task_key("NF", "NF18")? } catch { nf.contracts.NfError { code, message } …"##, (try { normalize_task_key("NF", "NF18")? } catch { nf.contracts.NfError { code, message } => "$code: $message" }), "bad_key: invalid task key 'NF18' (expected NF-001 or T-001)"))
+    wrong.push(differs(r##"(try { normalize_task_key("T", "NF18")? } catch { nf.contracts.NfError { code, message } =…"##, (try { normalize_task_key("T", "NF18")? } catch { nf.contracts.NfError { code, message } => "$code: $message" }), "bad_key: invalid task key 'NF18' (expected T-001 or T-001)"))
+    wrong.push(differs(r##"(try { normalize_task_key("TT", "NF18")? } catch { nf.contracts.NfError { code, message } …"##, (try { normalize_task_key("TT", "NF18")? } catch { nf.contracts.NfError { code, message } => "$code: $message" }), "bad_key: invalid task key 'NF18' (expected TT-001 or T-001)"))
+    wrong.push(differs(r##"(try { normalize_task_key("NF", "OXR-1")? } catch { nf.contracts.NfError { code, message }…"##, (try { normalize_task_key("NF", "OXR-1")? } catch { nf.contracts.NfError { code, message } => "$code: $message" }), "bad_key: invalid task key 'OXR-1' (expected NF-001 or T-001)"))
+    wrong.push(differs(r##"(try { normalize_task_key("T", "OXR-1")? } catch { nf.contracts.NfError { code, message } …"##, (try { normalize_task_key("T", "OXR-1")? } catch { nf.contracts.NfError { code, message } => "$code: $message" }), "bad_key: invalid task key 'OXR-1' (expected T-001 or T-001)"))
+    wrong.push(differs(r##"(try { normalize_task_key("TT", "OXR-1")? } catch { nf.contracts.NfError { code, message }…"##, (try { normalize_task_key("TT", "OXR-1")? } catch { nf.contracts.NfError { code, message } => "$code: $message" }), "bad_key: invalid task key 'OXR-1' (expected TT-001 or T-001)"))
+    wrong.push(differs(r##"(try { normalize_task_key("NF", "NF-1A")? } catch { nf.contracts.NfError { code, message }…"##, (try { normalize_task_key("NF", "NF-1A")? } catch { nf.contracts.NfError { code, message } => "$code: $message" }), "bad_key: invalid task key 'NF-1A' (expected NF-001 or T-001)"))
+    wrong.push(differs(r##"(try { normalize_task_key("T", "NF-1A")? } catch { nf.contracts.NfError { code, message } …"##, (try { normalize_task_key("T", "NF-1A")? } catch { nf.contracts.NfError { code, message } => "$code: $message" }), "bad_key: invalid task key 'NF-1A' (expected T-001 or T-001)"))
+    wrong.push(differs(r##"(try { normalize_task_key("TT", "NF-1A")? } catch { nf.contracts.NfError { code, message }…"##, (try { normalize_task_key("TT", "NF-1A")? } catch { nf.contracts.NfError { code, message } => "$code: $message" }), "bad_key: invalid task key 'NF-1A' (expected TT-001 or T-001)"))
+    wrong.push(differs(r##"(try { normalize_task_key("NF", "NF--1")? } catch { nf.contracts.NfError { code, message }…"##, (try { normalize_task_key("NF", "NF--1")? } catch { nf.contracts.NfError { code, message } => "$code: $message" }), "bad_key: invalid task key 'NF--1' (expected NF-001 or T-001)"))
+    wrong.push(differs(r##"(try { normalize_task_key("T", "NF--1")? } catch { nf.contracts.NfError { code, message } …"##, (try { normalize_task_key("T", "NF--1")? } catch { nf.contracts.NfError { code, message } => "$code: $message" }), "bad_key: invalid task key 'NF--1' (expected T-001 or T-001)"))
+    wrong.push(differs(r##"(try { normalize_task_key("TT", "NF--1")? } catch { nf.contracts.NfError { code, message }…"##, (try { normalize_task_key("TT", "NF--1")? } catch { nf.contracts.NfError { code, message } => "$code: $message" }), "bad_key: invalid task key 'NF--1' (expected TT-001 or T-001)"))
+    wrong.push(differs(r##"(try { normalize_task_key("NF", "T-0018")? } catch { nf.contracts.NfError { code, message …"##, (try { normalize_task_key("NF", "T-0018")? } catch { nf.contracts.NfError { code, message } => "$code: $message" }), "NF-018"))
+    wrong.push(differs(r##"(try { normalize_task_key("T", "T-0018")? } catch { nf.contracts.NfError { code, message }…"##, (try { normalize_task_key("T", "T-0018")? } catch { nf.contracts.NfError { code, message } => "$code: $message" }), "T-018"))
+    wrong.push(differs(r##"(try { normalize_task_key("TT", "T-0018")? } catch { nf.contracts.NfError { code, message …"##, (try { normalize_task_key("TT", "T-0018")? } catch { nf.contracts.NfError { code, message } => "$code: $message" }), "TT-018"))
+    wrong.push(differs(r##"(try { normalize_task_key("NF", "")? } catch { nf.contracts.NfError { code, message } => "…"##, (try { normalize_task_key("NF", "")? } catch { nf.contracts.NfError { code, message } => "$code: $message" }), "bad_key: invalid task key '' (expected NF-001 or T-001)"))
+    wrong.push(differs(r##"(try { normalize_task_key("T", "")? } catch { nf.contracts.NfError { code, message } => "$…"##, (try { normalize_task_key("T", "")? } catch { nf.contracts.NfError { code, message } => "$code: $message" }), "bad_key: invalid task key '' (expected T-001 or T-001)"))
+    wrong.push(differs(r##"(try { normalize_task_key("TT", "")? } catch { nf.contracts.NfError { code, message } => "…"##, (try { normalize_task_key("TT", "")? } catch { nf.contracts.NfError { code, message } => "$code: $message" }), "bad_key: invalid task key '' (expected TT-001 or T-001)"))
+    wrong.push(differs(r##"(try { normalize_task_key("NF", "NF-")? } catch { nf.contracts.NfError { code, message } =…"##, (try { normalize_task_key("NF", "NF-")? } catch { nf.contracts.NfError { code, message } => "$code: $message" }), "bad_key: invalid task key 'NF-' (expected NF-001 or T-001)"))
+    wrong.push(differs(r##"(try { normalize_task_key("T", "NF-")? } catch { nf.contracts.NfError { code, message } =>…"##, (try { normalize_task_key("T", "NF-")? } catch { nf.contracts.NfError { code, message } => "$code: $message" }), "bad_key: invalid task key 'NF-' (expected T-001 or T-001)"))
+    wrong.push(differs(r##"(try { normalize_task_key("TT", "NF-")? } catch { nf.contracts.NfError { code, message } =…"##, (try { normalize_task_key("TT", "NF-")? } catch { nf.contracts.NfError { code, message } => "$code: $message" }), "bad_key: invalid task key 'NF-' (expected TT-001 or T-001)"))
+    wrong.push(differs(r##"(try { normalize_task_key("NF", "-1")? } catch { nf.contracts.NfError { code, message } =>…"##, (try { normalize_task_key("NF", "-1")? } catch { nf.contracts.NfError { code, message } => "$code: $message" }), "bad_key: invalid task key '-1' (expected NF-001 or T-001)"))
+    wrong.push(differs(r##"(try { normalize_task_key("T", "-1")? } catch { nf.contracts.NfError { code, message } => …"##, (try { normalize_task_key("T", "-1")? } catch { nf.contracts.NfError { code, message } => "$code: $message" }), "bad_key: invalid task key '-1' (expected T-001 or T-001)"))
+    wrong.push(differs(r##"(try { normalize_task_key("TT", "-1")? } catch { nf.contracts.NfError { code, message } =>…"##, (try { normalize_task_key("TT", "-1")? } catch { nf.contracts.NfError { code, message } => "$code: $message" }), "bad_key: invalid task key '-1' (expected TT-001 or T-001)"))
+    wrong.push(differs(r##"(try { normalize_task_key("NF", "nf-018-A1")? } catch { nf.contracts.NfError { code, messa…"##, (try { normalize_task_key("NF", "nf-018-A1")? } catch { nf.contracts.NfError { code, message } => "$code: $message" }), "bad_key: invalid task key 'nf-018-A1' (expected NF-001 or T-001)"))
+    wrong.push(differs(r##"(try { normalize_task_key("T", "nf-018-A1")? } catch { nf.contracts.NfError { code, messag…"##, (try { normalize_task_key("T", "nf-018-A1")? } catch { nf.contracts.NfError { code, message } => "$code: $message" }), "bad_key: invalid task key 'nf-018-A1' (expected T-001 or T-001)"))
+    wrong.push(differs(r##"(try { normalize_task_key("TT", "nf-018-A1")? } catch { nf.contracts.NfError { code, messa…"##, (try { normalize_task_key("TT", "nf-018-A1")? } catch { nf.contracts.NfError { code, message } => "$code: $message" }), "bad_key: invalid task key 'nf-018-A1' (expected TT-001 or T-001)"))
+    wrong.push(differs(r##"(try { normalize_task_key("NF", "TT-1")? } catch { nf.contracts.NfError { code, message } …"##, (try { normalize_task_key("NF", "TT-1")? } catch { nf.contracts.NfError { code, message } => "$code: $message" }), "bad_key: invalid task key 'TT-1' (expected NF-001 or T-001)"))
+    wrong.push(differs(r##"(try { normalize_task_key("T", "TT-1")? } catch { nf.contracts.NfError { code, message } =…"##, (try { normalize_task_key("T", "TT-1")? } catch { nf.contracts.NfError { code, message } => "$code: $message" }), "bad_key: invalid task key 'TT-1' (expected T-001 or T-001)"))
+    wrong.push(differs(r##"(try { normalize_task_key("TT", "TT-1")? } catch { nf.contracts.NfError { code, message } …"##, (try { normalize_task_key("TT", "TT-1")? } catch { nf.contracts.NfError { code, message } => "$code: $message" }), "TT-001"))
+    wrong.push(differs(r##"(try { normalize_task_key("NF", "\u{a0}NF-3\u{a0}")? } catch { nf.contracts.NfError { code…"##, (try { normalize_task_key("NF", "\u{a0}NF-3\u{a0}")? } catch { nf.contracts.NfError { code, message } => "$code: $message" }), "NF-003"))
+    wrong.push(differs(r##"(try { normalize_task_key("T", "\u{a0}NF-3\u{a0}")? } catch { nf.contracts.NfError { code,…"##, (try { normalize_task_key("T", "\u{a0}NF-3\u{a0}")? } catch { nf.contracts.NfError { code, message } => "$code: $message" }), "bad_key: invalid task key '\u{a0}NF-3\u{a0}' (expected T-001 or T-001)"))
+    wrong.push(differs(r##"(try { normalize_task_key("TT", "\u{a0}NF-3\u{a0}")? } catch { nf.contracts.NfError { code…"##, (try { normalize_task_key("TT", "\u{a0}NF-3\u{a0}")? } catch { nf.contracts.NfError { code, message } => "$code: $message" }), "bad_key: invalid task key '\u{a0}NF-3\u{a0}' (expected TT-001 or T-001)"))
+    wrong.push(differs(r##"(try { normalize_task_key("NF", "NF-1\u{a}")? } catch { nf.contracts.NfError { code, messa…"##, (try { normalize_task_key("NF", "NF-1\u{a}")? } catch { nf.contracts.NfError { code, message } => "$code: $message" }), "NF-001"))
+    wrong.push(differs(r##"(try { normalize_task_key("T", "NF-1\u{a}")? } catch { nf.contracts.NfError { code, messag…"##, (try { normalize_task_key("T", "NF-1\u{a}")? } catch { nf.contracts.NfError { code, message } => "$code: $message" }), "bad_key: invalid task key 'NF-1\u{a}' (expected T-001 or T-001)"))
+    wrong.push(differs(r##"(try { normalize_task_key("TT", "NF-1\u{a}")? } catch { nf.contracts.NfError { code, messa…"##, (try { normalize_task_key("TT", "NF-1\u{a}")? } catch { nf.contracts.NfError { code, message } => "$code: $message" }), "bad_key: invalid task key 'NF-1\u{a}' (expected TT-001 or T-001)"))
+    wrong.push(differs(r##"(try { normalize_task_key("NF", "T-001-A1")? } catch { nf.contracts.NfError { code, messag…"##, (try { normalize_task_key("NF", "T-001-A1")? } catch { nf.contracts.NfError { code, message } => "$code: $message" }), "bad_key: invalid task key 'T-001-A1' (expected NF-001 or T-001)"))
+    wrong.push(differs(r##"(try { normalize_task_key("T", "T-001-A1")? } catch { nf.contracts.NfError { code, message…"##, (try { normalize_task_key("T", "T-001-A1")? } catch { nf.contracts.NfError { code, message } => "$code: $message" }), "bad_key: invalid task key 'T-001-A1' (expected T-001 or T-001)"))
+    wrong.push(differs(r##"(try { normalize_task_key("TT", "T-001-A1")? } catch { nf.contracts.NfError { code, messag…"##, (try { normalize_task_key("TT", "T-001-A1")? } catch { nf.contracts.NfError { code, message } => "$code: $message" }), "bad_key: invalid task key 'T-001-A1' (expected TT-001 or T-001)"))
+    assert wrong == ""
+}
+
+test "the number of a task key" {
+    let wrong = ""
+    wrong.push(differs(r##"shown_number(task_seq("NF-018"))"##, shown_number(task_seq("NF-018")), "18"))
+    wrong.push(differs(r##"shown_number(task_seq("T-1"))"##, shown_number(task_seq("T-1")), "1"))
+    wrong.push(differs(r##"shown_number(task_seq("nf-3"))"##, shown_number(task_seq("nf-3")), "3"))
+    wrong.push(differs(r##"shown_number(task_seq("NF-018-A1"))"##, shown_number(task_seq("NF-018-A1")), "none"))
+    wrong.push(differs(r##"shown_number(task_seq("NF018"))"##, shown_number(task_seq("NF018")), "none"))
+    wrong.push(differs(r##"shown_number(task_seq(""))"##, shown_number(task_seq("")), "none"))
+    wrong.push(differs(r##"shown_number(task_seq("ABCDEFGHI-1"))"##, shown_number(task_seq("ABCDEFGHI-1")), "none"))
+    wrong.push(differs(r##"shown_number(task_seq("ABCDEFGH-1"))"##, shown_number(task_seq("ABCDEFGH-1")), "1"))
+    wrong.push(differs(r##"shown_number(task_seq("Ñ-1"))"##, shown_number(task_seq("Ñ-1")), "none"))
+    assert wrong == ""
+}
+
+test "attempt keys split or are refused like the TS" {
+    let wrong = ""
+    wrong.push(differs(r##"split_text("NF-018-A2")"##, split_text("NF-018-A2"), "NF-018|2"))
+    wrong.push(differs(r##"split_text("nf-018-a2")"##, split_text("nf-018-a2"), "nf-018|2"))
+    wrong.push(differs(r##"split_text(" T-001-A10 ")"##, split_text(" T-001-A10 "), "T-001|10"))
+    wrong.push(differs(r##"split_text("-A1")"##, split_text("-A1"), "bad_key: invalid attempt key '-A1' (expected <prefix>-001-A1 or T-001-A1)"))
+    wrong.push(differs(r##"split_text("NF-018-A")"##, split_text("NF-018-A"), "bad_key: invalid attempt key 'NF-018-A' (expected <prefix>-001-A1 or T-001-A1)"))
+    wrong.push(differs(r##"split_text("NF-018A1")"##, split_text("NF-018A1"), "bad_key: invalid attempt key 'NF-018A1' (expected <prefix>-001-A1 or T-001-A1)"))
+    wrong.push(differs(r##"split_text("x-A1-A2")"##, split_text("x-A1-A2"), "x-A1|2"))
+    wrong.push(differs(r##"split_text("")"##, split_text(""), "bad_key: invalid attempt key '' (expected <prefix>-001-A1 or T-001-A1)"))
+    wrong.push(differs(r##"split_text("NF-018-A2x")"##, split_text("NF-018-A2x"), "bad_key: invalid attempt key 'NF-018-A2x' (expected <prefix>-001-A1 or T-001-A1)"))
+    wrong.push(differs(r##"split_text("a b-A3")"##, split_text("a b-A3"), "a b|3"))
+    wrong.push(differs(r##"split_text("NF\u{a}-A3")"##, split_text("NF\u{a}-A3"), "bad_key: invalid attempt key 'NF\u{a}-A3' (expected <prefix>-001-A1 or T-001-A1)"))
+    assert wrong == ""
+}
+
+test "the number of an attempt key" {
+    let wrong = ""
+    wrong.push(differs(r##"shown_number(attempt_seq("NF-018-A2"))"##, shown_number(attempt_seq("NF-018-A2")), "2"))
+    wrong.push(differs(r##"shown_number(attempt_seq("nf-018-a2"))"##, shown_number(attempt_seq("nf-018-a2")), "none"))
+    wrong.push(differs(r##"shown_number(attempt_seq(" T-001-A10 "))"##, shown_number(attempt_seq(" T-001-A10 ")), "none"))
+    wrong.push(differs(r##"shown_number(attempt_seq("-A1"))"##, shown_number(attempt_seq("-A1")), "1"))
+    wrong.push(differs(r##"shown_number(attempt_seq("NF-018-A"))"##, shown_number(attempt_seq("NF-018-A")), "none"))
+    wrong.push(differs(r##"shown_number(attempt_seq("NF-018A1"))"##, shown_number(attempt_seq("NF-018A1")), "none"))
+    wrong.push(differs(r##"shown_number(attempt_seq("x-A1-A2"))"##, shown_number(attempt_seq("x-A1-A2")), "2"))
+    wrong.push(differs(r##"shown_number(attempt_seq(""))"##, shown_number(attempt_seq("")), "none"))
+    wrong.push(differs(r##"shown_number(attempt_seq("NF-018-A2x"))"##, shown_number(attempt_seq("NF-018-A2x")), "none"))
+    wrong.push(differs(r##"shown_number(attempt_seq("a b-A3"))"##, shown_number(attempt_seq("a b-A3")), "3"))
+    wrong.push(differs(r##"shown_number(attempt_seq("NF\u{a}-A3"))"##, shown_number(attempt_seq("NF\u{a}-A3")), "3"))
+    assert wrong == ""
+}
+
+test "prefixes normalize or are refused like the TS" {
+    let wrong = ""
+    wrong.push(differs(r##"(try { normalize_prefix("stack")? } catch { nf.contracts.NfError { code, message } => "$co…"##, (try { normalize_prefix("stack")? } catch { nf.contracts.NfError { code, message } => "$code: $message" }), "STACK"))
+    wrong.push(differs(r##"(try { normalize_prefix("NF")? } catch { nf.contracts.NfError { code, message } => "$code:…"##, (try { normalize_prefix("NF")? } catch { nf.contracts.NfError { code, message } => "$code: $message" }), "NF"))
+    wrong.push(differs(r##"(try { normalize_prefix(" nf ")? } catch { nf.contracts.NfError { code, message } => "$cod…"##, (try { normalize_prefix(" nf ")? } catch { nf.contracts.NfError { code, message } => "$code: $message" }), "NF"))
+    wrong.push(differs(r##"(try { normalize_prefix("")? } catch { nf.contracts.NfError { code, message } => "$code: $…"##, (try { normalize_prefix("")? } catch { nf.contracts.NfError { code, message } => "$code: $message" }), "bad_prefix: invalid project prefix '' (1-8 uppercase letters or digits)"))
+    wrong.push(differs(r##"(try { normalize_prefix("not a prefix")? } catch { nf.contracts.NfError { code, message } …"##, (try { normalize_prefix("not a prefix")? } catch { nf.contracts.NfError { code, message } => "$code: $message" }), "bad_prefix: invalid project prefix 'not a prefix' (1-8 uppercase letters or digits)"))
+    wrong.push(differs(r##"(try { normalize_prefix("ABCDEFGH")? } catch { nf.contracts.NfError { code, message } => "…"##, (try { normalize_prefix("ABCDEFGH")? } catch { nf.contracts.NfError { code, message } => "$code: $message" }), "ABCDEFGH"))
+    wrong.push(differs(r##"(try { normalize_prefix("ABCDEFGHI")? } catch { nf.contracts.NfError { code, message } => …"##, (try { normalize_prefix("ABCDEFGHI")? } catch { nf.contracts.NfError { code, message } => "$code: $message" }), "bad_prefix: invalid project prefix 'ABCDEFGHI' (1-8 uppercase letters or digits)"))
+    wrong.push(differs(r##"(try { normalize_prefix("a1")? } catch { nf.contracts.NfError { code, message } => "$code:…"##, (try { normalize_prefix("a1")? } catch { nf.contracts.NfError { code, message } => "$code: $message" }), "A1"))
+    wrong.push(differs(r##"(try { normalize_prefix("ñu")? } catch { nf.contracts.NfError { code, message } => "$code:…"##, (try { normalize_prefix("ñu")? } catch { nf.contracts.NfError { code, message } => "$code: $message" }), "bad_prefix: invalid project prefix 'ñu' (1-8 uppercase letters or digits)"))
+    wrong.push(differs(r##"(try { normalize_prefix("ß")? } catch { nf.contracts.NfError { code, message } => "$code: …"##, (try { normalize_prefix("ß")? } catch { nf.contracts.NfError { code, message } => "$code: $message" }), "SS"))
+    wrong.push(differs(r##"(try { normalize_prefix("a-b")? } catch { nf.contracts.NfError { code, message } => "$code…"##, (try { normalize_prefix("a-b")? } catch { nf.contracts.NfError { code, message } => "$code: $message" }), "bad_prefix: invalid project prefix 'a-b' (1-8 uppercase letters or digits)"))
+    assert wrong == ""
+}
+
+test "names give the documented prefix" {
+    let wrong = ""
+    wrong.push(differs(r##"derive_project_prefix("nf-stack")"##, derive_project_prefix("nf-stack"), "NF"))
+    wrong.push(differs(r##"derive_project_prefix("oxlint-rules")"##, derive_project_prefix("oxlint-rules"), "OXR"))
+    wrong.push(differs(r##"derive_project_prefix("demo")"##, derive_project_prefix("demo"), "DE"))
+    wrong.push(differs(r##"derive_project_prefix("t3-code")"##, derive_project_prefix("t3-code"), "T3"))
+    wrong.push(differs(r##"derive_project_prefix("oxlintRules")"##, derive_project_prefix("oxlintRules"), "OXR"))
+    wrong.push(differs(r##"derive_project_prefix("eskais")"##, derive_project_prefix("eskais"), "ES"))
+    wrong.push(differs(r##"derive_project_prefix("---")"##, derive_project_prefix("---"), "NF"))
+    wrong.push(differs(r##"derive_project_prefix("")"##, derive_project_prefix(""), "NF"))
+    wrong.push(differs(r##"derive_project_prefix("x")"##, derive_project_prefix("x"), "X"))
+    wrong.push(differs(r##"derive_project_prefix("a b c d")"##, derive_project_prefix("a b c d"), "AB"))
+    wrong.push(differs(r##"derive_project_prefix("myHTTPServer")"##, derive_project_prefix("myHTTPServer"), "MY"))
+    wrong.push(differs(r##"derive_project_prefix("Ñandú app")"##, derive_project_prefix("Ñandú app"), "ANA"))
+    wrong.push(differs(r##"derive_project_prefix("nf2Stack")"##, derive_project_prefix("nf2Stack"), "NFS"))
+    wrong.push(differs(r##"derive_project_prefix("one two three four five six seven")"##, derive_project_prefix("one two three four five six seven"), "ONT"))
+    wrong.push(differs(r##"derive_project_prefix("web_app.v2")"##, derive_project_prefix("web_app.v2"), "WEA"))
+    wrong.push(differs(r##"derive_project_prefix("ABC")"##, derive_project_prefix("ABC"), "AB"))
+    wrong.push(differs(r##"derive_project_prefix("aB")"##, derive_project_prefix("aB"), "AB"))
+    assert wrong == ""
+}
+
+test "a taken prefix grows, then takes a number" {
+    let wrong = ""
+    wrong.push(differs(r##"fourteen_prefixes("nf-stack")"##, fourteen_prefixes("nf-stack"), "NF NFS NFST NFSTA NFSTAC NFSTACK NFSTACK2 NFSTACK3 NFSTACK4 NFSTACK5 NFSTACK6 NFSTACK7 NFSTACK8 NFSTACK9"))
+    wrong.push(differs(r##"fourteen_prefixes("oxlint-rules")"##, fourteen_prefixes("oxlint-rules"), "OXR OXRL OXRLI OXRLIN OXRLINT OXRLINTU OXRLINT2 OXRLINT3 OXRLINT4 OXRLINT5 OXRLINT6 OXRLINT7 OXRLINT8 OXRLINT9"))
+    wrong.push(differs(r##"fourteen_prefixes("demo")"##, fourteen_prefixes("demo"), "DE DEM DEMO DEMO2 DEMO3 DEMO4 DEMO5 DEMO6 DEMO7 DEMO8 DEMO9 DEMO10 DEMO11 DEMO12"))
+    wrong.push(differs(r##"fourteen_prefixes("t3-code")"##, fourteen_prefixes("t3-code"), "T3 T3C T3CO T3COD T3CODE T3CODE2 T3CODE3 T3CODE4 T3CODE5 T3CODE6 T3CODE7 T3CODE8 T3CODE9 T3CODE10"))
+    wrong.push(differs(r##"fourteen_prefixes("oxlintRules")"##, fourteen_prefixes("oxlintRules"), "OXR OXRL OXRLI OXRLIN OXRLINT OXRLINTU OXRLINT2 OXRLINT3 OXRLINT4 OXRLINT5 OXRLINT6 OXRLINT7 OXRLINT8 OXRLINT9"))
+    wrong.push(differs(r##"fourteen_prefixes("eskais")"##, fourteen_prefixes("eskais"), "ES ESK ESKA ESKAI ESKAIS ESKAIS2 ESKAIS3 ESKAIS4 ESKAIS5 ESKAIS6 ESKAIS7 ESKAIS8 ESKAIS9 ESKAIS10"))
+    wrong.push(differs(r##"fourteen_prefixes("---")"##, fourteen_prefixes("---"), "NF NF2 NF3 NF4 NF5 NF6 NF7 NF8 NF9 NF10 NF11 NF12 NF13 NF14"))
+    wrong.push(differs(r##"fourteen_prefixes("")"##, fourteen_prefixes(""), "NF NF2 NF3 NF4 NF5 NF6 NF7 NF8 NF9 NF10 NF11 NF12 NF13 NF14"))
+    wrong.push(differs(r##"fourteen_prefixes("x")"##, fourteen_prefixes("x"), "X X2 X3 X4 X5 X6 X7 X8 X9 X10 X11 X12 X13 X14"))
+    wrong.push(differs(r##"fourteen_prefixes("a b c d")"##, fourteen_prefixes("a b c d"), "AB ABC ABCD ABCD2 ABCD3 ABCD4 ABCD5 ABCD6 ABCD7 ABCD8 ABCD9 ABCD10 ABCD11 ABCD12"))
+    wrong.push(differs(r##"fourteen_prefixes("myHTTPServer")"##, fourteen_prefixes("myHTTPServer"), "MY MYH MYHT MYHTT MYHTTP MYHTTPS MYHTTPSE MYHTTPS2 MYHTTPS3 MYHTTPS4 MYHTTPS5 MYHTTPS6 MYHTTPS7 MYHTTPS8"))
+    wrong.push(differs(r##"fourteen_prefixes("Ñandú app")"##, fourteen_prefixes("Ñandú app"), "ANA ANAD ANADP ANADPP ANADPP2 ANADPP3 ANADPP4 ANADPP5 ANADPP6 ANADPP7 ANADPP8 ANADPP9 ANADPP10 ANADPP11"))
+    wrong.push(differs(r##"fourteen_prefixes("nf2Stack")"##, fourteen_prefixes("nf2Stack"), "NFS NFS2 NFS2T NFS2TA NFS2TAC NFS2TACK NFS2TAC2 NFS2TAC3 NFS2TAC4 NFS2TAC5 NFS2TAC6 NFS2TAC7 NFS2TAC8 NFS2TAC9"))
+    wrong.push(differs(r##"fourteen_prefixes("one two three four five six seven")"##, fourteen_prefixes("one two three four five six seven"), "ONT ONTT ONTTF ONTTFF ONTTFFS ONTTFFSS ONTTFFS2 ONTTFFS3 ONTTFFS4 ONTTFFS5 ONTTFFS6 ONTTFFS7 ONTTFFS8 ONTTFFS9"))
+    wrong.push(differs(r##"fourteen_prefixes("web_app.v2")"##, fourteen_prefixes("web_app.v2"), "WEA WEAV WEAVB WEAVBP WEAVBPP WEAVBPP2 WEAVBPP3 WEAVBPP4 WEAVBPP5 WEAVBPP6 WEAVBPP7 WEAVBPP8 WEAVBPP9 WEAVBP10"))
+    wrong.push(differs(r##"fourteen_prefixes("ABC")"##, fourteen_prefixes("ABC"), "AB ABC ABC2 ABC3 ABC4 ABC5 ABC6 ABC7 ABC8 ABC9 ABC10 ABC11 ABC12 ABC13"))
+    wrong.push(differs(r##"fourteen_prefixes("aB")"##, fourteen_prefixes("aB"), "AB AB2 AB3 AB4 AB5 AB6 AB7 AB8 AB9 AB10 AB11 AB12 AB13 AB14"))
+    assert wrong == ""
+}

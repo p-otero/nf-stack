@@ -1,0 +1,38 @@
+namespace nf.contracts
+
+@derive(std.Json, Eq, Hash, Copy, Show)
+pub enum PriceSource {
+    @std.Json(rename: "litellm") Litellm,
+    @std.Json(rename: "openrouter") Openrouter,
+    @std.Json(rename: "manual") Manual,
+}
+
+impl Literal for PriceSource {
+    fn all() -> Vec<Self> { [.Litellm, .Openrouter, .Manual] }
+    fn text(x: Self) -> str {
+        match x {
+            .Litellm => "litellm",
+            .Openrouter => "openrouter",
+            .Manual => "manual",
+        }
+    }
+}
+
+@derive(std.Json, Eq, Show)
+pub struct PriceSourceStatus {
+    pub source: PriceSource,
+    pub date: Option<str>,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ManualPrice {
+    pub input_per_m: f64,
+    pub output_per_m: f64,
+}
+
+pub fn ManualPrice.shape() -> Shape {
+    .Fields([
+        required("input_per_m", .Number),
+        required("output_per_m", .Number),
+    ])
+}

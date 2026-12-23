@@ -1,0 +1,14 @@
+/// NF's pure rules and the JavaScript semantics its output depends on.
+Package {
+    name: "nf.domain"
+    src: "."
+    caps: []
+    deps: [
+        Dep { name: "nf.contracts", source: .Path { path: "../contracts" } }
+        Dep { name: "regex", source: .Blood }
+    ]
+    batches: [
+        Batch { name: "nf.domain", include: ["blood/domain/*.blood"], exclude: ["blood/domain/*_tests.blood"] }
+        Batch { name: "tests", marks: [.Test, .Leaf], include: ["blood/domain/*_tests.blood"] }
+    ]
+}

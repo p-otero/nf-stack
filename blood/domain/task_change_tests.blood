@@ -1,0 +1,39 @@
+namespace nf.domain
+
+priv fn subject_key(attempts: Vec<AttemptWork>) -> str {
+    if review_subject(attempts) is .Some(found) { "'${found.key}'" } else { "none" }
+}
+
+test "which attempts deliver the task's change" {
+    let wrong = ""
+    wrong.push(differs(r##""${delivers_task_change(.Implementation, .None)}""##, "${delivers_task_change(.Implementation, .None)}", "true"))
+    wrong.push(differs(r##""${delivers_task_change(.Implementation, .Some("x"))}""##, "${delivers_task_change(.Implementation, .Some("x"))}", "true"))
+    wrong.push(differs(r##""${delivers_task_change(.Integration, .None)}""##, "${delivers_task_change(.Integration, .None)}", "false"))
+    wrong.push(differs(r##""${delivers_task_change(.Integration, .Some("x"))}""##, "${delivers_task_change(.Integration, .Some("x"))}", "false"))
+    wrong.push(differs(r##""${delivers_task_change(.Research, .None)}""##, "${delivers_task_change(.Research, .None)}", "false"))
+    wrong.push(differs(r##""${delivers_task_change(.Research, .Some("x"))}""##, "${delivers_task_change(.Research, .Some("x"))}", "true"))
+    wrong.push(differs(r##""${delivers_task_change(.Design, .None)}""##, "${delivers_task_change(.Design, .None)}", "false"))
+    wrong.push(differs(r##""${delivers_task_change(.Design, .Some("x"))}""##, "${delivers_task_change(.Design, .Some("x"))}", "true"))
+    wrong.push(differs(r##""${delivers_task_change(.Review, .None)}""##, "${delivers_task_change(.Review, .None)}", "false"))
+    wrong.push(differs(r##""${delivers_task_change(.Review, .Some("x"))}""##, "${delivers_task_change(.Review, .Some("x"))}", "false"))
+    assert wrong == ""
+}
+
+test "the attempt a review takes" {
+    let wrong = ""
+    wrong.push(differs("subject_key([])", subject_key([]), "none"))
+    wrong.push(differs(r##"subject_key([AttemptWork { key: "A1", kind: .Review, repair_of: .None, status: .Succeeded …"##, subject_key([AttemptWork { key: "A1", kind: .Review, repair_of: .None, status: .Succeeded }]), "none"))
+    wrong.push(differs(r##"subject_key([AttemptWork { key: "A1", kind: .Implementation, repair_of: .None, status: .Su…"##, subject_key([AttemptWork { key: "A1", kind: .Implementation, repair_of: .None, status: .Succeeded }, AttemptWork { key: "A2", kind: .Implementation, repair_of: .None, status: .Failed }, AttemptWork { key: "A3", kind: .Review, repair_of: .None, status: .Succeeded }]), "'A1'"))
+    wrong.push(differs(r##"subject_key([AttemptWork { key: "A1", kind: .Implementation, repair_of: .None, status: .Fa…"##, subject_key([AttemptWork { key: "A1", kind: .Implementation, repair_of: .None, status: .Failed }, AttemptWork { key: "A2", kind: .Implementation, repair_of: .None, status: .Active }]), "'A2'"))
+    wrong.push(differs(r##"subject_key([AttemptWork { key: "A1", kind: .Implementation, repair_of: .None, status: .Su…"##, subject_key([AttemptWork { key: "A1", kind: .Implementation, repair_of: .None, status: .Succeeded }, AttemptWork { key: "A2", kind: .Design, repair_of: .Some("A1"), status: .Succeeded }, AttemptWork { key: "A3", kind: .Review, repair_of: .Some("A1"), status: .Succeeded }]), "'A2'"))
+    assert wrong == ""
+}
+
+test "commits match abbreviated" {
+    let wrong = ""
+    wrong.push(differs(r##""${same_commit("abc123", "abc")}""##, "${same_commit("abc123", "abc")}", "true"))
+    wrong.push(differs(r##""${same_commit("abc", "abc123")}""##, "${same_commit("abc", "abc123")}", "true"))
+    wrong.push(differs(r##""${same_commit("abc", "abd")}""##, "${same_commit("abc", "abd")}", "false"))
+    wrong.push(differs(r##""${same_commit("", "x")}""##, "${same_commit("", "x")}", "true"))
+    assert wrong == ""
+}

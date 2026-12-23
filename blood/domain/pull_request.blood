@@ -1,0 +1,61 @@
+namespace nf.domain
+
+priv const GITHUB_HOST: str = "github.com"
+
+@derive(Eq, Show)
+pub struct GitHubRepository {
+    pub owner: str,
+    pub name: str,
+}
+
+/// `text` as a URL of a protocol git or a browser uses for a repository.
+priv fn repository_url(text: str) -> Option<std.url.Url> {
+    let url = std.url.parse(text) ?? return .None
+    let known: Vec<str> = ["http", "https", "ssh", "git"]
+    if known.contains(url.scheme) { .Some(url) } else { .None }
+}
+
+/// The owner and repository a GitHub remote in any of git's URL forms names.
+pub fn github_repository(remote_url: Option<str>) -> Option<GitHubRepository> {
+    let .Some(given) = remote_url else { return .None }
+    let remote = js_trim(given)
+    if first_match(r##"^([^@\s]+)@([^:\/\s]+):(?!\/)(.+)\z"##, remote) is .Some(scp) {
+        remote = "ssh://${scp[1].clone() ?? ""}@${scp[2].clone() ?? ""}/${scp[3].clone() ?? ""}"
+    }
+    let .Some(url) = repository_url(remote) else { return .None }
+    if url.host != GITHUB_HOST { return .None }
+    let path = url.path.trim_matches("/")
+    if path.ends_with(".git") { path = path[0..path.len() - 4].clone() }
+    let segments = path.split("/")
+    if segments.len() != 2 || segments[0].len() == 0 || segments[1].len() == 0 { return .None }
+    .Some(GitHubRepository { owner: segments[0].clone(), name: segments[1].clone() })
+}
+
+/// `https://github.com/owner/repo` for a GitHub remote in any of git's URL forms.
+pub fn github_repo_url(remote_url: Option<str>) -> Option<str> {
+    let .Some(repository) = github_repository(remote_url) else { return .None }
+    .Some("https://$GITHUB_HOST/${repository.owner}/${repository.name}")
+}
+
+/// What `nf attempt update --pr` records: `12`, `#12` and a full pull request URL, resolved to a URL. A bare
+/// number needs the project's GitHub remote; none means the value is not one of these.
+pub fn pull_request_href(ref_text: str, remote_url: Option<str>) -> Option<str> {
+    let text = js_trim(ref_text)
+    if first_match(r##"^#?(\d+)\z"##, text) is .Some(number) {
+        let .Some(repo) = github_repo_url(remote_url) else { return .None }
+        return .Some("$repo/pull/${number[1].clone() ?? ""}")
+    }
+    let .Some(url) = repository_url(text) else { return .None }
+    if url.host.len() > 0 { .Some(text) } else { .None }
+}
+
+pub fn pull_request_number(href: str) -> Option<i64> {
+    let .Some(groups) = first_match(r##"\/pull\/(\d+)(?:[\/?#]|\z)"##, href) else { return .None }
+    .Some(digits_number(groups[1].clone() ?? ""))
+}
+
+pub fn repository_tree_url(repo_url: str, ref_name: str) -> str {
+    "$repo_url/tree/${std.text.join([encode_uri_component(segment) for segment in ref_name.split("/")], "/")}"
+}
+
+pub fn repository_commit_url(repo_url: str, sha: str) -> str { "$repo_url/commit/${encode_uri_component(sha)}" }

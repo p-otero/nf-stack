@@ -1,0 +1,18 @@
+/// `nf.db`: opening, migrations, backups and every SQL statement on it.
+Package {
+    name: "nf.store"
+    src: "."
+    caps: [.Clock, .Fs, .Random, .Stdio]
+    test_caps: [.Env]
+    ffi: Ffi { symbols: [] }
+    deps: [
+        Dep { name: "sql", source: .Blood, caps: [.Clock] }
+        Dep { name: "nf.contracts", source: .Path { path: "../contracts" }, caps: [] }
+        Dep { name: "nf.domain", source: .Path { path: "../domain" }, caps: [] }
+        Dep { name: "nf.sqlite", source: .Path { path: "../sqlite" }, allow_ffi: true, caps: [.Clock] }
+    ]
+    batches: [
+        Batch { name: "nf.store", include: ["blood/store/*.blood"], exclude: ["blood/store/*_tests.blood"] }
+        Batch { name: "tests", marks: [.Test, .Leaf], include: ["blood/store/*_tests.blood"] }
+    ]
+}

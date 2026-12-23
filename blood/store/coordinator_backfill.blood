@@ -1,0 +1,96 @@
+namespace nf.store
+
+@derive(sql.Row)
+priv struct ThreadRow {
+    priv thread_id: Option<str>,
+}
+
+@derive(sql.Row)
+priv struct TurnRow {
+    priv model: Option<str>,
+    priv ts: str,
+}
+
+@derive(sql.Row)
+priv struct UnattributedAttempt {
+    priv id: str,
+    priv project_id: str,
+    priv started_at: str,
+    priv coordinator_thread_id: Option<str>,
+    priv coordinator_model: Option<str>,
+}
+
+/// The coordinator thread whose turn started an attempt, and that turn's model.
+priv struct CoordinatorTurn {
+    priv thread: str,
+    priv model: Option<str>,
+    priv ts: str,
+}
+
+/// A project's coordinator threads: its legacy column plus every registered thread.
+priv fn coordinator_threads(project_id: str) -> Vec<str> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let out: Vec<str> = []
+    let found = rows<ThreadRow>(sql"SELECT coordinator_thread_id AS thread_id
+        FROM projects WHERE id = $project_id AND coordinator_thread_id IS NOT NULL
+        UNION
+        SELECT thread_id FROM coordinator_threads WHERE project_id = $project_id")?
+    for row in found {
+        let thread = nf.domain.js_trim(row.thread_id ?? "")
+        if !thread.is_empty() { out.push(thread) }
+    }
+    out
+}
+
+priv fn closest_turn(thread: str, at: str) -> Vec<TurnRow> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    rows<TurnRow>(sql"SELECT model, ts FROM usage_events
+        WHERE t3_thread_id = $thread AND ts <= $at ORDER BY ts DESC, id DESC LIMIT 1")?
+}
+
+priv fn following_turn(thread: str, at: str) -> Vec<TurnRow> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    rows<TurnRow>(sql"SELECT model, ts FROM usage_events
+        WHERE t3_thread_id = $thread AND ts > $at ORDER BY ts, id LIMIT 1")?
+}
+
+/// The coordinator whose turn at or before `at` is the latest, else its earliest turn after `at`:
+/// usage is written when a turn completes, so a run dispatches attempts before its turn is recorded.
+priv fn coordinator_turn(threads: [str], at: str) -> Option<CoordinatorTurn> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let latest: Option<CoordinatorTurn> = .None
+    for thread in threads {
+        for turn in closest_turn(thread, at)? {
+            let newer = if latest is .Some(known) { turn.ts > known.ts } else { true }
+            if newer { latest = .Some(CoordinatorTurn { thread: thread.clone(), model: turn.model.clone(), ts: turn.ts.clone() }) }
+        }
+    }
+    if latest is .Some(_) { return latest }
+    let next: Option<CoordinatorTurn> = .None
+    for thread in threads {
+        for turn in following_turn(thread, at)? {
+            let older = if next is .Some(known) { turn.ts < known.ts } else { true }
+            if older { next = .Some(CoordinatorTurn { thread: thread.clone(), model: turn.model.clone(), ts: turn.ts.clone() }) }
+        }
+    }
+    if next is .Some(_) { return next }
+    if threads.len == 1 { .Some(CoordinatorTurn { thread: threads[0].clone(), model: .None, ts: "" }) } else { .None }
+}
+
+/// Fill the coordinator attribution of attempts that have none, from their project's usage events.
+/// Attempts without a known coordinator stay NULL; a recorded value is kept.
+priv fn backfill_attempt_coordinators() needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let attempts = rows<UnattributedAttempt>(sql"SELECT a.id, t.project_id, a.started_at,
+        a.coordinator_thread_id, a.coordinator_model
+        FROM attempts a JOIN tasks t ON t.id = a.task_id
+        WHERE a.coordinator_thread_id IS NULL OR a.coordinator_model IS NULL
+        ORDER BY a.started_at, a.id")?
+    let known: Map<str, Vec<str>> = Map.new()
+    for attempt in attempts {
+        if !known.contains(attempt.project_id) {
+            known.insert(attempt.project_id.clone(), coordinator_threads(attempt.project_id)?)
+        }
+        let threads = known.lookup(attempt.project_id) ?? []
+        let Option.Some(turn) = coordinator_turn(threads, attempt.started_at)? else { continue }
+        let thread: Option<str> = if attempt.coordinator_thread_id is .Some(_) { attempt.coordinator_thread_id.clone() } else { .Some(turn.thread.clone()) }
+        let model = if attempt.coordinator_model is .Some(_) { attempt.coordinator_model.clone() } else { turn.model.clone() }
+        if thread == attempt.coordinator_thread_id && model == attempt.coordinator_model { continue }
+        exec(sql"UPDATE attempts SET coordinator_thread_id = $thread, coordinator_model = $model WHERE id = ${attempt.id}")?
+    }
+}

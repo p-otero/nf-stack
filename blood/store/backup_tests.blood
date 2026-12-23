@@ -1,0 +1,66 @@
+namespace nf.store
+
+priv const NAMES: [str; 5] = [
+    "nf-20260101T000000Z.db",
+    "nf-pre-v3-20260102T000000Z.db",
+    "nf-20260103T000000Z-1.db",
+    "nf-20260103T000000Z.db",
+    "restore.db",
+]
+
+/// 2026-11-15T00:00:00Z plus `hours`.
+priv fn at_hour(hours: i64) -> std.time.Timestamp fails { std.Malformed } {
+    let day = std.time.parse_rfc3339("2026-11-15T00:00:00.250Z")?
+    std.time.Timestamp { ns: day.ns + hours * 3_600_000_000_000 }
+}
+
+test "backups are ordered by the stamp, whichever naming scheme wrote them" {
+    assert outdated_backups(NAMES, 3, "") == ["nf-20260101T000000Z.db"]
+    assert outdated_backups(NAMES, 1, "") == ["nf-20260103T000000Z.db", "nf-20260101T000000Z.db"]
+    assert outdated_backups(NAMES, 0, "") == outdated_backups(NAMES, 1, "")
+    assert outdated_backups(NAMES, 1, "nf-20260101T000000Z.db") == ["nf-20260103T000000Z.db"]
+}
+
+test "names that are not backups are not recognised" {
+    for name in ["nf-.db", "nf.db", "nf-20260101T000000Z", "nf-20260101T000000Z-.db", "nf-20260101T000000Z-1a.db", "nf-pre-v-20260101T000000Z.db", "nf-2026010ñT00000Z.db", "xnf-20260101T000000Z.db"] {
+        assert parse_backup(name) is .None
+    }
+}
+
+test "nf backup keeps the newest backups and never prunes other files" {
+    provide { std.sys.Host, nf.sqlite.Sys, Notice.Silent } {
+        let dir = std.r#test.TempDir.with_prefix("nf-keep")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let options = Options { home: dir.path() }
+        let file = database(options)?
+        provide { nf.sqlite.Open(file, connection()), Migrated(options) } {
+            std.sys.Fs.make_dir_all(backups_dir(options.home))?
+            std.sys.write_text(child(backups_dir(options.home), "restore-me.db"), "")?
+            for hour in 1i64..=5 { let _ = backup_store(options.home, 3, at_hour(hour)?)? }
+            assert names(backups_dir(options.home))? == ["nf-20261115T030000Z.db", "nf-20261115T040000Z.db", "nf-20261115T050000Z.db", "restore-me.db"]
+            let again = backup_store(options.home, 3, at_hour(5)?)?
+            assert again == child(backups_dir(options.home), "nf-20261115T050000Z-1.db")
+            assert version_of(again)? == "17"
+        }
+    }
+}
+
+test "the newest copy taken before a migration survives pruning" {
+    provide { std.sys.Host, nf.sqlite.Sys, Notice.Silent } {
+        let dir = std.r#test.TempDir.with_prefix("nf-prune")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let options = Options { home: dir.path(), keep: 2 }
+        store_at(options.home, 6)?
+        std.sys.Fs.make_dir_all(backups_dir(options.home))?
+        std.sys.write_text(child(backups_dir(options.home), "nf-pre-v5-20200101T000000Z.db"), "older")?
+        let file = database(options)?
+        provide { nf.sqlite.Open(file, connection()), Migrated(options) } {
+            let later = std.time.Timestamp { ns: std.sys.Clock.wall().ns + 3_600_000_000_000 }
+            for hours in 0i64..3 { let _ = backup_store(options.home, 2, std.time.Timestamp { ns: later.ns + hours * 3_600_000_000_000 })? }
+        }
+        let kept = names(backups_dir(options.home))?
+        assert kept.len() == 3
+        assert kept.filter({ name => name.starts_with("nf-pre-v6-") }).len() == 1
+        assert !kept.contains("nf-pre-v5-20200101T000000Z.db")
+    }
+}

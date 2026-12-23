@@ -1,0 +1,40 @@
+namespace nf.contracts
+
+@derive(std.Json, Eq, Show)
+pub struct MachineSyncConfig {
+    @std.Json(omit_empty: true) pub intervalMinutes: Option<i64> = .None,
+}
+
+pub fn MachineSyncConfig.shape() -> Shape {
+    .Fields([
+        optional("intervalMinutes", .Int),
+    ])
+}
+
+@derive(std.Json, Eq, Show)
+pub struct MachineServeConfig {
+    @std.Json(omit_empty: true) pub autoStart: Option<bool> = .None,
+}
+
+pub fn MachineServeConfig.shape() -> Shape {
+    .Fields([
+        optional("autoStart", .Flag),
+    ])
+}
+
+@derive(std.Json, Eq, Show)
+pub struct MachineConfig {
+    @std.Json(omit_empty: true) pub sync: Option<MachineSyncConfig> = .None,
+    @std.Json(omit_empty: true) pub serve: Option<MachineServeConfig> = .None,
+}
+
+pub fn MachineConfig.shape() -> Shape {
+    .Fields([
+        optional("sync", MachineSyncConfig.shape()),
+        optional("serve", MachineServeConfig.shape()),
+    ])
+}
+
+pub fn machine_config_keys() -> Vec<str> { ["sync", "serve"] }
+pub fn sync_config_keys() -> Vec<str> { ["intervalMinutes"] }
+pub fn serve_config_keys() -> Vec<str> { ["autoStart"] }

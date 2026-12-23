@@ -1,0 +1,20 @@
+namespace nf.contracts
+
+/// An enum whose values travel as text: JSON, the store's columns and command arguments.
+pub trait Literal {
+    fn all() -> Vec<Self>;
+    fn text(x: Self) -> str;
+}
+
+pub fn texts<T: Literal>() -> Vec<str> {
+    let values: Vec<T> = Literal.all()
+    [Literal.text(value) for value in values]
+}
+
+pub fn parse<T: Literal + Copy>(text: str) -> Option<T> {
+    let values: Vec<T> = Literal.all()
+    for value in values {
+        if Literal.text(value) == text { return .Some(value.clone()) }
+    }
+    .None
+}

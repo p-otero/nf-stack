@@ -1,0 +1,151 @@
+namespace nf.contracts
+
+priv fn first_byte(bytes: [u8], at: u64) -> u8 {
+    let from = std.json.skip_ws(bytes, at)
+    if from < bytes.len { bytes[from] } else { 0 }
+}
+
+/// `String(x)` in JavaScript: the shortest digits that read back as `x`, plain from 1e-6 up to 1e21.
+pub fn number_text(x: f64) -> str {
+    if x.is_nan() { return "NaN" }
+    if !x.is_finite() { return if x > 0.0 { "Infinity" } else { "-Infinity" } }
+    if x == 0.0 { return "0" }
+    let sci = ""
+    sci.push_f64_shortest_compact(x)
+    let negative = sci.starts_with("-")
+    let digits = std.bytes.Bytes.new()
+    let point: i64 = 0
+    let seen_point = false
+    let exponent: i64 = 0
+    let raw: [u8] = sci
+    for i in 0..raw.len {
+        let c = raw[i]
+        if c == 'e' {
+            exponent = std.num.parse_i64(sci[i + 1..]) ?? 0
+            break
+        }
+        if c == '.' { seen_point = true }
+        if c >= '0' && c <= '9' {
+            digits.push_byte(c)
+            if !seen_point { point += 1 }
+        }
+    }
+    let from: u64 = 0
+    while digits.len() > from + 1 && digits.view_of()[from] == '0' {
+        from += 1
+        point -= 1
+    }
+    let to = digits.len()
+    while to > from + 1 && digits.view_of()[to - 1] == '0' { to -= 1 }
+    let text = digits.to_str_range(from, to) ?? ""
+    let out = if negative { "-" } else { "" }
+    let n = point + exponent
+    let k = text.len().to_i64()
+    if k <= n && n <= 21 {
+        out.push(text)
+        push_zeros(mut out, n - k)
+    } else if n > 0 && n <= 21 {
+        out.push("${text[0..n.to_u64()]}.${text[n.to_u64()..]}")
+    } else if n > -6 && n <= 0 {
+        out.push("0.")
+        push_zeros(mut out, 0 - n)
+        out.push(text)
+    } else {
+        out.push(text[0..1])
+        if k > 1 { out.push(".${text[1..]}") }
+        out.push(if n > 0 { "e+" } else { "e" })
+        out.push_i64(n - 1)
+    }
+    out
+}
+
+priv fn push_zeros(mut out: str, n: i64) {
+    for _i in 0i64..n { out.push("0") }
+}
+
+/// Rewrites every number outside strings the way `JSON.stringify` prints it: `1.0` becomes `1`.
+priv fn js_numbers(json: str) -> str {
+    let raw: [u8] = json
+    let out = std.bytes.Bytes.with_capacity(raw.len)
+    let i: u64 = 0
+    let kept: u64 = 0
+    let in_string = false
+    while i < raw.len {
+        let c = raw[i]
+        if in_string {
+            if c == '\\' { i += 1 } else if c == '"' { in_string = false }
+            i += 1
+            continue
+        }
+        if c == '"' { in_string = true }
+        if c != '-' && (c < '0' || c > '9') {
+            i += 1
+            continue
+        }
+        let start = i
+        let plain = true
+        while i < raw.len && is_number_byte(raw[i]) {
+            if raw[i] == '.' || raw[i] == 'e' || raw[i] == 'E' { plain = false }
+            i += 1
+        }
+        if plain && i - start < 16 && !(raw[start] == '-' && raw[start + 1] == '0') { continue }
+        out.push_bytes(raw[kept..start])
+        let n = std.num.parse_f64(json[start..i]) ?? 0.0
+        out.push_str(if n.is_finite() { number_text(n) } else { "null" })
+        kept = i
+    }
+    out.push_bytes(raw[kept..])
+    out.to_str() ?? ""
+}
+
+priv fn is_number_byte(c: u8) -> bool {
+    (c >= '0' && c <= '9') || c == '-' || c == '+' || c == '.' || c == 'e' || c == 'E'
+}
+
+/// `JSON.stringify(x)`.
+pub fn encode<T: std.Json>(x: T) -> str { js_numbers(std.json.encode(x)) }
+
+/// `JSON.stringify(x, null, 2)`.
+pub fn encode_pretty<T: std.Json>(x: T) -> str { js_numbers(std.json.encode_pretty(x)) }
+
+/// `JSON.parse(text)`: a repeated key keeps its first place and its last value, and keys that are
+/// array indexes come first, in number order.
+pub fn parse_json(text: str) -> Option<std.json.Value> {
+    let parsed: Option<std.json.Value> = (try std.json.Value.parse(text)).ok()
+    let .Some(value) = parsed else { return .None }
+    .Some(js_value(value))
+}
+
+priv fn js_value(value: std.json.Value) -> std.json.Value {
+    match value {
+        .List { items } => {
+            let out: Vec<std.json.Value> = []
+            for i in 0..items.len() { out.push(js_value(items[i])) }
+            std.json.Value.List { items: out.items }
+        }
+        .Object { keys, values } => js_object(keys, values),
+        _ => value.clone(),
+    }
+}
+
+/// `text` as an array index in JavaScript: a canonical integer below 2^32 - 1.
+priv fn array_index(text: str) -> Option<u64> {
+    if text.len() == 0 || text.len() > 10 || !is_index(text) || (text.len() > 1 && text.starts_with("0")) { return .None }
+    let n = std.num.parse_u64(text) ?? 4_294_967_295
+    if n < 4_294_967_295 { .Some(n) } else { .None }
+}
+
+priv fn js_object(keys: buf<str>, values: buf<std.json.Value>) -> std.json.Value {
+    let last: Map<str, u64> = Map.new()
+    for i in 0..keys.len() { last.insert(keys[i].clone(), i) }
+    let names: Vec<str> = []
+    let indexes: Vec<u64> = []
+    for key in last.keys_view() {
+        if array_index(key) is .Some(n) { indexes.push(n) } else { names.push(key.clone()) }
+    }
+    indexes.sort()
+    let out = std.json.object()
+    for n in indexes { out.push("$n", js_value(values[last.get("$n") ?? 0])) }
+    for name in names { out.push(name, js_value(values[last.get(name) ?? 0])) }
+    out.finish()
+}

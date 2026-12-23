@@ -1,0 +1,86 @@
+namespace nf.contracts
+
+@derive(std.Json, Eq, Show)
+pub struct ProjectStage {
+    @std.Json(omit_empty: true) pub branch: Option<str> = .None,
+    @std.Json(omit_empty: true) pub tag: Option<str> = .None,
+    @std.Json(omit_empty: true) pub label: Option<str> = .None,
+    @std.Json(omit_empty: true) pub tone: Option<str> = .None,
+}
+
+pub fn ProjectStage.shape() -> Shape {
+    .Fields([
+        optional("branch", .Text),
+        optional("tag", .Text),
+        optional("label", .Text),
+        optional("tone", .Text),
+    ])
+}
+
+@derive(std.Json, Eq, Hash, Copy, Show)
+pub enum UiReviewDecision {
+    @std.Json(rename: "human") Human,
+    @std.Json(rename: "coordinator") Coordinator,
+}
+
+impl Literal for UiReviewDecision {
+    fn all() -> Vec<Self> { [.Human, .Coordinator] }
+    fn text(x: Self) -> str {
+        match x {
+            .Human => "human",
+            .Coordinator => "coordinator",
+        }
+    }
+}
+
+@derive(std.Json, Eq, Show)
+pub struct UiReview {
+    @std.Json(omit_empty: true) pub paths: Option<Vec<str>> = .None,
+    @std.Json(omit_empty: true) pub maxChangedLines: Option<i64> = .None,
+    @std.Json(omit_empty: true) pub maxChangedFiles: Option<i64> = .None,
+    @std.Json(omit_empty: true) pub newScreens: Option<UiReviewDecision> = .None,
+    @std.Json(omit_empty: true) pub themeOrTokens: Option<UiReviewDecision> = .None,
+}
+
+pub fn UiReview.shape() -> Shape {
+    .Fields([
+        optional("paths", .List([.Text])),
+        optional("maxChangedLines", .Int),
+        optional("maxChangedFiles", .Int),
+        optional("newScreens", literals<UiReviewDecision>()),
+        optional("themeOrTokens", literals<UiReviewDecision>()),
+    ])
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ProjectUi {
+    @std.Json(omit_empty: true) pub themes: Option<Vec<AttachmentTheme>> = .None,
+    @std.Json(omit_empty: true) pub review: Option<UiReview> = .None,
+}
+
+pub fn ProjectUi.shape() -> Shape {
+    .Fields([
+        optional("themes", .List([literals<AttachmentTheme>()])),
+        optional("review", UiReview.shape()),
+    ])
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ProjectConfig {
+    @std.Json(omit_empty: true) pub t3DeepLinks: Option<bool> = .None,
+    @std.Json(omit_empty: true) pub defaultBranch: Option<str> = .None,
+    @std.Json(omit_empty: true) pub stages: Option<Map<str, ProjectStage>> = .None,
+    @std.Json(omit_empty: true) pub ui: Option<ProjectUi> = .None,
+}
+
+pub fn ProjectConfig.shape() -> Shape {
+    .Fields([
+        optional("t3DeepLinks", .Flag),
+        optional("defaultBranch", .Text),
+        optional("stages", .Record([ProjectStage.shape()])),
+        optional("ui", ProjectUi.shape()),
+    ])
+}
+
+pub fn project_config_keys() -> Vec<str> { ["t3DeepLinks", "defaultBranch", "stages", "ui"] }
+pub fn ui_review_keys() -> Vec<str> { ["paths", "maxChangedLines", "maxChangedFiles", "newScreens", "themeOrTokens"] }

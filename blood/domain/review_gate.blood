@@ -1,0 +1,309 @@
+namespace nf.domain
+
+/// The `task_events` kind that records each `nf review decide` outcome.
+pub const REVIEW_DECISION_EVENT: str = "review_decision"
+
+/// A changed `package.json` the `non_registry` rule reads, with its content on each side.
+@derive(std.Json, Eq, Show)
+pub struct ManifestChange {
+    pub path: str,
+    /// The manifest at the base; none when the diff creates it or git cannot read it.
+    pub base: Option<str>,
+    /// The manifest at the head; none when the diff deletes it or git cannot read it.
+    pub head: Option<str>,
+    /// Git cannot read the manifest at a side it exists at (a submodule gitlink, a missing object); the rule
+    /// then counts the change as beyond registry dependencies.
+    pub unreadable: bool,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ReviewGateFacts {
+    pub key: str,
+    pub kind: nf.contracts.TaskKind,
+    pub strategy: Option<nf.contracts.Strategy>,
+    pub acceptance: Vec<nf.contracts.AcceptanceItem>,
+    /// Every path the diff changed, including the ones diff counts leave out.
+    pub changed_paths: Vec<str>,
+    /// The changed paths the diff itself created; changing an existing file leaves it out.
+    pub created_paths: Vec<str>,
+    /// Module specifiers a changed file shares with another file at head.
+    pub module_collisions: Vec<nf.contracts.ModuleCollision>,
+    /// The changed package.json files, with the content they had on each side of the diff.
+    pub manifest_changes: Vec<ManifestChange>,
+    pub diff_lines: i64,
+}
+
+@derive(Eq, Show)
+pub struct ReviewVerdict {
+    pub review: bool,
+    pub rule: nf.contracts.ReviewRule,
+    pub reason: str,
+}
+
+priv fn path_name(path: str) -> str { if last_index(path, "/") is .Some(at) { path[at + 1..].clone() } else { path.clone() } }
+
+/// A dependency change; `lockfile_changed` reads these though diff counts leave them out.
+pub fn is_lockfile_path(path: str) -> bool {
+    let lockfiles: Vec<str> = ["package-lock.json", "bun.lock", "pnpm-lock.yaml", "yarn.lock"]
+    lockfiles.contains(path_name(path))
+}
+
+/// Whether `path` is a package.json the `manifest_changed` rule reads.
+pub fn is_manifest_path(path: str) -> bool { path_name(path) == "package.json" }
+
+/// Whether `path` is inside a directory of build output, never a hand-written change to review.
+pub fn is_build_output_path(path: str) -> bool {
+    let output: Vec<str> = ["dist", "build", "out", ".next", "coverage"]
+    for segment in path.split("/") {
+        if output.contains(js_lower(segment)) { return true }
+    }
+    false
+}
+
+/// The module specifier `path` answers: its path without the extension and a trailing `/index`. Two files
+/// with one name shadow each other through these extensions.
+pub fn module_of(path: str) -> Option<str> {
+    let dot = path.rfind(".") ?? return .None
+    let extensions: Vec<str> = [".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"]
+    if !extensions.contains(js_lower(path[dot..])) { return .None }
+    let named = path[0..dot].clone()
+    .Some(if named.ends_with("/index") { named[0..named.len() - 6].clone() } else { named })
+}
+
+/// Module specifiers two or more of `head_paths` share, sorted by specifier.
+pub fn module_collisions(head_paths: Vec<str>) -> Vec<nf.contracts.ModuleCollision> {
+    let by_module: Map<str, Vec<str>> = Map.new()
+    for path in head_paths {
+        if module_of(path) is .Some(module) { by_module.push_entry(module, path.clone()) }
+    }
+    let out: Vec<nf.contracts.ModuleCollision> = []
+    for (module, paths) in by_module.entries() {
+        if paths.len() > 1 { out.push(nf.contracts.ModuleCollision { module: module.clone(), paths: sorted_units(paths) }) }
+    }
+    out.sort_by(|a, b| locale_compare(a.module, b.module))
+    out
+}
+
+/// An acceptance item is verified by command only when its evidence is one, prefixed `cmd:`, and still about
+/// the current work.
+pub fn verified_by_command(item: nf.contracts.AcceptanceItem) -> bool {
+    !is_stale_result(item) && js_trim(item.evidence.clone() ?? "").starts_with("cmd:")
+}
+
+/// Stable per task key and platform: the first 32 bits of its SHA-256, in `[0, 1)`.
+pub fn gate_sample_bucket(key: str) -> f64 {
+    let digest = std.crypto.sha256(js_upper(js_trim(key)))
+    let first: u64 = 0
+    for i in 0u64..4 { first = (first << 8) | digest[i].to_u64() }
+    first.to_f64() / 4_294_967_296.0
+}
+
+/// A version, a range or a dist-tag, and not a path, protocol, git ref, npm alias or tarball.
+priv fn is_registry_specifier(value: std.json.Value) -> bool {
+    let .Some(specifier) = value.as_str() else { return false }
+    matches(r##"^[0-9A-Za-z.^~*<>=+| -]+\z"##, specifier) && !matches(r##"(?i)^[a-z][a-z0-9+.-]*:|^[.\/]|#|\.(?:tgz|tar|tar\.gz|zip)\z"##, specifier)
+}
+
+/// The names of an object, in order, or none for any other value.
+priv fn object_names(value: std.json.Value) -> Option<Vec<str>> {
+    match value {
+        .Object { keys, .. } => {
+            let out: Vec<str> = []
+            for i in 0..keys.len() { out.push(keys[i].clone()) }
+            .Some(out)
+        }
+        _ => .None,
+    }
+}
+
+priv fn field(value: std.json.Value, name: str) -> Option<std.json.Value> {
+    if value.get_view(name) is .Some(found) { .Some(found.to_owned()) } else { .None }
+}
+
+/// `isDeepStrictEqual` over JSON: the order of an object's keys does not count.
+priv fn same_json(a: std.json.Value, b: std.json.Value) -> bool {
+    if a.is_object() && b.is_object() {
+        if a.len() != b.len() { return false }
+        for name in object_names(a) ?? [] {
+            if !same_field(a, b, name) { return false }
+        }
+        return true
+    }
+    if a.is_array() && b.is_array() {
+        if a.len() != b.len() { return false }
+        for i in 0..a.len() {
+            if a.at_view(i) is .Some(left) && b.at_view(i) is .Some(right) && !same_json(left.to_owned(), right.to_owned()) { return false }
+        }
+        return true
+    }
+    if a.is_number() && b.is_number() { a.as_f64() == b.as_f64() } else { a == b }
+}
+
+/// Whether both objects hold the same under `name`, which either may lack.
+priv fn same_field(a: std.json.Value, b: std.json.Value, name: str) -> bool {
+    let left = field(a, name)
+    let right = field(b, name)
+    if left is .Some(before) && right is .Some(after) { same_json(before, after) } else { left is .None && right is .None }
+}
+
+/// The names of both objects, once each.
+priv fn joined_names(a: std.json.Value, b: std.json.Value) -> Vec<str> {
+    let out: Set<str> = Set.new()
+    for name in object_names(a) ?? [] { out.insert(name.clone()) }
+    for name in object_names(b) ?? [] { out.insert(name.clone()) }
+    out.items()
+}
+
+/// A side of the diff; one the diff creates or deletes reads as an empty manifest.
+priv fn manifest_fields(text: Option<str>) -> Option<std.json.Value> { parse_json_object(.Some(text.clone() ?? "{}")) }
+
+priv fn is_beyond_registry(specifier: Option<std.json.Value>) -> bool {
+    if specifier is .Some(value) { !is_registry_specifier(value) } else { false }
+}
+
+priv fn dependencies_beyond_registry(base: std.json.Value, head: std.json.Value, name: str) -> bool {
+    let from = field(base, name) ?? std.json.object().finish()
+    let to = field(head, name) ?? std.json.object().finish()
+    if !from.is_object() || !to.is_object() { return true }
+    for dependency in joined_names(from, to) {
+        if same_field(from, to, dependency) { continue }
+        if is_beyond_registry(field(from, dependency)) || is_beyond_registry(field(to, dependency)) { return true }
+    }
+    false
+}
+
+/// The fields a manifest change edits beyond registry-only dependency installs, sorted.
+priv fn manifest_changed_fields(change: ManifestChange) -> Vec<str> {
+    if change.unreadable { return ["unreadable"] }
+    let .Some(base) = manifest_fields(change.base) else { return ["unparsable"] }
+    let .Some(head) = manifest_fields(change.head) else { return ["unparsable"] }
+    let dependency_fields: Vec<str> = ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"]
+    let changed: Vec<str> = []
+    for name in dependency_fields {
+        if dependencies_beyond_registry(base, head, name) { changed.push(name.clone()) }
+    }
+    for name in joined_names(base, head) {
+        if !dependency_fields.contains(name) && !same_field(base, head, name) { changed.push(name.clone()) }
+    }
+    sorted_units(changed)
+}
+
+/// Whether a changed path's lines count: lockfiles, build output, generated files and ignores do not.
+pub fn counts_toward_diff(path: str, gate: nf.contracts.ReviewGate, generated: Set<str>) -> bool {
+    !is_lockfile_path(path) && !is_build_output_path(path) && !generated.contains(path) && !matches_path_globs(path, gate.ignore_paths.clone() ?? [])
+}
+
+/// Changed paths the gate reports as touched notes; they never change the decision.
+pub fn touched_note_paths(paths: Vec<str>, gate: nf.contracts.ReviewGate) -> Vec<str> {
+    matching_paths(paths, gate.note_paths)
+}
+
+priv fn matching_paths(paths: Vec<str>, globs: Option<Vec<str>>) -> Vec<str> {
+    let patterns = globs.clone() ?? []
+    paths.filter { path => matches_path_globs(path, patterns) }
+}
+
+priv fn verdict(review: bool, rule: nf.contracts.ReviewRule, reason: str) -> ReviewVerdict {
+    ReviewVerdict { review, rule, reason: reason.clone() }
+}
+
+priv fn default_verdict(gate: nf.contracts.ReviewGate, key: str) -> ReviewVerdict {
+    match gate.default ?? .Always {
+        .Always => verdict(true, .Default, "default always"),
+        .Never => verdict(false, .Default, "default never"),
+        .Sample => {
+            let rate = gate.sample_rate ?? 0.0
+            let bucket = gate_sample_bucket(key)
+            let shown_bucket = to_fixed(bucket, 4)
+            let shown_rate = nf.contracts.number_text(rate)
+            if bucket < rate {
+                verdict(true, .Default, "sampled in ($shown_bucket < $shown_rate)")
+            } else {
+                verdict(false, .Default, "sampled out ($shown_bucket >= $shown_rate)")
+            }
+        }
+    }
+}
+
+/// The lockfiles that ask for a review: every changed one, or only those that already existed.
+priv fn reviewed_lockfiles(facts: ReviewGateFacts, setting: Option<nf.contracts.LockfileChanged>) -> Vec<str> {
+    let .Some(mode) = setting else { return [] }
+    if mode is .Flag(on) && !on { return [] }
+    let created_too = mode is .CreatedToo
+    facts.changed_paths.filter { path => is_lockfile_path(path) && (created_too || !facts.created_paths.contains(path)) }
+}
+
+priv fn always_verdict(gate: nf.contracts.ReviewGate, facts: ReviewGateFacts) -> Option<ReviewVerdict> {
+    let .Some(always) = gate.always_when else { return .None }
+    if always.kinds is .Some(kinds) && kinds.contains(facts.kind) {
+        return .Some(verdict(true, .AlwaysWhenKinds, "kind ${facts.kind.text()}"))
+    }
+    if always.strategy is .Some(strategies) && facts.strategy is .Some(strategy) && strategies.contains(strategy) {
+        return .Some(verdict(true, .AlwaysWhenStrategy, "strategy ${strategy.text()}"))
+    }
+    let protected_paths = matching_paths(facts.changed_paths, always.paths)
+    if protected_paths.len() > 0 { return .Some(verdict(true, .AlwaysWhenPaths, "changed path ${list_paths(protected_paths, 3)}")) }
+    if always.manifest_changed is .Some(mode) {
+        let changed: Vec<str> = []
+        let reason = "package.json changed"
+        if mode is .Any {
+            changed = facts.changed_paths.filter { path => is_manifest_path(path) }
+        } else {
+            reason = "package.json changed beyond registry dependencies:"
+            for change in facts.manifest_changes {
+                let fields = manifest_changed_fields(change)
+                if fields.len() > 0 { changed.push("${change.path} (${std.text.join(fields, ", ")})") }
+            }
+        }
+        if changed.len() > 0 { return .Some(verdict(true, .AlwaysWhenManifestChanged, "$reason ${list_paths(changed, 3)}")) }
+    }
+    let lockfiles = reviewed_lockfiles(facts, always.lockfile_changed)
+    if lockfiles.len() > 0 {
+        let how = "created"
+        for path in lockfiles {
+            if !facts.created_paths.contains(path) { how = "changed" }
+        }
+        return .Some(verdict(true, .AlwaysWhenLockfileChanged, "lockfile $how ${list_paths(lockfiles, 3)}"))
+    }
+    if always.module_collision == .Some(true) && facts.module_collisions.len() > 0 {
+        let modules: Vec<str> = [collision.module.clone() for collision in facts.module_collisions]
+        return .Some(verdict(true, .AlwaysWhenModuleCollision, "module collision ${list_paths(modules, 3)}"))
+    }
+    if always.diff_lines_over is .Some(limit) && facts.diff_lines > limit {
+        return .Some(verdict(true, .AlwaysWhenDiffLinesOver, "${counted(facts.diff_lines, "diff line")} over $limit"))
+    }
+    let unverified = facts.acceptance.len().to_i64() - commanded(facts)
+    if always.unverified_acceptance == .Some(true) && unverified > 0 {
+        return .Some(verdict(true, .AlwaysWhenUnverifiedAcceptance, "${counted(unverified, "acceptance item")} not verified by command"))
+    }
+    .None
+}
+
+/// How many acceptance items a command verified.
+priv fn commanded(facts: ReviewGateFacts) -> i64 {
+    let count: i64 = 0
+    for item in facts.acceptance {
+        if verified_by_command(item) { count += 1 }
+    }
+    count
+}
+
+priv fn never_verdict(gate: nf.contracts.ReviewGate, facts: ReviewGateFacts) -> Option<ReviewVerdict> {
+    let .Some(never) = gate.never_when else { return .None }
+    if never.diff_lines_under is .Some(limit) && facts.diff_lines < limit {
+        return .Some(verdict(false, .NeverWhenDiffLinesUnder, "${counted(facts.diff_lines, "diff line")} under $limit"))
+    }
+    let total = facts.acceptance.len().to_i64()
+    if never.all_acceptance_by_command == .Some(true) && total > 0 && commanded(facts) == total {
+        return .Some(verdict(false, .NeverWhenAllAcceptanceByCommand, "${counted(total, "acceptance item")} verified by command"))
+    }
+    .None
+}
+
+/// Apply `always_when`, then `never_when`, then `default`; no gate always reviews.
+pub fn evaluate_review_gate(gate: Option<nf.contracts.ReviewGate>, facts: ReviewGateFacts) -> ReviewVerdict {
+    let .Some(rules) = gate else { return verdict(true, .Default, "no review_gate in the policy") }
+    if always_verdict(rules, facts) is .Some(found) { return found }
+    if never_verdict(rules, facts) is .Some(found) { return found }
+    default_verdict(rules, facts.key)
+}

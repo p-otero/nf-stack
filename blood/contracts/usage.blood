@@ -1,0 +1,392 @@
+namespace nf.contracts
+
+@derive(std.Json, Eq, Hash, Copy, Show)
+pub enum UsageSource {
+    @std.Json(rename: "t3") T3,
+    @std.Json(rename: "pi") Pi,
+}
+
+impl Literal for UsageSource {
+    fn all() -> Vec<Self> { [.T3, .Pi] }
+    fn text(x: Self) -> str {
+        match x {
+            .T3 => "t3",
+            .Pi => "pi",
+        }
+    }
+}
+
+@derive(std.Json, Eq, Hash, Copy, Show)
+pub enum UsageStatus {
+    @std.Json(rename: "complete") Complete,
+    @std.Json(rename: "partial") Partial,
+    @std.Json(rename: "unavailable") Unavailable,
+}
+
+impl Literal for UsageStatus {
+    fn all() -> Vec<Self> { [.Complete, .Partial, .Unavailable] }
+    fn text(x: Self) -> str {
+        match x {
+            .Complete => "complete",
+            .Partial => "partial",
+            .Unavailable => "unavailable",
+        }
+    }
+}
+
+@derive(std.Json, Eq, Hash, Copy, Show)
+pub enum CostQuality {
+    @std.Json(rename: "reported") Reported,
+    @std.Json(rename: "estimated") Estimated,
+    @std.Json(rename: "unknown") Unknown,
+}
+
+impl Literal for CostQuality {
+    fn all() -> Vec<Self> { [.Reported, .Estimated, .Unknown] }
+    fn text(x: Self) -> str {
+        match x {
+            .Reported => "reported",
+            .Estimated => "estimated",
+            .Unknown => "unknown",
+        }
+    }
+}
+
+@derive(std.Json, Eq, Hash, Copy, Show)
+pub enum UsageBucket {
+    @std.Json(rename: "attempt") Attempt,
+    @std.Json(rename: "coordination") Coordination,
+    @std.Json(rename: "unattributed") Unattributed,
+}
+
+impl Literal for UsageBucket {
+    fn all() -> Vec<Self> { [.Attempt, .Coordination, .Unattributed] }
+    fn text(x: Self) -> str {
+        match x {
+            .Attempt => "attempt",
+            .Coordination => "coordination",
+            .Unattributed => "unattributed",
+        }
+    }
+}
+
+@derive(std.Json, Eq, Hash, Copy, Show)
+pub enum UsageGroup {
+    @std.Json(rename: "task") Task,
+    @std.Json(rename: "attempt") Attempt,
+    @std.Json(rename: "model") Model,
+    @std.Json(rename: "profile") Profile,
+    @std.Json(rename: "month") Month,
+}
+
+impl Literal for UsageGroup {
+    fn all() -> Vec<Self> { [.Task, .Attempt, .Model, .Profile, .Month] }
+    fn text(x: Self) -> str {
+        match x {
+            .Task => "task",
+            .Attempt => "attempt",
+            .Model => "model",
+            .Profile => "profile",
+            .Month => "month",
+        }
+    }
+}
+
+@derive(std.Json, Eq, Hash, Copy, Show)
+pub enum SyncStatus {
+    @std.Json(rename: "ok") Ok,
+    @std.Json(rename: "partial") Partial,
+    @std.Json(rename: "failed") Failed,
+}
+
+impl Literal for SyncStatus {
+    fn all() -> Vec<Self> { [.Ok, .Partial, .Failed] }
+    fn text(x: Self) -> str {
+        match x {
+            .Ok => "ok",
+            .Partial => "partial",
+            .Failed => "failed",
+        }
+    }
+}
+
+@derive(std.Json, Eq, Show)
+pub struct TokenFields {
+    pub input_tokens: Option<i64>,
+    pub output_tokens: Option<i64>,
+    pub cache_read_tokens: Option<i64>,
+    pub cache_write_tokens: Option<i64>,
+    pub reasoning_tokens: Option<i64>,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct UsageEventInput {
+    @std.Json(flatten: true) pub tokens: TokenFields,
+    pub source: UsageSource,
+    pub source_key: str,
+    pub t3_thread_id: Option<str>,
+    pub native_session_id: Option<str>,
+    pub run_id: Option<str>,
+    pub turn_id: Option<str>,
+    pub provider: Option<str>,
+    pub model: Option<str>,
+    pub ts: str,
+    pub usage_status: UsageStatus,
+    pub is_subagent: bool,
+    pub cost_usd: Option<f64>,
+    pub cost_quality: CostQuality,
+    pub price_source: Option<str>,
+    pub price_date: Option<str>,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct UsageEvent {
+    @std.Json(flatten: true) pub input: UsageEventInput,
+    pub id: str,
+    pub machine_id: str,
+    pub attempt_id: Option<str>,
+    pub bucket: UsageBucket,
+    pub created_at: str,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct SourceSyncResult {
+    pub source: UsageSource,
+    pub status: SyncStatus,
+    pub seen: i64,
+    pub duplicates: i64,
+    pub inserted: i64,
+    pub updated: i64,
+    pub skipped: i64,
+    pub attributed: i64,
+    pub coordination: i64,
+    pub unattributed: i64,
+    pub spawns: i64,
+    pub cursor: Option<str>,
+    pub error: Option<str>,
+    pub warnings: Vec<str>,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct SyncResult {
+    pub dry_run: bool,
+    pub price_date: Option<str>,
+    pub price_sources: Vec<PriceSourceStatus>,
+    pub sources: Vec<SourceSyncResult>,
+    pub seen: i64,
+    pub inserted: i64,
+    pub updated: i64,
+    pub skipped: i64,
+    pub attributed: i64,
+    pub coordination: i64,
+    pub unattributed: i64,
+    pub spawns: i64,
+    pub warnings: Vec<str>,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct SyncView {
+    pub lastRunAt: Option<str>,
+    pub running: bool,
+    pub error: Option<str>,
+    pub skipped: Option<str>,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct CostSummary {
+    pub value: Option<f64>,
+    pub quality: CostQuality,
+    pub reported_events: i64,
+    pub estimated_events: i64,
+    pub unknown_events: i64,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct AggregateTotals {
+    pub events: i64,
+    pub input_tokens: Option<i64>,
+    pub output_tokens: Option<i64>,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct UsageTotals {
+    pub events: i64,
+    pub subagent_events: i64,
+    pub aggregate: AggregateTotals,
+    @std.Json(flatten: true) pub tokens: TokenFields,
+    pub cost: CostSummary,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct SubagentUsageGroup {
+    pub kind: SubagentKind,
+    pub model: Option<str>,
+    pub count: i64,
+    pub usage: UsageTotals,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct AttemptSubagents {
+    pub count: i64,
+    pub groups: Vec<SubagentUsageGroup>,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct UsageRow {
+    pub key: str,
+    pub spawns: i64,
+    @std.Json(omit_empty: true) pub wall_ms: Option<Option<i64>> = .None,
+    @std.Json(omit_empty: true) pub blocked_on_route_ms: Option<Option<i64>> = .None,
+    @std.Json(omit_empty: true) pub wall_ms_excluding_blocks: Option<Option<i64>> = .None,
+    @std.Json(flatten: true) pub usage: UsageTotals,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct UsageStats {
+    pub by: UsageGroup,
+    pub all_projects: bool,
+    pub project: Option<ProjectRef>,
+    pub rows: Vec<UsageRow>,
+    pub totals: UsageTotals,
+    pub spawns: i64,
+    pub price_sources: Vec<str>,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct StrategyStatsRow {
+    pub strategy: Option<Strategy>,
+    @std.Json(omit_empty: true) pub coordination: Option<bool> = .None,
+    pub tasks: i64,
+    pub n: i64,
+    pub first_pass: i64,
+    pub first_pass_rate: Option<f64>,
+    pub cost_to_acceptance: CostSummary,
+    pub spawns: i64,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct StrategyStats {
+    pub by: str,
+    pub all_projects: bool,
+    pub project: Option<ProjectRef>,
+    pub rows: Vec<StrategyStatsRow>,
+    pub price_sources: Vec<str>,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ContextStatsRow {
+    pub context: ContextMode,
+    pub tasks: i64,
+    pub n: i64,
+    pub first_pass: i64,
+    pub first_pass_rate: Option<f64>,
+    pub cost_to_acceptance: CostSummary,
+    pub spawns: i64,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ContextStats {
+    pub by: str,
+    pub all_projects: bool,
+    pub project: Option<ProjectRef>,
+    pub rows: Vec<ContextStatsRow>,
+    pub price_sources: Vec<str>,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct CoordinatorStatsRow {
+    pub coordinator: Option<str>,
+    @std.Json(omit_empty: true) pub profile: Option<Option<str>> = .None,
+    pub tasks: i64,
+    pub accepted: i64,
+    pub n: i64,
+    pub first_pass: i64,
+    pub first_pass_rate: Option<f64>,
+    pub repairs: i64,
+    pub human_interventions: i64,
+    pub coordination_cost: CostSummary,
+    pub worker_cost: CostSummary,
+    pub cost_per_accepted_task: Option<f64>,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct CoordinatorStats {
+    pub by: str,
+    pub all_projects: bool,
+    pub project: Option<ProjectRef>,
+    pub profile_breakdown: bool,
+    pub rows: Vec<CoordinatorStatsRow>,
+    pub price_sources: Vec<str>,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ReviewBranchOutcome {
+    pub repairs: i64,
+    pub n: i64,
+    pub first_pass: i64,
+    pub first_pass_rate: Option<f64>,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ReviewStatsRow {
+    pub rule: str,
+    pub decisions: i64,
+    pub reviewed: i64,
+    pub skipped: i64,
+    pub reviewed_outcome: ReviewBranchOutcome,
+    pub skipped_outcome: ReviewBranchOutcome,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ReviewStats {
+    pub by: str,
+    pub all_projects: bool,
+    pub project: Option<ProjectRef>,
+    pub rows: Vec<ReviewStatsRow>,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct AttemptUsage {
+    pub key: str,
+    pub kind: str,
+    pub status: AttemptStatus,
+    pub started_at: str,
+    pub ended_at: Option<str>,
+    @std.Json(flatten: true) pub usage: UsageTotals,
+    pub subagents: AttemptSubagents,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct TaskUsageRef {
+    pub key: str,
+    pub title: str,
+    pub status: TaskStatus,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct TaskUsage {
+    pub task: TaskUsageRef,
+    pub done: bool,
+    pub wall_ms: Option<i64>,
+    pub blocked_on_route_ms: Option<i64>,
+    pub wall_ms_excluding_blocks: Option<i64>,
+    pub attempts: Vec<AttemptUsage>,
+    pub totals: UsageTotals,
+    pub cost_to_acceptance: CostSummary,
+    pub price_sources: Vec<str>,
+}
+
+pub const STRATEGY_GROUP: str = "strategy"
+pub const CONTEXT_GROUP: str = "context"
+pub const COORDINATOR_GROUP: str = "coordinator"
+pub const REVIEW_GROUP: str = "review"
+/// The review stats row of the tasks whose latest review decision is missing.
+pub const NO_REVIEW_DECISION: str = "no_decision"
+/// T3 `otherUsage` rows carry no cache split, so they stay unpriced and use this source-key prefix.
+pub const AGGREGATE_SOURCE_PREFIX: str = "t3:sub:"
+
+pub fn stats_groups() -> Vec<str> {
+    let out = texts<UsageGroup>()
+    for group in [STRATEGY_GROUP, CONTEXT_GROUP, COORDINATOR_GROUP, REVIEW_GROUP] { out.push(group.clone()) }
+    out
+}
