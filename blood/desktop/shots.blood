@@ -105,6 +105,7 @@ priv fn step_message(word: str) -> Option<nf.page.Msg> {
     if after(word, "git-merge:") is .Some(sha) { return .Some(.Git(.History(.Merge("$sha")))) }
     if after(word, "git-repository:") is .Some(id) { return .Some(.Git(.Repository("$id"))) }
     if after(word, "git-worktree:") is .Some(path) { return .Some(.Git(.Worktree("$path"))) }
+    if after(word, "git-change:") is .Some(id) { return .Some(.Git(.Task(.Choose("$id")))) }
     match word {
         "rail" => .Some(.Rail),
         "compact" => .Some(.Pack(.Compact)),
@@ -120,6 +121,7 @@ priv fn step_message(word: str) -> Option<nf.page.Msg> {
         "dialog-empty" => .Some(.SendBack),
         "dialog-text" => .Some(.Piece(.Write("${nf.page.reject.DRAFT}", .Edit(typed("The berth layer hides the pontoon numbers. Draw the numbers above it and check the map on a phone."))))),
         "git" => .Some(.Go(.Git)),
+        "git-changes" => .Some(.Git(.Task(.Fold))),
         "git-split" => .Some(.Piece(.Diff("${nf.page.git.PANE}", .Layout(.Split)))),
         "git-wrap" => .Some(.Piece(.Diff("${nf.page.git.PANE}", .Wrap))),
         "git-repositories" => .Some(.Git(.Menu(.Repository, none, none))),
