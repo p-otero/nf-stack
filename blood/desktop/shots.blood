@@ -37,6 +37,43 @@ priv fn typed(text: str) -> nf.page.area.Change {
     nf.page.area.Change { operation: .Commit, anchor: 0u64, caret: 0u64, text: "$text", time_ns: 0u64, basis: .None }
 }
 
+/// A size the page would hear from its host, for the pictures of the invented board.
+priv fn picture_size(name: str) -> nf.page.Msg {
+    let phone = name == "map-3" || name == "map-5"
+    .Detail(.Picture(nf.page.detail_files.Size { source: "/api/attachments/$name.png", w: if phone { 360.0 } else { 800.0 }, h: if phone { 720.0 } else { 600.0 } }))
+}
+
+priv fn picture_sizes() -> nf.page.Msg { .All([picture_size(name) for name in ["map-1", "map-2", "map-3", "map-4", "map-4-dark", "map-5"]]) }
+
+/// What the server would say: `accept:TDW-005`, `changed` or anything else for a failure.
+priv fn reply(key: str, how: str) -> nf.page.Msg {
+    let body = if how == "changed" { "{\"code\":\"task_changed\",\"error\":\"the task changed\"}" } else { "{\"error\":\"the store is locked by another nf process\"}" }
+    .Answered("task:$key", if how == "changed" { 409 } else { 500 }, body)
+}
+
+/// The steps of a task's detail.
+priv fn detail_message(word: str) -> Option<nf.page.Msg> {
+    let none = ui.Id.none()
+    if after(word, "task:") is .Some(id) { return .Some(.All([.Detail(.Zone(nf.view.Zone.fixed("", 60))), picture_sizes(), .Task("$id")])) }
+    if after(word, "toggle:") is .Some(key) { return .Some(.Detail(.Toggle("$key"))) }
+    if after(word, "down:") is .Some(by) { return .Some(.Piece(.Scroll(nf.page.detail.AREA, nf.page.scroller.Offset { y: number(by, 0) }))) }
+    if after(word, "routes:") is .Some(id) { return .Some(.Detail(.Show(.Routes("$id")))) }
+    if after(word, "say:") is .Some(text) { return .Some(.Piece(.Write("${nf.page.reject.DRAFT}", .Edit(typed(text.replace("_", " ")))))) }
+    if after(word, "view:") is .Some(at) { return .Some(.Detail(.View("TDW-005-A3", number(at, 0).to_u64()))) }
+    if after(word, "approve:") is .Some(id) { return .Some(.Approve("$id")) }
+    if after(word, "reject:") is .Some(id) { return .Some(.Reject("$id", none)) }
+    if after(word, "notify:") is .Some(id) { return .Some(.NotifyAgain("$id")) }
+    if after(word, "changed:") is .Some(key) { return .Some(reply(key, "changed")) }
+    if after(word, "failed:") is .Some(key) { return .Some(reply(key, "failed")) }
+    match word {
+        "full" => .Some(.Detail(.Full)),
+        "criteria" => .Some(.Detail(.Show(.Acceptance))),
+        "actual" => .Some(.Detail(.Zoom)),
+        "snapshot" => .Some(.Detail(.Channel(.None))),
+        _ => .None,
+    }
+}
+
 /// `pick:question:option`, `write:question:some_words|another_line`, `unfold:question`, `again:message`, `search:words`.
 priv fn inbox_message(word: str) -> Option<nf.page.Msg> {
     let parts = word.split(":")
@@ -127,7 +164,7 @@ priv fn step_message(word: str) -> Option<nf.page.Msg> {
         "git-repositories" => .Some(.Git(.Menu(.Repository, none, none))),
         "git-worktrees" => .Some(.Git(.Menu(.Worktree, none, none))),
         "git-branches" => .Some(.Git(.Menu(.Branch, none, none))),
-        _ => .None,
+        _ => detail_message(word),
     }
 }
 

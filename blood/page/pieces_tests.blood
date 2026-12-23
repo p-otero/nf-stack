@@ -34,17 +34,19 @@ test "an empty comment is asked for and a written one goes out" {
     d.key(.Tab, ui.Mods {})
     assert d.w.focused() == dialog_button("Send back to working")
     d.key(.Enter, ui.Mods {})
-    assert d.s.reject.missing
+    assert d.s.reject.desk.error is .Some(_)
     assert d.s.overlay is .Reject
     assert d.w.focused() == comment()
     assert d.s.pieces.drafts[0].1.focused
     d.act(.Commit { text: "The numbers are hidden." })
     assert d.comment() == "The numbers are hidden."
+    let _ = d.s.take_asks()
     d.send(.SendBack)
-    assert d.s.overlay is .None
     let asks = d.s.take_asks()
     assert asks.len() == 1u64
-    assert asks[0] is .Reject { task: "TDW-005", comment: "The numbers are hidden." }
+    assert asks[0] is .Call { key: "task:reject:TDW-005", .. }
+    d.send(.Answered("task:reject:TDW-005", 200, "{}"))
+    assert d.s.overlay is .None
 }
 
 test "a text area breaks lines, walks them and undoes" {

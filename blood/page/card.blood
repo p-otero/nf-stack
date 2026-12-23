@@ -41,6 +41,9 @@ priv struct Note {
     lines: Vec<str>
     tone: nf.page.theme.Tone
     again: bool
+    /// It was asked for again and the board has not said more yet.
+    waits: bool
+    wrong: str
 }
 
 @derive(Eq)
@@ -50,6 +53,7 @@ pub struct Plan {
     title: Vec<str>
     chips: Vec<ChipLine>
     note: Option<Note>
+    approval: nf.page.detail.Approval
 }
 
 priv fn text_width(text: str, face: u8) -> f32 { nf.page.metrics.width(text, CAPTION, face) }
@@ -203,11 +207,15 @@ priv fn notice_words(notice: nf.contracts.TaskNoticeView) -> (str, nf.page.theme
     }
 }
 
-priv fn note_of(task: nf.contracts.TaskView, sp: nf.page.theme.Space, room: f32) -> Option<Note> {
+priv fn note_of(s: nf.page.State, task: nf.contracts.TaskView, sp: nf.page.theme.Space, room: f32) -> Option<Note> {
     let .Some(notice) = task.notice else { return .None }
-    let (words, tone) = notice_words(notice)
+    let press = s.detail.press_of(task.id)
+    let waits = press.is_waiting(notice)
+    let shown = notice.clone()
+    if waits { shown.state = .Pending }
+    let (words, tone) = notice_words(shown)
     .Some(Note {
-        id: "${notice.id}", tone, again: notice.state is .Failed || notice.state is .Expired
+        id: "${notice.id}", tone, again: s.detail.channel is .Some(_) && nf.view.Delivery.of(notice).may_retry(), waits, wrong: press.error ?? ""
         lines: nf.page.metrics.wrap(words, CAPTION, MEDIUM, room - 2.0 * sp.chip_pad - 2.0, 99u64)
     })
 }
@@ -223,13 +231,23 @@ pub fn plan(s: nf.page.State, board: nf.page.model.BoardData, at: u64, w: f32, s
         h += sp.inline + sp.items * (chips.len() - 1u64).to_f32()
         for line in chips { h += line.h }
     }
-    if nf.page.model.awaits_approval(task) { h += sp.inline + sp.control_small }
-    let note = note_of(task, sp, room)
+    let approval = s.detail.approval_of(task.id)
+    if nf.page.model.awaits_approval(task) { h += sp.inline + sp.control_small + wrong_height(approval.error, sp, room) }
+    let note = note_of(s, task, sp, room)
     if note is .Some(own) {
         h += sp.inline + 16.0 * own.lines.len().to_f32() + 6.0
         if own.again { h += sp.inline + sp.control_small }
+        h += wrong_height(own.wrong, sp, room)
     }
-    Plan { task: at, h, title: move title, chips: move chips, note: move note }
+    Plan { task: at, h, title: move title, chips: move chips, note: move note, approval: move approval }
+}
+
+priv fn wrong_height(text: str, sp: nf.page.theme.Space, room: f32) -> f32 {
+    if text == "" { 0.0 } else { sp.inline + nf.page.prose.height(text, nf.page.theme.TEXT, REGULAR, room) }
+}
+
+priv fn wrong(mut v: ui.View<nf.page.Msg>, key: str, text: str, room: f32, t: nf.page.theme.Theme) {
+    if text != "" { nf.page.prose.draw(mut v, key, text, nf.page.theme.TEXT, REGULAR, t.tint(.Destructive).solid, room) }
 }
 
 priv fn frame(mut v: ui.View<nf.page.Msg>, key: str, p: Placed, fill: ui.Color, edge: ui.Color, sp: nf.page.theme.Space, radius: f32, body: |mut ui.View<nf.page.Msg>| -> ()) {
@@ -319,7 +337,7 @@ priv fn draw_chip(mut v: ui.View<nf.page.Msg>, at: u64, p: Placed, task: nf.cont
             nf.page.controls.gap_w(mut v, "gap", sp.inline)
             words(mut v, text, REGULAR, t.ink)
         },
-        .Dependency { id, name, text, tone } => nf.page.marks.link_pill(mut v, key, "Depends on $name", p.w, text, t.tint(tone), false, t, sp, .Task("$id")),
+        .Dependency { id, name, text, tone } => nf.page.marks.link_pill(mut v, key, "Depends on $name", p.w, text, t.tint(tone), false, t, sp, .Detail(.Open("$id", v.scope_id().child(key).child("hit")))),
         .More(count) => frame(mut v, key, p, t.muted, edge, sp, t.shape.control_at(p.h)) { mut v => words(mut v, "+$count", MEDIUM, t.quiet) },
         .Decision => {
             let amber = t.tint(.Warning).solid
@@ -368,10 +386,19 @@ priv fn keys(mut v: ui.View<nf.page.Msg>, task: str, r: Reach) {
     for (key, ctrl, way) in WAYS { v.on_key(key, ui.Mods { cmd: ctrl }, step(task, way, r)) }
 }
 
-priv fn actions(mut v: ui.View<nf.page.Msg>, task: str, t: nf.page.theme.Theme, base: ui.Color, sp: nf.page.theme.Space) {
+priv fn actions(mut v: ui.View<nf.page.Msg>, task: str, waits: bool, t: nf.page.theme.Theme, base: ui.Color, sp: nf.page.theme.Space) {
     let h = sp.control_small
     v.row("actions", ui.Box { w: .Fill, h: .Fixed(h), gap: sp.inline }) { mut v =>
-        nf.page.controls.text_button(mut v, "approve", "Approve $task", "Approve", h, sp.control_pad, t.primary_ink, nf.page.controls.Skin.primary(t, t.shape.control_at(h)), .Approve("$task"))
+        let skin = nf.page.controls.Skin.primary(t, t.shape.control_at(h))
+        if waits {
+            let w = nf.page.controls.text_button_width("Approve", sp.control_pad)
+            nf.page.controls.pressable(mut v, "approve", "Approve $task", w, h, skin, .Approve("$task"), 0u8) { mut v =>
+                nf.page.controls.gap_w(mut v, "lead", (w - 16.0) / 2.0)
+                nf.page.controls.glyph(mut v, "wait", nf.page.icon.LOADER, 16.0, t.primary_ink)
+            }
+        } else {
+            nf.page.controls.text_button(mut v, "approve", "Approve $task", "Approve", h, sp.control_pad, t.primary_ink, skin, .Approve("$task"))
+        }
         nf.page.controls.text_button(mut v, "reject", "Reject $task", "Reject", h, sp.control_pad + 1.0, t.ink, nf.page.controls.Skin.outline(t, base, t.shape.control_at(h)), .Reject("$task", v.scope_id().child("reject").child("hit")))
     }
 }
@@ -388,8 +415,20 @@ priv fn note(mut v: ui.View<nf.page.Msg>, own: Note, t: nf.page.theme.Theme, bas
     v.col("note", ui.Box { w: .Fixed(widest + 2.0 * sp.chip_pad + 2.0), h: .Fixed(h), style }) { mut v =>
         for i in 0..own.lines.len() { nf.page.controls.line(mut v, "line$i", own.lines[i], CAPTION, MEDIUM, tint.ink, 16.0) }
     }
-    if own.again {
-        nf.page.controls.text_button(mut v, "again", "Notify again for ${own.id}", "Notify again", sp.control_small, sp.control_pad + 1.0, t.ink, nf.page.controls.Skin.outline(t, base, t.shape.control_at(sp.control_small)), .NotifyAgain("${own.id}"))
+    if !own.again { return }
+    let h = sp.control_small
+    let name = "Notify again for ${own.id}"
+    let skin = nf.page.controls.Skin.outline(t, base, t.shape.control_at(h))
+    if !own.waits {
+        nf.page.controls.text_button(mut v, "again", name, "Notify again", h, sp.control_pad + 1.0, t.ink, skin, .NotifyAgain("${own.id}"))
+        return
+    }
+    let dim = nf.page.theme.over(base, t.ink, 0.5)
+    nf.page.controls.pressable(mut v, "again", name, nf.page.controls.text_button_width("Notify again", sp.control_pad + 1.0) + 16.0 + sp.inline, h, skin, .NotifyAgain("${own.id}"), ui.DISABLED) { mut v =>
+        nf.page.controls.gap_w(mut v, "lead", sp.control_pad + 1.0)
+        nf.page.controls.glyph(mut v, "wait", nf.page.icon.LOADER, 16.0, dim)
+        nf.page.controls.gap_w(mut v, "gap", sp.inline)
+        nf.page.controls.line(mut v, "text", "Notify again", 14.0, MEDIUM, dim, 20.0)
     }
 }
 
@@ -443,8 +482,14 @@ pub fn draw(mut v: ui.View<nf.page.Msg>, s: nf.page.State, task: nf.contracts.Ta
                 let count = nf.page.model.attempt_count(task)
                 if count > 0 { nf.page.controls.line(mut v, "attempts", if count == 1 { "1 attempt" } else { "$count attempts" }, CAPTION, REGULAR, t.quiet, 16.0) }
             }
-            if nf.page.model.awaits_approval(task) { actions(mut v, task.id, t, base, sp) }
-            if p.note is .Some(own) { note(mut v, own, t, base, sp) }
+            if nf.page.model.awaits_approval(task) {
+                actions(mut v, task.id, p.approval.sending, t, base, sp)
+                wrong(mut v, "approve-wrong", p.approval.error, w - 2.0 * sp.item_pad_x - 2.0, t)
+            }
+            if p.note is .Some(own) {
+                note(mut v, own, t, base, sp)
+                wrong(mut v, "note-wrong", own.wrong, w - 2.0 * sp.item_pad_x - 2.0, t)
+            }
         }
     }
 }

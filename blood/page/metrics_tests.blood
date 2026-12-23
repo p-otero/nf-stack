@@ -30,3 +30,11 @@ test "text over several lines keeps its breaks, wraps its words and cuts what is
     assert pieces[pieces.len() - 1u64].to == long.len
     for line in pieces { assert width(long[line.from..line.to], 14.0, REGULAR) <= 100.0 }
 }
+
+priv fn said(text: str, room: f32) -> Vec<str> { ["${text[line.from..line.to]}" for line in lines(text, 12.0, REGULAR, room)] }
+
+test "a word breaks after its hyphens, and not inside an identifier or an option" {
+    assert said("a-label-with-a-very-long-name", 134.0) == ["a-label-with-a-very-", "long-name"]
+    assert said("see TDW-005", 60.0) == ["see", "TDW-005"]
+    assert said("run --quiet", 40.0) == ["run", "--quiet"]
+}
