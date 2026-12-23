@@ -95,7 +95,7 @@ priv fn leaf(mut v: ui.View<nf.page.Msg>, s: nf.page.State, all: Leaves, i: u64,
     let g = s.git.tree
     let own = g.tree.row(g.rows[i], g.expanded)
     let here = all.current is .Some(path) && path == own.path
-    let skin = nf.page.controls.Skin { fill: if here { t.muted } else { t.page }, hover: t.muted, radius: t.shape.control_at(all.tall) }
+    let skin = nf.page.controls.Skin { fill: if here { t.muted } else { ui.Color.clear() }, hover: t.muted, radius: t.shape.control_at(all.tall) }
     let msg: nf.page.Msg = if own.folder { .Git(.Tree(.Fold(own.path.clone()))) } else { opens(s, own.path, t, all.diff_w) }
     let flags = if own.folder { if own.expanded { ui.EXPANDED } else { 0u8 } } else { ui.SELECTABLE | (if here { ui.SELECTED } else { 0u8 }) }
     v.stack(own.path, ui.Box { w: .Fixed(all.w), h: .Fixed(all.tall) }) { mut v =>

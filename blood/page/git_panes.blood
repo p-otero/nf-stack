@@ -133,11 +133,12 @@ priv fn fact_height(fact: Fact, f: Facts, sp: nf.page.theme.Space) -> f32 {
 priv fn fact_lines(own: nf.contracts.GitCommitDetail, f: Facts, now: i64, room: f32, sp: nf.page.theme.Space) -> (Vec<Fact>, Vec<Vec<u64>>, Vec<f32>) {
     let head = nf.view.CommitHeading.of(own.commit)
     let all = list(own, head, f)
-    let lines = nf.page.git_marks.flow([fact_width(fact, own.commit, head, f, now, sp) for fact in all], room, sp.group)
+    let widths = [fact_width(fact, own.commit, head, f, now, sp) for fact in all]
+    let lines = nf.page.git_marks.flow(widths, room, sp.group)
     let heights: Vec<f32> = []
     for line in lines {
         let tall: f32 = 0.0
-        for i in line { tall = tall.max(fact_height(all[i], f, sp)) }
+        for i in line { tall = tall.max(if widths[i] > room && all[i] is .Who { 2.0 * f.kind.line } else { fact_height(all[i], f, sp) }) }
         heights.push(tall)
     }
     (move all, move lines, move heights)
@@ -168,13 +169,21 @@ priv fn fact(mut v: ui.View<nf.page.Msg>, s: nf.page.State, key: str, own: Fact,
     let sp = t.space
     let (size, line) = (f.kind.size, f.kind.line)
     match own {
-        .Who => v.row(key, ui.Box { w: .Hug, h: .Fixed(line) }) { mut v =>
+        .Who => {
             let told = when(commit, f, s.now_ms)
-            let gap = nf.page.metrics.width(" ", size, REGULAR)
-            nf.page.controls.clipped(mut v, "author", commit.author, size, MEDIUM, t.ink, line, room - gap - nf.page.metrics.width(told, size, REGULAR))
-            nf.page.controls.gap_w(mut v, "gap", gap)
-            nf.page.controls.line(mut v, "when", told, size, REGULAR, t.quiet, line)
-        },
+            if fact_width(own, commit, head, f, s.now_ms, sp) > room {
+                v.col(key, ui.Box { w: .Fixed(room), h: .Hug }) { mut v =>
+                    nf.page.controls.clipped(mut v, "author", commit.author, size, MEDIUM, t.ink, line, room)
+                    nf.page.controls.clipped(mut v, "when", told, size, REGULAR, t.quiet, line, room)
+                }
+                return
+            }
+            v.row(key, ui.Box { w: .Hug, h: .Fixed(line) }) { mut v =>
+                nf.page.controls.line(mut v, "author", commit.author, size, MEDIUM, t.ink, line)
+                nf.page.controls.gap_w(mut v, "gap", nf.page.metrics.width(" ", size, REGULAR))
+                nf.page.controls.line(mut v, "when", told, size, REGULAR, t.quiet, line)
+            }
+        }
         .Hash => v.row(key, ui.Box { w: .Hug, h: .Fixed(sp.control_small), gap: sp.inline, align: .Center }) { mut v =>
             if f.page { nf.page.controls.glyph(mut v, "icon", nf.page.icon.GIT_COMMIT, ICON, t.quiet) }
             nf.page.controls.line(mut v, "hash", head.hash, size, MONO, t.ink, line)
@@ -275,8 +284,9 @@ pub fn failure(mut v: ui.View<nf.page.Msg>, key: str, own: Failure, w: f32, t: n
 
 /// Grey shapes that stand for what is being read, with the words that say so.
 pub fn bones(mut v: ui.View<nf.page.Msg>, key: str, label: str, w: f32, h: f32, style: ui.Style, list: Vec<ui.Rect>, t: nf.page.theme.Theme) {
+    let fill = t.bone_on(style.bg ?? t.page)
     v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(h), style: v.style(style) }) { mut v =>
-        for at in list { let _ = v.paint_rect(ui.PaintRect { at, fill: t.bone(), radius: t.shape.control_at(at.h) }) }
+        for at in list { let _ = v.paint_rect(ui.PaintRect { at, fill, radius: t.shape.control_at(at.h) }) }
         nf.page.controls.hidden(mut v, "busy", label)
         v.spacer("fill", .Fill, .Fill)
     }

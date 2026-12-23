@@ -219,7 +219,7 @@ priv fn pick(mut v: ui.View<nf.page.Msg>, s: nf.page.State, own: Sheet, t: nf.pa
     if branch { for one in branches(s, own) { list.push(one.clone()) } }
     v.row("pick", ui.Box { w: .Hug, h: .Fixed(sp.control_small), gap: sp.inline, align: .Center }) { mut v =>
         nf.page.git_pickers.draw(mut v, s, list, room - (if bar { SCOPE_BAR + sp.inline } else { 0.0 }), beyond, t, base)
-        if bar { nf.page.git_panes.bones(mut v, "coming", "Reading the worktrees…", SCOPE_BAR, sp.control_small, ui.Style {}, [ui.Rect.new(0.0, 0.0, SCOPE_BAR, sp.control_small)], t) }
+        if bar { nf.page.git_panes.bones(mut v, "coming", "Reading the worktrees…", SCOPE_BAR, sp.control_small, ui.Style { bg: .Some(base) }, [ui.Rect.new(0.0, 0.0, SCOPE_BAR, sp.control_small)], t) }
     }
 }
 
@@ -291,7 +291,7 @@ priv fn history(mut v: ui.View<nf.page.Msg>, s: nf.page.State, own: Sheet, t: nf
     if reads.failure(own.place.log) is .Some(why) {
         v.col("history", ui.Box { w: .Fixed(w), h: .Hug, gap: sp.items }) { mut v =>
             if own.wide {
-                v.row("scope", ui.Box { w: .Fixed(w), h: .Fixed(sp.control_small) }) { mut v => 
+                v.row("scope", ui.Box { w: .Fixed(w), h: .Fixed(sp.control_small) }) { mut v =>
                     nf.page.git_pickers.draw(mut v, s, [nf.page.git_pickers.repositories(s.git.reads.repositories(own.place.repositories) ?? [], own.checkout.repo.id)], w, own.w, t, t.page)
                 }
             }
@@ -458,7 +458,7 @@ priv fn files(mut v: ui.View<nf.page.Msg>, s: nf.page.State, own: nf.contracts.G
         let count = nf.view.files_text(own.files.len().to_i64())
         let msg: nf.page.Msg = .All([.Git(.Tree(.Changed)), .Piece(.Diff("${nf.page.git.FULL}", .Open { file: 0u64, y: 0.0 }))])
         let some = s.pieces.diff(nf.page.git.FULL) is .Some(at) && !s.pieces.diffs[at].1.doc.files.is_empty()
-        let skin = nf.page.controls.Skin.ghost(t, t.page, t.shape.control_at(sp.control_small))
+        let skin = nf.page.controls.Skin { fill: ui.Color.clear(), hover: t.hover(t.page), radius: t.shape.control_at(sp.control_small) }
         nf.page.controls.pressable(mut v, "all", "$ALL, $count", w, sp.control_small, skin, if some { move msg } else { .All([]) }, if some { 0u8 } else { ui.DISABLED }) { mut v =>
             nf.page.controls.gap_w(mut v, "lead", sp.control_pad)
             nf.page.controls.glyph(mut v, "icon", nf.page.icon.LIST, ICON, if some { t.ink } else { t.quiet })

@@ -43,7 +43,7 @@ pub fn Bit.width(b: Bit, g: nf.page.changes.State, face: u8, sp: nf.page.theme.S
         .Pull(text, _) => nf.page.metrics.width(text, TEXT.size, MEDIUM),
         .Nothing(text) => ICON + sp.inline + nf.page.metrics.width(text, TEXT.size, REGULAR),
         .Wait(_) => SPIN,
-        .Actions => actions_width(actions(g), sp),
+        .Actions => actions_width(actions(g), sp) + (if g.branch is .Loading { SPIN + sp.inline } else { 0.0 }),
     }
 }
 
@@ -146,6 +146,7 @@ priv fn bit(mut v: ui.View<nf.page.Msg>, key: str, g: nf.page.changes.State, own
         .Wait(text) => wait(mut v, key, text, SPIN, t),
         .Actions => {
             v.row(key, ui.Box { w: .Fill, h: .Fixed(sp.control_small), gap: sp.inline, align: .Center, justify: .End }) { mut v =>
+                if g.branch is .Loading { wait(mut v, "wait", "Reading this task's branch", SPIN, t) }
                 for act in actions(g) { action(mut v, act, t, base) }
             }
         }

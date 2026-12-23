@@ -258,7 +258,7 @@ priv fn option(mut v: ui.View<nf.page.Msg>, own: Picker, walk: nf.page.rows.Walk
         v.row("face", ui.Box { w: .Fill, h: .Fill, align: if row.simple() { .Center } else { .Start } }) { mut v =>
             v.decorative()
             nf.page.controls.gap_w(mut v, "lead", sp.item_pad_x)
-            let room = w - 2.0 * sp.item_pad_x - ICON
+            let room = w - 2.0 * sp.item_pad_x - (if picked || !row.simple() { ICON } else { 0.0 })
             if row.simple() {
                 nf.page.controls.clipped(mut v, "text", row.title, nf.page.theme.TEXT.size, REGULAR, t.ink, nf.page.theme.TEXT.line, room)
             } else {
