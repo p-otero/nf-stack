@@ -46,6 +46,15 @@ Algunas reglas salen en más de una lista, así que los totales no se pueden sum
 | El store se escribe contra `sql.Db`: `winsqlite3` en Windows, `bsqlite` en macOS y Linux | Propuesta del port |
 | Las rarezas actuales se conservan, aunque parezcan errores, y se anotan | Propuesta del port |
 
+## Después de la paridad: git local
+
+Pablo quiere que NF sirva también como aplicación local de git, tareas y revisiones, para dejar
+herramientas como GitKraken (2026-12-23). No entra en la paridad con la 0.7.1. Se tiene en cuenta así:
+
+- El tablero de hoy solo lee: repos, ramas, worktrees, historia con grafo, commits y cambios sin confirmar.
+- Las escrituras irían con el `git` instalado, que NF ya exige. `pkg/git` de Blood es solo de lectura.
+- En el port, las órdenes de git pasan por un único servicio, para añadir ahí las escrituras después.
+
 ## Huecos de Blood
 
 Lo que Blood no puede hacer, o no igual. «Leído» sale de su código o su documentación; «probado», de
@@ -54,8 +63,8 @@ ejecutarlo aquí.
 | # | Hueco | Efecto en NF | Qué se hace | Estado |
 |---|---|---|---|---|
 | 1 | `bsqlite` no comparte en Windows una base WAL abierta por otro proceso (`pkg/bsqlite/storage/snapshot_guard.blood:499`) | `nf.db` la usan a la vez el tablero y los comandos, y la base de T3 se lee mientras T3 la usa | Enlazar `winsqlite3.dll`, el SQLite que trae Windows. Es una biblioteca en C | Escrito en `blood/sqlite`, sin compilar. Falta probarlo |
-| 2 | No hay binario de Blood para Windows ([#187](https://github.com/anomalyco/blood/issues/187)) | Hay que compilar el compilador | Generarlo desde WSL y terminarlo en Windows | Leído |
-| 3 | El WebAssembly del navegador no toca el DOM sin JavaScript | El tablero necesita un cargador | JavaScript mínimo, sin lógica de NF. Se anotará su tamaño | Leído |
+| 2 | No hay binario de Blood para Windows ([#187](https://github.com/anomalyco/blood/issues/187)) | Hay que compilar el compilador | Usar el que ya se compiló aquí el 2026-12-23 en otro proyecto (`blood 0.0.19`) | Resuelto en esta máquina |
+| 3 | Blood se ejecuta en el navegador como WebAssembly, pero necesita JavaScript para arrancar y llegar a la página. Su propio `ui.web` trae 122 KB sin comprimir y pinta la interfaz él mismo, sin el HTML ni el CSS de NF | El tablero necesita un cargador | Toda la lógica en Blood y un cargador JavaScript mínimo. Se anotará su tamaño | Leído |
 | 4 | `bsqlite` no admite subconsultas correlacionadas generales | Doce sentencias del store, solo en macOS y Linux | Reescribirlas como `JOIN` o bucle, con el mismo resultado | Leído |
 | 5 | No hay equivalente a `Intl` ni a `localeCompare` en lo revisado | Fechas, plurales y orden alfabético | En el navegador, `Intl` a través del cargador. En la CLI, reglas propias | Leído |
 | 6 | `pkg/syntax` no es lezer | Los colores del código pueden cambiar en los diffs | Usar `pkg/syntax` y enseñar las diferencias | Leído |
