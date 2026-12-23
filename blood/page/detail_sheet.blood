@@ -1,0 +1,461 @@
+/// What the sections of a task's detail add up to: pieces, each with its place. A section knows how wide
+/// it is and nothing of what holds it, so its height is known before anything is drawn.
+namespace nf.page.detail_sheet
+
+@derive(Copy, Eq, Show)
+pub enum Look { Plain, Primary, Ghost }
+
+/// Something to press; its pieces of text and marks lie over it.
+pub struct Press {
+    pub name: str
+    pub skin: nf.page.controls.Skin
+    pub msg: nf.page.Msg
+    pub flags: u8 = 0u8
+    pub tip: str = ""
+    /// Its edge under the pointer.
+    pub ring: Option<ui.Color> = .None
+    /// What to say as the pointer comes and goes.
+    pub over: Option<(nf.page.Msg, nf.page.Msg)> = .None
+}
+
+pub enum What {
+    Text { text: str, kind: nf.page.theme.Type, face: u8, ink: ui.Color }
+    Line { text: str, kind: nf.page.theme.Type, face: u8, ink: ui.Color }
+    Heading { text: str, kind: nf.page.theme.Type, face: u8, ink: ui.Color }
+    /// A heading in capitals with `apart` between them.
+    Spaced { text: str, kind: nf.page.theme.Type, face: u8, ink: ui.Color, apart: f32 }
+    Hidden(str)
+    Glyph { mark: str, ink: ui.Color }
+    Avatar(nf.contracts.AttemptView)
+    Box { fill: ui.Color, edge: Option<ui.Color>, wide: f32, radius: f32 }
+    Bar(Vec<(i64, ui.Color)>)
+    Pill { text: str, tint: nf.page.theme.Tint }
+    Press(Press)
+    Picture { source: str, alt: str, radius: f32, size: Option<(f32, f32)> }
+    /// A strip that moves sideways when its pieces do not fit.
+    Strip { name: str, label: str, inner: f32, sheet: Sheet }
+}
+
+pub struct Piece {
+    pub key: str
+    pub x: f32
+    pub y: f32
+    pub w: f32
+    pub h: f32
+    pub what: What
+}
+
+pub struct Sheet { pub pieces: Vec<Piece> = [] }
+
+/// Where a section starts and how wide it is.
+@derive(Copy)
+pub struct Slot {
+    pub x: f32
+    pub y: f32
+    pub w: f32
+}
+
+pub fn Slot.down(s: Slot, by: f32) -> Slot { Slot { x: s.x, y: s.y + by, w: s.w } }
+
+pub fn Slot.inside(s: Slot, x: f32, y: f32) -> Slot { Slot { x: s.x + x, y: s.y + y, w: s.w - 2.0 * x } }
+
+/// Places for boxes of these sizes, side by side and in as many lines as `room` asks for.
+pub struct Flow {
+    pub at: Vec<(f32, f32)>
+    pub h: f32
+}
+
+pub fn flow(sizes: Vec<(f32, f32)>, room: f32, across: f32, down: f32, centred: bool) -> Flow {
+    let at: Vec<(f32, f32)> = []
+    let x: f32 = 0.0
+    let y: f32 = 0.0
+    let tall: f32 = 0.0
+    let first: u64 = 0u64
+    for i in 0..sizes.len() {
+        let (w, h) = sizes[i]
+        if i > first && x + w > room + 0.01 {
+            if centred { centre(mut at, sizes, first, tall) }
+            y += tall + down
+            x = 0.0
+            tall = 0.0
+            first = i
+        }
+        at.push((x, y))
+        x += w + across
+        tall = tall.max(h)
+    }
+    if centred { centre(mut at, sizes, first, tall) }
+    Flow { at: move at, h: y + tall }
+}
+
+priv fn centre(mut at: Vec<(f32, f32)>, sizes: Vec<(f32, f32)>, first: u64, tall: f32) {
+    for i in first..at.len() {
+        let (x, y) = at[i]
+        at[i] = (x, y + (tall - sizes[i].1) / 2.0)
+    }
+}
+
+pub fn Sheet.add(mut s: Sheet, key: str, x: f32, y: f32, w: f32, h: f32, move what: What) {
+    s.pieces.push(Piece { key: "$key", x, y, w, h, what: move what })
+}
+
+/// Text over as many lines as it takes; gives their height.
+pub fn Sheet.text(mut s: Sheet, key: str, at: Slot, text: str, kind: nf.page.theme.Type, face: u8, ink: ui.Color) -> f32 {
+    let h = nf.page.prose.height(text, kind, face, at.w)
+    if h > 0.0 { s.add(key, at.x, at.y, at.w, h, .Text { text: "$text", kind, face, ink }) }
+    h
+}
+
+/// One line of text; gives its width.
+pub fn Sheet.line(mut s: Sheet, key: str, x: f32, y: f32, text: str, kind: nf.page.theme.Type, face: u8, ink: ui.Color) -> f32 {
+    let w = nf.page.metrics.width(text, kind.size, face)
+    s.add(key, x, y, w, kind.line, .Line { text: "$text", kind, face, ink })
+    w
+}
+
+/// One line that gives up its end when it is wider than `room`.
+pub fn Sheet.clipped(mut s: Sheet, key: str, x: f32, y: f32, text: str, kind: nf.page.theme.Type, face: u8, ink: ui.Color, room: f32) -> f32 {
+    s.line(key, x, y, nf.page.metrics.fit(text, kind.size, face, room), kind, face, ink)
+}
+
+/// Text over several lines, each in the middle of `x`; gives their height.
+pub fn Sheet.centred(mut s: Sheet, key: str, x: f32, y: f32, room: f32, text: str, kind: nf.page.theme.Type, face: u8, ink: ui.Color) -> f32 {
+    let lines = nf.page.metrics.lines(text, kind.size, face, room)
+    for i in 0..lines.len() {
+        let own = text[lines[i].from..lines[i].to]
+        let _ = s.line("$key$i", x - nf.page.metrics.width(own, kind.size, face) / 2.0, y + i.to_f32() * kind.line, own, kind, face, ink)
+    }
+    lines.len().to_f32() * kind.line
+}
+
+pub fn Sheet.heading(mut s: Sheet, key: str, x: f32, y: f32, text: str, kind: nf.page.theme.Type, face: u8, ink: ui.Color) {
+    s.add(key, x, y, nf.page.metrics.width(text, kind.size, face), kind.line, .Heading { text: "$text", kind, face, ink })
+}
+
+pub fn Sheet.glyph(mut s: Sheet, key: str, x: f32, y: f32, mark: str, size: f32, ink: ui.Color) {
+    s.add(key, x, y, size, size, .Glyph { mark: "$mark", ink })
+}
+
+pub fn Sheet.hidden(mut s: Sheet, key: str, x: f32, y: f32, text: str) { s.add(key, x, y, 1.0, 1.0, .Hidden("$text")) }
+
+pub fn Sheet.rule(mut s: Sheet, key: str, x: f32, y: f32, w: f32, h: f32, fill: ui.Color) {
+    s.add(key, x, y, w, h, .Box { fill, edge: .None, wide: 0.0, radius: 0.0 })
+}
+
+pub fn Sheet.panel(mut s: Sheet, key: str, x: f32, y: f32, w: f32, h: f32, fill: ui.Color, edge: ui.Color, radius: f32) {
+    s.add(key, x, y, w, h, .Box { fill, edge: .Some(edge), wide: 1.0, radius })
+}
+
+pub fn Sheet.pill(mut s: Sheet, key: str, x: f32, y: f32, text: str, tint: nf.page.theme.Tint, sp: nf.page.theme.Space) -> f32 {
+    let w = nf.page.marks.pill_width(text, false, sp)
+    s.add(key, x, y, w, nf.page.marks.PILL, .Pill { text: "$text", tint })
+    w
+}
+
+/// A button with its text, a mark before it when it has one, and a turning mark while it waits.
+pub struct Button {
+    pub name: str
+    pub text: str
+    pub mark: str = ""
+    pub look: Look = .Plain
+    pub msg: nf.page.Msg
+    pub tip: str = ""
+    pub waits: bool = false
+    /// It cannot be pressed.
+    pub off: bool = false
+    pub ink: Option<ui.Color> = .None
+}
+
+priv const MARK: f32 = 16.0
+priv const TEXT: nf.page.theme.Type = nf.page.theme.TEXT
+priv const MEDIUM: u8 = nf.page.metrics.MEDIUM
+
+/// The words T3 has for a mark: the icon font has none.
+pub const T3: str = "T3"
+
+priv fn Button.pad(b: Button, sp: nf.page.theme.Space) -> f32 { if b.look is .Plain { sp.control_pad + 1.0 } else { sp.control_pad } }
+
+pub fn button_width(b: Button, sp: nf.page.theme.Space) -> f32 {
+    let marked = if b.mark != "" || (b.waits && !(b.look is .Primary)) { MARK + sp.inline } else { 0.0 }
+    nf.page.metrics.width(b.text, TEXT.size, MEDIUM) + 2.0 * b.pad(sp) + marked
+}
+
+pub fn Sheet.button(mut s: Sheet, key: str, x: f32, y: f32, b: Button, t: nf.page.theme.Theme, base: ui.Color) -> f32 {
+    let sp = t.space
+    let h = sp.control_small
+    let w = button_width(b, sp)
+    let round = t.shape.control_at(h)
+    let dim: f32 = if b.off || b.waits { 0.5 } else { 1.0 }
+    let skin = match b.look {
+        .Plain => nf.page.controls.Skin.outline(t, base, round),
+        .Primary => nf.page.controls.Skin.primary(t, round),
+        .Ghost => nf.page.controls.Skin.ghost(t, base, round),
+    }
+    if b.look is .Primary && b.waits { skin.hover = skin.fill }
+    if b.look is .Plain && dim < 1.0 {
+        skin.hover = skin.fill
+        if skin.edge is .Some(edge) { skin.edge = .Some(nf.page.theme.over(base, edge, dim)) }
+    }
+    let ink = if b.look is .Primary { t.primary_ink } else { nf.page.theme.over(base, b.ink ?? t.ink, dim) }
+    let flags = if b.off { ui.DISABLED } else { 0u8 }
+    s.add(key, x, y, w, h, .Press(Press { name: "${b.name}", skin, msg: b.msg.clone(), flags, tip: "${b.tip}" }))
+    if b.look is .Primary && b.waits {
+        s.glyph("$key-wait", x + (w - MARK) / 2.0, y + (h - MARK) / 2.0, nf.page.icon.LOADER, MARK, ink)
+        return w
+    }
+    let at = x + b.pad(sp)
+    let mark = if b.waits { nf.page.icon.LOADER } else { "${b.mark}" }
+    if mark == T3 { s.t3("$key-mark", at, y + (h - MARK) / 2.0, t) }
+    else if mark != "" { s.glyph("$key-mark", at, y + (h - MARK) / 2.0, mark, MARK, ink) }
+    let lead = if mark == "" { 0.0 } else { MARK + sp.inline }
+    s.line("$key-text", at + lead, y + (h - TEXT.line) / 2.0, b.text, TEXT, MEDIUM, ink)
+    w
+}
+
+priv fn Sheet.t3(mut s: Sheet, key: str, x: f32, y: f32, t: nf.page.theme.Theme) {
+    let kind = nf.page.theme.Type { size: 9.0, line: 12.0 }
+    let face = nf.page.metrics.DISPLAY
+    s.add("$key-back", x, y, MARK, MARK, .Box { fill: t.ink, edge: .None, wide: 0.0, radius: MARK_ROUND.min(t.shape.choice_at(MARK)) })
+    let _ = s.line(key, x + (MARK - nf.page.metrics.width(T3, kind.size, face)) / 2.0, y + 2.0, T3, kind, face, t.page)
+}
+
+priv const MARK_ROUND: f32 = 2.0
+
+/// A line that opens and closes what is under it, with its arrow after the text.
+pub struct Fold {
+    pub name: str
+    pub text: str
+    pub face: u8 = 17u8
+    pub open: bool
+    pub msg: nf.page.Msg
+    pub ink: ui.Color
+}
+
+pub fn Sheet.fold(mut s: Sheet, key: str, x: f32, y: f32, f: Fold, t: nf.page.theme.Theme, base: ui.Color) {
+    let sp = t.space
+    let h = sp.control
+    let words = nf.page.metrics.width(f.text, TEXT.size, f.face)
+    let w = words + sp.inline + MARK + 2.0 * sp.control_pad
+    let skin = nf.page.controls.Skin.ghost(t, base, t.shape.control_at(h))
+    s.add(key, x - sp.control_pad, y, w, h, .Press(Press { name: "${f.name}", skin, msg: f.msg.clone(), flags: if f.open { ui.EXPANDED } else { 0u8 } }))
+    s.line("$key-text", x, y + (h - TEXT.line) / 2.0, f.text, TEXT, f.face, f.ink)
+    s.glyph("$key-arrow", x + words + sp.inline, y + (h - MARK) / 2.0, if f.open { nf.page.icon.CHEVRON_UP } else { nf.page.icon.CHEVRON_DOWN }, MARK, f.ink)
+}
+
+/// Where a piece is, for what opens beside it.
+pub fn Sheet.find(s: Sheet, key: str) -> Option<(f32, f32, f32, f32)> {
+    for piece in s.pieces { if piece.key == key { return .Some((piece.x, piece.y, piece.w, piece.h)) } }
+    .None
+}
+
+pub fn Sheet.bottom(s: Sheet) -> f32 {
+    let most: f32 = 0.0
+    for piece in s.pieces { most = most.max(piece.y + piece.h) }
+    most
+}
+
+pub fn hit_id(home: ui.Id, key: str) -> ui.Id { home.child(key).child("hit") }
+
+/// The area a sheet scrolls in, for bringing what gets the keyboard into view.
+pub struct Within {
+    pub area: nf.page.scroller.Area
+    pub from: nf.page.scroller.Offset
+    /// Around the sheet, inside the area.
+    pub pad: f32
+    /// The strip it is in, which moves sideways.
+    pub side: Option<(nf.page.scroller.Area, nf.page.scroller.Offset)> = .None
+}
+
+/// So little of a piece in view counts as out of it. A press must not move what it presses.
+priv const GLIMPSE: f32 = 12.0
+
+priv fn Within.reveal(w: Within, y: f32, h: f32, least: f32) -> Option<nf.page.Msg> {
+    let top = w.pad + y
+    let shown = (top + h).min(w.from.y + w.area.h) - top.max(w.from.y)
+    if shown >= least.min(h) { return .None }
+    let to = w.area.reveal(w.from, top - GLIMPSE, top + h + GLIMPSE)
+    if to == w.from { return .None }
+    .Some(.Piece(.Scroll("${w.area.name}", to)))
+}
+
+priv fn Within.aside(w: Within, x: f32, wide: f32) -> Option<nf.page.Msg> {
+    let .Some((area, from)) = w.side else { return .None }
+    let to = area.within(nf.page.scroller.Offset { x: if x < from.x { x } else { from.x.max(x + wide - area.w) }, y: 0.0 })
+    if to == from { return .None }
+    .Some(.Piece(.Scroll("${area.name}", to)))
+}
+
+/// A stop of the Tab key, and where Tab goes from it when what comes next is out of view:
+/// `pkg/ui` only stops at what can be seen.
+priv struct Stop {
+    id: ui.Id
+    onward: Option<nf.page.Msg> = .None
+    back: Option<nf.page.Msg> = .None
+}
+
+priv fn Within.land(w: Within, p: Piece, id: ui.Id) -> Option<nf.page.Msg> {
+    let list: Vec<nf.page.Msg> = []
+    if w.reveal(p.y, p.h, p.h) is .Some(msg) { list.push(msg.clone()) }
+    if w.aside(p.x, p.w) is .Some(msg) { list.push(msg.clone()) }
+    if list.is_empty() { return .None }
+    list.push(.Focus(id))
+    .Some(.All(move list))
+}
+
+priv fn Within.of_strip(w: Within, p: Piece, area: nf.page.scroller.Area, from: nf.page.scroller.Offset) -> Within {
+    Within { area: w.area.clone(), from: w.from, pad: w.pad + p.y, side: .Some((area.clone(), from)) }
+}
+
+priv fn strip_area(p: Piece, name: str, label: str, inner: f32) -> nf.page.scroller.Area {
+    nf.page.scroller.Area { name: "$name", label: "$label", w: p.w, h: p.h, inner_w: inner, inner_h: p.h }
+}
+
+/// Every stop of a sheet in order, with the way to it when it is out of view.
+priv fn landings(mut out: Vec<(ui.Id, Option<nf.page.Msg>)>, s: nf.page.State, sheet: Sheet, home: ui.Id, within: Within) {
+    for p in sheet.pieces {
+        match p.what {
+            .Press(own) => if own.flags & ui.DISABLED == 0u8 {
+                let id = hit_id(home, p.key)
+                out.push((id, within.land(p, id)))
+            },
+            .Strip { name, label, inner, sheet: held } => {
+                let area = strip_area(p, name, label, inner)
+                landings(mut out, s, held, strip_home(home, p.key, name), within.of_strip(p, area, area.at(s)))
+            }
+            _ => {},
+        }
+    }
+}
+
+/// Where the pieces of a strip hang from.
+pub fn strip_home(home: ui.Id, key: str, name: str) -> ui.Id { home.child(key).child(name).child("down").child("across").child("content") }
+
+priv fn stops(s: nf.page.State, sheet: Sheet, home: ui.Id, within: Option<Within>) -> Vec<Stop> {
+    let out: Vec<Stop> = []
+    let .Some(view) = within else { return out }
+    let list: Vec<(ui.Id, Option<nf.page.Msg>)> = []
+    landings(mut list, s, sheet, home, view)
+    for i in 0..list.len() {
+        let stop = Stop { id: list[i].0 }
+        if i + 1u64 < list.len() { stop.onward = list[i + 1u64].1.clone() }
+        if i > 0u64 { stop.back = list[i - 1u64].1.clone() }
+        if stop.onward is .Some(_) || stop.back is .Some(_) { out.push(move stop) }
+    }
+    out
+}
+
+priv fn heard(own: Press, at: (f32, f32, f32, f32), within: Option<Within>, event: ui.InputEvent) -> ui.Reply<nf.page.Msg> {
+    let spot = nf.page.tips.Spot { x: event.rect.x, y: event.rect.y, w: event.rect.w, h: event.rect.h }
+    let tip: Option<nf.page.Msg> = if own.tip == "" { .None } else { .Some(.Piece(.Tip(.Over("${own.tip}", spot)))) }
+    match event.kind {
+        .Move => {
+            if own.over is .Some((come, _)) { return .Send(come.clone()) }
+            if tip is .Some(msg) { return .Send(msg.clone()) }
+        }
+        .Leave => {
+            if own.over is .Some((_, leave)) { return .Send(leave.clone()) }
+            if own.tip != "" { return .Send(.Piece(.Tip(.Out(spot)))) }
+        }
+        .Focus => {
+            let list: Vec<nf.page.Msg> = []
+            let (x, y, w, h) = at
+            if within is .Some(view) {
+                if view.reveal(y, h, GLIMPSE) is .Some(msg) { list.push(msg.clone()) }
+                if view.aside(x, w) is .Some(msg) { list.push(msg.clone()) }
+            }
+            if tip is .Some(msg) { list.push(msg.clone()) }
+            if !list.is_empty() { return .Send(.All(move list)) }
+        }
+        .Blur => if own.tip != "" { return .Send(.Piece(.Tip(.Out(spot)))) },
+        _ => {},
+    }
+    .Pass
+}
+
+/// Draws the pieces, `pad` away from the corner: some reach a little out of their section.
+pub fn draw(mut v: ui.View<nf.page.Msg>, s: nf.page.State, sheet: Sheet, t: nf.page.theme.Theme, base: ui.Color, pad: f32, within: Option<Within>) {
+    let turns = stops(s, sheet, v.scope_id(), within)
+    pieces(mut v, s, sheet, t, base, pad, within, turns)
+}
+
+priv fn pieces(mut v: ui.View<nf.page.Msg>, s: nf.page.State, sheet: Sheet, t: nf.page.theme.Theme, base: ui.Color, pad: f32, within: Option<Within>, turns: Vec<Stop>) {
+    for i in 0..sheet.pieces.len() { place(mut v, s, sheet.pieces[i], t, base, pad, within, turns) }
+}
+
+priv fn place(mut v: ui.View<nf.page.Msg>, s: nf.page.State, p: Piece, t: nf.page.theme.Theme, base: ui.Color, pad: f32, within: Option<Within>, turns: Vec<Stop>) {
+    let (x, y) = (p.x + pad, p.y + pad)
+    v.col(p.key, ui.Box { w: .Fixed(x + p.w), h: .Fixed(y + p.h), pad: ui.Insets { left: x, right: 0.0, top: y, bottom: 0.0 } }) { mut v => face(mut v, s, p, t, base, within, turns) }
+}
+
+priv fn face(mut v: ui.View<nf.page.Msg>, s: nf.page.State, p: Piece, t: nf.page.theme.Theme, base: ui.Color, within: Option<Within>, turns: Vec<Stop>) {
+    match p.what {
+        .Text { text, kind, face, ink } => nf.page.prose.draw(mut v, "text", text, kind, face, ink, p.w),
+        .Line { text, kind, face, ink } => nf.page.controls.line(mut v, "text", text, kind.size, face, ink, kind.line),
+        .Heading { text, kind, face, ink } => nf.page.controls.line(mut v, "heading", text, kind.size, face, ink, kind.line),
+        .Spaced { text, kind, face, ink, apart } => {
+            nf.page.controls.hidden(mut v, "heading", text)
+            letters(mut v, nf.domain.js_upper(text), kind, face, ink, apart)
+        }
+        .Hidden(text) => nf.page.controls.hidden(mut v, "text", text),
+        .Glyph { mark, ink } => nf.page.controls.glyph(mut v, "mark", mark, p.w, ink),
+        .Avatar(attempt) => nf.page.agent.avatar(mut v, t, base, .Some(attempt.clone())),
+        .Box { fill, edge, wide, radius } => {
+            v.rect("box", ui.Box { w: .Fixed(p.w), h: .Fixed(p.h), style: v.style(ui.Style { bg: .Some(fill), border_w: wide, border: edge, radius }) })
+            v.decorative()
+        }
+        .Bar(parts) => bar(mut v, parts, p.w, p.h, t),
+        .Pill { text, tint } => nf.page.marks.pill(mut v, "pill", p.w, text, tint, false, t, t.space),
+        .Press(own) => {
+            let style = own.skin.style()
+            style.hover_border = own.ring
+            v.button_box("hit", own.name, .Fixed(p.w), .Fixed(p.h), v.style(style), own.msg.clone())
+            if own.flags != 0u8 { v.describe(own.flags, "") }
+            let id = v.scope_id().child("hit")
+            for stop in turns {
+                if stop.id != id { continue }
+                if stop.onward is .Some(msg) { v.on_key(.Tab, ui.Mods {}, msg.clone()) }
+                if stop.back is .Some(msg) { v.on_key(.Tab, ui.Mods { shift: true }, msg.clone()) }
+            }
+            v.on_input { move event => heard(own, (p.x, p.y, p.w, p.h), within, event) }
+        }
+        .Picture { source, alt, radius, size } => nf.page.detail_files.picture(mut v, source, alt, p.w, p.h, radius, size, t),
+        .Strip { name, label, inner, sheet } => {
+            let area = strip_area(p, name, label, inner)
+            let view: Option<Within> = if within is .Some(own) { .Some(own.of_strip(p, area, area.at(s))) } else { .None }
+            nf.page.scroller.draw(mut v, s, area, t) { mut v => pieces(mut v, s, sheet, t, base, 0.0, view, turns) }
+        }
+    }
+}
+
+priv fn letters(mut v: ui.View<nf.page.Msg>, text: str, kind: nf.page.theme.Type, face: u8, ink: ui.Color, apart: f32) {
+    v.stack("letters", ui.Box { w: .Fill, h: .Fixed(kind.line) }) { mut v =>
+        v.decorative()
+        let at: u64 = 0u64
+        let x: f32 = 0.0
+        while at < text.len {
+            let next = at + std.text.decode_char(text, at).len
+            let left = x + nf.page.metrics.width(text[0u64..next], kind.size, face) - nf.page.metrics.width(text[at..next], kind.size, face)
+            v.row("letter$at", ui.Box { w: .Hug, h: .Fixed(kind.line), pad: ui.Insets { left, right: 0.0, top: 0.0, bottom: 0.0 } }) { mut v =>
+                nf.page.controls.line(mut v, "text", text[at..next], kind.size, face, ink, kind.line)
+            }
+            x += apart
+            at = next
+        }
+    }
+}
+
+/// Parts of a whole side by side, with a hair between them.
+priv fn bar(mut v: ui.View<nf.page.Msg>, parts: Vec<(i64, ui.Color)>, w: f32, h: f32, t: nf.page.theme.Theme) {
+    let total: i64 = 0
+    for (count, _) in parts { total += count }
+    let track = v.style(ui.Style { bg: .Some(t.muted), radius: t.shape.control_at(h), clip_children: true })
+    v.row("bar", ui.Box { w: .Fixed(w), h: .Fixed(h), gap: 1.0, style: track }) { mut v =>
+        v.decorative()
+        let room = w - (parts.len().to_f32() - 1.0).max(0.0)
+        for i in 0..parts.len() {
+            let (count, fill) = parts[i]
+            v.rect("part$i", ui.Box { w: .Fixed(room * count.to_f32() / total.to_f32()), h: .Fixed(h), style: v.style(ui.Style { bg: .Some(fill) }) })
+            v.decorative()
+        }
+    }
+}

@@ -1,0 +1,182 @@
+/// The dialog a task's detail shows in: its place in the window, the figures that stay, the overview
+/// that scrolls, and what opens over them. The sections know nothing of it.
+namespace nf.page.detail_frame
+
+priv const SIDE_GAP: f32 = 1.0
+priv const APART: f32 = 4.0
+/// Between what hangs from a button and the window's edge.
+priv const MARGIN: f32 = 8.0
+
+/// Covers what is under an overlay, and closes the overlay when pressed.
+pub fn veil(mut v: ui.View<nf.page.Msg>, key: str, fill: ui.Color) {
+    v.stack("veil-$key", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: true }) }) { mut v =>
+        v.key(.Escape, ui.Mods {}, .Close)
+        v.rect("cover", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(fill) }) })
+        v.on_click(.Close)
+        v.decorative()
+    }
+}
+
+/// The dialog measured: where it goes and the sheets it holds.
+priv struct Plan {
+    x: f32
+    y: f32
+    w: f32
+    h: f32
+    /// The width of its line around: none when it takes the whole window.
+    edge: f32
+    radii: ui.CornerRadii
+    room: f32
+    head: nf.page.detail_sheet.Sheet
+    head_h: f32
+    body: nf.page.detail_sheet.Sheet
+    area: nf.page.scroller.Area
+}
+
+priv fn plan(s: nf.page.State, task: nf.contracts.TaskView, w: f32, h: f32, t: nf.page.theme.Theme) -> Plan {
+    let sp = t.space
+    let base = t.dialog
+    let sheet = w < nf.page.dialog.SHEET
+    let full = s.detail.full && !sheet
+    let edge: f32 = if full { 0.0 } else { 1.0 }
+    let wide = if full || sheet { w } else { nf.page.dialog.WIDEST.min(w - 2.0 * sp.floating_offset) }
+    let room = wide - 2.0 * edge
+    let buttons = if sheet { 1.0 } else { 2.0 }
+    let head = nf.page.detail_sheet.Sheet {}
+    let head_h = nf.page.detail_head.build(mut head, s, task, room, buttons * sp.control_small, t, base)
+    let body = nf.page.detail_sheet.Sheet {}
+    let inner = nf.page.detail_body.build(mut body, s, task, room - 2.0 * sp.surface_pad, t, base) + 2.0 * sp.surface_pad
+    let most = if full { h } else if sheet { h - sp.floating_offset } else { h - 2.0 * sp.floating_offset }
+    let tall = if full { h } else { (2.0 * edge + head_h + 1.0 + inner).min(most) }
+    let round = if full { 0.0 } else { t.shape.floating_at(tall) }
+    let radii = if sheet { ui.CornerRadii.new(round, round, 0.0, 0.0) } else { ui.CornerRadii.new(round, round, round, round) }
+    let area = nf.page.scroller.Area {
+        name: nf.page.detail.AREA, label: "Details of ${task.id}", w: room, h: (tall - 2.0 * edge - head_h - 1.0).max(0.0), inner_w: room, inner_h: inner
+    }
+    Plan {
+        x: ((w - wide) / 2.0).round(), y: if sheet { h - tall } else { ((h - tall) / 2.0).round() }, w: wide, h: tall, edge, radii, room
+        head: move head, head_h, body: move body, area: move area
+    }
+}
+
+pub fn draw(mut v: ui.View<nf.page.Msg>, s: nf.page.State, task: nf.contracts.TaskView, t: nf.page.theme.Theme) {
+    let (w, h) = (v.width(), v.height())
+    let p = plan(s, task, w, h, t)
+    v.stack("detail", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        nf.page.at(mut v, p.x, p.y) { mut v => panel(mut v, s, task, p, t) }
+    }
+    if s.detail.layer is .None { return }
+    layer(mut v, s, task, p, w, h, t)
+}
+
+priv fn panel(mut v: ui.View<nf.page.Msg>, s: nf.page.State, task: nf.contracts.TaskView, p: Plan, t: nf.page.theme.Theme) {
+    let sp = t.space
+    let base = t.dialog
+    let style = v.style(ui.Style {
+        overlay: true, blocks_input: true, bg: .Some(base), border_w: p.edge, border: .Some(t.floating_edge()), radii: .Some(p.radii)
+        shadow_blur: 40.0, shadow_dy: 16.0, shadow_alpha: 0.24
+    })
+    v.stack("task", ui.Box { w: .Fixed(p.w), h: .Fixed(p.h), style }) { mut v =>
+        v.describe_dialog()
+        v.col("inside", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(p.edge) }) { mut v =>
+            v.stack("head", ui.Box { w: .Fixed(p.room), h: .Fixed(p.head_h) }) { mut v => nf.page.detail_sheet.draw(mut v, s, p.head, t, base, 0.0, .None) }
+            v.rect("rule", ui.Box { w: .Fixed(p.room), h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(t.edge_on(base)) }) })
+            v.decorative()
+            overview(mut v, s, p, t)
+        }
+        let side = sp.control_small
+        let inset = p.edge + sp.items
+        let wide = p.w >= nf.page.dialog.SHEET
+        let across = if wide { 2.0 * side + SIDE_GAP } else { side }
+        v.row("corner", ui.Box { w: .Fixed(p.w), h: .Fixed(inset + side), gap: SIDE_GAP, pad: ui.Insets { left: p.w - inset - across, right: inset, top: inset, bottom: 0.0 } }) { mut v =>
+            let skin = nf.page.controls.Skin.ghost(t, base, t.shape.control_at(side))
+            if wide {
+                let (name, mark) = if s.detail.full { ("Restore", nf.page.icon.MINIMIZE) } else { ("Maximize", nf.page.icon.MAXIMIZE) }
+                nf.page.controls.icon_button(mut v, "full", name, mark, side, t.quiet, skin, .Detail(.Full))
+            }
+            nf.page.controls.icon_button(mut v, "close", "Close task details", nf.page.icon.X, side, t.quiet, skin, .Close)
+        }
+    }
+    let _ = task.id
+}
+
+priv fn overview(mut v: ui.View<nf.page.Msg>, s: nf.page.State, p: Plan, t: nf.page.theme.Theme) {
+    let pad = t.space.surface_pad
+    let within = nf.page.detail_sheet.Within { area: p.area.clone(), from: p.area.at(s), pad }
+    nf.page.scroller.draw(mut v, s, p.area, t) { mut v => body(mut v, s, p.body, within, pad, t) }
+    if p.area.last() == (nf.page.scroller.Offset {}) { v.on_input { move _event => ui.Reply<nf.page.Msg>.Pass } }
+}
+
+priv fn body(mut v: ui.View<nf.page.Msg>, s: nf.page.State, sheet: nf.page.detail_sheet.Sheet, within: nf.page.detail_sheet.Within, pad: f32, t: nf.page.theme.Theme) {
+    v.stack("sheet", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        nf.page.detail_sheet.draw(mut v, s, sheet, t, t.dialog, pad, .Some(within.clone()))
+    }
+}
+
+/// Where the button a layer hangs from is in the window.
+priv fn hung_from(s: nf.page.State, p: Plan, t: nf.page.theme.Theme) -> Option<(f32, f32, f32, f32)> {
+    let (left, top) = (p.x + p.edge, p.y + p.edge)
+    match s.detail.layer {
+        .None => .None,
+        .Acceptance => {
+            let .Some((x, y, w, h)) = p.head.find(nf.page.detail_head.ACCEPTANCE) else { return .None }
+            .Some((left + x, top + y, w, h))
+        }
+        .Routes(attempt) => {
+            let .Some((x, y, w, h)) = p.body.find(nf.page.detail_attempts.routes_key(attempt)) else { return .None }
+            let pad = t.space.surface_pad
+            .Some((left + pad + x, top + p.head_h + 1.0 + pad + y - p.area.at(s).y, w, h))
+        }
+    }
+}
+
+priv fn routes_of(task: nf.contracts.TaskView, layer: nf.page.detail.Layer) -> Option<u64> {
+    if layer is .Routes(id) { for i in 0..task.attempts.len() { if task.attempts[i].id == id { return .Some(i) } } }
+    .None
+}
+
+/// The panel under a button, or over it where there is more room. Pinned by a press, it covers the
+/// rest; under the pointer it lets it through.
+priv fn layer(mut v: ui.View<nf.page.Msg>, s: nf.page.State, task: nf.contracts.TaskView, p: Plan, w: f32, h: f32, t: nf.page.theme.Theme) {
+    let .Some((x, y, wide, tall)) = hung_from(s, p, t) else { return }
+    let sp = t.space
+    let own_w = nf.page.detail_head.popover_width(s.detail.layer).min(w - 2.0 * MARGIN)
+    let room = own_w - 2.0 * sp.surface_pad - 2.0
+    let sheet = nf.page.detail_sheet.Sheet {}
+    let slot = nf.page.detail_sheet.Slot { x: 0.0, y: 0.0, w: room }
+    let (title, inner) = if routes_of(task, s.detail.layer) is .Some(at) {
+        ("Earlier routes", nf.page.detail_attempts.routes(mut sheet, task.attempts[at], slot, t))
+    } else {
+        ("Acceptance", nf.page.detail_head.criteria(mut sheet, task, slot, t))
+    }
+    let around = 2.0 + 2.0 * sp.surface_pad + nf.page.theme.TEXT.size + sp.group
+    let (below, above) = (h - MARGIN - y - tall - APART, y - APART - MARGIN)
+    let under = around + inner <= below || below >= above
+    let own_h = (around + inner).min((if under { below } else { above }).max(around))
+    let left = (x + (wide - own_w) / 2.0).min(w - MARGIN - own_w).max(MARGIN)
+    let top = if under { y + tall + APART } else { y - APART - own_h }
+    if s.detail.pinned { veil(mut v, "layer", ui.Color.clear()) }
+    let area = nf.page.scroller.Area { name: "task-layer", label: "$title", w: room, h: own_h - around, inner_w: room, inner_h: inner }
+    v.stack("layer", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: false }) }) { mut v =>
+        nf.page.at(mut v, left, top) { mut v => hung(mut v, s, own_w, own_h, title, area, sheet, t) }
+    }
+}
+
+priv fn hung(mut v: ui.View<nf.page.Msg>, s: nf.page.State, w: f32, h: f32, title: str, area: nf.page.scroller.Area, sheet: nf.page.detail_sheet.Sheet, t: nf.page.theme.Theme) {
+    nf.page.floating(mut v, "panel", t, w, h, t.space.surface_pad, t.space.group) { mut v =>
+        v.describe_dialog()
+        let size = nf.page.theme.TEXT.size
+        nf.page.controls.line(mut v, "heading", title, size, nf.page.metrics.SEMIBOLD, t.ink, size)
+        nf.page.scroller.draw(mut v, s, area, t) { mut v => nf.page.detail_sheet.draw(mut v, s, sheet, t, t.popover, 0.0, .None) }
+    }
+    let own = s.detail.layer.clone()
+    let pinned = s.detail.pinned
+    v.on_input { move event =>
+        if pinned { return ui.Reply<nf.page.Msg>.Pass }
+        match event.kind {
+            .Move => .Send(.Detail(.Over(own.clone()))),
+            .Leave => .Send(.Detail(.Out)),
+            _ => .Pass,
+        }
+    }
+}

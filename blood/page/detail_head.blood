@@ -1,0 +1,161 @@
+/// The top of a task's detail: its name, its figures and its branch.
+namespace nf.page.detail_head
+
+priv const TEXT: nf.page.theme.Type = nf.page.theme.TEXT
+priv const SMALL: nf.page.theme.Type = nf.page.theme.SMALL
+priv const REGULAR: u8 = nf.page.metrics.REGULAR
+priv const MEDIUM: u8 = nf.page.metrics.MEDIUM
+priv const SEMIBOLD: u8 = nf.page.metrics.SEMIBOLD
+priv const MONO: u8 = nf.page.metrics.MONO
+
+/// A line of a title is as high as the browser's 1.375.
+pub fn title_type(sp: nf.page.theme.Space) -> nf.page.theme.Type { nf.page.theme.Type { size: sp.title_small.size, line: sp.title_small.size * 1.375 } }
+
+/// The task's key and its title after it, over as many lines as it takes.
+pub fn title(mut out: nf.page.detail_sheet.Sheet, at: nf.page.detail_sheet.Slot, id: str, name: str, t: nf.page.theme.Theme) -> f32 {
+    let kind = title_type(t.space)
+    let lead = out.line("id", at.x, at.y, id, kind, MONO, t.quiet) + nf.page.metrics.width(" ", kind.size, SEMIBOLD)
+    let first = nf.page.metrics.lines(name, kind.size, SEMIBOLD, at.w - lead)
+    if first.len() <= 1u64 {
+        out.heading("title", at.x + lead, at.y, name, kind, SEMIBOLD, t.ink)
+        return kind.line
+    }
+    out.heading("title", at.x + lead, at.y, name[first[0].from..first[0].to], kind, SEMIBOLD, t.ink)
+    kind.line + out.text("title-more", at.down(kind.line), name[first[1].from..name.len], kind, SEMIBOLD, t.ink)
+}
+
+/// A figure with its name over it.
+priv struct Stat {
+    term: str
+    value: str
+    face: u8 = 16u8
+    mark: Option<nf.contracts.TaskStatus> = .None
+    tip: str = ""
+}
+
+priv const STATUS: f32 = 14.0
+/// An amount stands in a box a little higher than its line.
+priv const AMOUNT: f32 = 22.0
+
+priv fn stats(task: nf.contracts.TaskView) -> Vec<Stat> {
+    let own = nf.view.TaskStats.of(task)
+    [
+        Stat { term: "Status", value: status_word(task.status), mark: .Some(task.status) }
+        Stat { term: "Cost", value: own.cost.text.clone(), face: MEDIUM }
+        Stat { term: "Tokens", value: own.tokens.text.clone(), face: MEDIUM }
+        Stat { term: "Attempts", value: own.attempts.clone() }
+        Stat { term: "Repairs", value: own.repairs.clone() }
+        Stat { term: "Reviews", value: own.reviews.clone() }
+        Stat { term: "People", value: own.people.clone() }
+        Stat { term: "First pass", value: own.first_pass.clone() }
+    ]
+}
+
+priv fn status_word(status: nf.contracts.TaskStatus) -> str { if status is .Review { "Review" } else { nf.page.model.status_label(status) } }
+
+priv fn Stat.size(own: Stat, sp: nf.page.theme.Space) -> (f32, f32) {
+    let lead = if own.mark is .Some(_) { STATUS + sp.inline } else { 0.0 }
+    let w = nf.page.metrics.width(own.term, SMALL.size, REGULAR).max(lead + nf.page.metrics.width(own.value, TEXT.size, own.face))
+    (w, SMALL.line + sp.inline + (if own.face == MEDIUM { AMOUNT } else { TEXT.line }))
+}
+
+priv fn Stat.draw(own: Stat, mut out: nf.page.detail_sheet.Sheet, x: f32, y: f32, t: nf.page.theme.Theme) {
+    let key = "stat-${own.term}"
+    let _ = out.line(key, x, y, own.term, SMALL, REGULAR, t.quiet)
+    let under = y + SMALL.line + t.space.inline
+    let at = x
+    if own.mark is .Some(status) {
+        out.glyph("$key-mark", x, under + (TEXT.line - STATUS) / 2.0, nf.page.marks.status_mark(status), STATUS, nf.page.marks.status_ink(t, status))
+        at = x + STATUS + t.space.inline
+    }
+    let _ = out.line("$key-value", at, under, own.value, TEXT, own.face, t.ink)
+}
+
+pub const ACCEPTANCE: str = "acceptance"
+priv const METER: f32 = 176.0
+priv const BAR: f32 = 8.0
+priv const EDGE: f32 = 2.0
+
+priv fn meter_size(sp: nf.page.theme.Space) -> (f32, f32) { (METER + 2.0 * sp.chip_pad, 2.0 * EDGE + SMALL.line + sp.inline + TEXT.line) }
+
+/// The bar of the criteria, which opens their list.
+priv fn meter(mut out: nf.page.detail_sheet.Sheet, s: nf.page.State, counts: nf.view.AcceptanceCounts, x: f32, y: f32, t: nf.page.theme.Theme, base: ui.Color) {
+    let sp = t.space
+    let (w, h) = meter_size(sp)
+    out.add(ACCEPTANCE, x, y, w, h, .Press(nf.page.detail_sheet.Press {
+        name: "Acceptance: ${counts.text()}", skin: nf.page.controls.Skin.ghost(t, base, t.shape.control_at(h))
+        msg: .Detail(.Show(.Acceptance)), flags: if s.detail.layer is .Acceptance { ui.EXPANDED } else { 0u8 }
+        over: .Some((.Detail(.Over(.Acceptance)), .Detail(.Out)))
+    }))
+    let left = x + sp.chip_pad
+    let _ = out.line("acceptance-title", left, y + EDGE, "Acceptance", SMALL, REGULAR, t.quiet)
+    let under = y + EDGE + SMALL.line + sp.inline
+    let score = "${counts.pass}/${counts.total()}"
+    let words = nf.page.metrics.width(score, TEXT.size, MEDIUM)
+    let parts: Vec<(i64, ui.Color)> = []
+    if counts.pass > 0 { parts.push((counts.pass, t.tint(.Success).solid)) }
+    if counts.fail > 0 { parts.push((counts.fail, t.tint(.Destructive).solid)) }
+    if counts.unverified > 0 { parts.push((counts.unverified, t.quiet)) }
+    out.add("acceptance-bar", left, under + (TEXT.line - BAR) / 2.0, METER - sp.inline - words, BAR, .Bar(move parts))
+    let _ = out.line("acceptance-score", left + METER - words, under, score, TEXT, MEDIUM, t.ink)
+}
+
+/// The figures wrap by themselves, and the meter stands beside them when there is room.
+priv fn figures(mut out: nf.page.detail_sheet.Sheet, s: nf.page.State, task: nf.contracts.TaskView, at: nf.page.detail_sheet.Slot, t: nf.page.theme.Theme, base: ui.Color) -> f32 {
+    let sp = t.space
+    let list = stats(task)
+    let sizes: Vec<(f32, f32)> = [own.size(sp) for own in list]
+    let natural: f32 = 0.0 - sp.section
+    for (w, _) in sizes { natural += w + sp.section }
+    let places = nf.page.detail_sheet.flow(sizes, at.w, sp.section, sp.items, false)
+    let (wide, tall) = meter_size(sp)
+    let around: Vec<(f32, f32)> = [(natural.min(at.w), places.h), (wide, tall)]
+    let both = nf.page.detail_sheet.flow(around, at.w, sp.section, sp.items, true)
+    for i in 0..list.len() { list[i].draw(mut out, at.x + places.at[i].0, at.y + both.at[0].1 + places.at[i].1, t) }
+    let counts = nf.view.AcceptanceCounts.of(nf.view.with_stale_acceptance(task.acceptance))
+    meter(mut out, s, counts, at.x + both.at[1].0, at.y + both.at[1].1, t, base)
+    both.h
+}
+
+/// Everything over the line that parts it from the body; gives its height with its own margins.
+pub fn build(mut out: nf.page.detail_sheet.Sheet, s: nf.page.State, task: nf.contracts.TaskView, w: f32, controls: f32, t: nf.page.theme.Theme, base: ui.Color) -> f32 {
+    let sp = t.space
+    let at = nf.page.detail_sheet.Slot { x: sp.surface_pad, y: sp.group, w: w - 2.0 * sp.surface_pad }
+    let y = title(mut out, nf.page.detail_sheet.Slot { x: at.x, y: at.y, w: at.w - controls }, task.id, task.title, t) + sp.items
+    y += figures(mut out, s, task, at.down(y), t, base) + sp.items
+    y += nf.page.detail_git.line(mut out, s, at.down(y), t, base)
+    2.0 * sp.group + y
+}
+
+priv const LIST: f32 = 448.0
+priv const ROUTES: f32 = 288.0
+
+pub fn popover_width(layer: nf.page.detail.Layer) -> f32 { if layer is .Acceptance { LIST } else { ROUTES } }
+
+priv fn criterion(mut out: nf.page.detail_sheet.Sheet, key: str, own: nf.contracts.AcceptanceItemView, at: nf.page.detail_sheet.Slot, t: nf.page.theme.Theme) -> f32 {
+    let sp = t.space
+    let (mark, ink, word): (str, ui.Color, str) = match own.result {
+        .Pass => (nf.page.icon.CHECK, t.tint(.Success).solid, "Passed"),
+        .Fail => (nf.page.icon.X, t.tint(.Destructive).solid, "Failed"),
+        .Unverified => (nf.page.icon.CIRCLE_DASHED, t.quiet, "Not verified"),
+    }
+    out.glyph("$key-mark", at.x, at.y + 2.0, mark, 16.0, ink)
+    out.hidden("$key-result", at.x, at.y, word)
+    let words = nf.page.detail_sheet.Slot { x: at.x + 16.0 + sp.inline, y: at.y, w: at.w - 16.0 - sp.inline }
+    let h = out.text(key, words, own.text, TEXT, REGULAR, t.ink)
+    if own.evidence is .Some(evidence) {
+        if evidence != "" { h += sp.inline + out.text("$key-evidence", words.down(h + sp.inline), evidence, SMALL, REGULAR, t.quiet) }
+    }
+    h
+}
+
+/// The criteria, each with its result and what proves it.
+pub fn criteria(mut out: nf.page.detail_sheet.Sheet, task: nf.contracts.TaskView, at: nf.page.detail_sheet.Slot, t: nf.page.theme.Theme) -> f32 {
+    let list = nf.view.with_stale_acceptance(task.acceptance)
+    let y: f32 = 0.0
+    for i in 0..list.len() {
+        if i > 0u64 { y += t.space.items }
+        y += criterion(mut out, "criterion$i", list[i], at.down(y), t)
+    }
+    y
+}
