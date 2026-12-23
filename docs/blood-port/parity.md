@@ -137,11 +137,16 @@ de algún error del sistema. Las casillas de cada lista se marcan línea a líne
 |---|---|---|---|
 | Consumo y política, datos inventados | `blood/usage/fixtures/compare-usage.mjs` | 11.956 de 11.956 respuestas y 26.444 de 26.444 filas | `integrations.md` 2.1 a 2.7, 3.1 a 3.4, 4.6 y 4.7 |
 | Consumo, copia de la base real | El mismo, con otra carpeta | 900 de 900 respuestas y 110.848 de 110.848 filas | Las mismas |
-| Intentos, revisión y avisos | `blood/work/fixtures/compare-tests.mjs` | 3.661 de 3.661 operaciones de los propios tests de la TS | `store.md` 3.7 a 3.16, 4.8, 4.14 y 5; `integrations.md` 1.6 a 1.8 |
-| CLI con datos | `blood/cli/fixtures/compare-tests.mjs` | 5.241 de 5.241 llamadas, 9 de ellas con diferencias conocidas | `cli.md` 1.2 a 1.7, 2 sin `board`, `serve` ni `setup`, y 3 |
-| CLI, líneas sueltas | `blood/cli/fixtures/compare-cli.mjs` | 1.663 de 1.663, byte a byte | Las mismas |
+| Intentos, revisión y avisos | `blood/work/fixtures/compare-tests.mjs` | 3.675 de 3.675 operaciones de los propios tests de la TS y de casos añadidos | `store.md` 3.7 a 3.16, 4.8, 4.14 y 5; `integrations.md` 1.6 a 1.8 |
+| CLI con datos | `blood/cli/fixtures/compare-tests.mjs` | 6.011 de 6.011 llamadas, 15 de ellas con diferencias conocidas | `cli.md` 1.2 a 1.7, 2 sin `board`, `serve` ni `setup`, y 3 |
+| CLI, líneas sueltas | `blood/cli/fixtures/compare-cli.mjs` | 1.663 de 1.663, byte a byte. De 23 almacenes, 21 iguales y 2 con el texto de un error del sistema | Las mismas |
 | Servidor con datos | `blood/board/fixtures/compare.mjs` | 524 peticiones: 503 iguales y 21 diferencias conocidas. 538 comprobaciones con datos y escrituras, iguales | `server.md`, `integrations.md` 3.4, 5.6, 6.2 y 6.6 |
-| `board`, `setup` y `serve` | `blood/cli/fixtures/compare-commands.mjs` | 68 de 68 | `cli.md` 2, esas órdenes |
+| `board`, `setup`, `serve` y un git que falla a mitad | `blood/cli/fixtures/compare-commands.mjs` | 98 de 98 | `cli.md` 2, esas órdenes |
+| Mensajes de la consola y ficheros protegidos | `blood/cli/fixtures/compare-console.ps1` | 18 de 18 | `cli.md` 1.2 y 2 |
+| Cambio de versión, datos inventados | `blood/cli/fixtures/compare-versions.mjs` | 339 de 339 al migrar de v1 a v17, 446 de 446 al alternar las dos versiones y 3 de 3 con las dos a la vez | `store.md` 1 y 2 |
+| Cambio de versión, copia de la base real | El mismo | 109.911 filas y 1.064 lecturas, ninguna distinta | Las mismas |
+| Listas de valores y códigos de error | `blood/contracts/fixtures/compare-words.mjs` | 97 listas y 78 códigos | `cli.md` 1.8 y 1.9 |
+| Tests de la TS contra el ejecutable | `blood/cli/fixtures/on-blood.ts` | 237 de 241. Fallan dos por los huecos 19 y 38, y dos que inyectan un módulo JavaScript en el servidor | `cli.md` 5 |
 | Lecturas de la copia de la base real | `blood/board/fixtures/measure-home.mjs` | 970 de 970 | Rutas de lectura |
 | Diffs del front | `blood/view/fixtures/compare.mjs` | 400 de 400 parches y 55 de 55 ficheros enteros | `ui.md` 6.3 |
 | Store, base real | Grabación y repetición, fuera del repo | 3.189 lecturas y 12.420 escrituras, todas | `store.md` 1.9 a 1.11 y 3.1 a 3.19 |
@@ -184,6 +189,7 @@ Hora local del 2026-12-23. La espera se cuenta aparte.
 | 3j. Telemetry | 13:09 | 13:54 | 45 min | Un subagente Opus |
 | 3k. Peticiones de la página al servidor y ajustes guardados | 13:09 | 14:52 | 91 min | El agente de 3e. Sin contar una pausa de 12 min |
 | 3l. Unión de todo, cambios de Git en el detalle y sombras | 14:21 | 15:20 | 59 min | El coordinador |
+| 4a. Store y CLI: listas línea a línea y cambio de versión | 15:13 | 18:05 | 120 min | Un subagente Opus. Sin contar la pausa de 15:28 a 16:20 |
 | 4. Tests y mediciones | | | | |
 
 ## Repaso final del front
