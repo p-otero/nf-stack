@@ -244,10 +244,38 @@ describe("what git still holds", () => {
     writeFileSync(join(work, "loose.txt"), "x");
     await ask();
     commit(work, "one.txt");
-    commit(f.root, "main.txt");
+    const onMain = commit(f.root, "main.txt");
     git(work, "merge", "-q", "--no-edit", "main");
     await ask();
-    await f.store.updateAttempt(f.projectId, key, { worktree: join(work, "absent") });
+    await f.store.updateAttempt(f.projectId, key, { worktree: join(work, "absent"), addCommits: [git(work, "rev-parse", "HEAD")] });
     await ask();
+    await f.store.updateAttempt(f.projectId, key, { addCommits: [onMain] });
+    await ask();
+  });
+
+  test("the approval a screen's change already has", async () => {
+    const { f, base, work } = await lab();
+    const task = await addTask(f);
+    const { key } = await startImpl(f, task.key, { baseCommit: base });
+    commit(work, "page.tsx", "one\ntwo\n");
+    await f.store.updateAttempt(f.projectId, key, { branch: "feat/lamp" });
+    const attempts = await f.store.listAttempts(f.projectId, task.key);
+    const [first] = await f.store.listEvents(f.projectId, task.key);
+    const event = (to_status, note, minutes, kind = "ui_change") => ({ ...first, kind, to_status, note, created_at: new Date(Date.parse(attempts[0].started_at) + minutes * 60_000).toISOString() });
+    const review = { paths: ["**/*.tsx"], maxChangedLines: 20, maxChangedFiles: 3, newScreens: "human", themeOrTokens: "human" };
+    for (const events of [
+      [],
+      [event("done", "approved", 1)],
+      [event("done", "approved before", -1)],
+      [event("review", "looked at", 1)],
+      [event("done", "approved", 1), event("review", "looked at", 2)],
+      [event("done", "one", 1), event("done", "two", 2)],
+      [event("done", "accepted", 1, "status_changed")],
+      [event("done", null, 1)],
+    ])
+      for (const policy of [review, { ...review, newScreens: "coordinator" }, null]) {
+        await attempted(f, core.taskUiChange({ root: f.root, attempts, review: policy, events }));
+        await attempted(f, core.uiChangeOf({ root: f.root, attempts, review: policy, events }));
+      }
   });
 });
