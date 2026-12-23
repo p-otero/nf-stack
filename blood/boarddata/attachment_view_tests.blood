@@ -1,0 +1,29 @@
+namespace nf.boarddata
+
+priv fn striped(w: u32, h: u32) -> image.Image {
+    let pixels: Vec<u8> = Vec.with_capacity(w.to_u64() * h.to_u64() * 4)
+    for y in 0..h { for x in 0..w { pixels.push((x & 255).to_u8()); pixels.push((y & 255).to_u8()); pixels.push(90); pixels.push(255) } }
+    image.Image { w, h, pixels }
+}
+
+test "a thumbnail keeps the shape of a wide image and leaves a small one its size" {
+    let wide = image.decode(small_jpeg(image.png.encode(striped(800, 401))?.view_of())?.view_of(), image.Caps {})?
+    assert wide.w == 320 && wide.h == 160
+    let small = image.decode(small_jpeg(image.png.encode(striped(30, 9))?.view_of())?.view_of(), image.Caps {})?
+    assert small.w == 30 && small.h == 9
+}
+
+test "what a tool wrote after the end of a PNG is not part of it" {
+    let png = image.png.encode(striped(30, 9))?
+    let whole = png.len()
+    for c in b"a note of the tool" { png.push(c) }
+    assert image_end(png.view_of()) == whole
+    assert image.decode(small_jpeg(png.view_of())?.view_of(), image.Caps {})?.w == 30
+    assert image_end(png.view_of()[0..whole - 5]) == whole - 5
+    assert image_end(b"GIF89a, not a PNG") == 17
+}
+
+test "a file that is no image gives no thumbnail" {
+    let made: Result<Vec<u8>, image.Error> = try small_jpeg(b"plain text")
+    assert made is .Err(_)
+}

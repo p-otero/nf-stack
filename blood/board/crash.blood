@@ -1,0 +1,27 @@
+namespace nf.board
+
+priv const STD_ERROR_HANDLE: i32 = -12
+priv const INVALID_HANDLE: u64 = 0xffff_ffff_ffff_ffff
+/// FILE_APPEND_DATA with SYNCHRONIZE, without which nothing is written.
+priv const APPEND_ACCESS: u32 = 0x0010_0004
+priv const SHARE_ALL: u32 = 7
+priv const OPEN_ALWAYS: u32 = 4
+priv const NORMAL_FILE: u32 = 128
+
+/// Where Blood writes what a program dies of. It asks Windows for the stream at that moment.
+pub shareable extern service ErrorStream {
+    priv fn create_file(@ptr path: [u16], access: u32, share: u32, security: u64, how: u32, flags: u32, template: u64) -> u64 = "CreateFileW";
+    priv fn set_std_handle(which: i32, handle: u64) -> i32 = "SetStdHandle";
+}
+
+/// Sends this process's standard error to the server's log for as long as it lives: a background
+/// server has no console, so a crash would leave no trace.
+pub fn keep_crashes(home: str) needs { ErrorStream } {
+    let path: Vec<u16> = std.utf16.utf8_to_utf16(log_file(home))
+    path.push(0)
+    let handle = ErrorStream.create_file(path.view_of(), APPEND_ACCESS, SHARE_ALL, 0, OPEN_ALWAYS, NORMAL_FILE, 0)
+    if handle != INVALID_HANDLE { let _ = ErrorStream.set_std_handle(STD_ERROR_HANDLE, handle) }
+}
+
+/// Lines a crash adds under the one with its cause.
+priv fn is_backtrace(line: str) -> bool { line == "backtrace:" || line.starts_with("  #") }

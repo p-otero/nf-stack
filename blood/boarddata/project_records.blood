@@ -1,0 +1,136 @@
+namespace nf.boarddata
+
+fn unknown_quantity() -> nf.contracts.Quantity { nf.contracts.Quantity { value: .None, quality: .Unknown } }
+
+/// A sum that is known only when some event reported it: no row means unknown, never zero.
+@derive(Copy)
+priv struct Tally {
+    sum: f64 = 0.0,
+    known: bool = false,
+}
+
+priv fn Tally.add(mut tally: Tally, tokens: Option<i64>) {
+    let .Some(n) = tokens else { return }
+    tally.sum += n.to_f64()
+    tally.known = true
+}
+
+priv fn Tally.quantity(tally: Tally) -> nf.contracts.Quantity {
+    if tally.known { nf.contracts.Quantity { value: .Some(tally.sum), quality: .Measured } } else { unknown_quantity() }
+}
+
+/// The usage of some events, summed. Pi reports what it charged, LiteLLM prices the rest. T3
+/// subagent aggregates carry no price and stay out, as in `nf stats`. An unpriced event next to
+/// priced ones makes the cost a floor, so it is estimated rather than measured.
+priv struct UsageTally {
+    events: i64 = 0,
+    input: Tally = Tally {},
+    output: Tally = Tally {},
+    cache_read: Tally = Tally {},
+    cache_write: Tally = Tally {},
+    reasoning: Tally = Tally {},
+    cost: f64 = 0.0,
+    costed: i64 = 0,
+    priced: i64 = 0,
+    estimated: bool = false,
+    latest: Option<i64> = .None,
+}
+
+priv fn UsageTally.add(mut tally: UsageTally, row: nf.store.StatsEventRow, at: Option<i64>) {
+    tally.events += 1
+    if at is .Some(ms) && (tally.latest is .None || ms > (tally.latest ?? ms)) { tally.latest = .Some(ms) }
+    if nf.domain.is_aggregate_source_key(row.source_key) { return }
+    tally.input.add(row.input_tokens)
+    tally.output.add(row.output_tokens)
+    tally.cache_read.add(row.cache_read_tokens)
+    tally.cache_write.add(row.cache_write_tokens)
+    tally.reasoning.add(row.reasoning_tokens)
+    tally.costed += 1
+    if row.cost_usd is .Some(cost) {
+        tally.priced += 1
+        tally.cost += cost
+        if row.cost_quality.value is .Estimated { tally.estimated = true }
+    }
+}
+
+priv fn UsageTally.cost_quantity(tally: UsageTally) -> nf.contracts.Quantity {
+    if tally.priced == 0 { return unknown_quantity() }
+    let value: Option<f64> = .Some(nf.domain.round_to(tally.cost, 12))
+    if tally.priced < tally.costed || tally.estimated {
+        nf.contracts.Quantity { value, quality: .Estimated, source: .Some("litellm") }
+    } else {
+        nf.contracts.Quantity { value, quality: .Measured, source: .Some("pi") }
+    }
+}
+
+priv fn UsageTally.summary(tally: UsageTally, duration_ms: Option<i64>) -> nf.contracts.UsageSummary {
+    let duration: Option<nf.contracts.Quantity> = if duration_ms is .Some(ms) { .Some(nf.contracts.Quantity { value: .Some(ms.to_f64()), quality: .Derived }) } else { .None }
+    nf.contracts.UsageSummary {
+        inputTokens: tally.input.quantity(),
+        outputTokens: tally.output.quantity(),
+        cacheReadTokens: tally.cache_read.quantity(),
+        cacheWriteTokens: tally.cache_write.quantity(),
+        reasoningTokens: tally.reasoning.quantity(),
+        costUsd: tally.cost_quantity(),
+        durationMs: duration,
+    }
+}
+
+priv fn duration_of(attempt: nf.contracts.Attempt) -> Option<i64> needs { std.sys.Clock } {
+    let .Some(ended) = attempt.ended_at else { return .None }
+    let .Some(start) = nf.usage.instant_ms(attempt.started_at) else { return .None }
+    let .Some(end) = nf.usage.instant_ms(ended) else { return .None }
+    if end < start { .None } else { .Some(end - start) }
+}
+
+/// What an attempt's usage events say: their totals and the newest of them.
+@derive(Eq, Show)
+pub struct RecordedUsage {
+    pub usage: Option<nf.contracts.UsageSummary> = .None,
+    pub last_activity_at: Option<str> = .None,
+}
+
+/// One project's side of the board that only the store changes, usage already summed.
+pub struct ProjectRecords {
+    pub records: nf.store.BoardRecords,
+    /// Per attempt id.
+    pub attempt_usage: Map<str, RecordedUsage>,
+    /// Per task id, for tasks with usage.
+    pub task_usage: Map<str, nf.contracts.UsageSummary>,
+}
+
+pub fn load_project_records(project_id: str) -> ProjectRecords needs { sql.Db, nf.sqlite.Info, std.sys.Clock } fails { nf.contracts.NfError } {
+    let records = nf.store.select_board_records(project_id)?
+    let ids: Vec<str> = []
+    let place: Map<str, u64> = Map.new()
+    let owned: Vec<Vec<u64>> = []
+    for task in records.tasks {
+        for attempt in records.attempts.lookup(task.id) ?? [] {
+            place.insert(attempt.id.clone(), ids.len())
+            ids.push(attempt.id.clone())
+            owned.push([])
+        }
+    }
+    let rows = if ids.is_empty() { [] } else { nf.store.select_stats_events(.Attempts { ids })? }
+    for at in 0..rows.len() {
+        if place.lookup(rows[at].attempt_id ?? "") is .Some(owner) { owned[owner].push(at) }
+    }
+    let attempt_usage: Map<str, RecordedUsage> = Map.new()
+    let task_usage: Map<str, nf.contracts.UsageSummary> = Map.new()
+    for task in records.tasks {
+        let all = UsageTally {}
+        for attempt in records.attempts.lookup(task.id) ?? [] {
+            let own = UsageTally {}
+            for at in owned[place.lookup(attempt.id) ?? 0] {
+                let when = nf.usage.instant_ms(rows[at].ts)
+                own.add(rows[at], when)
+                all.add(rows[at], .None)
+            }
+            let latest: Option<str> = if own.latest is .Some(ms) { .Some(nf.domain.iso_text(ms)) } else { .None }
+            let usage: Option<nf.contracts.UsageSummary> = if own.events == 0 { .None } else { .Some(own.summary(duration_of(attempt))) }
+            attempt_usage.insert(attempt.id.clone(), RecordedUsage { usage, last_activity_at: latest })
+        }
+        if all.events > 0 { task_usage.insert(task.id.clone(), all.summary(.None)) }
+    }
+    ProjectRecords { records, attempt_usage, task_usage }
+}

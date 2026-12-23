@@ -1,0 +1,113 @@
+namespace nf.boarddata
+
+priv const AT: str = "2026-01-01T12:00:00.000Z"
+priv const REMOTE: str = "https://github.com/o/demo.git"
+priv const HUB: str = "https://github.com/o/demo"
+
+priv fn at_path(folder: str, name: str) -> str { std.path.normalize_in(std.path.host_flavor(), "$folder/$name") }
+
+priv fn said<T>(result: Result<T, nf.contracts.NfError>) -> str {
+    match result { .Ok(_) => "accepted", .Err(e) => "${e.code}: ${e.message}" }
+}
+
+/// A `gh` that answers what it is told to and keeps what it was asked.
+priv struct GhState {
+    installed: bool = true,
+    tokens: Map<str, str> = Map.new(),
+    list: Option<str> = .None,
+    view: Option<str> = .None,
+    calls: Vec<str> = [],
+}
+
+priv fn as_token(token: Option<str>) -> str { if token is .Some(value) { " as $value" } else { "" } }
+
+priv layer FakeGh(fake: std.sync.Shared<std.sync.Mutex<GhState>>): Gh {
+    fn read(args: Vec<str>, token: Option<str>) -> Option<str> {
+        fake.with_mutex(|mut gh: GhState| -> Option<str> {
+            if !gh.installed { return .None }
+            gh.calls.push("${std.text.join(args, " ")}${as_token(token)}")
+            if args[0] == "--version" { return .Some("gh version 2") }
+            if args[1] == "list" { gh.list.clone() } else { gh.view.clone() }
+        })
+    }
+    fn token(owner: str) -> Option<str> {
+        fake.with_mutex(|mut gh: GhState| -> Option<str> {
+            gh.calls.push("token of $owner")
+            gh.tokens.lookup(owner)
+        })
+    }
+}
+
+priv fn asked(fake: std.sync.Shared<std.sync.Mutex<GhState>>) -> Vec<str> {
+    fake.with_mutex(|mut gh: GhState| -> Vec<str> { gh.calls.clone() })
+}
+
+/// One pull request as `gh pr list --json` prints it.
+priv fn pull(number: i64, state: str, head: str, base: str, draft: bool) -> str {
+    "{\"number\":$number,\"url\":\"$HUB/pull/$number\",\"state\":\"$state\",\"isDraft\":$draft,\"baseRefName\":\"$base\",\"headRefName\":\"$head\",\"mergedAt\":null}"
+}
+
+priv fn listed(pulls: Vec<str>) -> Option<str> { .Some("[${std.text.join(pulls, ",")}]") }
+
+/// The wall clock moved by `ms`.
+priv layer Later(ms: i64): std.sys.Clock needs { std.sys.Clock } {
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: std.sys.Clock.wall().ns + ms * 1_000_000 } }
+    ..
+}
+
+/// Writes for the tests only, on repositories they create.
+priv fn git(cwd: str, args: Vec<str>) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let command = std.sys.command("git")
+    for setting in ["user.name=Test", "user.email=test@example.test", "commit.gpgsign=false", "core.autocrlf=false"] {
+        command.args.push("-c")
+        command.args.push(setting.clone())
+    }
+    for arg in args { command.args.push(arg.clone()) }
+    command.cwd = cwd.clone()
+    nf.domain.js_trim(std.sys.Process.run(command)?.stdout)
+}
+
+priv fn commit(repo: str, name: str) -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    std.sys.write_text(at_path(repo, name), "$name\n")?
+    let _ = git(repo, ["add", "-A"])?
+    let _ = git(repo, ["commit", "-q", "-m", "Add $name"])?
+    git(repo, ["rev-parse", "HEAD"])?
+}
+
+/// `main` with a commit after the branch `feature/x`, whose own commit is returned.
+priv fn feature_branch(root: str) -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    std.sys.Fs.make_dir_all(root)?
+    let _ = git(root, ["init", "-q", "-b", "main"])?
+    let _ = commit(root, "base.txt")?
+    let _ = git(root, ["checkout", "-q", "-b", "feature/x"])?
+    let feature = commit(root, "feature.txt")?
+    let _ = git(root, ["checkout", "-q", "main"])?
+    let _ = commit(root, "main.txt")?
+    feature
+}
+
+priv fn merge(root: str, from: str, into: str) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let _ = git(root, ["checkout", "-q", into.clone()])?
+    let _ = git(root, ["merge", "-q", "--no-ff", "-m", "merge $from into $into", from.clone()])?
+}
+
+priv fn new_project(root: str) -> str needs { nf.store.Store, std.sys.Fs } fails { nf.contracts.NfError } {
+    nf.store.register_project(nf.store.RegisterProjectInput { name: .Some("demo"), prefix: .Some("T"), root_path: root.clone(), remote_url: .Some(REMOTE) })?.project.id
+}
+
+priv fn new_task(project: str, title: str, ui: bool) -> str needs { nf.store.Store } fails { nf.contracts.NfError } {
+    nf.store.add_task(project, nf.store.AddTaskInput { title: title.clone(), goal: "Something observable", acceptance: ["it works"], ui })?.key.clone()
+}
+
+priv fn started(project: str, task: str) -> nf.contracts.Attempt needs { nf.store.Store } fails { nf.contracts.NfError } {
+    nf.store.start_attempt(project, task, nf.store.StartAttemptInput { kind: "implementation", mechanism: "direct", provider: .Some("codex"), model: .Some("model-x"), reason: .Some("test") })?
+}
+
+/// A task left in review by an attempt that did what was asked.
+priv fn reviewed_task(project: str, ui: bool) -> str needs { nf.store.Store } fails { nf.contracts.NfError } {
+    let task = new_task(project, "A task", ui)?
+    let attempt = started(project, task)?
+    let _ = nf.store.check_item(project, task, 1, "pass", .Some("ok"), .Coordinator)?
+    let _ = nf.store.finish_attempt(project, attempt.key, nf.store.FinishAttemptInput { status: "succeeded" })?
+    task
+}

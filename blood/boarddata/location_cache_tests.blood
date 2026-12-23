@@ -1,0 +1,70 @@
+namespace nf.boarddata
+
+priv const TTL_MS: i64 = 60_000
+
+priv fn lists(fake: std.sync.Shared<std.sync.Mutex<GhState>>) -> u64 { [call.clone() for call in asked(fake) if call.starts_with("pr list")].len() }
+
+priv fn state_of(cache: LocationCache) -> str needs { Gh, std.sys.Clock } {
+    let fact = cache.pull_request(.Href { repository: nf.domain.github_repository(.Some(REMOTE)), href: "$HUB/pull/7" })
+    if fact is .Some(it) { nf.contracts.Literal.text(it.state) } else { "none" }
+}
+
+priv fn now_says(fake: std.sync.Shared<std.sync.Mutex<GhState>>, state: str) {
+    fake.with_mutex(|mut gh: GhState| -> () { gh.list = listed([pull(7, state, "feature/x", "main", false)]) })
+}
+
+test "an old answer is served until one refresh reads its replacement" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let fake = std.sync.Shared.new_mutex(GhState {})
+        defer std.sync.Shared.release_mutex(move fake)
+        now_says(fake, "OPEN")
+        let cache = LocationCache.new(TTL_MS)
+        defer LocationCache.release(move cache)
+        provide { FakeGh(fake), nf.sources.Git.Installed(nf.sources.read_only_env()) } {
+            assert state_of(cache) == "open"
+            now_says(fake, "MERGED")
+            cache.refresh()
+            assert state_of(cache) == "open" && lists(fake) == 1
+            provide { Later(TTL_MS + 1_000) } {
+                cache.refresh()
+                assert state_of(cache) == "open" && lists(fake) == 1
+                scope {
+                    let other = fork { cache.refresh() }
+                    cache.refresh()
+                    let _ = std.tasks.Task.join(move other)
+                }
+                assert state_of(cache) == "merged" && lists(fake) == 2
+                cache.refresh()
+                assert lists(fake) == 2
+            }
+        }
+    }
+}
+
+test "git answers are kept too, and a question nobody asked is not" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("nf-kept")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = at_path(dir.path(), "repo")
+        let feature = feature_branch(root)?
+        let fake = std.sync.Shared.new_mutex(GhState { installed: false })
+        defer std.sync.Shared.release_mutex(move fake)
+        let cache = LocationCache.new(TTL_MS)
+        defer LocationCache.release(move cache)
+        provide { FakeGh(fake), nf.sources.Git.Installed(nf.sources.read_only_env()) } {
+            provide { Located.Cached(cache) } {
+                assert !git_holds(root, feature, "refs/heads/main") && git_first_tag(root, "v*", feature) is .None
+            }
+            merge(root, "feature/x", "main")?
+            let _ = git(root, ["tag", "v1"])?
+            provide { Later(TTL_MS + 1_000) } {
+                provide { Located.Cached(cache) } {
+                    assert !git_holds(root, feature, "refs/heads/main")
+                    cache.refresh()
+                    assert git_holds(root, feature, "refs/heads/main") && git_first_tag(root, "v*", feature) == .Some("v1")
+                }
+                assert state_of(cache) == "none"
+            }
+        }
+    }
+}

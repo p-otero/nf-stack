@@ -1,0 +1,227 @@
+namespace nf.boarddata
+
+/// How many of a repository's newest pull requests one query reads: the recorded ones sit well
+/// inside that window, and an older href costs one lookup of its own.
+priv const BATCH_LIMIT: str = "100"
+priv const MAX_GH_BYTES: u64 = 8_388_608
+priv const GH_TIMEOUT_NS: u64 = 4_000_000_000
+
+@derive(Eq, Show)
+pub struct PullRequestFact {
+    pub href: str,
+    pub state: nf.contracts.TaskLinkState,
+    pub base_branch: Option<str>,
+}
+
+@derive(Eq, Show)
+pub enum PullRequestAsk {
+    Href { repository: Option<nf.domain.GitHubRepository>, href: str },
+    Head { repository: Option<nf.domain.GitHubRepository>, branch: str },
+}
+
+/// The installed `gh`. It only answers questions: nothing of it changes GitHub or its own config.
+pub shareable service Gh {
+    /// Its output, or none when it is missing, refuses, or takes too long.
+    fn read(args: Vec<str>, token: Option<str>) -> Option<str>
+    /// The token of the account signed in as `owner`; one that was found is kept for the process.
+    fn token(owner: str) -> Option<str>
+}
+
+priv fn no_tokens() -> std.sync.Mutex<Map<str, str>> { std.sync.Mutex.new<Map<str, str>>(Map.new()) }
+
+priv fn forget_tokens(move known: std.sync.Mutex<Map<str, str>>) { let _ = std.sync.Mutex.into_inner(move known) }
+
+/// `env` is the environment of this process.
+pub layer Gh.Installed(env: Vec<str>): Gh needs { std.sys.Process } {
+    let known: std.sync.Mutex<Map<str, str>> = no_tokens()
+    defer forget_tokens(move known)
+
+    fn read(args: Vec<str>, token: Option<str>) -> Option<str> { run_gh(env, args, token) }
+    fn token(owner: str) -> Option<str> {
+        known.with { mut kept =>
+            if kept.lookup(owner) is .Some(token) { return .Some(token.clone()) }
+            let printed = nf.domain.js_trim(run_gh(env, ["auth", "token", "--user", owner.clone()], .None) ?? "")
+            if printed.is_empty() { return .None }
+            kept.insert(owner.clone(), printed.clone())
+            .Some(printed)
+        }
+    }
+}
+
+priv fn run_gh(env: Vec<str>, args: Vec<str>, token: Option<str>) -> Option<str> needs { std.sys.Process } {
+    let command = std.sys.command("gh")
+    command.args = args.clone()
+    if token is .Some(value) {
+        let own: Vec<str> = [entry.clone() for entry in env if !std.text.ascii_lower_str(entry).starts_with("gh_token=")]
+        own.push("GH_TOKEN=$value")
+        command.env = .Some(own)
+    }
+    command.timeout_ns = GH_TIMEOUT_NS
+    let ran = try std.sys.run_bytes(command, MAX_GH_BYTES)
+    let .Ok(done) = ran else { return .None }
+    if done.timed_out || done.truncated || !(done.status is .Code(0)) { return .None }
+    .Some(std.text.from_utf8_lossy(done.stdout.view_of()))
+}
+
+/// One repository's pull requests by their url and by their head branch.
+priv struct RepositoryFacts {
+    priv by_href: Map<str, PullRequestFact>,
+    priv by_head: Map<str, PullRequestFact>,
+}
+
+/// One generation of answers.
+struct PullRequests {
+    priv installed: Memo<bool>,
+    priv batches: Memo<Option<RepositoryFacts>>,
+    priv single: Memo<Option<PullRequestFact>>,
+}
+
+fn PullRequests.new() -> PullRequests {
+    PullRequests { installed: Memo.new(), batches: Memo.new(), single: Memo.new() }
+}
+
+fn PullRequests.release(move pulls: PullRequests) {
+    let PullRequests { installed, batches, single } = move pulls
+    Memo.release(move installed)
+    Memo.release(move batches)
+    Memo.release(move single)
+}
+
+/// What an answer of `gh --json` says of one pull request; none when it is not one.
+priv fn fact_of(href: str, fields: std.json.Value) -> Option<PullRequestFact> {
+    let .Some(state) = nf.domain.text_field(fields, "state") else { return .None }
+    let .Some(draft_field) = fields.get_view("isDraft") else { return .None }
+    let .Some(draft) = draft_field.as_bool() else { return .None }
+    let .Some(base_branch) = optional_text(fields, "baseRefName") else { return .None }
+    let known: nf.contracts.TaskLinkState = match state {
+        "OPEN" => if draft { .Draft } else { .Open },
+        "CLOSED" => .Closed,
+        "MERGED" => .Merged,
+        _ => return .None,
+    }
+    .Some(PullRequestFact { href: href.clone(), state: known, base_branch })
+}
+
+/// A text field that may be null or absent; the outer none is a value of another type.
+priv fn optional_text(fields: std.json.Value, name: str) -> Option<Option<str>> {
+    let .Some(value) = fields.get_view(name) else { return .Some(.None) }
+    if value.is_null() { return .Some(.None) }
+    let .Some(text) = value.as_str() else { return .None }
+    .Some(.Some(text))
+}
+
+priv struct ListedPull {
+    priv number: f64,
+    priv head: Option<str>,
+    priv fact: PullRequestFact,
+}
+
+priv fn listed_pull(item: std.json.Value) -> Option<ListedPull> {
+    if !item.is_object() { return .None }
+    let .Some(number_field) = item.get_view("number") else { return .None }
+    let .Some(number) = number_field.as_f64() else { return .None }
+    let .Some(url) = nf.domain.text_field(item, "url") else { return .None }
+    let .Some(head) = optional_text(item, "headRefName") else { return .None }
+    if optional_text(item, "mergedAt") is .None { return .None }
+    let .Some(fact) = fact_of(url, item) else { return .None }
+    .Some(ListedPull { number, head, fact })
+}
+
+/// The newest pull request of a branch answers for it, whatever the order of the list.
+priv fn repository_facts(output: str) -> Option<RepositoryFacts> {
+    let .Some(value) = nf.contracts.parse_json(output) else { return .None }
+    if !value.is_array() { return .None }
+    let pulls: Vec<ListedPull> = []
+    for i in 0..value.len() {
+        let .Some(item) = value.at_view(i) else { return .None }
+        let .Some(pull) = listed_pull(item) else { return .None }
+        let at = pulls.len()
+        while at > 0 && pulls[at - 1].number > pull.number { at -= 1 }
+        pulls.insert(at, pull) ?? { return .None }
+    }
+    let facts = RepositoryFacts { by_href: Map.new(), by_head: Map.new() }
+    for pull in pulls {
+        facts.by_href.insert(pull.fact.href.clone(), pull.fact.clone())
+        if pull.head is .Some(head) { facts.by_head.insert(head.clone(), pull.fact.clone()) }
+    }
+    .Some(facts)
+}
+
+priv fn full_name(repository: nf.domain.GitHubRepository) -> str { "${repository.owner}/${repository.name}" }
+
+priv fn PullRequests.has_gh(pulls: PullRequests) -> bool needs { Gh } {
+    pulls.installed.gates[0].with_mutex(|mut _held: ()| -> () {
+        if pulls.installed.lacks("") {
+            let found = Gh.read(["--version"], .None) is .Some(_)
+            pulls.installed.kept.with_mutex(|mut kept: Map<str, bool>| -> () { kept.insert("", found) })
+        }
+    })
+    pulls.installed.kept.with_mutex(|mut kept: Map<str, bool>| -> bool { kept.lookup("") ?? false })
+}
+
+/// The token of the account signed in as the repository's owner, so its private repositories answer.
+/// None leaves gh on its own account.
+priv fn PullRequests.token(pulls: PullRequests, repository: Option<nf.domain.GitHubRepository>) -> Option<str> needs { Gh } {
+    if repository is .Some(it) { Gh.token(it.owner) } else { .None }
+}
+
+priv fn PullRequests.load_batch(pulls: PullRequests, repository: nf.domain.GitHubRepository) -> Option<RepositoryFacts> needs { Gh } {
+    if !pulls.has_gh() { return .None }
+    let args: Vec<str> = [
+        "pr", "list", "--repo", full_name(repository), "--state", "all", "--limit", BATCH_LIMIT,
+        "--json", "number,url,state,isDraft,baseRefName,headRefName,mergedAt",
+    ]
+    let .Some(output) = Gh.read(args, pulls.token(.Some(repository.clone()))) else { return .None }
+    repository_facts(output)
+}
+
+priv fn PullRequests.load_single(pulls: PullRequests, repository: Option<nf.domain.GitHubRepository>, href: str) -> Option<PullRequestFact> needs { Gh } {
+    if !pulls.has_gh() { return .None }
+    let args: Vec<str> = ["pr", "view", href.clone(), "--json", "state,isDraft,baseRefName"]
+    let .Some(output) = Gh.read(args, pulls.token(repository)) else { return .None }
+    let .Some(fields) = nf.contracts.parse_json(output) else { return .None }
+    if !fields.is_object() { return .None }
+    fact_of(href, fields)
+}
+
+/// What a repository's batch says: nothing at all when it could not be read.
+priv enum BatchSays { Unread, Unknown, Known(PullRequestFact) }
+
+priv fn PullRequests.in_batch(pulls: PullRequests, ask: PullRequestAsk, repository: nf.domain.GitHubRepository) -> BatchSays needs { Gh } {
+    let key = full_name(repository)
+    pulls.batches.gates[gate_of(key)].with_mutex(|mut _held: ()| -> () {
+        if pulls.batches.lacks(key) {
+            let batch = pulls.load_batch(repository)
+            pulls.batches.kept.with_mutex(|mut kept: Map<str, Option<RepositoryFacts>>| -> () { kept.insert(key.clone(), batch.clone()) })
+        }
+    })
+    pulls.batches.kept.with_mutex(|mut kept: Map<str, Option<RepositoryFacts>>| -> BatchSays {
+        let .Some(batch) = kept.get_view(key) else { return .Unread }
+        let .Some(facts) = batch else { return .Unread }
+        let found = match ask {
+            .Href { href, .. } => facts.by_href.lookup(href),
+            .Head { branch, .. } => facts.by_head.lookup(branch),
+        }
+        if found is .Some(fact) { .Known(fact.clone()) } else { .Unknown }
+    })
+}
+
+/// GitHub's facts of a pull request, or none when `gh` cannot tell.
+fn PullRequests.answer(pulls: PullRequests, ask: PullRequestAsk) -> Option<PullRequestFact> needs { Gh } {
+    let given = match ask { .Href { repository, .. } => repository.clone(), .Head { repository, .. } => repository.clone() }
+    if given is .Some(repository) {
+        match pulls.in_batch(ask, repository) {
+            .Unread => return .None,
+            .Known(fact) => return .Some(fact.clone()),
+            .Unknown => (),
+        }
+    }
+    let .Href { href, .. } = ask else { return .None }
+    pulls.single.gates[gate_of(href)].with_mutex(|mut _held: ()| -> () {
+        if pulls.single.lacks(href) {
+            let fact = pulls.load_single(given, href)
+            pulls.single.kept.with_mutex(|mut kept: Map<str, Option<PullRequestFact>>| -> () { kept.insert(href.clone(), fact.clone()) })
+        }
+    })
+    pulls.single.kept.with_mutex(|mut kept: Map<str, Option<PullRequestFact>>| -> Option<PullRequestFact> { kept.lookup(href) ?? .None })
+}

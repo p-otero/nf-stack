@@ -3,12 +3,17 @@ namespace nf
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Stdio } {
     let argv: Vec<str> = []
     while std.sys.Env.arg(argv.len()) is .Some(word) { argv.push(word) }
-    provide { nf.sqlite.Sys, std.sys.Net.Live, std.sys.Poll.Live, std.sys.TlsRoots.Live, std.sys.Dns.Live, http.DnsLookup } { run(argv) }
+    provide { std.tasks.PoolTasks, nf.sqlite.Sys, nf.boarddata.Icu, nf.board.ErrorStream, std.sys.Net.Live, std.sys.Poll.Live, std.sys.TlsRoots.Live, std.sys.Dns.Live, http.DnsLookup } { run(argv) }
 }
 
 priv fn usage_exit(message: str) -> u8 needs { std.sys.Stdio } {
     write_err("nf: $message (see 'nf help')\n")
     2
+}
+
+/// Says why the command failed, in its log when nobody watches it.
+priv fn complain(argv: Vec<str>, line: str) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    if is_background_server(argv) { nf.board.log_line(nf.sources.nf_home(), line) } else { write_err("$line\n") }
 }
 
 /// Runs one command line and returns the exit code of the process.
@@ -17,6 +22,7 @@ priv fn run(argv: Vec<str>) -> u8 needs { System } {
         write_out("${help_index()}\n")
         return 2
     }
+    if is_background_server(argv) { nf.board.keep_crashes(nf.sources.nf_home()) }
     let command = argv[0].clone()
     let rest: Vec<str> = argv[1..].to_vec()
     match command {
@@ -42,9 +48,12 @@ priv fn run(argv: Vec<str>) -> u8 needs { System } {
         0
     } catch {
         ExitStatus { code } => code,
-        UsageError { message } => usage_exit(message),
+        UsageError { message } => {
+            complain(argv, "nf: $message (see 'nf help')")
+            2
+        },
         nf.contracts.NfError { code, message } => {
-            write_err("nf: ${error_line(code, message)}\n")
+            complain(argv, "nf: ${error_line(code, message)}")
             1
         },
     }

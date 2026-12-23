@@ -1,0 +1,74 @@
+namespace nf.boarddata
+
+priv fn be16(bytes: [u8], at: u64) -> u64 { if at + 2 > bytes.len { 0 } else { bytes[at].to_u64() * 256 + bytes[at + 1].to_u64() } }
+
+priv fn tiff16(bytes: [u8], at: u64, little: bool) -> u64 {
+    if at + 2 > bytes.len { return 0 }
+    if little { bytes[at + 1].to_u64() * 256 + bytes[at].to_u64() } else { be16(bytes, at) }
+}
+
+priv fn tiff32(bytes: [u8], at: u64, little: bool) -> u64 {
+    if little { tiff16(bytes, at + 2, true) * 65_536 + tiff16(bytes, at, true) } else { be16(bytes, at) * 65_536 + be16(bytes, at + 2) }
+}
+
+priv const EXIF_HEAD: [u8; 6] = ['E', 'x', 'i', 'f', 0, 0]
+priv const ORIENTATION_TAG: u64 = 274
+
+priv fn tiff_orientation(tiff: [u8]) -> u64 {
+    if tiff.len < 8 { return 1 }
+    let little = tiff[0] == 'I'
+    let table = tiff32(tiff, 4, little)
+    for entry in 0..tiff16(tiff, table, little) {
+        let at = table + 2 + entry * 12
+        if at + 12 > tiff.len { break }
+        if tiff16(tiff, at, little) != ORIENTATION_TAG { continue }
+        let value = tiff16(tiff, at + 8, little)
+        return if value >= 1 && value <= 8 { value } else { 1 }
+    }
+    1
+}
+
+/// The EXIF orientation of a JPEG, 1 to 8; 1 without one.
+fn jpeg_orientation(bytes: [u8]) -> u64 {
+    if be16(bytes, 0) != 0xFFD8 { return 1 }
+    let at: u64 = 2
+    while at + 4 <= bytes.len && bytes[at] == 0xFF {
+        let marker = bytes[at + 1]
+        if marker == 0xFF { at += 1; continue }
+        if marker == 0xDA || marker == 0xD9 { break }
+        let size = be16(bytes, at + 2)
+        let from = at + 4
+        let to = at + 2 + size
+        if size < 2 || to > bytes.len { break }
+        if marker == 0xE1 && size > 8 && bytes[from..from + 6] == EXIF_HEAD { return tiff_orientation(bytes[from + 6..to]) }
+        at = to
+    }
+    1
+}
+
+/// The picture as its EXIF orientation says it is seen.
+fn upright(source: image.Image, orientation: u64) -> image.Image {
+    let w = source.w.to_u64()
+    let h = source.h.to_u64()
+    let turned = orientation >= 5
+    let out_w = if turned { h } else { w }
+    let out_h = if turned { w } else { h }
+    let pixels: Vec<u8> = Vec.with_capacity(source.pixels.len())
+    for y in 0..out_h {
+        for x in 0..out_w {
+            let (from_x, from_y) = match orientation {
+                2 => (w - 1 - x, y),
+                3 => (w - 1 - x, h - 1 - y),
+                4 => (x, h - 1 - y),
+                5 => (y, x),
+                6 => (y, h - 1 - x),
+                7 => (w - 1 - y, h - 1 - x),
+                8 => (w - 1 - y, x),
+                _ => (x, y),
+            }
+            let at = (from_y * w + from_x) * 4
+            for channel in 0..4u64 { pixels.push(source.pixels[at + channel]) }
+        }
+    }
+    image.Image { w: out_w.to_u32(), h: out_h.to_u32(), pixels }
+}

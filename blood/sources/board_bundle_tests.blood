@@ -1,0 +1,59 @@
+namespace nf.sources
+
+priv fn at_second(path: str, seconds: i64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let at = std.time.Timestamp { ns: seconds * 1_000_000_000 }
+    std.sys.Fs.set_times(path, .At { value: at }, .At { value: at })?
+}
+
+priv fn invented_board(dir: str, css: i64, pin: i64, page: Option<i64>) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let parts = child(child(child(dir, "src"), "components"), "ui")
+    std.sys.Fs.make_dir_all(parts)?
+    std.sys.Fs.make_dir_all(child(dir, "dist"))?
+    for (path, seconds) in [
+        (child(dir, "package.json"), 1i64),
+        (child(dir, "components.json"), pin),
+        (child(child(dir, "src"), "index.css"), css),
+        (child(parts, "badge.tsx"), std.num.min(css, pin)),
+    ] {
+        write_file(path, "{}")?
+        at_second(path, seconds)?
+    }
+    if page is .Some(seconds) {
+        write_file(child(dir, BOARD_PAGE), "<!doctype html>")?
+        at_second(child(dir, BOARD_PAGE), seconds)?
+    }
+    dir.clone()
+}
+
+priv fn state_at(page: Option<i64>, inputs: Vec<i64>) -> BoardBundleState { board_bundle_state(BoardBundleSnapshot { page, inputs: inputs.clone() }) }
+
+test "a missing page is built again, a page older than any input too, and a newer one is used" {
+    assert state_at(.None, [1, 2, 3]) == .Missing
+    assert state_at(.Some(5), [1, 2, 3]) == .Fresh
+    assert state_at(.Some(3), [1, 2, 3]) == .Fresh
+    assert state_at(.Some(2), [1, 2, 3]) == .Outdated
+    assert state_at(.Some(1), []) == .Fresh
+}
+
+test "the snapshot holds the page and every input that would change it" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.r#test.TempDir.with_prefix("nf-bundle")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let missing = board_bundle_snapshot(invented_board(child(dir.path(), "missing"), 100, 100, .None)?)
+        assert missing.page is .None
+        assert missing.inputs.len() == 4
+        assert board_bundle_state(missing) == .Missing
+        assert board_bundle_state(board_bundle_snapshot(invented_board(child(dir.path(), "fresh"), 100, 100, .Some(200))?)) == .Fresh
+        assert board_bundle_state(board_bundle_snapshot(invented_board(child(dir.path(), "repinned"), 100, 300, .Some(200))?)) == .Outdated
+    }
+}
+
+test "a page whose build fails is an error with what the build printed" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let dir = std.r#test.TempDir.with_prefix("nf-bundle")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = invented_board(dir.path(), 100, 100, .None)?
+        let built: Result<(), nf.contracts.NfError> = try ensure_board_bundle(root, child(child(root, "packages"), "board"))
+        assert built is .Err(e) && e.code == "board_build_failed" && e.message.contains("bun run board:build")
+    }
+}
