@@ -1,0 +1,65 @@
+namespace nf.store
+
+priv fn asked(project_id: str, title: str, blocks: Vec<str>) -> nf.contracts.Question needs { Store } fails { nf.contracts.NfError } {
+    insert_question(InsertQuestionInput {
+        project_id: project_id.clone(),
+        machine_id: "m",
+        thread_id: "checkout",
+        title: title.clone(),
+        options: [nf.contracts.QuestionOption { id: "o1", label: "Yes", detail: .None }],
+        blocks: blocks.clone(),
+    })?
+}
+
+test "a question is numbered in its project, found by key and closed once" {
+    provide { nf.sqlite.Sys, nf.sqlite.Open(":memory:", journal_wal: false), std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, Records.Live("m") } {
+        let id = demo()?
+        let task = get_task(id, new_task(id, "a")?)?
+        let first = asked(id, "Sell 50% off?", [task.id.clone(), task.id.clone()])?
+        let second = asked(id, "Which_country", [])?
+        assert first.key == "T-Q1" && second.key == "T-Q2" && first.blocks == [task.key.clone()] && first.options[0].label == "Yes"
+        for name in ["q1", " t-Q1 ", first.id.clone()] { assert find_question(name, .None)? == first }
+        for name in ["Q3", "X-Q1", "Q", "1-Q1", "T-Q1x"] { assert refused(try find_question(name, .Some(id.clone()))) == "not_found: question $name not found" }
+        assert [q.key.clone() for q in list_questions(QuestionQuery { search: .Some("50% SELL") })?] == ["T-Q1"]
+        assert [q.key.clone() for q in list_questions(QuestionQuery { search: .Some("h_c") })?] == ["T-Q2"]
+        assert [q.key.clone() for q in list_questions(QuestionQuery { newest_first: true, limit: .Some(1) })?] == ["T-Q2"]
+        assert list_questions(QuestionQuery { states: .Some([]) })?.len() == 0 && count_waiting_questions()?.lookup(id) == .Some(2)
+        let closed = close_question(first.id, CloseQuestionInput { state: .Answered, by: .User, answer_option: .Some("o1"), answer_text: .Some(" ") })?
+        assert closed.state is .Answered && closed.answer_text is .None && closed.closed_at is .Some(_)
+        assert refused(try close_question(first.id, CloseQuestionInput { state: .Withdrawn, by: .Coordinator })) == "conflict: T-Q1 was already answered on the board by the user at ${closed.closed_at.clone() ?? ""}"
+        link_questions_to_message("msg", [first.id.clone()])?
+        link_questions_to_message("msg", [])?
+        assert list_questions(QuestionQuery { states: .Some([.Answered]), project_id: .Some(id) })?[0].message_id == .Some("msg")
+    }
+}
+
+test "two projects with the same question number need the prefix" {
+    provide { nf.sqlite.Sys, nf.sqlite.Open(":memory:", journal_wal: false), std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, Records.Live("m") } {
+        let one = demo()?
+        let two = register_project(RegisterProjectInput { name: .Some("other"), prefix: .Some("OT"), root_path: "C:/work/other" })?.project.id.clone()
+        let _ = asked(one, "a", [])?
+        let wanted = asked(two, "b", [])?
+        assert refused(try find_question("Q1", .None)) == "invalid_value: question Q1 is ambiguous; name it with its prefix"
+        assert find_question("ot-q1", .None)? == wanted && find_question("Q1", .Some(two))? == wanted
+    }
+}
+
+test "a message is sent once and only by the machine that holds it" {
+    provide { nf.sqlite.Sys, nf.sqlite.Open(":memory:", journal_wal: false), std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, Records.Live("m") } {
+        let id = demo()?
+        let input = InsertMessageInput { project_id: id.clone(), machine_id: "m", thread_id: "checkout", text: " go " }
+        assert refused(try insert_message(InsertMessageInput { text: " ", ..input.clone() })) == "invalid_value: message text must not be empty"
+        let message = insert_message(input)?
+        assert message.text == "go" && list_undelivered_messages("2000", "m")? == [message.clone()] && list_undelivered_messages("9999", "other")?.len() == 0
+        assert claim_message(message.id)? && !claim_message(message.id)?
+        assert list_undelivered_messages("2000", "m")?.len() == 0 && list_undelivered_messages("9999", "m")?.len() == 1
+        assert reclaim_stale_message(message.id, "9999")? is .Some(back) && back.state is .Failed
+        assert refused(try mark_message_result(message.id, .Failed { error_kind: "odd", reason: .None })).starts_with("invalid_value: invalid message error kind 'odd' (one of ")
+        assert mark_message_result(message.id, .Failed { error_kind: "rejected", reason: .None })?.tries == 1
+        assert refused(try requeue_message(message.id, "other")) == "conflict: message ${message.id} belongs to machine m; only that machine sends it"
+        assert requeue_message(message.id, "m")?.state is .Pending
+        assert mark_message_result(message.id, .Sent { delivery: "started", message_id: "x", run_id: .Some("r") })?.tries == 2
+        assert refused(try requeue_message(message.id, "m")) == "conflict: message ${message.id} is sent; only a failed message is sent again"
+        assert list_recent_messages(.Some(id), "9999")?.len() == 0 && list_recent_messages(.None, "2000")?.len() == 1 && find_message("none")? is .None
+    }
+}

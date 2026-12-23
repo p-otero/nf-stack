@@ -1,0 +1,82 @@
+namespace nf.store
+
+@derive(sql.Row)
+priv struct AcceptanceRow {
+    priv task_id: str,
+    priv position: i64,
+    priv text: str,
+    priv result: Word<nf.contracts.AcceptanceResult>,
+    priv evidence: Option<str>,
+    priv attempt: Option<str>,
+    priv commit_sha: Option<str>,
+    priv checked_at: Option<str>,
+    priv stale_since: Option<str>,
+}
+
+/// A result and the work it was checked on.
+priv struct Checked {
+    priv result: nf.contracts.AcceptanceResult,
+    priv evidence: Option<str>,
+    priv at: str,
+}
+
+priv fn acceptance_item(row: AcceptanceRow) -> nf.contracts.AcceptanceItem {
+    nf.contracts.AcceptanceItem {
+        position: row.position,
+        text: row.text.clone(),
+        result: row.result.value,
+        evidence: row.evidence.clone(),
+        attempt: row.attempt.clone(),
+        commit: row.commit_sha.clone(),
+        checked_at: row.checked_at.clone(),
+        stale_since: row.stale_since.clone(),
+    }
+}
+
+/// Acceptance rows with their task, for the tasks `filter` names.
+priv fn acceptance_rows(filter: sql.Query) -> Vec<AcceptanceRow> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    rows<AcceptanceRow>(sql"SELECT i.task_id, i.position, i.text, i.result, i.evidence, i.commit_sha, i.checked_at,
+            c.key AS attempt, s.key AS stale_since
+        FROM task_acceptance i JOIN tasks t ON t.id = i.task_id
+        LEFT JOIN attempts c ON c.id = i.attempt_id
+        LEFT JOIN attempts s ON s.id = i.stale_attempt_id
+        WHERE $filter ORDER BY i.task_id, i.position")?
+}
+
+priv fn task_acceptance(task_id: str) -> Vec<nf.contracts.AcceptanceItem> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    [acceptance_item(row) for row in acceptance_rows(sql"i.task_id = $task_id")?]
+}
+
+/// The items that keep a task out of review: never checked, or checked before the current work.
+priv fn pending_acceptance(task_id: str) -> Vec<nf.contracts.AcceptanceItem> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    task_acceptance(task_id)?.filter { item => nf.domain.needs_check(item) }
+}
+
+/// The last commit an attempt recorded.
+priv fn last_commit(attempt_id: str) -> Option<str> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    one_cell(sql"SELECT sha AS cell FROM attempt_commits WHERE attempt_id = $attempt_id ORDER BY position DESC LIMIT 1")?
+}
+
+/// Record a result against the work it was checked on, the attempt `nf task deliver` would take.
+priv fn record_result(task_id: str, position: i64, checked: Checked) needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let work = one_cell(sql"SELECT a.id AS cell FROM attempts a WHERE a.task_id = $task_id AND a.kind <> 'review'
+        ORDER BY a.kind IN ('implementation','integration') DESC,
+            CASE WHEN a.status IN ('dispatching','active','unknown') THEN 0 WHEN a.status = 'succeeded' THEN 1 ELSE 2 END,
+            a.seq DESC LIMIT 1")?
+    let head: Option<str> = if work is .Some(id) { last_commit(id)? } else { .None }
+    exec(sql"UPDATE task_acceptance SET result = ${checked.result.text()}, evidence = ${checked.evidence},
+            attempt_id = $work, commit_sha = $head, checked_at = ${checked.at}, stale_attempt_id = NULL
+        WHERE task_id = $task_id AND position = $position")?
+}
+
+/// The work changes from here on, so what was checked before it needs confirming again.
+priv fn mark_results_stale(task_id: str, attempt_id: str) needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    exec(sql"UPDATE task_acceptance SET stale_attempt_id = $attempt_id
+        WHERE task_id = $task_id AND result <> 'unverified' AND stale_attempt_id IS NULL")?
+}
+
+/// Drop the repair note a reject left, once it is answered; a decision set since then stays.
+priv fn clear_rejection_note(task_id: str) needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    exec(sql"UPDATE tasks SET decision_needed = NULL WHERE id = $task_id AND decision_needed = (
+        SELECT note FROM task_events WHERE task_id = $task_id AND kind = 'review_rejected' ORDER BY id DESC LIMIT 1)")?
+}

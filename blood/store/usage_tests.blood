@@ -1,0 +1,87 @@
+namespace nf.store
+
+priv fn spawn(key: str, thread: str, child: str, at: str) -> nf.contracts.SubagentSpawnInput {
+    nf.contracts.SubagentSpawnInput {
+        source_key: key.clone(),
+        parent_t3_thread_id: thread.clone(),
+        parent_run_id: .None,
+        child_t3_thread_id: .Some(child.clone()),
+        provider: .None,
+        model: .None,
+        kind: .AppOwned,
+        started_at: at.clone(),
+        ended_at: .None,
+    }
+}
+
+test "a sync writes an event once, updates it in place and attributes it to its attempt" {
+    provide { nf.sqlite.Sys, nf.sqlite.Open(":memory:", journal_wal: false), std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, Records.Live("m") } {
+        let id = demo()?
+        let key = new_task(id, "a")?
+        let attempt = started(id, key, implementation())?
+        let _ = update_attempt(id, attempt.key, AttemptPatch { thread_id: .Some(.Some("work")) })?
+        let children: Map<str, ExistingSpawn> = Map.new()
+        let index = load_attribution_index([])?
+        let spawned: Vec<nf.contracts.SubagentSpawnInput> = [spawn("s1", "work", "child", "2999-01-01T00:00:00.000Z")]
+        assert persist_spawns(spawned, mut children, index, "x", false)? == (PersistedSpawns { inserted: 1, updated: 0, skipped: 0, seen: 1 })
+        assert persist_spawns(spawned, mut children, index, "x", false)?.skipped == 1
+        assert load_existing_spawns()?.lookup("s1") is .Some(row) && row.attempt_id == .Some(attempt.id.clone())
+        assert child_attempt_map(index, spawned).lookup("child") == .Some(attempt.id.clone())
+        let existing = load_existing_events()?
+        let events: Vec<nf.contracts.UsageEventInput> = [turn("t3:1", "work", "m1", "2999-01-01T00:00:00.000Z"), turn("t3:2", "child", "m1", "2999-01-01T00:00:00.000Z"), turn("t3:1", "work", "m1", "2999-01-01T00:00:00.000Z")]
+        let first = persist_events(events, mut existing, pass_now()?)?
+        assert first.inserted == 2 && first.skipped == 1 && first.results[0].attempt_id == .Some(attempt.id.clone())
+        let again = load_existing_events()?
+        let dearer = nf.contracts.UsageEventInput { cost_usd: .None, ..events[0].clone() }
+        let second = persist_events([dearer], mut again, pass_now()?)?
+        assert second.updated == 1 && again.lookup("t3:1") is .Some(old) && old.event.cost_usd == .Some(0.5)
+        let stats = select_stats_events(.Attempts { ids: [attempt.id.clone()] })?
+        assert stats.len() == 2 && stats[0].cost_usd is .None && stats[1].parent_attempt_id == .Some(attempt.id.clone()) && stats[1].task_key == .Some(key)
+        assert select_stats_events(.Project { id: id.clone(), coordinator_threads: ["work"] })? == stats && select_stats_events(.All)? == stats
+        reattribute_events(load_attribution_index(["work"])?, load_child_attempts()?, false)?
+        assert select_stats_events(.All)?[0].bucket.value is .Coordination
+        assert select_coordination_costs(["work"])?.len() == 1 && select_coordination_costs([])?.len() == 0
+        reattribute_spawns(load_attribution_index(["work"])?, false)?
+        assert load_child_attempts()?.len() == 0 && select_spawn_counts_by_model(.All)?.lookup("(unknown)") == .Some(1)
+        assert select_coordinator_spawn_count(["work"])? == 1 && select_coordinator_spawn_count([])? == 0
+        assert select_spawn_counts_by_model(.Project { id, coordinator_threads: ["work"] })?.lookup("(unknown)") == .Some(1)
+    }
+}
+
+test "the stats read tasks, attempts, repairs and decisions of their scope" {
+    provide { nf.sqlite.Sys, nf.sqlite.Open(":memory:", journal_wal: false), std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, Records.Live("m") } {
+        let id = demo()?
+        let scope = Scope.Project { id: id.clone() }
+        let key = new_task(id, "a")?
+        let other = get_task(id, new_task(id, "b")?)?.id.clone()
+        let task = get_task(id, key)?.id.clone()
+        let work = finished(id, started(id, key, implementation())?.key, "succeeded")?.attempt
+        let _ = finished(id, started(id, key, StartAttemptInput { repair_of: .Some(work.key.clone()), ..implementation() })?.key, "succeeded")?
+        for note in ["{\"old\":1}", "{\"new\":1}"] { let _ = event(task, "review_decision", .Coordinator, EventExtra { note: .Some(note.clone()) })? }
+        pass_all(id, key)?
+        let _ = set_status(id, key, "review", TransitionOptions {})?
+        let _ = accept_task(id, key, AcceptOptions {})?
+        assert select_review_decisions(scope)? == [
+            ReviewDecisionRow { task_id: task.clone(), note: .Some("{\"new\":1}"), accepted_first_pass: .Some(0) },
+            ReviewDecisionRow { task_id: other.clone(), note: .None, accepted_first_pass: .None },
+        ]
+        assert select_task_repairs(.All)? == [TaskRepairRow { task_id: task.clone(), repairs: 1 }]
+        assert select_strategy_tasks(scope)? == [StrategyTaskRow { strategy: .None, tasks: 2, n: 1, first_pass: 0 }]
+        assert select_context_tasks(scope)? == [ContextTaskRow { context: Word { value: .Fresh }, tasks: 1, n: 1, first_pass: 0 }]
+        assert select_telemetry_tasks(scope)?.len() == 2 && select_scope_attempts(.All)?.len() == 2
+        assert select_task_attempt_windows([task.clone(), other])?.len() == 2 && select_task_attempt_windows([])?.len() == 0
+        assert select_task_acceptances([task.clone()])?.contains(task) && select_task_acceptances([])?.len() == 0
+        assert select_strategy_costs(scope)?.len() == 0 && select_context_costs(scope)?.len() == 0
+    }
+}
+
+test "a source keeps the last pass it recorded" {
+    provide { nf.sqlite.Sys, nf.sqlite.Open(":memory:", journal_wal: false), std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, Records.Live("m") } {
+        let _ = demo()?
+        let result = nf.contracts.SourceSyncResult { source: .Pi, status: .Failed, seen: 1, duplicates: 0, inserted: 1, updated: 0, skipped: 0, attributed: 0, coordination: 0, unattributed: 0, spawns: 0, cursor: .None, error: .Some("no file"), warnings: [] }
+        write_sync_state(result, "2026-01-01")?
+        write_sync_state(nf.contracts.SourceSyncResult { status: .Ok, error: .None, cursor: .Some("c"), ..result.clone() }, "2026-01-02")?
+        let state = read_sync_state()?
+        assert state.len() == 1 && state[0].last_status == "ok" && state[0].last_error is .None && state[0].cursor == .Some("c") && state[0].last_run_at == "2026-01-02"
+    }
+}

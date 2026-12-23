@@ -1,0 +1,85 @@
+namespace nf.store
+
+priv struct TaskNode {
+    priv id: str,
+    priv key: str,
+}
+
+@derive(sql.Row)
+priv struct WaitRow {
+    priv id: str,
+    priv key: str,
+    priv kind: Word<nf.contracts.DependencyKind>,
+}
+
+priv struct WaitStep {
+    priv node: TaskNode,
+    priv path: Vec<nf.domain.TaskWait>,
+}
+
+priv struct WaitSearch {
+    priv chain: Option<Vec<nf.domain.TaskWait>>,
+    priv reached: Vec<TaskNode>,
+}
+
+/// The open tasks that must finish before `task_id` can: those it needs, unless already integrated
+/// (as an attempt start counts them), and its children.
+priv fn waits_of(task_id: str) -> Vec<WaitRow> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    rows<WaitRow>(sql"SELECT t.id, t.key, d.kind, t.seq FROM task_deps d
+            JOIN tasks t ON t.id = d.depends_on_task_id
+            WHERE d.task_id = $task_id AND d.kind = 'needs' AND t.status NOT IN ('done','cancelled')
+                AND t.id NOT IN (SELECT a.task_id FROM attempts a
+                    WHERE a.kind = 'integration' AND a.status = 'succeeded')
+        UNION ALL
+        SELECT t.id, t.key, d.kind, t.seq FROM task_deps d
+            JOIN tasks t ON t.id = d.task_id
+            WHERE d.depends_on_task_id = $task_id AND d.kind = 'parent' AND t.status NOT IN ('done','cancelled')
+        ORDER BY seq")?
+}
+
+/// The shortest chain of waits from `start` to `end`, which may be the same task, and every task
+/// reached on the way.
+priv fn wait_chain(start: TaskNode, end: TaskNode) -> WaitSearch needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let reached: Vec<TaskNode> = []
+    let seen: Set<str> = Set.new()
+    let queue: Vec<WaitStep> = [WaitStep { node: start.clone(), path: [] }]
+    let at: u64 = 0
+    while at < queue.len() {
+        let from = queue[at].node.clone()
+        let so_far = queue[at].path.clone()
+        at += 1
+        for next in waits_of(from.id)? {
+            let path = so_far.clone()
+            path.push(nf.domain.TaskWait { waiter: from.key.clone(), on: next.key.clone(), kind: next.kind.value })
+            if next.id == end.id { return WaitSearch { chain: .Some(move path), reached } }
+            if !seen.insert(next.id.clone()) { continue }
+            let node = TaskNode { id: next.id.clone(), key: next.key.clone() }
+            reached.push(node.clone())
+            queue.push(WaitStep { node, path })
+        }
+    }
+    WaitSearch { chain: .None, reached }
+}
+
+/// The loop of waits that holds `task`: one it is in, else one a task it waits on is in.
+priv fn find_wait_loop(task: TaskNode) -> Option<Vec<nf.domain.TaskWait>> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let own = wait_chain(task, task)?
+    if own.chain is .Some(chain) { return .Some(chain.clone()) }
+    for node in own.reached {
+        if wait_chain(node, node)?.chain is .Some(chain) { return .Some(chain.clone()) }
+    }
+    .None
+}
+
+/// The loop the stored edge `task -> on` closes. A loop elsewhere does not count, so a store that
+/// already has one still takes other links.
+priv fn loop_closed_by(task: TaskNode, on: TaskNode, kind: nf.contracts.DependencyKind) -> Option<Vec<nf.domain.TaskWait>> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let (waiter, waited) = if kind is .Parent { (on.clone(), task.clone()) } else { (task.clone(), on.clone()) }
+    let waits = false
+    for wait in waits_of(waiter.id)? { waits = waits || (wait.id == waited.id && wait.kind.value == kind) }
+    if !waits { return .None }
+    let .Some(rest) = wait_chain(waited, waiter)?.chain else { return .None }
+    let chain: Vec<nf.domain.TaskWait> = [nf.domain.TaskWait { waiter: waiter.key.clone(), on: waited.key.clone(), kind }]
+    for wait in rest { chain.push(wait.clone()) }
+    .Some(chain)
+}

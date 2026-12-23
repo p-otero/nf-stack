@@ -1,0 +1,154 @@
+namespace nf.store
+
+pub struct RegisterProjectInput {
+    pub name: Option<str> = .None,
+    /// Explicit prefix; derived from the name when absent.
+    pub prefix: Option<str> = .None,
+    pub root_path: str,
+    pub remote_url: Option<str> = .None,
+    pub coordinator_environment_id: Option<str> = .None,
+    pub coordinator_thread_id: Option<str> = .None,
+    pub coordinator_thread_link: Option<str> = .None,
+}
+
+@derive(std.Json)
+pub struct RegisteredProject {
+    pub project: nf.contracts.Project,
+    pub created: bool,
+}
+
+@derive(sql.Row)
+priv struct ProjectRow {
+    priv id: str,
+    priv machine_id: str,
+    priv name: str,
+    priv prefix: str,
+    priv root_path: str,
+    priv remote_url: Option<str>,
+    priv coordinator_environment_id: Option<str>,
+    priv coordinator_thread_id: Option<str>,
+    priv coordinator_thread_link: Option<str>,
+    priv created_at: str,
+}
+
+priv fn project_of(row: ProjectRow) -> nf.contracts.Project {
+    nf.contracts.Project {
+        id: row.id.clone(),
+        machine_id: row.machine_id.clone(),
+        name: row.name.clone(),
+        prefix: row.prefix.clone(),
+        root_path: row.root_path.clone(),
+        remote_url: row.remote_url.clone(),
+        coordinator_environment_id: row.coordinator_environment_id.clone(),
+        coordinator_thread_id: row.coordinator_thread_id.clone(),
+        coordinator_thread_link: row.coordinator_thread_link.clone(),
+        created_at: row.created_at.clone(),
+    }
+}
+
+pub fn get_project(id: str) -> nf.contracts.Project needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let .Some(row) = one<ProjectRow>(sql"SELECT * FROM projects WHERE id = $id")? else {
+        fail rejection("not_found", "project $id not found")
+    }
+    project_of(row)
+}
+
+pub fn list_projects() -> Vec<nf.contracts.Project> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    [project_of(row) for row in rows<ProjectRow>(sql"SELECT * FROM projects ORDER BY name")?]
+}
+
+pub fn find_project_by_path(path: str) -> Option<nf.contracts.Project> needs { sql.Db, nf.sqlite.Info, std.sys.Fs } fails { nf.contracts.NfError } {
+    let key = path_key(path)?
+    for project in list_projects()? {
+        if path_key(project.root_path)? == key { return .Some(project.clone()) }
+    }
+    .None
+}
+
+priv fn ensure_prefix_free(prefix: str, except_id: Option<str>) needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    for owner in rows<ProjectName>(sql"SELECT id, name FROM projects WHERE prefix = $prefix")? {
+        if except_id is .Some(id) && owner.id == id { continue }
+        fail rejection("conflict", "prefix $prefix is already used by project '${owner.name}'")
+    }
+}
+
+/// Re-key a project's tasks and attempts after its prefix changed; numbers never change.
+priv fn rewrite_project_keys(project_id: str, prefix: str) needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    exec(sql"UPDATE tasks SET key = $prefix || '-' || printf('%03d', seq) WHERE project_id = $project_id")?
+    for task in rows<TaskKey>(sql"SELECT id, key FROM tasks WHERE project_id = $project_id")? {
+        exec(sql"UPDATE attempts SET key = ${task.key} || '-A' || seq WHERE task_id = ${task.id}")?
+    }
+}
+
+pub fn set_project_prefix(id: str, input: str) -> nf.contracts.Project needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    transaction { tx => provide { sql.InTx(tx) } { set_prefix(id, input)? } }?
+}
+
+priv fn set_prefix(id: str, input: str) -> nf.contracts.Project needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let project = get_project(id)?
+    let prefix = nf.domain.normalize_prefix(input)?
+    if prefix == project.prefix { return project }
+    ensure_prefix_free(prefix, .Some(project.id.clone()))?
+    exec(sql"UPDATE projects SET prefix = $prefix WHERE id = ${project.id}")?
+    rewrite_project_keys(project.id, prefix)?
+    get_project(project.id)?
+}
+
+pub fn register_project(input: RegisterProjectInput) -> RegisteredProject needs { Store, std.sys.Fs } fails { nf.contracts.NfError } {
+    transaction { tx => provide { sql.InTx(tx) } { register(input)? } }?
+}
+
+priv fn register(input: RegisterProjectInput) -> RegisteredProject needs { Store, std.sys.Fs } fails { nf.contracts.NfError } {
+    let root = normalize_path(input.root_path)?
+    if find_project_by_path(root)? is .Some(existing) { return refresh_project(existing, input)? }
+    let folder = folder_name(root)
+    let name = nf.domain.opt_text(input.name) ?? (if folder.is_empty() { "project" } else { folder })
+    if exists(sql"SELECT 1 AS found FROM projects WHERE name = $name")? {
+        fail rejection("conflict", "a project named '$name' already exists; pass --name")
+    }
+    let prefix = new_prefix(name, input.prefix)?
+    let id = Records.fresh_id()?
+    let at = now_text()
+    exec(sql"INSERT INTO projects (id, machine_id, name, prefix, root_path, remote_url,
+            coordinator_environment_id, coordinator_thread_id, coordinator_thread_link, created_at)
+        VALUES ($id, ${Records.machine()}, $name, $prefix, $root, ${nf.domain.opt_text(input.remote_url)},
+            ${nf.domain.opt_text(input.coordinator_environment_id)}, ${nf.domain.opt_text(input.coordinator_thread_id)},
+            ${nf.domain.opt_text(input.coordinator_thread_link)}, $at)")?
+    RegisteredProject { project: get_project(id)?, created: true }
+}
+
+priv fn new_prefix(name: str, requested: Option<str>) -> str needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    if requested is .Some(input) {
+        let prefix = nf.domain.normalize_prefix(input)?
+        ensure_prefix_free(prefix, .None)?
+        return prefix
+    }
+    let taken: Set<str> = Set.new()
+    for prefix in cells(sql"SELECT prefix AS cell FROM projects")? { let _ = taken.insert(prefix.clone()) }
+    nf.domain.unique_project_prefix(name, taken)
+}
+
+/// A repeated registration only fills in what it was given.
+priv fn refresh_project(existing: nf.contracts.Project, input: RegisterProjectInput) -> RegisteredProject needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    if input.prefix is .Some(prefix) { let _ = set_project_prefix(existing.id, prefix)? }
+    let remote = either(input.remote_url, existing.remote_url)
+    let environment = either(input.coordinator_environment_id, existing.coordinator_environment_id)
+    let thread = either(input.coordinator_thread_id, existing.coordinator_thread_id)
+    let link = either(input.coordinator_thread_link, existing.coordinator_thread_link)
+    if remote != existing.remote_url || environment != existing.coordinator_environment_id
+        || thread != existing.coordinator_thread_id || link != existing.coordinator_thread_link {
+        exec(sql"UPDATE projects SET remote_url = $remote, coordinator_environment_id = $environment,
+            coordinator_thread_id = $thread, coordinator_thread_link = $link WHERE id = ${existing.id}")?
+    }
+    RegisteredProject { project: get_project(existing.id)?, created: false }
+}
+
+pub fn resolve_project(ref_text: str) -> nf.contracts.Project needs { sql.Db, nf.sqlite.Info, std.sys.Fs } fails { nf.contracts.NfError } {
+    let all = list_projects()?
+    for project in all { if project.id == ref_text { return project.clone() } }
+    let named = all.filter { project => project.name == ref_text }
+    if named.len() == 1 { return named[0].clone() }
+    if named.len() > 1 { fail rejection("ambiguous", "project name '$ref_text' is ambiguous; use its id") }
+    if find_project_by_path(ref_text)? is .Some(project) { return project.clone() }
+    fail rejection("not_found", "project '$ref_text' not found (run 'nf init' in the repo)")
+}

@@ -1,0 +1,138 @@
+namespace nf.store
+
+pub struct BriefEdit {
+    pub title: Option<str> = .None,
+    pub goal: Option<str> = .None,
+    /// The whole acceptance list, replacing the current one.
+    pub acceptance: Option<Vec<str>> = .None,
+    pub add_acceptance: Option<Vec<str>> = .None,
+    /// 1-based positions in the current list, or in `acceptance` when it replaces it.
+    pub remove_acceptance: Option<Vec<i64>> = .None,
+}
+
+@derive(sql.Row, Eq)
+priv struct StoredAcceptance {
+    priv position: i64,
+    priv text: str,
+    priv result: str,
+    priv evidence: Option<str>,
+    priv attempt_id: Option<str>,
+    priv commit_sha: Option<str>,
+    priv checked_at: Option<str>,
+    priv stale_attempt_id: Option<str>,
+}
+
+priv struct BriefNote {
+    priv kind: str,
+    priv note: str,
+}
+
+/// The new list, where an item whose text did not change keeps its result.
+priv fn carry_acceptance(before: Vec<StoredAcceptance>, texts: Vec<str>) -> Vec<StoredAcceptance> {
+    let used: Set<i64> = Set.new()
+    let out: Vec<StoredAcceptance> = []
+    for i in 0..texts.len() {
+        let position = i.to_i64() + 1
+        let item = StoredAcceptance {
+            position, text: texts[i].clone(), result: "unverified", evidence: .None,
+            attempt_id: .None, commit_sha: .None, checked_at: .None, stale_attempt_id: .None,
+        }
+        for known in before {
+            if known.text != texts[i] || used.contains(known.position) { continue }
+            let _ = used.insert(known.position)
+            item = known.clone()
+            item.position = position
+            break
+        }
+        out.push(item)
+    }
+    out
+}
+
+priv fn same_acceptance(a: Vec<StoredAcceptance>, b: Vec<StoredAcceptance>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if a[i].text != b[i].text || a[i].result != b[i].result || a[i].evidence != b[i].evidence { return false }
+    }
+    true
+}
+
+priv fn acceptance_texts(items: Vec<StoredAcceptance>) -> str { nf.contracts.encode([item.text.clone() for item in items]) }
+
+priv fn field_note(field: str, before: str, after: str) -> str {
+    "$field: ${nf.contracts.encode(before.clone())} -> ${nf.contracts.encode(after.clone())}"
+}
+
+priv fn acceptance_items(items: Vec<str>) -> Vec<str> fails { nf.contracts.NfError } {
+    let out: Vec<str> = []
+    for item in items { out.push(nf.domain.text("acceptance item", .Some(item.clone()))?) }
+    out
+}
+
+/// The acceptance list `edit` leaves, from the stored one.
+priv fn edited_texts(key: str, before: Vec<StoredAcceptance>, edit: BriefEdit) -> Vec<str> fails { nf.contracts.NfError } {
+    let base = if edit.acceptance is .Some(items) { acceptance_items(items)? } else { [item.text.clone() for item in before] }
+    let removed = edit.remove_acceptance.clone() ?? []
+    for position in removed {
+        if position < 1 || position > base.len().to_i64() { fail rejection("not_found", "$key has no acceptance item #$position") }
+    }
+    let added = acceptance_items(edit.add_acceptance.clone() ?? [])?
+    let out: Vec<str> = []
+    for i in 0..base.len() { if !removed.contains(i.to_i64() + 1) { out.push(base[i].clone()) } }
+    for item in added { out.push(item.clone()) }
+    if out.len() == 0 { fail rejection("invalid_value", "acceptance must keep at least one item") }
+    out
+}
+
+/// `allow_closed`: the caller reopens the task in the same operation, so its closed brief may change.
+pub fn edit_brief(project_id: str, ref_text: str, edit: BriefEdit, actor: nf.contracts.ActorRole, allow_closed: bool) -> nf.contracts.Task needs { Store } fails { nf.contracts.NfError } {
+    transaction { tx => provide { sql.InTx(tx) } { rewrite_brief(project_id, ref_text, edit, actor, allow_closed)? } }?
+}
+
+priv fn rewrite_brief(project_id: str, ref_text: str, edit: BriefEdit, actor: nf.contracts.ActorRole, allow_closed: bool) -> nf.contracts.Task needs { Store } fails { nf.contracts.NfError } {
+    let row = find_task_row(project_id, ref_text)?
+    if nf.domain.is_closed_status(row.status.value) && !allow_closed {
+        fail rejection("illegal_transition", "${row.key} is ${row.status.value.text()}; pass --reopen to edit its title, goal or acceptance")
+    }
+    let sets: Vec<sql.Query> = []
+    let notes: Vec<BriefNote> = []
+    if edit.title is .Some(value) {
+        let title = nf.domain.text("title", .Some(value.clone()))?
+        if title != row.title {
+            sets.push(sql"title = $title")
+            notes.push(BriefNote { kind: "update", note: field_note("title", row.title, title) })
+        }
+    }
+    if edit.goal is .Some(value) {
+        let goal = nf.domain.text("goal", .Some(value.clone()))?
+        if goal != row.goal {
+            sets.push(sql"goal = $goal")
+            notes.push(BriefNote { kind: "update", note: field_note("goal", row.goal, goal) })
+        }
+    }
+    let items: Option<Vec<StoredAcceptance>> = .None
+    if edit.acceptance is .Some(_) || edit.add_acceptance is .Some(_) || edit.remove_acceptance is .Some(_) {
+        let before = rows<StoredAcceptance>(sql"SELECT position, text, result, evidence, attempt_id, commit_sha, checked_at, stale_attempt_id
+            FROM task_acceptance WHERE task_id = ${row.id} ORDER BY position")?
+        let after = carry_acceptance(before, edited_texts(row.key, before, edit)?)
+        if !same_acceptance(after, before) {
+            notes.push(BriefNote { kind: "acceptance", note: "acceptance: ${acceptance_texts(before)} -> ${acceptance_texts(after)}" })
+            items = .Some(after)
+        }
+    }
+    if notes.len() == 0 { return get_task(project_id, ref_text)? }
+    sets.push(sql"updated_at = ${now_text()}")
+    exec(sql"UPDATE tasks ${sql.set_all(sets)} WHERE id = ${row.id}")?
+    if items is .Some(after) { replace_acceptance(row.id, after)? }
+    for entry in notes { let _ = event(row.id, entry.kind, actor, EventExtra { note: .Some(entry.note.clone()) })? }
+    get_task(project_id, ref_text)?
+}
+
+priv fn replace_acceptance(task_id: str, items: Vec<StoredAcceptance>) needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    exec(sql"DELETE FROM task_acceptance WHERE task_id = $task_id")?
+    for item in items {
+        exec(sql"INSERT INTO task_acceptance (task_id, position, text, result, evidence, attempt_id, commit_sha, checked_at, stale_attempt_id)
+            VALUES ($task_id, ${item.position}, ${item.text}, ${item.result}, ${item.evidence}, ${item.attempt_id},
+                ${item.commit_sha}, ${item.checked_at}, ${item.stale_attempt_id})")?
+    }
+}

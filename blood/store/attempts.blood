@@ -1,0 +1,247 @@
+namespace nf.store
+
+/// A check a worker ran, as an update records it.
+pub struct CheckInput {
+    pub command: str,
+    pub result: str,
+    pub detail: Option<str> = .None,
+}
+
+/// What an update changes: an absent field stays, and `.Some(.None)` clears one.
+pub struct AttemptPatch {
+    pub status: Option<str> = .None,
+    pub thread_id: Option<Option<str>> = .None,
+    pub thread_link: Option<Option<str>> = .None,
+    pub t3_task_id: Option<Option<str>> = .None,
+    pub environment_id: Option<Option<str>> = .None,
+    pub executed_model: Option<Option<str>> = .None,
+    pub worktree: Option<Option<str>> = .None,
+    pub branch: Option<Option<str>> = .None,
+    pub pr_url: Option<Option<str>> = .None,
+    pub diff_location: Option<Option<str>> = .None,
+    pub add_fallbacks: Vec<std.json.Value> = [],
+    pub add_commits: Vec<str> = [],
+    pub add_checks: Vec<CheckInput> = [],
+    /// `nf attempt report` filled these in by itself; nobody named them.
+    pub from_report: bool = false,
+    pub actor: nf.contracts.ActorRole = .Coordinator,
+}
+
+pub struct FinishAttemptInput {
+    pub status: str,
+    /// A succeeded review's conclusion; it needs one, and nothing else takes one.
+    pub verdict: Option<str> = .None,
+    /// The commit the review read; absent, the last commit recorded on the review answers for it.
+    pub reviewed_head: Option<str> = .None,
+    pub outcome: Option<str> = .None,
+    pub failure_class: Option<str> = .None,
+    pub failure_detail: Option<str> = .None,
+    pub retry_at: Option<str> = .None,
+    pub last_verified: Option<str> = .None,
+    pub remaining: Option<str> = .None,
+    pub actor: nf.contracts.ActorRole = .Coordinator,
+    /// Move the task to review anyway; the unverified or stale items and `reason` are audited.
+    pub override: bool = false,
+    pub reason: Option<str> = .None,
+}
+
+/// A finished attempt and why its task stayed in working instead of moving to review.
+pub struct FinishedAttempt {
+    pub attempt: nf.contracts.Attempt,
+    pub review_block: Option<str>,
+}
+
+@derive(sql.Row)
+priv struct AttemptLinkRow {
+    priv id: str,
+    priv thread_link: str,
+}
+
+@derive(sql.Row)
+priv struct TaskKeyRow {
+    priv id: str,
+    priv task_key: str,
+}
+
+priv struct FoundAttempt {
+    priv task: TaskRow,
+    priv row: AttemptRow,
+}
+
+priv fn find_attempt(project_id: str, attempt_key: str) -> FoundAttempt needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let parts = nf.domain.split_attempt_key(attempt_key)?
+    let task = find_task_row(project_id, parts.task_ref)?
+    let .Some(row) = one<AttemptRow>(sql"SELECT * FROM attempts WHERE task_id = ${task.id} AND seq = ${parts.seq}")? else {
+        fail rejection("not_found", "attempt ${nf.domain.format_attempt_key(task.key, parts.seq)} not found")
+    }
+    FoundAttempt { task, row }
+}
+
+priv fn find_attempt_row(project_id: str, attempt_key: str) -> AttemptRow needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    find_attempt(project_id, attempt_key)?.row.clone()
+}
+
+pub fn get_attempt(project_id: str, attempt_key: str) -> nf.contracts.Attempt needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let found = find_attempt(project_id, attempt_key)?
+    load_attempt(found.row, found.task.key)?
+}
+
+pub fn list_attempts(project_id: str, task_ref: str) -> Vec<nf.contracts.Attempt> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let task = find_task_row(project_id, task_ref)?
+    let out: Vec<nf.contracts.Attempt> = []
+    for row in rows<AttemptRow>(sql"SELECT * FROM attempts WHERE task_id = ${task.id} ORDER BY seq")? { out.push(load_attempt(row, task.key)?) }
+    out
+}
+
+/// Every attempt that may still be running in the project, oldest first.
+pub fn live_attempts(project_id: str) -> Vec<nf.contracts.Attempt> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let live = sql"t.project_id = $project_id AND a.status IN ('dispatching','active','unknown')"
+    let keys: Map<str, str> = Map.new()
+    for owner in rows<TaskKeyRow>(sql"SELECT a.id, t.key AS task_key FROM attempts a JOIN tasks t ON t.id = a.task_id WHERE $live")? {
+        keys.insert(owner.id.clone(), owner.task_key.clone())
+    }
+    let out: Vec<nf.contracts.Attempt> = []
+    for row in rows<AttemptRow>(sql"SELECT a.* FROM attempts a JOIN tasks t ON t.id = a.task_id WHERE $live ORDER BY a.started_at, a.key")? {
+        out.push(load_attempt(row, keys.lookup(row.id) ?? "")?)
+    }
+    out
+}
+
+/// A writing attempt owns the task status: it steps from the status it was dispatched into.
+priv fn step_task_status(task: TaskRow, to: nf.contracts.TaskStatus, attempt_id: str, actor: nf.contracts.ActorRole, note: str) needs { Store } fails { nf.contracts.NfError } {
+    exec(sql"UPDATE tasks SET status = ${to.text()}, updated_at = ${now_text()} WHERE id = ${task.id}")?
+    if to is .Review { clear_rejection_note(task.id)? }
+    let _ = event(task.id, "status", actor, EventExtra {
+        attempt_id: .Some(attempt_id.clone()), from: .Some(task.status.value.text()), to: .Some(to.text()), note: .Some(note.clone()),
+    })?
+}
+
+pub fn update_attempt(project_id: str, attempt_key: str, patch: AttemptPatch) -> nf.contracts.Attempt needs { Store } fails { nf.contracts.NfError } {
+    transaction { tx => provide { sql.InTx(tx) } { patch_attempt(project_id, attempt_key, patch)? } }?
+}
+
+priv fn patch_attempt(project_id: str, attempt_key: str, patch: AttemptPatch) -> nf.contracts.Attempt needs { Store } fails { nf.contracts.NfError } {
+    let row = find_attempt_row(project_id, attempt_key)?
+    let sets: Vec<sql.Query> = []
+    let changed: Vec<str> = []
+    if patch.status is .Some(status) {
+        let current = row.status.value
+        if !current.is_live() {
+            fail rejection("illegal_transition", "${row.key} is ${current.text()} (final); its status cannot change, the bookkeeping fields stay editable")
+        }
+        let next = one_of_words("status", .Some(status.clone()), ["dispatching", "active", "unknown"])?
+        if next != current.text() {
+            sets.push(sql"status = $next")
+            changed.push("status ${current.text()}->$next")
+        }
+    }
+    let link: Option<str> = if patch.thread_link is .Some(value) { nf.domain.opt_text(value) } else { .None }
+    if patch.thread_id is .Some(value) { sets.push(sql"thread_id = ${nf.domain.opt_text(value)}"); changed.push("thread_id") }
+    if patch.thread_link is .Some(_) { sets.push(sql"thread_link = $link"); changed.push("thread_link") }
+    if patch.t3_task_id is .Some(value) { sets.push(sql"t3_task_id = ${nf.domain.opt_text(value)}"); changed.push("t3_task_id") }
+    if patch.environment_id is .Some(value) { sets.push(sql"environment_id = ${nf.domain.opt_text(value)}"); changed.push("environment_id") }
+    if patch.executed_model is .Some(value) { sets.push(sql"executed_model = ${nf.domain.opt_text(value)}"); changed.push("executed_model") }
+    if patch.worktree is .Some(value) { sets.push(sql"worktree = ${nf.domain.opt_text(value)}"); changed.push("worktree") }
+    if patch.branch is .Some(value) { sets.push(sql"branch = ${nf.domain.opt_text(value)}"); changed.push("branch") }
+    if patch.pr_url is .Some(value) { sets.push(sql"pr_url = ${nf.domain.opt_text(value)}"); changed.push("pr_url") }
+    if patch.diff_location is .Some(value) { sets.push(sql"diff_location = ${nf.domain.opt_text(value)}"); changed.push("diff_location") }
+    if link is .Some(text) && patch.environment_id is .None && row.environment_id is .None && nf.domain.parse_thread_link(text) is .Some(target) {
+        sets.push(sql"environment_id = ${target.environment}")
+        changed.push("environment_id")
+    }
+    if patch.add_fallbacks.len() > 0 {
+        let fallbacks = load_attempt(row, "")?.fallbacks.clone()
+        for fallback in patch.add_fallbacks { fallbacks.push(fallback.clone()) }
+        sets.push(sql"fallbacks = ${nf.contracts.encode(fallbacks)}")
+        changed.push("fallbacks")
+    }
+    for sha in patch.add_commits { if add_commit(row.id, nf.domain.text("commit", .Some(sha.clone()))?)? { changed.push("commit") } }
+    for check in patch.add_checks {
+        add_check(row.id, check)?
+        changed.push("check")
+    }
+    if changed.len() > 0 {
+        sets.push(sql"updated_at = ${now_text()}")
+        exec(sql"UPDATE attempts ${sql.set_all(sets)} WHERE id = ${row.id}")?
+        let _ = event(row.task_id, "attempt_updated", patch.actor, EventExtra {
+            attempt_id: .Some(row.id.clone()), note: .Some(nf.domain.attempt_update_note(row.key, changed, patch.from_report)),
+        })?
+    }
+    get_attempt(project_id, row.key)?
+}
+
+/// Records a commit after the others; false when the attempt already has it.
+priv fn add_commit(attempt_id: str, sha: str) -> bool needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    if exists(sql"SELECT 1 AS found FROM attempt_commits WHERE attempt_id = $attempt_id AND sha = $sha")? { return false }
+    let position = number(sql"SELECT COALESCE(MAX(position), 0) + 1 FROM attempt_commits WHERE attempt_id = $attempt_id")?
+    exec(sql"INSERT INTO attempt_commits (attempt_id, position, sha) VALUES ($attempt_id, $position, $sha)")?
+    true
+}
+
+priv fn add_check(attempt_id: str, check: CheckInput) needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let command = nf.domain.text("check command", .Some(check.command.clone()))?
+    let result: nf.contracts.CheckResult = nf.domain.one_of("check result", .Some(check.result.clone()))?
+    let position = number(sql"SELECT COALESCE(MAX(position), 0) + 1 FROM attempt_checks WHERE attempt_id = $attempt_id")?
+    exec(sql"INSERT INTO attempt_checks (attempt_id, position, command, result, detail)
+        VALUES ($attempt_id, $position, $command, ${result.text()}, ${nf.domain.opt_text(check.detail)})")?
+}
+
+pub fn finish_attempt(project_id: str, attempt_key: str, input: FinishAttemptInput) -> FinishedAttempt needs { Store } fails { nf.contracts.NfError } {
+    transaction { tx => provide { sql.InTx(tx) } { end_attempt(project_id, attempt_key, input)? } }?
+}
+
+priv fn end_attempt(project_id: str, attempt_key: str, input: FinishAttemptInput) -> FinishedAttempt needs { Store } fails { nf.contracts.NfError } {
+    let found = find_attempt(project_id, attempt_key)?
+    let row = found.row.clone()
+    let word = one_of_words("status", .Some(input.status.clone()), ["succeeded", "failed", "cancelled", "superseded"])?
+    let status: nf.contracts.AttemptStatus = nf.domain.one_of("status", .Some(word))?
+    let current = row.status.value
+    if !current.is_live() { fail rejection("illegal_transition", "${row.key} is already ${current.text()}") }
+    let conclusion = review_conclusion(row, status, input.verdict, input.reviewed_head)?
+    let at = now_text()
+    exec(sql"UPDATE attempts SET status = ${status.text()}, ended_at = $at, outcome = ${nf.domain.opt_text(input.outcome)},
+            failure_class = ${nf.domain.opt_text(input.failure_class)}, failure_detail = ${nf.domain.opt_text(input.failure_detail)},
+            retry_at = ${nf.domain.opt_text(input.retry_at)}, last_verified = ${nf.domain.opt_text(input.last_verified)},
+            remaining = ${nf.domain.opt_text(input.remaining)}, updated_at = $at WHERE id = ${row.id}")?
+    if conclusion.verdict is .Some(verdict) {
+        exec(sql"UPDATE attempts SET verdict = ${verdict.text()}, reviewed_head = ${conclusion.reviewed_head} WHERE id = ${row.id}")?
+    }
+    let _ = event(row.task_id, "attempt_finished", input.actor, EventExtra {
+        attempt_id: .Some(row.id.clone()), from: .Some(current.text()), to: .Some(status.text()), note: .Some(row.key.clone()),
+    })?
+    let review_block: Option<str> = if status is .Succeeded && row.kind.value.is_writing() { hand_to_review(found.task, row, input)? } else { .None }
+    FinishedAttempt { attempt: get_attempt(project_id, row.key)?, review_block }
+}
+
+/// Moves the task to review once its last writer succeeds, or says what keeps it in working.
+priv fn hand_to_review(task: TaskRow, row: AttemptRow, input: FinishAttemptInput) -> Option<str> needs { Store } fails { nf.contracts.NfError } {
+    let busy = exists(sql"SELECT 1 AS found FROM attempts WHERE task_id = ${row.task_id} AND id <> ${row.id}
+        AND status IN ('dispatching','active','unknown') AND kind IN ('implementation','integration') LIMIT 1")?
+    if busy || !(task.status.value is .Working) { return .None }
+    let pending = pending_acceptance(task.id)?
+    if pending.len() == 0 {
+        step_task_status(task, .Review, row.id, input.actor, row.key)?
+        return .None
+    }
+    if !input.override { return .Some("${task.key}: stays in working; ${nf.domain.pending_acceptance_text(pending)}") }
+    let .Some(reason) = nf.domain.opt_text(input.reason) else { fail rejection("invalid_value", "${row.key}: --override needs a reason") }
+    step_task_status(task, .Review, row.id, input.actor, row.key)?
+    let _ = event(task.id, "override", input.actor, EventExtra {
+        attempt_id: .Some(row.id.clone()), from: .Some("working"), to: .Some("review"), note: .Some(reason),
+    })?
+    .None
+}
+
+/// Fill the environment id of attempts whose recorded thread link carries one.
+pub fn backfill_attempt_environments() needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    for row in rows<AttemptLinkRow>(sql"SELECT id, thread_link FROM attempts WHERE environment_id IS NULL AND thread_link IS NOT NULL")? {
+        let .Some(target) = nf.domain.parse_thread_link(row.thread_link) else { continue }
+        exec(sql"UPDATE attempts SET environment_id = ${target.environment} WHERE id = ${row.id}")?
+    }
+}
+
+/// The newest recorded attempt end. The telemetry sync watches it: a later value means an attempt
+/// finished since the last pass, and the store has new usage to read.
+pub fn latest_attempt_end() -> Option<str> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    one_cell(sql"SELECT MAX(ended_at) AS cell FROM attempts")?
+}

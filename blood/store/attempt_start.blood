@@ -1,0 +1,225 @@
+namespace nf.store
+
+pub struct StartAttemptInput {
+    pub kind: str,
+    pub mechanism: str,
+    pub provider: Option<str> = .None,
+    pub model: Option<str> = .None,
+    pub options: Option<std.json.Value> = .None,
+    pub profile: Option<str> = .None,
+    /// Defaults to the task's strategy.
+    pub strategy: Option<str> = .None,
+    /// Overrides the model derived from the coordinator thread's closest turn.
+    pub coordinator_model: Option<str> = .None,
+    pub reason: Option<str> = .None,
+    pub context_mode: Option<str> = .None,
+    pub source_thread: Option<str> = .None,
+    /// `context_transfer.never_reuse_for` of the machine policy.
+    pub never_reuse_for: Vec<str> = [],
+    pub repair_of: Option<str> = .None,
+    /// Target branch of an integration; the kind needs it unless overridden.
+    pub branch: Option<str> = .None,
+    /// The machine policy's caps on live attempts; absent means a start is never capped.
+    pub limits: Option<nf.contracts.PolicyLimits> = .None,
+    /// Why the policy resolved no route, when the caller has no `--provider`/`--model`.
+    pub route_unresolved: Option<str> = .None,
+    /// Bypasses a policy limit refusal; `reason` says why, and an event records both.
+    pub override: bool = false,
+    /// Idempotency key of the dispatch; defaults to `<project name>-<attempt key>`.
+    pub client_request_id: Option<str> = .None,
+    pub base_commit: Option<str> = .None,
+    pub environment_id: Option<str> = .None,
+    pub actor: nf.contracts.ActorRole = .Coordinator,
+}
+
+/// What a start takes from the finished attempt it continues.
+priv struct Reuse {
+    priv thread_id: Option<str> = .None,
+    priv thread_link: Option<str> = .None,
+    priv source_key: Option<str> = .None,
+    priv provider: Option<str> = .None,
+    priv model: Option<str> = .None,
+    /// The finished attempt's `options` JSON text.
+    priv options: Option<str> = .None,
+    priv refusal: Option<str> = .None,
+}
+
+priv struct StartPlan {
+    priv kind: nf.contracts.AttemptKind,
+    priv mechanism: nf.contracts.Mechanism,
+    priv strategy: Option<nf.contracts.Strategy>,
+    priv context_mode: nf.contracts.ContextMode,
+    priv requested: Option<str>,
+    priv reuse: Reuse,
+}
+
+/// The attempt a start repairs.
+priv struct Repaired {
+    priv id: str,
+    priv key: str,
+}
+
+priv fn refuse_reuse(refusal: str) -> Reuse { Reuse { refusal: .Some(refusal.clone()) } }
+
+priv fn assert_task_accepts(task: TaskRow, kind: nf.contracts.AttemptKind) fails { nf.contracts.NfError } {
+    let status = task.status.value
+    if kind.is_writing() && !(status is .Todo | .Working | .Review) {
+        fail rejection("illegal_state", "${task.key} is ${status.text()}; a ${kind.text()} attempt needs todo, working or review")
+    }
+    if status is .Cancelled { fail rejection("illegal_state", "${task.key} is cancelled") }
+}
+
+priv fn differs(named: Option<str>, ran: Option<str>) -> bool { named is .Some(_) && ran is .Some(_) && named != ran }
+
+priv fn plan_reuse(task: TaskRow, kind: nf.contracts.AttemptKind, context_mode: nf.contracts.ContextMode, input: StartAttemptInput) -> Reuse needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    if !(context_mode is .Reuse) { return Reuse {} }
+    if kind.forbids_reuse() { return refuse_reuse("an independent ${kind.text()} always runs in a new thread") }
+    if input.never_reuse_for.contains(kind.text()) { return refuse_reuse("policy never_reuse_for lists ${kind.text()}") }
+    let .Some(thread) = nf.domain.opt_text(input.source_thread) else {
+        return refuse_reuse("reuse needs --source-thread of the finished attempt it continues")
+    }
+    let .Some(source) = one<AttemptRow>(sql"SELECT a.* FROM attempts a JOIN tasks t ON t.id = a.task_id
+        WHERE a.thread_id = $thread ORDER BY a.seq DESC LIMIT 1")? else {
+        return refuse_reuse("thread $thread is recorded on no attempt; reuse continues a finished attempt of ${task.key}")
+    }
+    if source.task_id != task.id {
+        let owner = one_cell(sql"SELECT key AS cell FROM tasks WHERE id = ${source.task_id}")? ?? ""
+        return refuse_reuse("thread $thread belongs to $owner; reuse continues the same task")
+    }
+    if source.status.value.is_live() {
+        return refuse_reuse("${source.key} is still ${source.status.value.text()} on thread $thread; finish it first")
+    }
+    if differs(nf.domain.opt_text(input.provider), source.provider_instance_id) || differs(nf.domain.opt_text(input.model), source.model) {
+        return refuse_reuse("thread $thread ran ${source.provider_instance_id.clone() ?? "an unknown provider"}/${source.model.clone() ?? "an unknown model"}; reuse keeps the same provider and model")
+    }
+    Reuse {
+        thread_id: .Some(thread),
+        thread_link: source.thread_link.clone(),
+        source_key: .Some(source.key.clone()),
+        provider: source.provider_instance_id.clone(),
+        model: source.model.clone(),
+        options: source.options.clone(),
+    }
+}
+
+/// Refuses the start at the first guard that stands, or records what an override bypasses.
+priv fn assert_guards(request: GuardRequest, input: StartAttemptInput) needs { Store } fails { nf.contracts.NfError } {
+    let bypassed: Vec<str> = []
+    for step in 0u64..GUARDS {
+        let .Some(refusal) = guard(step, request)? else { continue }
+        if !input.override { fail rejection(refusal.code, refusal.message) }
+        bypassed.push(refusal.limit.text())
+    }
+    if bypassed.len() == 0 { return }
+    let .Some(reason) = nf.domain.opt_text(input.reason) else {
+        fail rejection("override_reason_required", "--override needs --reason <text>; it would bypass ${std.text.join(bypassed, ", ")}")
+    }
+    for limit in bypassed { let _ = event(request.task_id, "override", input.actor, EventExtra { note: .Some("$limit: $reason") })? }
+}
+
+priv fn repaired_attempt(project_id: str, task: TaskRow, ref_text: Option<str>) -> Option<Repaired> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let .Some(key) = given(ref_text) else { return .None }
+    let found: Result<AttemptRow, nf.contracts.NfError> = try find_attempt_row(project_id, key)
+    match found {
+        .Ok(row) => {
+            if row.task_id != task.id { fail rejection("invalid_value", "repair-of $key belongs to another task") }
+            .Some(Repaired { id: row.id.clone(), key: row.key.clone() })
+        }
+        .Err(e) => {
+            if e.code != "not_found" { fail e }
+            fail rejection("not_found", "repair-of $key not found (expected an attempt key such as ${nf.domain.format_attempt_key(task.key, 1)})")
+        }
+    }
+}
+
+priv fn requested_attempt(task: TaskRow, requested: Option<str>) -> Option<nf.contracts.Attempt> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let .Some(id) = requested else { return .None }
+    let .Some(row) = one<AttemptRow>(sql"SELECT * FROM attempts WHERE task_id = ${task.id} AND client_request_id = $id")? else { return .None }
+    .Some(load_attempt(row, task.key)?)
+}
+
+/// Starts an attempt; a repeated client request id returns the attempt it already started.
+pub fn start_attempt(project_id: str, task_ref: str, input: StartAttemptInput) -> nf.contracts.Attempt needs { Store } fails { nf.contracts.NfError } {
+    let task = find_task_row(project_id, task_ref)?
+    let kind: nf.contracts.AttemptKind = nf.domain.one_of("kind", .Some(input.kind.clone()))?
+    let mechanism: nf.contracts.Mechanism = nf.domain.one_of("mechanism", .Some(input.mechanism.clone()))?
+    let strategy = known(task.strategy)
+    if given(input.strategy) is .Some(_) {
+        let named: nf.contracts.Strategy = nf.domain.one_of("strategy", input.strategy)?
+        strategy = .Some(named)
+    }
+    let context_mode: nf.contracts.ContextMode = nf.domain.one_of("context mode", .Some(input.context_mode.clone() ?? "fresh"))?
+    let requested = nf.domain.opt_text(input.client_request_id)
+    if requested_attempt(task, requested)? is .Some(attempt) { return attempt.clone() }
+    assert_task_accepts(task, kind)?
+    let reuse = plan_reuse(task, kind, context_mode, input)?
+    if reuse.refusal is .Some(refusal) {
+        let _ = event(task.id, "reuse_refused", input.actor, EventExtra { note: .Some(refusal.clone()) })?
+        fail rejection("reuse_refused", refusal)
+    }
+    let plan = StartPlan { kind, mechanism, strategy, context_mode, requested, reuse }
+    transaction { tx => provide { sql.InTx(tx) } { insert_attempt(project_id, task.key, input, plan)? } }?
+}
+
+priv fn insert_attempt(project_id: str, task_ref: str, input: StartAttemptInput, plan: StartPlan) -> nf.contracts.Attempt needs { Store } fails { nf.contracts.NfError } {
+    let task = find_task_row(project_id, task_ref)?
+    let kind = plan.kind
+    let provider = either(nf.domain.opt_text(input.provider), plan.reuse.provider)
+    let model = either(nf.domain.opt_text(input.model), plan.reuse.model)
+    assert_task_accepts(task, kind)?
+    if requested_attempt(task, plan.requested)? is .Some(attempt) { return attempt.clone() }
+    let seq = number(sql"SELECT COALESCE(MAX(seq), 0) + 1 FROM attempts WHERE task_id = ${task.id}")?
+    let key = nf.domain.format_attempt_key(task.key, seq)
+    let project = get_project(project_id)?
+    let request_id = plan.requested.clone() ?? "${project.name}-$key"
+    if kind.is_writing() { refuse_second_writer(task)? }
+    let branch = nf.domain.opt_text(input.branch)
+    assert_guards(GuardRequest {
+        project_id: project_id.clone(),
+        task_id: task.id.clone(),
+        project_name: project.name.clone(),
+        task_key: task.key.clone(),
+        kind,
+        provider: provider.clone(),
+        model: model.clone(),
+        branch: branch.clone(),
+        limits: input.limits.clone(),
+        route_unresolved: nf.domain.opt_text(input.route_unresolved),
+        reuse_of: plan.reuse.source_key.clone(),
+    }, input)?
+    let repaired = repaired_attempt(project_id, task, input.repair_of)?
+    let repair_id: Option<str> = if repaired is .Some(it) { .Some(it.id.clone()) } else { .None }
+    let options = plan.reuse.options.clone()
+    if input.options is .Some(named) && !named.is_null() { options = .Some(nf.contracts.encode(named)) }
+    let id = Records.fresh_id()?
+    let at = now_text()
+    let coordinator = coordinator_turn(coordinator_threads(task.project_id)?, at)?
+    let coordinator_thread: Option<str> = if coordinator is .Some(turn) { .Some(turn.thread.clone()) } else { .None }
+    let turn_model: Option<str> = if coordinator is .Some(turn) { turn.model.clone() } else { .None }
+    let coordinator_model = either(nf.domain.opt_text(input.coordinator_model), turn_model)
+    let source_thread = if plan.context_mode is .Reuse { plan.reuse.thread_id.clone() } else { nf.domain.opt_text(input.source_thread) }
+    exec(sql"INSERT INTO attempts (id, machine_id, task_id, seq, key, kind, status, mechanism, environment_id, client_request_id,
+            provider_instance_id, model, options, profile, strategy, coordinator_thread_id, coordinator_model, reason,
+            context_mode, thread_id, thread_link, branch, source_thread_id, repair_of, started_at, base_commit, updated_at)
+        VALUES ($id, ${Records.machine()}, ${task.id}, $seq, $key, ${kind.text()}, 'dispatching', ${plan.mechanism.text()},
+            ${nf.domain.opt_text(input.environment_id)}, $request_id, $provider, $model, $options,
+            ${either(nf.domain.opt_text(input.profile), task.profile)}, ${word_text(plan.strategy)}, $coordinator_thread, $coordinator_model,
+            ${nf.domain.opt_text(input.reason)}, ${plan.context_mode.text()}, ${plan.reuse.thread_id}, ${plan.reuse.thread_link}, $branch,
+            $source_thread, $repair_id, $at, ${nf.domain.opt_text(input.base_commit)}, $at)")?
+    let note = key.clone()
+    if plan.reuse.source_key is .Some(source) { note.push(" reuse $source") }
+    if repaired is .Some(it) { note.push(" repair of ${it.key}") }
+    let _ = event(task.id, "attempt_started", input.actor, EventExtra { attempt_id: .Some(id.clone()), note: .Some(note.clone()) })?
+    if nf.domain.delivers_task_change(kind, repair_id) { mark_results_stale(task.id, id)? }
+    if kind.is_writing() && task.status.value is .Todo | .Review { step_task_status(task, .Working, id, input.actor, note)? }
+    get_attempt(project_id, key)?
+}
+
+priv fn refuse_second_writer(task: TaskRow) needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let live = one<AttemptRefRow>(sql"SELECT id, key, status FROM attempts
+        WHERE task_id = ${task.id} AND status IN ('dispatching','active','unknown')
+            AND kind IN ('implementation','integration') ORDER BY seq LIMIT 1")?
+    if live is .Some(attempt) {
+        fail rejection("live_writer", "${task.key} already has a writing attempt ${attempt.key} (${attempt.status}); finish or reconcile it first")
+    }
+}

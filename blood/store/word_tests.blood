@@ -1,0 +1,17 @@
+namespace nf.store
+@derive(sql.Row)
+priv struct S { priv s: Option<Word<nf.contracts.TaskStatus>>, priv z: Word<nf.contracts.TaskStatus> }
+priv fn both() -> i64 needs { Store } fails { nf.contracts.NfError } {
+    let _ = Records.machine()
+    number(sql"SELECT 1")?
+}
+test "enums" {
+    provide { nf.sqlite.Sys, nf.sqlite.Open(":memory:", journal_wal: false), std.sys.Clock.Live, std.sys.Random.Live, Records.Live("m") } {
+        let got = rows<S>(sql"SELECT NULL AS s, 'todo' AS z")?
+        assert got[0].z.value is .Todo && known(got[0].s) is .None
+        assert both()? == 1
+        let a = Records.fresh_id()?
+        let b = Records.fresh_id()?
+        assert a < b && nf.domain.is_ulid(a) && a != b
+    }
+}

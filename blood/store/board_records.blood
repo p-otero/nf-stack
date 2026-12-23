@@ -1,0 +1,118 @@
+namespace nf.store
+
+/// One project's tasks with everything the board shows of them, read in a fixed number of queries.
+pub struct BoardRecords {
+    /// In `list_tasks` order.
+    pub tasks: Vec<nf.contracts.Task>,
+    pub ready_keys: Set<str>,
+    /// Per task id, in attempt order.
+    pub attempts: Map<str, Vec<nf.contracts.Attempt>>,
+    /// Per attempt id, in `list_attachments` order.
+    pub attachments: Map<str, Vec<nf.contracts.AttemptAttachment>>,
+    /// Per `ui` task id, in `list_events` order.
+    pub ui_events: Map<str, Vec<nf.contracts.TaskEvent>>,
+}
+
+@derive(sql.Row)
+priv struct PairRow {
+    priv owner: str,
+    priv value: str,
+}
+
+@derive(sql.Row)
+priv struct OwnedDependencyRow {
+    priv owner: str,
+    priv key: str,
+    priv kind: Word<nf.contracts.DependencyKind>,
+}
+
+@derive(sql.Row)
+priv struct OwnedCheckRow {
+    priv owner: str,
+    priv position: i64,
+    priv command: str,
+    priv result: Word<nf.contracts.CheckResult>,
+    priv detail: Option<str>,
+}
+
+/// Appends to the list under `owner`.
+priv fn gather<T>(mut groups: Map<str, Vec<T>>, owner: str, move value: T) {
+    let at = groups.update_or_insert(owner.clone(), || -> Vec<T> { [] }, |mut _list: Vec<T>| -> () {})
+    let lists = groups.values_view_mut()
+    lists[at].push(move value)
+}
+
+priv fn pairs(q: sql.Query) -> Map<str, str> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let out: Map<str, str> = Map.new()
+    for row in rows<PairRow>(q)? { out.insert(row.owner.clone(), row.value.clone()) }
+    out
+}
+
+/// What `list_tasks`, `ready_tasks`, `list_attempts`, `list_attachments` and `list_events` answer for
+/// a project.
+pub fn select_board_records(project_id: str) -> BoardRecords needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let found = rows<TaskRow>(sql"SELECT * FROM tasks WHERE project_id = $project_id ORDER BY project_id, seq")?
+    let ready_keys: Set<str> = Set.new()
+    for key in cells(sql"SELECT t.key AS cell FROM tasks t WHERE ${ready_task(project_id)}")? { let _ = ready_keys.insert(key.clone()) }
+    BoardRecords {
+        tasks: board_tasks(project_id, found)?,
+        ready_keys,
+        attempts: board_attempts(project_id, found)?,
+        attachments: board_attachments(project_id)?,
+        ui_events: board_ui_events(project_id)?,
+    }
+}
+
+priv fn board_tasks(project_id: str, found: Vec<TaskRow>) -> Vec<nf.contracts.Task> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let acceptance: Map<str, Vec<nf.contracts.AcceptanceItem>> = Map.new()
+    for row in acceptance_rows(sql"t.project_id = $project_id")? { gather(mut acceptance, row.task_id, acceptance_item(row)) }
+    let dependencies: Map<str, Vec<nf.contracts.TaskDependency>> = Map.new()
+    for row in rows<OwnedDependencyRow>(sql"SELECT d.task_id AS owner, dt.key, d.kind FROM task_deps d
+        JOIN tasks t ON t.id = d.task_id JOIN tasks dt ON dt.id = d.depends_on_task_id
+        WHERE t.project_id = $project_id ORDER BY d.task_id, dt.seq")? {
+        gather(mut dependencies, row.owner, nf.contracts.TaskDependency { key: row.key.clone(), kind: row.kind.value })
+    }
+    let successors = pairs(sql"SELECT t.id AS owner, s.key AS value FROM tasks t JOIN tasks s ON s.id = t.superseded_by
+        WHERE t.project_id = $project_id")?
+    [task_of(row, acceptance.lookup(row.id) ?? [], dependencies.lookup(row.id) ?? [], successors.lookup(row.id)) for row in found]
+}
+
+priv fn board_attempts(project_id: str, tasks: Vec<TaskRow>) -> Map<str, Vec<nf.contracts.Attempt>> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let commits: Map<str, Vec<str>> = Map.new()
+    for row in rows<PairRow>(sql"SELECT c.attempt_id AS owner, c.sha AS value FROM attempt_commits c
+        JOIN attempts a ON a.id = c.attempt_id JOIN tasks t ON t.id = a.task_id
+        WHERE t.project_id = $project_id ORDER BY c.attempt_id, c.position")? { gather(mut commits, row.owner, row.value.clone()) }
+    let checks: Map<str, Vec<nf.contracts.AttemptCheck>> = Map.new()
+    for row in rows<OwnedCheckRow>(sql"SELECT c.attempt_id AS owner, c.position, c.command, c.result, c.detail
+        FROM attempt_checks c JOIN attempts a ON a.id = c.attempt_id JOIN tasks t ON t.id = a.task_id
+        WHERE t.project_id = $project_id ORDER BY c.attempt_id, c.position")? {
+        gather(mut checks, row.owner, nf.contracts.AttemptCheck { position: row.position, command: row.command.clone(), result: row.result.value, detail: row.detail.clone() })
+    }
+    let repaired = pairs(sql"SELECT a.id AS owner, r.key AS value FROM attempts a JOIN attempts r ON r.id = a.repair_of
+        JOIN tasks t ON t.id = a.task_id WHERE t.project_id = $project_id")?
+    let task_keys: Map<str, str> = Map.new()
+    for task in tasks { task_keys.insert(task.id.clone(), task.key.clone()) }
+    let out: Map<str, Vec<nf.contracts.Attempt>> = Map.new()
+    for row in rows<AttemptRow>(sql"SELECT a.* FROM attempts a JOIN tasks t ON t.id = a.task_id
+        WHERE t.project_id = $project_id ORDER BY a.task_id, a.seq")? {
+        let attempt = attempt_of(row, task_keys.lookup(row.task_id) ?? "", commits.lookup(row.id) ?? [], checks.lookup(row.id) ?? [], repaired.lookup(row.id))
+        gather(mut out, row.task_id, attempt)
+    }
+    out
+}
+
+priv fn board_attachments(project_id: str) -> Map<str, Vec<nf.contracts.AttemptAttachment>> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let out: Map<str, Vec<nf.contracts.AttemptAttachment>> = Map.new()
+    for row in rows<AttachmentRow>(sql"SELECT x.id, x.attempt_id, a.key AS attempt_key, x.kind, x.theme, x.name, x.path, x.bytes, x.sha256, x.created_at
+        FROM attempt_attachments x JOIN attempts a ON a.id = x.attempt_id JOIN tasks t ON t.id = a.task_id
+        WHERE t.project_id = $project_id ORDER BY x.attempt_id, x.created_at, x.id")? { gather(mut out, row.attempt_id, attachment_of(row)) }
+    out
+}
+
+priv fn board_ui_events(project_id: str) -> Map<str, Vec<nf.contracts.TaskEvent>> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let out: Map<str, Vec<nf.contracts.TaskEvent>> = Map.new()
+    for row in rows<EventRow>(sql"SELECT e.id, e.task_id, e.attempt_id, e.kind, e.actor_role, e.from_status, e.to_status, e.note, e.created_at
+        FROM task_events e JOIN tasks t ON t.id = e.task_id
+        WHERE t.project_id = $project_id AND t.ui = 1 ORDER BY e.task_id, e.id")? { gather(mut out, row.task_id, task_event(row)) }
+    out
+}

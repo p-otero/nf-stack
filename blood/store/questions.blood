@@ -1,0 +1,394 @@
+namespace nf.store
+
+pub struct InsertQuestionInput {
+    pub project_id: str,
+    pub machine_id: str,
+    pub environment_id: Option<str> = .None,
+    pub thread_id: str,
+    pub thread_title: Option<str> = .None,
+    pub title: str,
+    pub context: Option<str> = .None,
+    pub options: Vec<nf.contracts.QuestionOption> = [],
+    pub recommended: Option<str> = .None,
+    pub recommendation_reason: Option<str> = .None,
+    /// Task ids, already resolved in the project.
+    pub blocks: Vec<str> = [],
+}
+
+pub struct QuestionQuery {
+    pub project_id: Option<str> = .None,
+    pub states: Option<Vec<nf.contracts.QuestionState>> = .None,
+    /// Words to find in the title, the context or the answer.
+    pub search: Option<str> = .None,
+    /// Closed or asked before this instant, for paging back through history.
+    pub before: Option<str> = .None,
+    /// Closed at or after this instant.
+    pub closed_since: Option<str> = .None,
+    pub limit: Option<i64> = .None,
+    /// Newest first, as history reads; otherwise oldest first.
+    pub newest_first: bool = false,
+}
+
+pub struct CloseQuestionInput {
+    /// Any state but `waiting`.
+    pub state: nf.contracts.QuestionState,
+    pub by: nf.contracts.ActorRole,
+    pub answer_option: Option<str> = .None,
+    pub answer_text: Option<str> = .None,
+    pub reason: Option<str> = .None,
+    pub message_id: Option<str> = .None,
+}
+
+pub struct InsertMessageInput {
+    pub project_id: str,
+    pub machine_id: str,
+    pub thread_id: str,
+    pub text: str,
+}
+
+@derive(sql.Row)
+priv struct QuestionRow {
+    priv id: str,
+    priv key: str,
+    priv project_id: str,
+    priv seq: i64,
+    priv machine_id: str,
+    priv environment_id: Option<str>,
+    priv thread_id: str,
+    priv thread_title: Option<str>,
+    priv title: str,
+    priv context: Option<str>,
+    priv options: str,
+    priv recommended: Option<str>,
+    priv recommendation_reason: Option<str>,
+    priv state: Word<nf.contracts.QuestionState>,
+    priv answer_option: Option<str>,
+    priv answer_text: Option<str>,
+    priv closed_by: Option<Word<nf.contracts.ActorRole>>,
+    priv close_reason: Option<str>,
+    priv message_id: Option<str>,
+    priv asked_at: str,
+    priv closed_at: Option<str>,
+    priv updated_at: str,
+}
+
+@derive(sql.Row)
+priv struct BlockRow {
+    priv question_id: str,
+    priv key: str,
+}
+
+@derive(sql.Row)
+priv struct MessageRow {
+    priv id: str,
+    priv project_id: str,
+    priv machine_id: str,
+    priv thread_id: str,
+    priv text: str,
+    priv state: Word<nf.contracts.CoordinatorMessageState>,
+    priv error_kind: Option<Word<nf.contracts.NoticeErrorKind>>,
+    priv reason: Option<str>,
+    priv delivery: Option<Word<nf.contracts.NoticeDelivery>>,
+    priv t3_message_id: Option<str>,
+    priv t3_run_id: Option<str>,
+    priv tries: i64,
+    priv created_at: str,
+    priv updated_at: str,
+}
+
+/// What a question reference names: a number, with its project's prefix or without it, or an id.
+priv enum QuestionRef {
+    Number { prefix: Option<str>, seq: i64 },
+    Id { id: str },
+}
+
+/// Stored options, or none of them when they cannot be read.
+priv fn question_options(stored: str) -> Vec<nf.contracts.QuestionOption> {
+    let .Some(value) = nf.contracts.parse_json(stored) else { return [] }
+    let read: Result<Vec<nf.contracts.QuestionOption>, nf.contracts.Issue> = try nf.contracts.decode_value(.List([nf.contracts.QuestionOption.shape()]), value)
+    match read { .Ok(options) => options, .Err(_) => [] }
+}
+
+priv fn question_of(row: QuestionRow, blocks: Vec<str>) -> nf.contracts.Question {
+    nf.contracts.Question {
+        id: row.id.clone(),
+        key: row.key.clone(),
+        project_id: row.project_id.clone(),
+        seq: row.seq,
+        machine_id: row.machine_id.clone(),
+        environment_id: row.environment_id.clone(),
+        thread_id: row.thread_id.clone(),
+        thread_title: row.thread_title.clone(),
+        title: row.title.clone(),
+        context: row.context.clone(),
+        options: question_options(row.options),
+        recommended: row.recommended.clone(),
+        recommendation_reason: row.recommendation_reason.clone(),
+        blocks: blocks.clone(),
+        state: row.state.value,
+        answer_option: row.answer_option.clone(),
+        answer_text: row.answer_text.clone(),
+        closed_by: known(row.closed_by),
+        close_reason: row.close_reason.clone(),
+        message_id: row.message_id.clone(),
+        asked_at: row.asked_at.clone(),
+        closed_at: row.closed_at.clone(),
+        updated_at: row.updated_at.clone(),
+    }
+}
+
+/// Questions `q` of projects `p`, as `rest` filters, orders and limits them, with what they block.
+priv fn questions(rest: sql.Query) -> Vec<nf.contracts.Question> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let found = rows<QuestionRow>(sql"SELECT q.id, p.prefix || '-Q' || q.seq AS key, q.project_id, q.seq, q.machine_id,
+            q.environment_id, q.thread_id, q.thread_title, q.title, q.context, q.options, q.recommended,
+            q.recommendation_reason, q.state, q.answer_option, q.answer_text, q.closed_by, q.close_reason,
+            q.message_id, q.asked_at, q.closed_at, q.updated_at
+        FROM questions q JOIN projects p ON p.id = q.project_id $rest")?
+    if found.len() == 0 { return [] }
+    let blocks: Map<str, Vec<str>> = Map.new()
+    for row in rows<BlockRow>(sql"SELECT b.question_id, t.key FROM question_blocks b JOIN tasks t ON t.id = b.task_id
+        WHERE b.question_id IN ${sql.list([row.id.clone() for row in found])} ORDER BY t.seq")? {
+        let keys = blocks.lookup(row.question_id) ?? []
+        keys.push(row.key.clone())
+        blocks.insert(row.question_id.clone(), keys)
+    }
+    [question_of(row, blocks.lookup(row.id) ?? []) for row in found]
+}
+
+priv fn load_question(id: str) -> nf.contracts.Question needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let found = questions(sql"WHERE q.id = $id")?
+    if found.len() == 0 { fail rejection("not_found", "question $id not found") }
+    found[0].clone()
+}
+
+/// Record a waiting question and the tasks it blocks, numbered after the project's last one.
+pub fn insert_question(input: InsertQuestionInput) -> nf.contracts.Question needs { Store } fails { nf.contracts.NfError } {
+    transaction { tx => provide { sql.InTx(tx) } { record_question(input)? } }?
+}
+
+priv fn record_question(input: InsertQuestionInput) -> nf.contracts.Question needs { Store } fails { nf.contracts.NfError } {
+    let seq = number(sql"SELECT COALESCE(MAX(seq), 0) + 1 FROM questions WHERE project_id = ${input.project_id}")?
+    let id = Records.fresh_id()?
+    let at = now_text()
+    exec(sql"INSERT INTO questions (id, project_id, seq, machine_id, environment_id, thread_id, thread_title, title,
+            context, options, recommended, recommendation_reason, state, asked_at, updated_at)
+        VALUES ($id, ${input.project_id}, $seq, ${input.machine_id}, ${input.environment_id}, ${input.thread_id},
+            ${input.thread_title}, ${input.title}, ${input.context}, ${nf.contracts.encode(input.options)},
+            ${input.recommended}, ${input.recommendation_reason}, 'waiting', $at, $at)")?
+    let seen: Set<str> = Set.new()
+    for task_id in input.blocks {
+        if seen.insert(task_id.clone()) { exec(sql"INSERT INTO question_blocks (question_id, task_id) VALUES ($id, $task_id)")? }
+    }
+    load_question(id)?
+}
+
+priv fn is_alphanumeric(c: u8) -> bool { (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') }
+
+/// `<PREFIX>-Q<n>` or `Q<n>`, any case; anything else is an id.
+priv fn question_ref(text: str) -> QuestionRef {
+    let as_id = QuestionRef.Id { id: text.clone() }
+    let prefix: Option<str> = .None
+    let name = text.clone()
+    if (try text.find("-")).ok() is .Some(at) {
+        let raw: [u8] = text[0..at]
+        if at == 0 || (raw[0] >= '0' && raw[0] <= '9') { return as_id }
+        for c in raw { if !is_alphanumeric(c) { return as_id } }
+        prefix = .Some(nf.domain.js_upper(text[0..at]))
+        name = text[at + 1..].clone()
+    }
+    if name.len() < 2 || !(name.starts_with("Q") || name.starts_with("q")) { return as_id }
+    let digits: [u8] = name[1..]
+    for c in digits { if c < '0' || c > '9' { return as_id } }
+    .Number { prefix, seq: std.num.parse_i64(name[1..]) ?? -1 }
+}
+
+/// A question by its id or its key (`HRB-Q2`, `Q2`), in one project or, without one, any.
+pub fn find_question(ref_text: str, project_id: Option<str>) -> nf.contracts.Question needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let parts: Vec<sql.Query> = []
+    if project_id is .Some(id) { parts.push(sql"q.project_id = $id") }
+    match question_ref(nf.domain.js_trim(ref_text)) {
+        .Id { id } => { parts.push(sql"q.id = $id") }
+        .Number { prefix, seq } => {
+            parts.push(sql"q.seq = $seq")
+            if prefix is .Some(own) { parts.push(sql"UPPER(p.prefix) = $own") }
+        }
+    }
+    let found = questions(sql"${sql.where_all(parts)} LIMIT 2")?
+    if found.len() > 1 { fail rejection("invalid_value", "question $ref_text is ambiguous; name it with its prefix") }
+    if found.len() == 0 { fail rejection("not_found", "question $ref_text not found") }
+    found[0].clone()
+}
+
+/// The words of `text`, each as a `LIKE` pattern that finds it anywhere.
+priv fn like_patterns(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let word = ""
+    let at: u64 = 0
+    while at < text.len() {
+        let decoded = std.text.decode_char(text, at)
+        if nf.domain.is_js_space(decoded.c) {
+            if !word.is_empty() { out.push(word.clone()) }
+            word = ""
+        } else {
+            word.push(text[at..at + decoded.len])
+        }
+        at += decoded.len
+    }
+    if !word.is_empty() { out.push(word) }
+    ["%${nf.domain.js_lower(it).replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")}%" for it in out]
+}
+
+/// Questions by project, state and words, oldest first unless asked otherwise.
+pub fn list_questions(query: QuestionQuery) -> Vec<nf.contracts.Question> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let parts: Vec<sql.Query> = []
+    if query.project_id is .Some(id) { parts.push(sql"q.project_id = $id") }
+    if query.states is .Some(states) {
+        if states.len() == 0 { return [] }
+        parts.push(sql"q.state IN ${sql.list([state.text() for state in states])}")
+    }
+    for like in like_patterns(query.search.clone() ?? "") {
+        parts.push(sql"LOWER(q.title) LIKE $like ESCAPE '\\' OR LOWER(COALESCE(q.context, '')) LIKE $like ESCAPE '\\'
+            OR LOWER(COALESCE(q.answer_text, '')) LIKE $like ESCAPE '\\'")
+    }
+    if query.before is .Some(before) { parts.push(sql"COALESCE(q.closed_at, q.asked_at) < $before") }
+    if query.closed_since is .Some(since) { parts.push(sql"q.closed_at >= $since") }
+    let order = if query.newest_first { sql"ORDER BY COALESCE(q.closed_at, q.asked_at) DESC, q.id DESC" } else { sql"ORDER BY q.asked_at, q.id" }
+    let limit = if query.limit is .Some(n) { sql"LIMIT $n" } else { sql"" }
+    questions(sql"${sql.where_all(parts)} $order $limit")?
+}
+
+/// Waiting questions per project id, across the whole store.
+pub fn count_waiting_questions() -> Map<str, i64> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    counts(sql"SELECT project_id AS name, COUNT(*) AS n FROM questions WHERE state = 'waiting' GROUP BY project_id")?
+}
+
+priv fn closed_as(state: nf.contracts.QuestionState) -> str {
+    match state {
+        .Waiting => "open",
+        .Answered => "answered on the board",
+        .AnsweredInChat => "answered in chat",
+        .Withdrawn => "withdrawn",
+    }
+}
+
+/// Close a waiting question. Only the first close wins: a question already closed is refused with
+/// who closed it and how.
+pub fn close_question(id: str, input: CloseQuestionInput) -> nf.contracts.Question needs { sql.Db, nf.sqlite.Info, std.sys.Clock } fails { nf.contracts.NfError } {
+    let at = now_text()
+    let closed = changed(sql"UPDATE questions SET state = ${input.state.text()},
+            answer_option = ${nf.domain.opt_text(input.answer_option)}, answer_text = ${nf.domain.opt_text(input.answer_text)},
+            closed_by = ${input.by.text()}, close_reason = ${nf.domain.opt_text(input.reason)},
+            message_id = ${nf.domain.opt_text(input.message_id)}, closed_at = $at, updated_at = $at
+        WHERE id = $id AND state = 'waiting' RETURNING 1 AS found")?
+    let question = load_question(id)?
+    if closed { return question }
+    let who = if question.closed_by is .Some(role) { " by the ${role.text()}" } else { "" }
+    fail rejection("conflict", "${question.key} was already ${closed_as(question.state)}$who at ${question.closed_at.clone() ?? question.updated_at.clone()}")
+}
+
+/// Record which message carried these questions' answers.
+pub fn link_questions_to_message(message_id: str, question_ids: Vec<str>) needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    if question_ids.len() == 0 { return }
+    exec(sql"UPDATE questions SET message_id = $message_id WHERE id IN ${sql.list(question_ids)}")?
+}
+
+/// Coordinator messages, as `rest` filters and orders them.
+priv fn messages(rest: sql.Query) -> Vec<nf.contracts.CoordinatorMessage> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let found = rows<MessageRow>(sql"SELECT id, project_id, machine_id, thread_id, text, state, error_kind, reason,
+        delivery, t3_message_id, t3_run_id, tries, created_at, updated_at FROM coordinator_messages $rest")?
+    [nf.contracts.CoordinatorMessage {
+        id: row.id.clone(),
+        project_id: row.project_id.clone(),
+        machine_id: row.machine_id.clone(),
+        thread_id: row.thread_id.clone(),
+        text: row.text.clone(),
+        state: row.state.value,
+        error_kind: known(row.error_kind),
+        reason: row.reason.clone(),
+        delivery: known(row.delivery),
+        t3_message_id: row.t3_message_id.clone(),
+        t3_run_id: row.t3_run_id.clone(),
+        tries: row.tries,
+        created_at: row.created_at.clone(),
+        updated_at: row.updated_at.clone(),
+    } for row in found]
+}
+
+pub fn find_message(id: str) -> Option<nf.contracts.CoordinatorMessage> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let found = messages(sql"WHERE id = $id")?
+    if found.len() == 0 { .None } else { .Some(found[0].clone()) }
+}
+
+priv fn load_message(id: str) -> nf.contracts.CoordinatorMessage needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    find_message(id)? ?? fail rejection("not_found", "message $id not found")
+}
+
+/// Queue one message for one thread; the drain or the board's first try sends it.
+pub fn insert_message(input: InsertMessageInput) -> nf.contracts.CoordinatorMessage needs { Store } fails { nf.contracts.NfError } {
+    let thread = nf.domain.text("message thread", .Some(input.thread_id.clone()))?
+    let text = nf.domain.text("message text", .Some(input.text.clone()))?
+    let id = Records.fresh_id()?
+    let at = now_text()
+    exec(sql"INSERT INTO coordinator_messages (id, project_id, machine_id, thread_id, text, state, tries, created_at, updated_at)
+        VALUES ($id, ${input.project_id}, ${input.machine_id}, $thread, $text, 'pending', 0, $at, $at)")?
+    load_message(id)?
+}
+
+/// Take one message for sending; false when another sender has it or it is no longer due.
+pub fn claim_message(id: str) -> bool needs { sql.Db, nf.sqlite.Info, std.sys.Clock } fails { nf.contracts.NfError } {
+    changed(sql"UPDATE coordinator_messages SET state = 'sending', updated_at = ${now_text()}
+        WHERE id = $id AND state IN ('pending','failed') RETURNING 1 AS found")?
+}
+
+pub fn mark_message_result(id: str, result: NoticeResult) -> nf.contracts.CoordinatorMessage needs { sql.Db, nf.sqlite.Info, std.sys.Clock } fails { nf.contracts.NfError } {
+    match result {
+        .Sent { delivery, message_id, run_id } => {
+            let how: nf.contracts.NoticeDelivery = nf.domain.one_of("message delivery", .Some(delivery.clone()))?
+            let message = nf.domain.text("t3 message id", .Some(message_id.clone()))?
+            exec(sql"UPDATE coordinator_messages SET state = 'sent', delivery = ${how.text()}, t3_message_id = $message,
+                t3_run_id = ${nf.domain.opt_text(run_id)}, error_kind = NULL, reason = NULL, tries = tries + 1, updated_at = ${now_text()} WHERE id = $id")?
+        }
+        .Failed { error_kind, reason } => {
+            let kind: nf.contracts.NoticeErrorKind = nf.domain.one_of("message error kind", .Some(error_kind.clone()))?
+            let tried: i64 = if never_reached_t3(.Some(kind)) { 0 } else { 1 }
+            exec(sql"UPDATE coordinator_messages SET state = 'failed', error_kind = ${kind.text()}, reason = ${nf.domain.opt_text(reason)},
+                delivery = NULL, t3_message_id = NULL, t3_run_id = NULL, tries = tries + $tried, updated_at = ${now_text()} WHERE id = $id")?
+        }
+    }
+    load_message(id)?
+}
+
+/// Requeue a failed message for one person-requested send, only on the machine that holds it.
+pub fn requeue_message(id: str, machine_id: str) -> nf.contracts.CoordinatorMessage needs { sql.Db, nf.sqlite.Info, std.sys.Clock } fails { nf.contracts.NfError } {
+    let message = load_message(id)?
+    if message.machine_id != machine_id {
+        fail rejection("conflict", "message $id belongs to machine ${message.machine_id}; only that machine sends it")
+    }
+    if !(message.state is .Failed) {
+        fail rejection("conflict", "message $id is ${message.state.text()}; only a failed message is sent again")
+    }
+    exec(sql"UPDATE coordinator_messages SET state = 'pending', error_kind = NULL, reason = NULL, updated_at = ${now_text()} WHERE id = $id")?
+    load_message(id)?
+}
+
+/// Reclaim a row a crashed sender left `sending`, as `unreachable` so the landed check runs.
+pub fn reclaim_stale_message(id: str, stale_before: str) -> Option<nf.contracts.CoordinatorMessage> needs { sql.Db, nf.sqlite.Info, std.sys.Clock } fails { nf.contracts.NfError } {
+    let reclaimed = changed(sql"UPDATE coordinator_messages SET state = 'failed', error_kind = 'unreachable',
+        reason = 'the sender stopped before recording a result', updated_at = ${now_text()}
+        WHERE id = $id AND state = 'sending' AND updated_at <= $stale_before RETURNING 1 AS found")?
+    if reclaimed { .Some(load_message(id)?) } else { .None }
+}
+
+/// This machine's pending or failed messages, and its `sending` ones left before `stale_before`.
+/// Another machine's messages are that machine's to send.
+pub fn list_undelivered_messages(stale_before: str, machine_id: str) -> Vec<nf.contracts.CoordinatorMessage> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    messages(sql"WHERE machine_id = $machine_id
+        AND (state IN ('pending','failed') OR (state = 'sending' AND updated_at <= $stale_before)) ORDER BY created_at, id")?
+}
+
+/// A project's messages not sent yet, plus those created since `since`, oldest first.
+pub fn list_recent_messages(project_id: Option<str>, since: str) -> Vec<nf.contracts.CoordinatorMessage> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let parts: Vec<sql.Query> = [sql"state <> 'sent' OR created_at >= $since"]
+    if project_id is .Some(id) { parts.push(sql"project_id = $id") }
+    messages(sql"${sql.where_all(parts)} ORDER BY created_at, id")?
+}

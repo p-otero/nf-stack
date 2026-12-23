@@ -1,0 +1,280 @@
+namespace nf.store
+
+pub struct TransitionOptions {
+    pub reason: Option<str> = .None,
+    pub actor: nf.contracts.ActorRole = .Coordinator,
+    pub reopen: bool = false,
+    pub kind: Option<str> = .None,
+    /// A design task whose criteria asking for a person's approval are met by this approval.
+    pub person_approved: bool = false,
+    /// A `ui` change verdict to gate the user's approval and record beside the transition.
+    pub ui_change: Option<nf.domain.UiChange> = .None,
+    /// Statuses the caller already validated for this target, beyond the task contract's table.
+    pub allowed_from: Vec<nf.contracts.TaskStatus> = [],
+    /// Move anyway; what stood in the way and `reason` are audited as an override.
+    pub override: bool = false,
+    /// The user's approval of a `ui` task's change, as `task accept --approved-by-user` records it.
+    pub approved_by_user: bool = false,
+    /// Themes the UI evidence must cover when closing a `ui` task; the project config's `ui.themes`.
+    pub themes: Option<Vec<nf.contracts.AttachmentTheme>> = .None,
+    /// The task's kind and `ui` flag before the caller's own edits, so a close is checked against both
+    /// the task as it was and the task it becomes.
+    pub previous_kind: Option<nf.contracts.TaskKind> = .None,
+    pub previous_ui: bool = false,
+    /// The acceptance list before the caller's own edits: a close does not drop a check that fails.
+    pub previous_acceptance: Vec<nf.contracts.AcceptanceItem> = [],
+}
+
+pub struct AcceptOptions {
+    pub reason: Option<str> = .None,
+    pub actor: nf.contracts.ActorRole = .Coordinator,
+    pub approved_by_user: bool = false,
+    pub themes: Option<Vec<nf.contracts.AttachmentTheme>> = .None,
+    /// The project's `ui.review` verdict; an absent one keeps the change on the user.
+    pub ui_change: Option<nf.domain.UiChange> = .None,
+    pub override: bool = false,
+}
+
+/// A decided task and the `task_events` row of the decision; the notice outbox keys on it.
+pub struct TaskDecision {
+    pub task: nf.contracts.Task,
+    pub event_id: str,
+}
+
+@derive(sql.Row)
+priv struct ChildTaskRow {
+    priv key: str,
+    priv status: Word<nf.contracts.TaskStatus>,
+    priv kind: Word<nf.contracts.DependencyKind>,
+    priv parent_edges: i64,
+}
+
+@derive(sql.Row)
+priv struct AttemptRefRow {
+    priv id: str,
+    priv key: str,
+    priv status: str,
+}
+
+/// The edges that point at a task, each with how many `parent` edges its child carries.
+priv fn dependents_of(task_id: str) -> Vec<nf.domain.ChildTaskRef> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let found = rows<ChildTaskRow>(sql"SELECT t.key, t.status, d.kind, COUNT(p.task_id) AS parent_edges
+        FROM task_deps d JOIN tasks t ON t.id = d.task_id
+        LEFT JOIN task_deps p ON p.task_id = t.id AND p.kind = 'parent'
+        WHERE d.depends_on_task_id = $task_id GROUP BY t.id, t.key, t.status, d.kind, t.seq ORDER BY t.seq")?
+    [nf.domain.ChildTaskRef { key: row.key.clone(), status: row.status.value, kind: row.kind.value, parent_edges: row.parent_edges } for row in found]
+}
+
+priv fn derive_first_pass(task_id: str) -> Option<i64> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let first = one_cell(sql"SELECT status AS cell FROM attempts WHERE task_id = $task_id AND kind = 'implementation' ORDER BY seq LIMIT 1")?
+    let .Some(status) = first else { return .None }
+    let repaired = exists(sql"SELECT 1 AS found FROM attempts WHERE task_id = $task_id AND repair_of IS NOT NULL LIMIT 1")?
+    .Some(if status == "succeeded" && !repaired { 1 } else { 0 })
+}
+
+/// The newest attempt that wrote code, since a review does not capture screens, else the newest one.
+priv fn evidence_attempt(task_id: str) -> Option<AttemptRefRow> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    one<AttemptRefRow>(sql"SELECT id, key, status FROM attempts WHERE task_id = $task_id
+        ORDER BY kind IN ('implementation','integration') DESC, seq DESC LIMIT 1")?
+}
+
+/// A `ui` task closes with a screenshot per theme and, unless its change is small, with a person's
+/// approval.
+priv fn require_ui_evidence(row: TaskRow, opts: TransitionOptions) needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let themes = opts.themes.clone() ?? [.Light, .Dark]
+    let missing: Vec<str> = []
+    if evidence_attempt(row.id)? is .Some(attempt) {
+        let shown = cells(sql"SELECT DISTINCT theme AS cell FROM attempt_attachments
+            WHERE attempt_id = ${attempt.id} AND kind = 'screenshot' AND theme IS NOT NULL")?
+        for theme in themes {
+            let name = theme.text()
+            if !shown.contains(name) { missing.push("a $name screenshot on ${attempt.key} (nf attempt attach ${attempt.key} --file <png> --kind screenshot --theme $name --name <screen>)") }
+        }
+    } else {
+        missing.push("an attempt with a screenshot per project theme (${std.text.join([theme.text() for theme in themes], ", ")})")
+    }
+    let large = if opts.ui_change is .Some(change) { change.size is .Large } else { true }
+    if large && !opts.approved_by_user {
+        let sized = if opts.ui_change is .Some(change) { change.text.clone() } else { "not sized; NF sizes it for a task already marked ui in a project with ui.review" }
+        missing.push("a person's approval (UI change: $sized): use Approve on the board or 'nf task accept ${row.key} --approved-by-user'")
+    }
+    if missing.len() > 0 { fail rejection("ui_not_approved", "${row.key} is a UI task; acceptance is missing ${std.text.join(missing, "; ")}") }
+}
+
+/// The refusals every path to `done` shares with `task accept`: a person approves a design task, its
+/// children are closed, no review that asked for changes stands and a `ui` task carries its evidence.
+/// A call that changes the kind or the `ui` flag is checked against both, so neither can slip past a
+/// check. Returns the note an override of the children or the review records.
+priv fn require_accept_checks(row: TaskRow, opts: TransitionOptions) -> Option<str> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let design = row.kind.value is .Design || opts.previous_kind is .Some(.Design)
+    if design && !opts.person_approved {
+        fail rejection("design_needs_approval", "${row.key} is a design task; a person accepts it: use Approve on the board or 'nf task accept ${row.key} --approved-by-user'")
+    }
+    let open = nf.domain.unfinished_children(nf.domain.children_gating_accept(row.status.value, dependents_of(row.id)?))
+    let refusals: Vec<str> = []
+    if open.len() > 0 { refusals.push(nf.domain.children_refusal(row.key, row.status.value, open, find_wait_loop(task_node(row))?)) }
+    let code = if refusals.len() > 0 { "children_incomplete" } else { "review_changes" }
+    if standing_changes(task_node(row))? is .Some(refusal) { refusals.push(refusal.clone()) }
+    let bypass: Option<str> = .None
+    if refusals.len() > 0 {
+        if !opts.override { fail rejection(code, std.text.join(refusals, "; ")) }
+        bypass = .Some(override_reason(row.key, opts)?)
+    }
+    if is_ui(row) || opts.previous_ui { require_ui_evidence(row, opts)? }
+    bypass
+}
+
+priv fn override_reason(key: str, opts: TransitionOptions) -> str fails { nf.contracts.NfError } {
+    nf.domain.opt_text(opts.reason) ?? fail rejection("invalid_value", "$key: --override needs a reason")
+}
+
+priv fn refuse_illegal(row: TaskRow, target: nf.contracts.TaskStatus, opts: TransitionOptions) fails { nf.contracts.NfError } {
+    let from = row.status.value
+    if nf.domain.is_legal_transition(from, target, opts.reopen) || opts.allowed_from.contains(from) { return }
+    let allowed = std.text.join([status.text() for status in nf.domain.legal_targets(from)], ", ")
+    let hint = if nf.domain.is_closed_status(from) {
+        "; reopen only on explicit request (--reopen, to todo)"
+    } else {
+        "; allowed: ${if allowed.is_empty() { "none" } else { allowed }}"
+    }
+    fail rejection("illegal_transition", "${row.key}: ${from.text()} -> ${target.text()} is not allowed$hint")
+}
+
+/// The reason an override into review records, or the refusal of what is still unchecked.
+priv fn require_checked(row: TaskRow, opts: TransitionOptions) -> Option<str> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let pending = pending_acceptance(row.id)?
+    if pending.len() == 0 { return .None }
+    if !opts.override { fail rejection("acceptance_unverified", "${row.key}: cannot move to review; ${nf.domain.pending_acceptance_text(pending)}") }
+    .Some(override_reason(row.key, opts)?)
+}
+
+priv fn refuse_live_attempt(row: TaskRow) needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let live = one<AttemptRefRow>(sql"SELECT id, key, status FROM attempts
+        WHERE task_id = ${row.id} AND status IN ('dispatching','active','unknown') ORDER BY seq LIMIT 1")?
+    if live is .Some(attempt) {
+        fail rejection("live_attempt", "${row.key}: attempt ${attempt.key} is still ${attempt.status}; finish or reconcile it first")
+    }
+}
+
+/// Every criterion passes, those a person's approval answers included.
+priv fn settle_acceptance(row: TaskRow, opts: TransitionOptions) needs { Store } fails { nf.contracts.NfError } {
+    let approved: Vec<nf.contracts.AcceptanceItem> = []
+    let bad: Vec<str> = []
+    for item in task_acceptance(row.id)? {
+        if nf.domain.is_passing(item) { continue }
+        if opts.person_approved && nf.domain.asks_for_person_approval(item.text) { approved.push(item.clone()) } else { bad.push(nf.domain.unmet_ref(row.key, item)) }
+    }
+    if bad.len() > 0 { fail rejection("acceptance_incomplete", "${row.key}: cannot be done; acceptance not passing: ${std.text.join(bad, ", ")}") }
+    let dropped = [nf.domain.result_ref(item) for item in opts.previous_acceptance if !nf.domain.is_passing(item)]
+    if dropped.len() > 0 {
+        fail rejection("acceptance_incomplete", "${row.key}: cannot be done; this call drops acceptance that is not passing: ${std.text.join(dropped, ", ")}; edit the list in a separate call")
+    }
+    for item in approved {
+        record_result(row.id, item.position, Checked { result: .Pass, evidence: .Some("approved by the user"), at: now_text() })?
+        let _ = event(row.id, "check", .User, EventExtra { note: .Some("#${item.position} pass: approved by the user") })?
+    }
+}
+
+priv fn transition(project_id: str, ref_text: str, to: str, opts: TransitionOptions) -> TaskDecision needs { Store } fails { nf.contracts.NfError } {
+    let row = find_task_row(project_id, ref_text)?
+    let from = row.status.value
+    let target: nf.contracts.TaskStatus = nf.domain.one_of("status", .Some(to.clone()))?
+    refuse_illegal(row, target, opts)?
+    let overridden: Option<str> = .None
+    if target is .Review { overridden = require_checked(row, opts)? }
+    if target is .Done { overridden = require_accept_checks(row, opts)? }
+    if nf.domain.is_closed_status(target) { refuse_live_attempt(row)? }
+    if target is .Done {
+        settle_acceptance(row, opts)?
+        exec(sql"UPDATE tasks SET status = 'done', accepted_first_pass = ${derive_first_pass(row.id)?}, updated_at = ${now_text()} WHERE id = ${row.id}")?
+    } else {
+        exec(sql"UPDATE tasks SET status = ${target.text()}, updated_at = ${now_text()} WHERE id = ${row.id}")?
+    }
+    if target is .Review | .Done || from is .Done { clear_rejection_note(row.id)? }
+    if opts.ui_change is .Some(change) {
+        let _ = event(row.id, nf.domain.UI_CHANGE_EVENT, opts.actor, EventExtra { from: .Some(from.text()), to: .Some(target.text()), note: .Some(change.text.clone()) })?
+    }
+    if overridden is .Some(note) {
+        let _ = event(row.id, "override", opts.actor, EventExtra { from: .Some(from.text()), to: .Some(target.text()), note: .Some(note.clone()) })?
+    }
+    let kind = opts.kind.clone() ?? (if opts.reopen { "reopen" } else { "status" })
+    let event_id = event(row.id, kind, opts.actor, EventExtra { from: .Some(from.text()), to: .Some(target.text()), note: opts.reason.clone() })?
+    TaskDecision { task: get_task(project_id, ref_text)?, event_id }
+}
+
+pub fn set_status(project_id: str, ref_text: str, to: str, opts: TransitionOptions) -> nf.contracts.Task needs { Store } fails { nf.contracts.NfError } {
+    transaction { tx => provide { sql.InTx(tx) } { transition(project_id, ref_text, to, opts)? } }?.task
+}
+
+pub fn approve_task(project_id: str, ref_text: str, reason: Option<str>, actor: nf.contracts.ActorRole) -> nf.contracts.Task needs { Store } fails { nf.contracts.NfError } {
+    set_status(project_id, ref_text, "todo", TransitionOptions { reason: reason.clone(), actor, kind: .Some("approval") })?
+}
+
+pub fn accept_task(project_id: str, ref_text: str, opts: AcceptOptions) -> TaskDecision needs { Store } fails { nf.contracts.NfError } {
+    transaction { tx => provide { sql.InTx(tx) } { accept(project_id, ref_text, opts)? } }?
+}
+
+priv fn accept(project_id: str, ref_text: str, opts: AcceptOptions) -> TaskDecision needs { Store } fails { nf.contracts.NfError } {
+    let row = find_task_row(project_id, ref_text)?
+    let status = row.status.value
+    let from_parent = nf.domain.is_parent_accept_from(status) && dependents_of(row.id)?.len() > 0
+    transition(project_id, ref_text, "done", TransitionOptions {
+        reason: opts.reason.clone(),
+        actor: opts.actor,
+        kind: .Some("accept"),
+        person_approved: row.kind.value is .Design && opts.approved_by_user,
+        approved_by_user: opts.approved_by_user,
+        themes: opts.themes.clone(),
+        ui_change: opts.ui_change.clone(),
+        override: opts.override,
+        allowed_from: if from_parent { [status] } else { [] },
+    })?
+}
+
+/// A rejected review goes back to `working` with the comment as the repair note and event.
+pub fn reject_review(project_id: str, ref_text: str, comment: str, actor: nf.contracts.ActorRole) -> TaskDecision needs { Store } fails { nf.contracts.NfError } {
+    transaction { tx => provide { sql.InTx(tx) } { reject(project_id, ref_text, comment, actor)? } }?
+}
+
+priv fn reject(project_id: str, ref_text: str, comment: str, actor: nf.contracts.ActorRole) -> TaskDecision needs { Store } fails { nf.contracts.NfError } {
+    let note = nf.domain.text("rejection comment", .Some(comment.clone()))?
+    let row = find_task_row(project_id, ref_text)?
+    if !(row.status.value is .Review) {
+        fail rejection("illegal_transition", "${row.key} is ${row.status.value.text()}; only a task in review can be rejected")
+    }
+    exec(sql"UPDATE tasks SET status = 'working', decision_needed = $note, updated_at = ${now_text()} WHERE id = ${row.id}")?
+    let event_id = event(row.id, "review_rejected", actor, EventExtra { from: .Some("review"), to: .Some("working"), note: .Some(note) })?
+    TaskDecision { task: get_task(project_id, ref_text)?, event_id }
+}
+
+pub fn intervene(project_id: str, ref_text: str, note: str, actor: nf.contracts.ActorRole) -> nf.contracts.Task needs { Store } fails { nf.contracts.NfError } {
+    transaction { tx => provide { sql.InTx(tx) } { count_intervention(project_id, ref_text, note, actor)? } }?
+}
+
+priv fn count_intervention(project_id: str, ref_text: str, note: str, actor: nf.contracts.ActorRole) -> nf.contracts.Task needs { Store } fails { nf.contracts.NfError } {
+    let row = find_task_row(project_id, ref_text)?
+    let text = nf.domain.text("note", .Some(note.clone()))?
+    exec(sql"UPDATE tasks SET human_interventions = human_interventions + 1, updated_at = ${now_text()} WHERE id = ${row.id}")?
+    let _ = event(row.id, "intervention", actor, EventExtra { note: .Some(text) })?
+    get_task(project_id, ref_text)?
+}
+
+pub fn check_item(project_id: str, ref_text: str, item: i64, result: str, evidence: Option<str>, actor: nf.contracts.ActorRole) -> nf.contracts.Task needs { Store } fails { nf.contracts.NfError } {
+    transaction { tx => provide { sql.InTx(tx) } { check(project_id, ref_text, item, result, evidence, actor)? } }?
+}
+
+priv fn check(project_id: str, ref_text: str, item: i64, result: str, evidence: Option<str>, actor: nf.contracts.ActorRole) -> nf.contracts.Task needs { Store } fails { nf.contracts.NfError } {
+    let checked: nf.contracts.AcceptanceResult = nf.domain.one_of("result", .Some(result.clone()))?
+    let row = find_task_row(project_id, ref_text)?
+    if nf.domain.is_closed_status(row.status.value) {
+        fail rejection("illegal_transition", "${row.key} is ${row.status.value.text()}; reopen it before changing acceptance results")
+    }
+    if !exists(sql"SELECT 1 AS found FROM task_acceptance WHERE task_id = ${row.id} AND position = $item")? {
+        fail rejection("not_found", "${row.key} has no acceptance item #$item")
+    }
+    record_result(row.id, item, Checked { result: checked, evidence: nf.domain.opt_text(evidence), at: now_text() })?
+    touch(row.id)?
+    let said = if given(evidence) is .Some(text) { ": $text" } else { "" }
+    let _ = event(row.id, "check", actor, EventExtra { note: .Some("#$item ${checked.text()}$said") })?
+    get_task(project_id, ref_text)?
+}

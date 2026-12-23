@@ -1,0 +1,118 @@
+namespace nf.store
+
+pub struct AddAttachmentInput {
+    pub kind: str,
+    pub theme: Option<str> = .None,
+    pub name: str,
+    pub path: str,
+    pub bytes: i64,
+    pub sha256: str,
+    pub actor: nf.contracts.ActorRole = .Worker,
+}
+
+@derive(sql.Row)
+priv struct AttachmentRow {
+    priv id: str,
+    priv attempt_id: str,
+    priv attempt_key: str,
+    priv kind: Word<nf.contracts.AttachmentKind>,
+    priv theme: Option<Word<nf.contracts.AttachmentTheme>>,
+    priv name: str,
+    priv path: str,
+    priv bytes: i64,
+    priv sha256: str,
+    priv created_at: str,
+}
+
+priv fn attachment_of(row: AttachmentRow) -> nf.contracts.AttemptAttachment {
+    nf.contracts.AttemptAttachment {
+        id: row.id.clone(),
+        attempt_id: row.attempt_id.clone(),
+        attempt_key: row.attempt_key.clone(),
+        kind: row.kind.value,
+        theme: known(row.theme),
+        name: row.name.clone(),
+        path: row.path.clone(),
+        bytes: row.bytes,
+        sha256: row.sha256.clone(),
+        created_at: row.created_at.clone(),
+    }
+}
+
+/// Attachments `x` of attempts `a`, as `filter` keeps them.
+priv fn attachments_where(filter: sql.Query) -> Vec<nf.contracts.AttemptAttachment> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let found = rows<AttachmentRow>(sql"SELECT x.id, x.attempt_id, a.key AS attempt_key, x.kind, x.theme, x.name, x.path, x.bytes, x.sha256, x.created_at
+        FROM attempt_attachments x JOIN attempts a ON a.id = x.attempt_id WHERE $filter ORDER BY x.created_at, x.id")?
+    [attachment_of(row) for row in found]
+}
+
+priv fn is_sha256(text: str) -> bool {
+    let raw: [u8] = text
+    if raw.len != 64 { return false }
+    for c in raw { if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) { return false } }
+    true
+}
+
+priv fn themed(attachment: nf.contracts.AttemptAttachment) -> str {
+    let theme = if attachment.theme is .Some(it) { " ${it.text()}" } else { "" }
+    "${attachment.kind.text()}$theme ${attachment.name}"
+}
+
+/// Records an artifact of an attempt; the same file under the same name and theme is recorded once.
+pub fn add_attachment(project_id: str, attempt_key: str, input: AddAttachmentInput) -> nf.contracts.AttemptAttachment needs { Store } fails { nf.contracts.NfError } {
+    transaction { tx => provide { sql.InTx(tx) } { insert_attachment(project_id, attempt_key, input)? } }?
+}
+
+priv fn insert_attachment(project_id: str, attempt_key: str, input: AddAttachmentInput) -> nf.contracts.AttemptAttachment needs { Store } fails { nf.contracts.NfError } {
+    let kind: nf.contracts.AttachmentKind = nf.domain.one_of("attachment kind", .Some(input.kind.clone()))?
+    let theme = word_of<nf.contracts.AttachmentTheme>("attachment theme", input.theme)?
+    let name = nf.domain.text("attachment name", .Some(input.name.clone()))?
+    let path = nf.domain.text("attachment path", .Some(input.path.clone()))?
+    if !is_sha256(input.sha256) { fail rejection("invalid_value", "attachment hash '${input.sha256}' is not a sha256") }
+    if input.bytes < 0 { fail rejection("invalid_value", "attachment size ${input.bytes} is not a byte count") }
+    let row = find_attempt_row(project_id, attempt_key)?
+    let same = attachments_where(sql"x.attempt_id = ${row.id} AND x.kind = ${kind.text()} AND x.name = $name AND x.path = $path AND x.theme IS $theme")?
+    if same.len() > 0 { return same[0].clone() }
+    let id = Records.fresh_id()?
+    exec(sql"INSERT INTO attempt_attachments (id, machine_id, attempt_id, kind, theme, name, path, bytes, sha256, created_at)
+        VALUES ($id, ${Records.machine()}, ${row.id}, ${kind.text()}, $theme, $name, $path, ${input.bytes}, ${input.sha256}, ${now_text()})")?
+    let attachment = attachments_where(sql"x.id = $id")?[0].clone()
+    touch(row.task_id)?
+    let _ = event(row.task_id, "attachment", input.actor, EventExtra { attempt_id: .Some(row.id.clone()), note: .Some("${row.key}: ${themed(attachment)}") })?
+    attachment
+}
+
+pub fn list_attachments(project_id: str, attempt_key: str) -> Vec<nf.contracts.AttemptAttachment> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let attempt = find_attempt_row(project_id, attempt_key)?
+    attachments_where(sql"x.attempt_id = ${attempt.id}")?
+}
+
+/// Rows removed by an id, or by a name with every theme of that screen. The files stay on disk.
+pub fn remove_attachments(project_id: str, attempt_key: str, reference: str, actor: nf.contracts.ActorRole) -> Vec<nf.contracts.AttemptAttachment> needs { Store } fails { nf.contracts.NfError } {
+    transaction { tx => provide { sql.InTx(tx) } { detach(project_id, attempt_key, reference, actor)? } }?
+}
+
+priv fn detach(project_id: str, attempt_key: str, reference: str, actor: nf.contracts.ActorRole) -> Vec<nf.contracts.AttemptAttachment> needs { Store } fails { nf.contracts.NfError } {
+    let row = find_attempt_row(project_id, attempt_key)?
+    let attachments = attachments_where(sql"x.attempt_id = ${row.id}")?
+    let matched = attachments.filter { attachment => attachment.id == reference }
+    if matched.len() == 0 { matched = attachments.filter { attachment => attachment.name == reference } }
+    if matched.len() == 0 {
+        let names: Vec<str> = []
+        for attachment in attachments { if !names.contains(attachment.name) { names.push(attachment.name.clone()) } }
+        if names.len() == 0 { fail rejection("not_found", "${row.key} has no attachments") }
+        fail rejection("not_found", "attachment '$reference' is not on ${row.key}; it has ${std.text.join(names, ", ")}")
+    }
+    exec(sql"DELETE FROM attempt_attachments WHERE attempt_id = ${row.id} AND id IN ${sql.list([attachment.id.clone() for attachment in matched])}")?
+    touch(row.task_id)?
+    for attachment in matched {
+        let _ = event(row.task_id, "attachment_detached", actor, EventExtra { attempt_id: .Some(row.id.clone()), note: .Some("${row.key}: detached ${themed(attachment)}") })?
+    }
+    matched
+}
+
+/// One recorded artifact by its id.
+pub fn find_attachment(id: str) -> Option<nf.contracts.AttemptAttachment> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let found = attachments_where(sql"x.id = $id")?
+    if found.len() == 0 { .None } else { .Some(found[0].clone()) }
+}

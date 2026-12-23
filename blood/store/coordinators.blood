@@ -1,0 +1,122 @@
+namespace nf.store
+
+/// A coordinator thread of a project, whether this call added it, and every one the project has.
+@derive(std.Json, Eq, Show)
+pub struct RegisteredThread {
+    pub thread: str,
+    pub created: bool,
+    pub threads: Vec<str>,
+}
+
+@derive(sql.Row, std.Json, Eq, Show)
+pub struct CoordinatorTaskRow {
+    pub coordinator: Option<str>,
+    pub profile: Option<str>,
+    pub tasks: i64,
+    pub accepted: i64,
+    pub n: i64,
+    pub first_pass: i64,
+    pub human_interventions: i64,
+}
+
+@derive(sql.Row, std.Json, Eq, Show)
+pub struct CoordinatorRepairRow {
+    pub coordinator: Option<str>,
+    pub profile: Option<str>,
+    pub repairs: i64,
+}
+
+@derive(sql.Row, std.Json, Eq, Show)
+pub struct CoordinatorWorkerCostRow {
+    pub coordinator: Option<str>,
+    pub profile: Option<str>,
+    pub cost_usd: Option<f64>,
+    pub cost_quality: Word<nf.contracts.CostQuality>,
+    pub price_source: Option<str>,
+}
+
+@derive(sql.Row, std.Json, Eq, Show)
+pub struct CoordinatorModelCostRow {
+    pub model: Option<str>,
+    pub cost_usd: Option<f64>,
+    pub cost_quality: Word<nf.contracts.CostQuality>,
+    pub price_source: Option<str>,
+}
+
+pub enum CoordinationScope {
+    All,
+    Project { threads: Vec<str> },
+}
+
+/// A project's coordinator threads: its legacy column plus every registered thread.
+pub fn list_coordinator_threads(project_id: str) -> Vec<str> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    coordinator_threads(project_id)?
+}
+
+/// Fill the coordinator attribution of attempts that have none; a recorded value is kept.
+pub fn attribute_attempt_coordinators() needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    backfill_attempt_coordinators()?
+}
+
+/// Record one more coordinator thread of a project; registering a known thread changes nothing. A
+/// new thread re-derives the project's attempts it would have started, and moves the turns already
+/// stored on it from unattributed to coordination.
+pub fn register_coordinator_thread(project_id: str, value: str) -> RegisteredThread needs { Store } fails { nf.contracts.NfError } {
+    let thread = nf.domain.text("coordinator thread", .Some(value.clone()))?
+    transaction { tx => provide { sql.InTx(tx) } { register_thread(project_id, thread)? } }?
+}
+
+priv fn register_thread(project_id: str, thread: str) -> RegisteredThread needs { Store } fails { nf.contracts.NfError } {
+    let threads = coordinator_threads(project_id)?
+    if threads.contains(thread) { return RegisteredThread { thread: thread.clone(), created: false, threads } }
+    exec(sql"INSERT INTO coordinator_threads (project_id, thread_id, created_at)
+        VALUES ($project_id, $thread, ${now_text()}) ON CONFLICT DO NOTHING")?
+    backfill_attempt_coordinators()?
+    mark_thread_coordination(thread)?
+    threads.push(thread.clone())
+    RegisteredThread { thread: thread.clone(), created: true, threads }
+}
+
+/// Task counts, acceptance and first-pass verdicts per coordinator model and task profile.
+pub fn select_coordinator_tasks(scope: Scope) -> Vec<CoordinatorTaskRow> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    rows<CoordinatorTaskRow>(sql"SELECT d.coordinator AS coordinator, d.profile AS profile,
+            COUNT(*) AS tasks,
+            SUM(CASE WHEN d.status = 'done' THEN 1 ELSE 0 END) AS accepted,
+            SUM(CASE WHEN d.accepted_first_pass IS NOT NULL THEN 1 ELSE 0 END) AS n,
+            SUM(CASE WHEN d.accepted_first_pass = 1 THEN 1 ELSE 0 END) AS first_pass,
+            SUM(d.human_interventions) AS human_interventions
+        FROM (SELECT DISTINCT a.coordinator_model AS coordinator, t.profile AS profile, t.id AS id,
+                t.status AS status, t.accepted_first_pass AS accepted_first_pass,
+                t.human_interventions AS human_interventions
+            FROM attempts a JOIN tasks t ON t.id = a.task_id ${scoped(scope, [])}) AS d
+        GROUP BY d.coordinator, d.profile")?
+}
+
+/// Repair attempts per coordinator model and task profile.
+pub fn select_coordinator_repairs(scope: Scope) -> Vec<CoordinatorRepairRow> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    rows<CoordinatorRepairRow>(sql"SELECT a.coordinator_model AS coordinator, t.profile AS profile, COUNT(*) AS repairs
+        FROM attempts a JOIN tasks t ON t.id = a.task_id ${scoped(scope, [sql"a.repair_of IS NOT NULL"])}
+        GROUP BY a.coordinator_model, t.profile")?
+}
+
+/// What the attempts of accepted tasks cost, per coordinator model and task profile.
+pub fn select_coordinator_worker_costs(scope: Scope) -> Vec<CoordinatorWorkerCostRow> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    rows<CoordinatorWorkerCostRow>(sql"SELECT a.coordinator_model AS coordinator, t.profile AS profile,
+            e.cost_usd AS cost_usd, e.cost_quality AS cost_quality, e.price_source AS price_source
+        FROM (SELECT COALESCE(attempt_id, parent_attempt_id) AS owner, cost_usd, cost_quality, price_source
+            FROM usage_events WHERE COALESCE(attempt_id, parent_attempt_id) IS NOT NULL) e
+        JOIN attempts a ON a.id = e.owner
+        JOIN tasks t ON t.id = a.task_id ${scoped(scope, [sql"t.status = 'done'"])}")?
+}
+
+/// The coordinator threads' own turns, each carrying the model that ran it.
+pub fn select_coordination_model_costs(scope: CoordinationScope) -> Vec<CoordinatorModelCostRow> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let parts: Vec<sql.Query> = [sql"e.bucket = 'coordination'"]
+    if scope is .Project { threads } {
+        if threads.len() == 0 { return [] }
+        parts.push(sql"e.t3_thread_id IN ${sql.list(threads)}")
+    }
+    rows<CoordinatorModelCostRow>(sql"SELECT e.model AS model, e.cost_usd AS cost_usd,
+            e.cost_quality AS cost_quality, e.price_source AS price_source
+        FROM usage_events e ${sql.where_all(parts)}")?
+}

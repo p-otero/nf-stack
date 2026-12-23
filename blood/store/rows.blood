@@ -1,0 +1,46 @@
+namespace nf.store
+
+@derive(sql.Row)
+priv struct Cell {
+    priv cell: str,
+}
+
+@derive(sql.Row)
+priv struct OptCell {
+    priv cell: Option<str>,
+}
+
+/// The first row of `q`, if any.
+priv fn one<T: sql.Row>(q: sql.Query) -> Option<T> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let found = rows<T>(q)?
+    (try found.swap_remove(0)).ok()
+}
+
+/// The column named `cell` of every row.
+priv fn cells(q: sql.Query) -> Vec<str> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    [row.cell.clone() for row in rows<Cell>(q)?]
+}
+
+/// The column named `cell` of the first row.
+priv fn one_cell(q: sql.Query) -> Option<str> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    if one<OptCell>(q)? is .Some(row) { row.cell.clone() } else { .None }
+}
+
+@derive(sql.Row, Copy)
+priv struct Found {
+    priv found: i64,
+}
+
+/// Whether `q`, which selects something as `found`, returns any row.
+priv fn exists(q: sql.Query) -> bool needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    rows<Found>(q)?.len() > 0
+}
+
+/// JavaScript's `value ? … : null` over a text: an empty one counts as absent.
+priv fn given(value: Option<str>) -> Option<str> {
+    if value is .Some(text) && !text.is_empty() { .Some(text.clone()) } else { .None }
+}
+
+priv fn either(first: Option<str>, second: Option<str>) -> Option<str> {
+    if first is .Some(_) { first.clone() } else { second.clone() }
+}

@@ -1,0 +1,259 @@
+namespace nf.store
+
+/// What one guard sees of the start it may refuse; project-wide counts are the policy's scope.
+priv struct GuardRequest {
+    priv project_id: str,
+    priv task_id: str,
+    priv project_name: str,
+    priv task_key: str,
+    priv kind: nf.contracts.AttemptKind,
+    priv provider: Option<str>,
+    priv model: Option<str>,
+    priv branch: Option<str>,
+    priv limits: Option<nf.contracts.PolicyLimits>,
+    /// Why the policy resolved no route for the start; absent when the caller named one.
+    priv route_unresolved: Option<str>,
+    /// The finished attempt this start continues, whose route it was promised.
+    priv reuse_of: Option<str>,
+}
+
+/// A refused start: the code it fails with, and the limit an override bypasses.
+priv struct Refusal {
+    priv limit: nf.contracts.AttemptLimit,
+    priv code: str,
+    priv message: str,
+}
+
+@derive(sql.Row)
+priv struct KeyStatusRow {
+    priv key: str,
+    priv status: str,
+}
+
+@derive(sql.Row)
+priv struct NoteRow {
+    priv id: str,
+    priv note: Option<str>,
+}
+
+@derive(sql.Row)
+priv struct LaterWorkRow {
+    priv id: str,
+    priv key: str,
+    priv kind: Word<nf.contracts.AttemptKind>,
+    priv repair_of: Option<str>,
+    priv event: str,
+    priv note: Option<str>,
+}
+
+/// What a decision to skip the review covers.
+priv struct SkippedReview {
+    priv id: str,
+    priv head: Option<str>,
+}
+
+/// What the task's reviews say about the work an integration would take. `standing` objections hold
+/// even against a decision that skips the review.
+priv enum ReviewState {
+    Open,
+    Missing,
+    Refused { why: str, standing: bool },
+}
+
+priv const OVERRIDE_HINT: str = "use --override --reason <text> to bypass"
+priv const GUARDS: u64 = 9
+
+priv fn refusal_of(limit: nf.contracts.AttemptLimit, code: str, message: str) -> Option<Refusal> {
+    .Some(Refusal { limit, code: code.clone(), message: message.clone() })
+}
+
+priv fn counted(keys: Vec<str>, noun: str) -> str { "${keys.len()} live $noun${if keys.len() == 1 { "" } else { "s" }}" }
+
+priv fn listed(keys: Vec<str>) -> str { std.text.join(keys, ", ") }
+
+/// Every guard an attempt start runs, in order.
+priv fn guard(step: u64, request: GuardRequest) -> Option<Refusal> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    match step {
+        0 => route_required(request),
+        1 => partial_route(request),
+        2 => writer_limit(request)?,
+        3 => review_limit(request)?,
+        4 => route_limit(request)?,
+        5 => integration_branch(request),
+        6 => integration_lock(request)?,
+        7 => review_required(request)?,
+        _ => dependency_not_done(request)?,
+    }
+}
+
+priv fn route_required(request: GuardRequest) -> Option<Refusal> {
+    let .Some(why) = request.route_unresolved else { return .None }
+    refusal_of(.RouteUnresolved, "route_required", "no route for this attempt ($why): pass --provider and --model, or --profile with a free policy route; $OVERRIDE_HINT")
+}
+
+/// A start records a whole route or none; half of one, inherited or named, is a usage mistake. A
+/// start that names no route leaves it to the dispatch; a reuse promised the source's route.
+priv fn partial_route(request: GuardRequest) -> Option<Refusal> {
+    if request.route_unresolved is .Some(_) { return .None }
+    let missing: Vec<str> = []
+    if request.provider is .None { missing.push("--provider") }
+    if request.model is .None { missing.push("--model") }
+    if missing.len() == 0 || (missing.len() == 2 && request.reuse_of is .None) { return .None }
+    let inherited = if request.reuse_of is .Some(source) { " ($source ran none)" } else { "" }
+    refusal_of(.RouteUnresolved, "route_required", "this attempt records no complete route$inherited: pass ${std.text.join(missing, " and ")}; $OVERRIDE_HINT")
+}
+
+/// The keys of the project's live attempts that `filter` keeps.
+priv fn live_keys(project_id: str, filter: sql.Query) -> Vec<str> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    cells(sql"SELECT a.key AS cell FROM attempts a JOIN tasks t ON t.id = a.task_id
+        WHERE t.project_id = $project_id AND a.status IN ('dispatching','active','unknown') AND $filter ORDER BY a.key")?
+}
+
+priv fn writer_limit(request: GuardRequest) -> Option<Refusal> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let .Some(limits) = request.limits else { return .None }
+    let .Some(cap) = limits.max_writers else { return .None }
+    if !request.kind.is_writing() { return .None }
+    let live = live_keys(request.project_id, sql"a.kind IN ('implementation','integration')")?
+    if live.len().to_i64() < cap { return .None }
+    refusal_of(.MaxWriters, "writer_limit", "max_writers $cap: ${request.project_name} already runs ${counted(live, "writer")} (${listed(live)}); $OVERRIDE_HINT")
+}
+
+priv fn review_limit(request: GuardRequest) -> Option<Refusal> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let .Some(limits) = request.limits else { return .None }
+    let .Some(cap) = limits.max_reviews else { return .None }
+    if !(request.kind is .Review) { return .None }
+    let live = live_keys(request.project_id, sql"a.kind = 'review'")?
+    if live.len().to_i64() < cap { return .None }
+    refusal_of(.MaxReviews, "review_limit", "max_reviews $cap: ${request.project_name} already runs ${counted(live, "review")} (${listed(live)}); $OVERRIDE_HINT")
+}
+
+priv fn route_limit(request: GuardRequest) -> Option<Refusal> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let .Some(provider) = request.provider else { return .None }
+    let .Some(model) = request.model else { return .None }
+    let .Some(limits) = request.limits else { return .None }
+    let .Some(caps) = limits.per_route else { return .None }
+    let route = nf.contracts.route_key(provider, model)
+    let .Some(cap) = caps.lookup(route) else { return .None }
+    let live = live_keys(request.project_id, sql"a.provider_instance_id = $provider AND a.model = $model")?
+    if live.len().to_i64() < cap { return .None }
+    refusal_of(.PerRoute, "route_limit", "per_route $route $cap: taken by ${counted(live, "attempt")} (${listed(live)}); $OVERRIDE_HINT")
+}
+
+priv fn integration_branch(request: GuardRequest) -> Option<Refusal> {
+    if !(request.kind is .Integration) || request.branch is .Some(_) { return .None }
+    refusal_of(.Branch, "branch_required", "an integration needs --branch: the target branch one live integration holds; $OVERRIDE_HINT")
+}
+
+priv fn integration_lock(request: GuardRequest) -> Option<Refusal> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    if !(request.kind is .Integration) { return .None }
+    let .Some(branch) = request.branch else { return .None }
+    let live = live_keys(request.project_id, sql"a.kind = 'integration' AND a.branch = $branch")?
+    if live.len() == 0 { return .None }
+    refusal_of(.Integration, "integration_locked", "$branch already has a live integration (${listed(live)}); finish it first, or $OVERRIDE_HINT")
+}
+
+/// How many commits an `attempt_updated` note says it added: each stored commit adds one `commit`.
+priv fn commits_added(note: Option<str>) -> i64 {
+    let count: i64 = 0
+    for change in (note.clone() ?? "").replace(": ", ", ").split(", ") { if change == "commit" { count += 1 } }
+    count
+}
+
+/// The first attempt that started, or recorded a commit other than the decided head, after the
+/// decision: the skip did not cover that work. Commits are only ever appended, so the ones added
+/// since are the last of the attempt.
+priv fn work_after(task_id: str, decision: SkippedReview) -> Option<str> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let later = rows<LaterWorkRow>(sql"SELECT a.id, a.key, a.kind, a.repair_of, e.kind AS event, e.note
+        FROM task_events e JOIN attempts a ON a.id = e.attempt_id
+        WHERE a.task_id = $task_id AND e.id > ${decision.id} AND e.kind IN ('attempt_started', 'attempt_updated')
+        ORDER BY e.id")?
+    let added: Map<str, i64> = Map.new()
+    for row in later {
+        if !nf.domain.delivers_task_change(row.kind.value, row.repair_of) { continue }
+        if row.event == "attempt_started" { return .Some("${row.key} started") }
+        let count = (added.lookup(row.id) ?? 0) + commits_added(row.note)
+        added.insert(row.id.clone(), count)
+        for sha in cells(sql"SELECT sha AS cell FROM attempt_commits WHERE attempt_id = ${row.id} ORDER BY position DESC LIMIT $count")? {
+            let covered = decision.head is .Some(head) && nf.domain.same_commit(sha, head)
+            if !covered { return .Some("${row.key} recorded a commit") }
+        }
+    }
+    .None
+}
+
+/// The skip a `review_decision` note records, unless it asks for a review or cannot be read.
+priv fn skipped_review(row: NoteRow) -> Option<SkippedReview> {
+    let .Some(note) = row.note else { return .None }
+    let .Some(record) = nf.domain.parse_json_object(.Some(note.clone())) else { return .None }
+    if !(record.get_view("review") is .Some(review) && review.as_bool() == .Some(false)) { return .None }
+    let .Some(head) = record.get_view("head") else { return .Some(SkippedReview { id: row.id.clone(), head: .None }) }
+    if head.is_null() || head.is_str() { .Some(SkippedReview { id: row.id.clone(), head: head.as_str() }) } else { .None }
+}
+
+/// Why the task's newest review_decision does not let an integration start.
+priv fn unskipped_review(request: GuardRequest) -> Option<str> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let newest = one<NoteRow>(sql"SELECT id, note FROM task_events
+        WHERE task_id = ${request.task_id} AND kind = ${nf.domain.REVIEW_DECISION_EVENT} ORDER BY id DESC LIMIT 1")?
+    let skip: Option<SkippedReview> = if newest is .Some(row) { skipped_review(row) } else { .None }
+    let .Some(decision) = skip else {
+        return .Some("${request.task_key} has no succeeded review attempt and no review_decision that skips one; review it first")
+    }
+    let .Some(later) = work_after(request.task_id, decision)? else { return .None }
+    .Some("${request.task_key} changed after the review_decision that skips its review ($later); run 'nf review decide ${request.task_key}' again")
+}
+
+priv fn review_state(request: GuardRequest) -> ReviewState needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let attempts = judged_attempts(request.task_id)?
+    let reviews = attempts.filter { attempt => attempt.row.kind.value is .Review && attempt.row.status.value is .Succeeded }
+    if reviews.len() == 0 { return .Missing }
+    reviews.sort_by(|a: Judged, b: Judged| -> Ordering { nf.domain.locale_compare(a.row.ended_at ?? "", b.row.ended_at ?? "") })
+    let subject = nf.domain.review_subject([attempt_work(attempt.row) for attempt in attempts])
+    let head: Option<str> = .None
+    if subject is .Some(work) { for attempt in attempts { if attempt.row.key == work.key { head = attempt.recorded.clone() } } }
+    let current: Option<Judged> = .None
+    for review in reviews {
+        if review.row.verdict is .Some(_) && review.head is .Some(read) && head is .Some(sha) && nf.domain.same_commit(read, sha) { current = .Some(review.clone()) }
+    }
+    let judged = current.clone() ?? reviews[reviews.len() - 1].clone()
+    let .Some(verdict) = known(judged.row.verdict) else { return .Open }
+    let changes = verdict is .Changes
+    if current is .Some(_) && !changes { return .Open }
+    let key = request.task_key.clone()
+    let review = judged.row.key.clone()
+    let .Some(work) = subject else {
+        return .Refused { why: "$key has no implementation attempt for $review to have reviewed; record one first", standing: changes }
+    }
+    if current is .Some(_) {
+        return .Refused { why: "$review asked for changes on ${head.clone() ?? ""}; repair it with 'nf attempt start $key --repair-of ${work.key}'", standing: true }
+    }
+    let .Some(read) = judged.head else {
+        return .Refused { why: "$review names no reviewed commit; record it with 'nf attempt update $review --add-commit <sha>'", standing: changes }
+    }
+    let .Some(sha) = head else {
+        return .Refused { why: "${work.key} records no commit to compare with the review of $read in $review; record it with 'nf attempt update ${work.key} --add-commit <sha>'", standing: changes }
+    }
+    .Refused { why: "$review reviewed $read, but ${work.key} is at $sha; review it again with 'nf attempt start $key --kind review --mechanism delegate_task'", standing: false }
+}
+
+/// An integration needs an accepted review of the commit it takes, or a decision that skips one.
+priv fn review_required(request: GuardRequest) -> Option<Refusal> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    if !(request.kind is .Integration) { return .None }
+    let why: Option<str> = match review_state(request)? {
+        .Open => return .None,
+        .Missing => unskipped_review(request)?,
+        .Refused { why, standing } => if standing || unskipped_review(request)? is .Some(_) { Option<str>.Some(why.clone()) } else { Option<str>.None },
+    }
+    let .Some(text) = why else { return .None }
+    refusal_of(.ReviewRequired, "review_required", "$text, or $OVERRIDE_HINT")
+}
+
+priv fn dependency_not_done(request: GuardRequest) -> Option<Refusal> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let pending = rows<KeyStatusRow>(sql"SELECT t.key, t.status FROM task_deps d JOIN tasks t ON t.id = d.depends_on_task_id
+        WHERE d.task_id = ${request.task_id} AND d.kind = 'needs' AND t.status <> 'done'
+            AND t.id NOT IN (SELECT a.task_id FROM attempts a WHERE a.kind = 'integration' AND a.status = 'succeeded'
+                AND (${request.branch} IS NULL OR a.branch = ${request.branch}))
+        ORDER BY t.seq")?
+    if pending.len() == 0 { return .None }
+    let waits = std.text.join(["${row.key} (${row.status})" for row in pending], ", ")
+    refusal_of(.DependencyNotDone, "dependency_not_done", "${request.task_key} waits on $waits; every explicit dependency must be done, or $OVERRIDE_HINT")
+}

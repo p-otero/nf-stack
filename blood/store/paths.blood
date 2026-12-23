@@ -1,0 +1,29 @@
+namespace nf.store
+
+/// `path` as an absolute one with forward slashes and no trailing slash.
+priv fn normalize_path(path: str) -> str needs { std.sys.Fs } fails { nf.contracts.NfError } {
+    let flavor = std.path.host_flavor()
+    let whole = if std.sys.resolve_needs_cwd_in(flavor, path) {
+        let here = try { std.sys.Fs.resolve(".")? } catch { e => fail io_error(e) }
+        std.path.join_in(flavor, here, path)
+    } else {
+        path.clone()
+    }
+    let plain = std.path.normalize_in(flavor, whole).replace("\\", "/")
+    if plain.len() <= 1 { return plain }
+    let end = plain.len()
+    while end > 0 && plain.byte(end - 1) == '/' { end -= 1 }
+    "${plain[0..end]}"
+}
+
+/// What two spellings of one folder share: Windows ignores case.
+priv fn path_key(path: str) -> str needs { std.sys.Fs } fails { nf.contracts.NfError } {
+    let plain = normalize_path(path)?
+    if std.path.host_flavor() is .Windows { nf.domain.js_lower(plain) } else { plain }
+}
+
+priv fn folder_name(path: str) -> str {
+    let parts = path.split("/")
+    let last = "${parts[parts.len() - 1]}"
+    if std.path.host_flavor() is .Windows && last.len() == 2 && last.ends_with(":") { "" } else { last }
+}

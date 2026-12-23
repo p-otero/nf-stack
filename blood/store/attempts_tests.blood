@@ -1,0 +1,170 @@
+namespace nf.store
+
+priv fn started(project_id: str, task: str, input: StartAttemptInput) -> nf.contracts.Attempt needs { Store } fails { nf.contracts.NfError } {
+    start_attempt(project_id, task, input)?
+}
+
+priv fn implementation() -> StartAttemptInput {
+    StartAttemptInput { kind: "implementation", mechanism: "delegate_task", provider: .Some("codex"), model: .Some("gpt-x"), profile: .Some("bounded"), reason: .Some("test") }
+}
+
+priv fn finished(project_id: str, attempt: str, status: str) -> FinishedAttempt needs { Store } fails { nf.contracts.NfError } {
+    finish_attempt(project_id, attempt, FinishAttemptInput { status: status.clone() })?
+}
+
+priv fn pass_all(project_id: str, task: str) needs { Store } fails { nf.contracts.NfError } {
+    for item in get_task(project_id, task)?.acceptance { let _ = check_item(project_id, task, item.position, "pass", .Some("ok"), .Coordinator)? }
+}
+
+priv fn concluded(project_id: str, task: str, verdict: str, head: str) -> str needs { Store } fails { nf.contracts.NfError } {
+    let review = started(project_id, task, StartAttemptInput { kind: "review", ..implementation() })?
+    finish_attempt(project_id, review.key, FinishAttemptInput { status: "succeeded", verdict: .Some(verdict.clone()), reviewed_head: .Some(head.clone()) })?.attempt.key.clone()
+}
+
+priv fn kinds(project_id: str, task: str) -> str needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    std.text.join([event.kind.clone() for event in list_events(project_id, task)?], " ")
+}
+
+test "an attempt owns its task from the start to the review" {
+    provide { nf.sqlite.Sys, nf.sqlite.Open(":memory:", journal_wal: false), std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, Records.Live("m") } {
+        let id = demo()?
+        let key = new_task(id, "a")?
+        let options = nf.contracts.parse_json("{\"effort\":\"high\"}") ?? std.json.Value.Null
+        let first = started(id, key, StartAttemptInput { options: .Some(options.clone()), ..implementation() })?
+        assert first.key == "T-001-A1" && first.status is .Dispatching && first.client_request_id == .Some("demo-T-001-A1") && first.options == options
+        assert get_task(id, key)?.status is .Working
+        assert refused(try started(id, key, implementation())) == "live_writer: T-001 already has a writing attempt T-001-A1 (dispatching); finish or reconcile it first"
+        assert refused(try set_status(id, key, "cancelled", TransitionOptions {})) == "live_attempt: T-001: attempt T-001-A1 is still dispatching; finish or reconcile it first"
+        let bound = update_attempt(id, "t-1-a1", AttemptPatch { status: .Some("active"), thread_link: .Some(.Some("t3-thread://v2/env/th-1")), add_commits: ["abc1234", "abc1234"], add_checks: [CheckInput { command: "bun test", result: "pass" }] })?
+        assert bound.environment_id == .Some("env") && bound.commits == ["abc1234"] && bound.checks[0].result is .Pass
+        let last = list_events(id, key)?
+        assert last[last.len() - 1].note == .Some("T-001-A1: status dispatching->active, thread_link, environment_id, commit, check")
+        assert finished(id, first.key, "succeeded")?.review_block == .Some("T-001: stays in working; acceptance unverified: #1 (it works)")
+        assert refused(try update_attempt(id, first.key, AttemptPatch { status: .Some("active") })) == "illegal_transition: T-001-A1 is succeeded (final); its status cannot change, the bookkeeping fields stay editable"
+        pass_all(id, key)?
+        let repair = started(id, key, StartAttemptInput { repair_of: .Some(first.key.clone()), ..implementation() })?
+        assert repair.repair_of == .Some("T-001-A1")
+        assert get_task(id, key)?.acceptance[0].stale_since == .Some("T-001-A2")
+        assert refused(try set_status(id, key, "review", TransitionOptions {})) == "acceptance_unverified: T-001: cannot move to review; acceptance stale: #1 (it works; checked on T-001-A1, before T-001-A2 started)"
+        pass_all(id, key)?
+        assert finished(id, repair.key, "succeeded")?.review_block is .None
+        assert get_task(id, key)?.status is .Review
+        assert accept_task(id, key, AcceptOptions {})?.task.accepted_first_pass == .Some(false)
+        assert kinds(id, key)? == "created attempt_started status attempt_updated attempt_finished check attempt_started check attempt_finished status accept"
+    }
+}
+
+test "a repeated client request starts nothing twice" {
+    provide { nf.sqlite.Sys, nf.sqlite.Open(":memory:", journal_wal: false), std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, Records.Live("m") } {
+        let id = demo()?
+        let key = new_task(id, "a")?
+        let input = StartAttemptInput { client_request_id: .Some("mine"), ..implementation() }
+        assert started(id, key, input)? == started(id, key, input)?
+        assert list_attempts(id, key)?.len() == 1 && live_attempts(id)?[0].task_key == key
+    }
+}
+
+test "a review records its verdict and a standing one keeps the task open" {
+    provide { nf.sqlite.Sys, nf.sqlite.Open(":memory:", journal_wal: false), std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, Records.Live("m") } {
+        let id = demo()?
+        let key = new_task(id, "a")?
+        let work = started(id, key, implementation())?.key.clone()
+        let _ = update_attempt(id, work, AttemptPatch { add_commits: ["aaaaaaa1"] })?
+        pass_all(id, key)?
+        assert refused(try finish_attempt(id, work, FinishAttemptInput { status: "succeeded", verdict: .Some("accept") })) == "invalid_value: T-001-A1: only a review that ends succeeded records a verdict and its reviewed commit"
+        let _ = finished(id, work, "succeeded")?
+        let review = started(id, key, StartAttemptInput { kind: "review", ..implementation() })?
+        assert refused(try finished(id, review.key, "succeeded")).starts_with("verdict_required: T-001-A2 is a review; say what it concluded")
+        assert refused(try finish_attempt(id, review.key, FinishAttemptInput { status: "succeeded", verdict: .Some("accept"), reviewed_head: .Some("xyz") })) == "invalid_value: the reviewed head must be a commit SHA of at least 7 characters, not 'xyz'"
+        let done = finish_attempt(id, review.key, FinishAttemptInput { status: "succeeded", verdict: .Some("changes"), reviewed_head: .Some("AAAAAAA1") })?.attempt
+        assert done.verdict is .Some(.Changes) && done.reviewed_head == .Some("aaaaaaa1")
+        assert refused(try accept_task(id, key, AcceptOptions {})) == "review_changes: T-001: T-001-A2 asked for changes on aaaaaaa1 and nothing answers it; repair it with 'nf attempt start T-001 --repair-of T-001-A1', review it again, or use --override --reason <text> to close it anyway"
+        assert refused(try accept_task(id, key, AcceptOptions { override: true })) == "invalid_value: T-001: --override needs a reason"
+        let _ = concluded(id, key, "accept", "aaaaaaa1")?
+        assert accept_task(id, key, AcceptOptions {})?.task.status is .Done
+    }
+}
+
+test "an integration needs a branch, a review of its commit and its dependencies done" {
+    provide { nf.sqlite.Sys, nf.sqlite.Open(":memory:", journal_wal: false), std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, Records.Live("m") } {
+        let id = demo()?
+        let base = new_task(id, "base")?
+        let key = new_task(id, "a")?
+        let integration = StartAttemptInput { kind: "integration", mechanism: "direct" }
+        let main = StartAttemptInput { branch: .Some("main"), ..integration.clone() }
+        assert refused(try started(id, key, integration)) == "branch_required: an integration needs --branch: the target branch one live integration holds; use --override --reason <text> to bypass"
+        assert refused(try started(id, key, main)) == "review_required: T-002 has no succeeded review attempt and no review_decision that skips one; review it first, or use --override --reason <text> to bypass"
+        let skip = event(get_task(id, key)?.id, "review_decision", .Coordinator, EventExtra { note: .Some("{\"review\":false,\"head\":\"aaaaaaa1\"}") })?
+        let work = started(id, key, implementation())?.key.clone()
+        let _ = update_attempt(id, work, AttemptPatch { add_commits: ["aaaaaaa1"] })?
+        let _ = finished(id, work, "succeeded")?
+        assert refused(try started(id, key, main)).starts_with("review_required: T-002 changed after the review_decision that skips its review (T-002-A1 started); run 'nf review decide T-002' again")
+        let _ = concluded(id, key, "accept", "bbbbbbb")?
+        assert refused(try started(id, key, main)).starts_with("review_required: T-002-A2 reviewed bbbbbbb, but T-002-A1 is at aaaaaaa1; review it again")
+        let _ = concluded(id, key, "accept", "aaaaaaa")?
+        let _ = depend(id, key, base, .None)?
+        assert refused(try started(id, key, main)) == "dependency_not_done: T-002 waits on T-001 (todo); every explicit dependency must be done, or use --override --reason <text> to bypass"
+        assert refused(try started(id, key, StartAttemptInput { override: true, ..main.clone() })) == "override_reason_required: --override needs --reason <text>; it would bypass dependency_not_done"
+        let merged = started(id, key, StartAttemptInput { override: true, reason: .Some("urgent"), ..main.clone() })?
+        assert refused(try started(id, base, main)).starts_with("integration_locked: main already has a live integration (${merged.key}); finish it first, or ")
+        assert kinds(id, key)?.ends_with("dependency override attempt_started") && !skip.is_empty()
+    }
+}
+
+test "the policy caps live writers, reviews and routes and asks for a whole route" {
+    provide { nf.sqlite.Sys, nf.sqlite.Open(":memory:", journal_wal: false), std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, Records.Live("m") } {
+        let id = demo()?
+        let first = new_task(id, "a")?
+        let second = new_task(id, "b")?
+        let per_route: Map<str, i64> = Map.new()
+        per_route.insert("codex:gpt-x", 1)
+        let _ = started(id, first, implementation())?
+        let writers = nf.contracts.PolicyLimits { max_writers: .Some(1) }
+        assert refused(try started(id, second, StartAttemptInput { limits: .Some(writers), ..implementation() })) == "writer_limit: max_writers 1: demo already runs 1 live writer (T-001-A1); use --override --reason <text> to bypass"
+        let routes = nf.contracts.PolicyLimits { max_reviews: .Some(0), per_route: .Some(per_route) }
+        assert refused(try started(id, second, StartAttemptInput { limits: .Some(routes.clone()), ..implementation() })) == "route_limit: per_route codex:gpt-x 1: taken by 1 live attempt (T-001-A1); use --override --reason <text> to bypass"
+        assert refused(try started(id, second, StartAttemptInput { kind: "review", limits: .Some(routes), ..implementation() })).starts_with("review_limit: max_reviews 0: demo already runs 0 live reviews ();")
+        assert refused(try started(id, second, StartAttemptInput { kind: "research", mechanism: "direct", provider: .Some("codex") })) == "route_required: this attempt records no complete route: pass --model; use --override --reason <text> to bypass"
+        assert refused(try started(id, second, StartAttemptInput { kind: "research", mechanism: "direct", route_unresolved: .Some("all blocked") })).starts_with("route_required: no route for this attempt (all blocked): pass")
+        assert get_task(id, second)?.status is .Todo && list_events(id, second)?.len() == 1
+    }
+}
+
+test "a reuse continues a finished attempt of the same task and a refusal is recorded" {
+    provide { nf.sqlite.Sys, nf.sqlite.Open(":memory:", journal_wal: false), std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, Records.Live("m") } {
+        let id = demo()?
+        let key = new_task(id, "a")?
+        let source = started(id, key, implementation())?.key.clone()
+        let _ = update_attempt(id, source, AttemptPatch { thread_id: .Some(.Some("th")) })?
+        let again = StartAttemptInput { kind: "implementation", mechanism: "thread_send_reuse", context_mode: .Some("reuse"), source_thread: .Some("th") }
+        assert refused(try started(id, key, again)) == "reuse_refused: T-001-A1 is still dispatching on thread th; finish it first"
+        let _ = finished(id, source, "failed")?
+        assert refused(try started(id, key, StartAttemptInput { model: .Some("other"), ..again.clone() })) == "reuse_refused: thread th ran codex/gpt-x; reuse keeps the same provider and model"
+        assert refused(try started(id, key, StartAttemptInput { kind: "review", ..again.clone() })) == "reuse_refused: an independent review always runs in a new thread"
+        assert refused(try started(id, new_task(id, "b")?, again)) == "reuse_refused: thread th belongs to T-001; reuse continues the same task"
+        let next = started(id, key, again)?
+        assert next.thread_id == .Some("th") && next.source_thread_id == .Some("th") && next.model == .Some("gpt-x")
+        let events = list_events(id, key)?
+        assert events[events.len() - 1].note == .Some("T-001-A2 reuse T-001-A1") && kinds(id, "T-002")? == "created reuse_refused"
+    }
+}
+
+test "reports and attachments are kept in order and detached by name" {
+    provide { nf.sqlite.Sys, nf.sqlite.Open(":memory:", journal_wal: false), std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, Records.Live("m") } {
+        let id = demo()?
+        let key = started(id, new_task(id, "a")?, implementation())?.key.clone()
+        assert refused(try add_report(id, key, "checkpoint", " \r\n ")) == "invalid_value: report body is empty"
+        let report = add_report(id, key, "result", " one\r\ntwo ")?
+        assert report.body == "one\ntwo" && list_reports(id, key)? == [report]
+        let hash = "0123456789abcdef".repeat(4)
+        let shot = AddAttachmentInput { kind: "screenshot", theme: .Some("dark"), name: "Board", path: "C:/a.png", bytes: 3, sha256: hash }
+        let first = add_attachment(id, key, shot)?
+        assert add_attachment(id, key, shot)?.id == first.id
+        let light = add_attachment(id, key, AddAttachmentInput { theme: .Some("light"), path: "C:/b.png", ..shot.clone() })?
+        assert find_attachment(first.id)? == .Some(first.clone()) && list_attachments(id, key)?.len() == 2
+        assert refused(try add_attachment(id, key, AddAttachmentInput { sha256: "x", ..shot.clone() })) == "invalid_value: attachment hash 'x' is not a sha256"
+        assert refused(try remove_attachments(id, key, "List", .Worker)) == "not_found: attachment 'List' is not on T-001-A1; it has Board"
+        assert remove_attachments(id, key, "Board", .Worker)? == [first, light]
+        assert refused(try remove_attachments(id, key, "Board", .Worker)) == "not_found: T-001-A1 has no attachments"
+    }
+}

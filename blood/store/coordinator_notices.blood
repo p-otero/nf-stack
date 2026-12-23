@@ -1,0 +1,181 @@
+namespace nf.store
+
+pub struct EnqueueNoticeInput {
+    /// The decision event the notice delivers; its `task_event_id` is unique.
+    pub task_event_id: str,
+    /// The recipient chosen from the store; absent stores the notice as `no_coordinator`.
+    pub thread_id: Option<str> = .None,
+    pub text: str,
+}
+
+pub enum NoticeResult {
+    Sent { delivery: str, message_id: str, run_id: Option<str> },
+    Failed { error_kind: str, reason: Option<str> },
+}
+
+@derive(sql.Row)
+priv struct NoticeRow {
+    priv id: str,
+    priv project_id: str,
+    priv task_id: str,
+    priv task_key: str,
+    priv task_event_id: str,
+    priv thread_id: Option<str>,
+    priv text: str,
+    priv state: Word<nf.contracts.CoordinatorNoticeState>,
+    priv error_kind: Option<Word<nf.contracts.NoticeErrorKind>>,
+    priv reason: Option<str>,
+    priv delivery: Option<Word<nf.contracts.NoticeDelivery>>,
+    priv t3_message_id: Option<str>,
+    priv t3_run_id: Option<str>,
+    priv tries: i64,
+    priv created_at: str,
+    priv updated_at: str,
+}
+
+/// T3 Code was closed or is not installed: the try sent nothing, so nothing can have landed.
+pub fn never_reached_t3(error_kind: Option<nf.contracts.NoticeErrorKind>) -> bool { error_kind is .Some(.ServerNotRunning | .T3Missing) }
+
+priv fn notice_of(row: NoticeRow) -> nf.contracts.CoordinatorNotice {
+    nf.contracts.CoordinatorNotice {
+        id: row.id.clone(),
+        project_id: row.project_id.clone(),
+        task_id: row.task_id.clone(),
+        task_key: row.task_key.clone(),
+        task_event_id: row.task_event_id.clone(),
+        thread_id: row.thread_id.clone(),
+        text: row.text.clone(),
+        state: row.state.value,
+        error_kind: known(row.error_kind),
+        reason: row.reason.clone(),
+        delivery: known(row.delivery),
+        t3_message_id: row.t3_message_id.clone(),
+        t3_run_id: row.t3_run_id.clone(),
+        tries: row.tries,
+        created_at: row.created_at.clone(),
+        updated_at: row.updated_at.clone(),
+    }
+}
+
+/// The notices of `source`, a table expression named `n`, with their task `t`.
+priv fn notices(source: sql.Query, rest: sql.Query) -> Vec<nf.contracts.CoordinatorNotice> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let found = rows<NoticeRow>(sql"SELECT n.id, n.project_id, n.task_id, t.key AS task_key, n.task_event_id, n.thread_id, n.text, n.state,
+            n.error_kind, n.reason, n.delivery, n.t3_message_id, n.t3_run_id, n.tries, n.created_at, n.updated_at
+        FROM $source JOIN tasks t ON t.id = n.task_id $rest")?
+    [notice_of(row) for row in found]
+}
+
+pub fn find_notice(id: str) -> Option<nf.contracts.CoordinatorNotice> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let found = notices(sql"coordinator_notices n", sql"WHERE n.id = $id")?
+    if found.len() == 0 { .None } else { .Some(found[0].clone()) }
+}
+
+priv fn load_notice(id: str) -> nf.contracts.CoordinatorNotice needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    find_notice(id)? ?? fail rejection("not_found", "notice $id not found")
+}
+
+/// The recipient of a decision's notice: the latest attempt's coordinator while the project still
+/// knows it, else the newest registered thread, else the legacy project column.
+pub fn notice_recipient(project_id: str, task_id: str) -> Option<str> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let latest = nf.domain.text_id(one_cell(sql"SELECT coordinator_thread_id AS cell FROM attempts WHERE task_id = $task_id ORDER BY seq DESC LIMIT 1")?)
+    if latest is .Some(thread) && coordinator_threads(project_id)?.contains(thread) { return latest }
+    let newest = one<OptCell>(sql"SELECT thread_id AS cell FROM coordinator_threads
+        WHERE project_id = $project_id ORDER BY created_at DESC, thread_id DESC LIMIT 1")?
+    if newest is .Some(row) { return nf.domain.text_id(row.cell) }
+    nf.domain.text_id(one_cell(sql"SELECT coordinator_thread_id AS cell FROM projects WHERE id = $project_id")?)
+}
+
+pub fn enqueue_notice(project_id: str, ref_text: str, input: EnqueueNoticeInput) -> nf.contracts.CoordinatorNotice needs { Store } fails { nf.contracts.NfError } {
+    transaction { tx => provide { sql.InTx(tx) } { insert_notice(project_id, ref_text, input)? } }?
+}
+
+priv fn insert_notice(project_id: str, ref_text: str, input: EnqueueNoticeInput) -> nf.contracts.CoordinatorNotice needs { Store } fails { nf.contracts.NfError } {
+    let task = find_task_row(project_id, ref_text)?
+    let text = nf.domain.text("notice text", .Some(input.text.clone()))?
+    let thread: Option<str> = if input.thread_id is .Some(_) { .Some(nf.domain.text("coordinator thread", input.thread_id)?) } else { .None }
+    let .Some(owner) = one_cell(sql"SELECT task_id AS cell FROM task_events WHERE id = ${input.task_event_id}")? else {
+        fail rejection("not_found", "task event ${input.task_event_id} not found")
+    }
+    if owner != task.id { fail rejection("invalid_value", "task event ${input.task_event_id} belongs to another task") }
+    if exists(sql"SELECT 1 AS found FROM coordinator_notices WHERE task_event_id = ${input.task_event_id}")? {
+        fail rejection("conflict", "${task.key}: the decision event already has a notice")
+    }
+    let id = Records.fresh_id()?
+    let at = now_text()
+    let state = if thread is .Some(_) { "pending" } else { "no_coordinator" }
+    exec(sql"INSERT INTO coordinator_notices (id, project_id, task_id, task_event_id, thread_id, text, state, tries, created_at, updated_at)
+        VALUES ($id, $project_id, ${task.id}, ${input.task_event_id}, $thread, $text, $state, 0, $at, $at)")?
+    load_notice(id)?
+}
+
+/// Whether a statement ending in `RETURNING 1 AS found` changed a row.
+priv fn changed(q: sql.Query) -> bool needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let found: Result<Vec<Found>, sql.Error> = try q.returning_all<Found>()
+    match found { .Ok(v) => v.len() > 0, .Err(e) => fail statement_error(e) }
+}
+
+/// Take one row for sending; false means another sender got it or it is no longer drainable.
+pub fn claim_notice(id: str) -> bool needs { sql.Db, nf.sqlite.Info, std.sys.Clock } fails { nf.contracts.NfError } {
+    changed(sql"UPDATE coordinator_notices SET state = 'sending', updated_at = ${now_text()}
+        WHERE id = $id AND state IN ('pending','failed') RETURNING 1 AS found")?
+}
+
+pub fn mark_notice_result(id: str, result: NoticeResult) -> nf.contracts.CoordinatorNotice needs { sql.Db, nf.sqlite.Info, std.sys.Clock } fails { nf.contracts.NfError } {
+    match result {
+        .Sent { delivery, message_id, run_id } => {
+            let how: nf.contracts.NoticeDelivery = nf.domain.one_of("notice delivery", .Some(delivery.clone()))?
+            let message = nf.domain.text("t3 message id", .Some(message_id.clone()))?
+            exec(sql"UPDATE coordinator_notices SET state = 'sent', delivery = ${how.text()}, t3_message_id = $message,
+                t3_run_id = ${nf.domain.opt_text(run_id)}, error_kind = NULL, reason = NULL, tries = tries + 1, updated_at = ${now_text()} WHERE id = $id")?
+        }
+        .Failed { error_kind, reason } => {
+            let kind: nf.contracts.NoticeErrorKind = nf.domain.one_of("notice error kind", .Some(error_kind.clone()))?
+            let tried: i64 = if never_reached_t3(.Some(kind)) { 0 } else { 1 }
+            exec(sql"UPDATE coordinator_notices SET state = 'failed', error_kind = ${kind.text()}, reason = ${nf.domain.opt_text(reason)},
+                delivery = NULL, t3_message_id = NULL, t3_run_id = NULL, tries = tries + $tried, updated_at = ${now_text()} WHERE id = $id")?
+        }
+    }
+    load_notice(id)?
+}
+
+pub fn mark_notice_expired(id: str) -> nf.contracts.CoordinatorNotice needs { sql.Db, nf.sqlite.Info, std.sys.Clock } fails { nf.contracts.NfError } {
+    exec(sql"UPDATE coordinator_notices SET state = 'expired', updated_at = ${now_text()}
+        WHERE id = $id AND state IN ('pending','failed','sending')")?
+    load_notice(id)?
+}
+
+/// Put a failed or expired notice back in the queue for one person-requested send. Its `tries` stay
+/// as they are: this is not an automatic try.
+pub fn requeue_notice(id: str) -> nf.contracts.CoordinatorNotice needs { sql.Db, nf.sqlite.Info, std.sys.Clock } fails { nf.contracts.NfError } {
+    let state = load_notice(id)?.state
+    if !(state is .Failed | .Expired) {
+        fail rejection("conflict", "notice $id is ${state.text()}; only a failed or expired notice is sent again")
+    }
+    exec(sql"UPDATE coordinator_notices SET state = 'pending', error_kind = NULL, reason = NULL, updated_at = ${now_text()} WHERE id = $id")?
+    load_notice(id)?
+}
+
+/// Reclaim a row a crashed sender left `sending`: failed as `unreachable`, so the notifier's landed
+/// check runs before it sends again. Absent when it was not stale, or another drain won.
+pub fn reclaim_stale_notice(id: str, stale_before: str) -> Option<nf.contracts.CoordinatorNotice> needs { sql.Db, nf.sqlite.Info, std.sys.Clock } fails { nf.contracts.NfError } {
+    let reclaimed = changed(sql"UPDATE coordinator_notices SET state = 'failed', error_kind = 'unreachable',
+        reason = 'the sender stopped before recording a result', updated_at = ${now_text()}
+        WHERE id = $id AND state = 'sending' AND updated_at <= $stale_before RETURNING 1 AS found")?
+    if reclaimed { .Some(load_notice(id)?) } else { .None }
+}
+
+/// The newest notice of every task of the project, ordered as the tasks are.
+pub fn list_latest_notices(project_id: str) -> Vec<nf.contracts.CoordinatorNotice> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    notices(sql"(SELECT *, ROW_NUMBER() OVER (PARTITION BY task_id ORDER BY created_at DESC, id DESC) AS notice_rank
+        FROM coordinator_notices WHERE project_id = $project_id) AS n", sql"WHERE n.notice_rank = 1 ORDER BY t.seq")?
+}
+
+/// Every notice a sender may take, oldest first; the drain applies the retry limits.
+pub fn list_drainable_notices() -> Vec<nf.contracts.CoordinatorNotice> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    notices(sql"coordinator_notices n", sql"WHERE n.state IN ('pending','failed') ORDER BY n.created_at, n.id")?
+}
+
+/// The rows a sender claimed and never finished before `before`, oldest first.
+pub fn list_stale_notices(before: str) -> Vec<nf.contracts.CoordinatorNotice> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    notices(sql"coordinator_notices n", sql"WHERE n.state = 'sending' AND n.updated_at <= $before ORDER BY n.updated_at, n.id")?
+}

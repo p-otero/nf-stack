@@ -1,0 +1,38 @@
+namespace nf.store
+
+priv const MAX_REPORT_BYTES: u64 = 512 * 1024
+
+@derive(sql.Row)
+priv struct ReportRow {
+    priv id: str,
+    priv attempt_id: str,
+    priv kind: Word<nf.contracts.ReportKind>,
+    priv body: str,
+    priv created_at: str,
+}
+
+pub fn add_report(project_id: str, attempt_key: str, kind: str, body: str) -> nf.contracts.Report needs { Store } fails { nf.contracts.NfError } {
+    transaction { tx => provide { sql.InTx(tx) } { insert_report(project_id, attempt_key, kind, body)? } }?
+}
+
+priv fn insert_report(project_id: str, attempt_key: str, kind: str, body: str) -> nf.contracts.Report needs { Store } fails { nf.contracts.NfError } {
+    let report_kind: nf.contracts.ReportKind = nf.domain.one_of("report kind", .Some(kind.clone()))?
+    let text = nf.domain.js_trim(body.replace("\r\n", "\n"))
+    if text.is_empty() { fail rejection("invalid_value", "report body is empty") }
+    if text.len() > MAX_REPORT_BYTES { fail rejection("invalid_value", "report body exceeds $MAX_REPORT_BYTES bytes") }
+    let row = find_attempt_row(project_id, attempt_key)?
+    let id = Records.fresh_id()?
+    let at = now_text()
+    exec(sql"INSERT INTO attempt_reports (id, machine_id, attempt_id, kind, body, created_at)
+        VALUES ($id, ${Records.machine()}, ${row.id}, ${report_kind.text()}, $text, $at)")?
+    nf.contracts.Report { id, attempt_id: row.id.clone(), attempt_key: row.key.clone(), kind: report_kind, body: text, created_at: at }
+}
+
+pub fn list_reports(project_id: str, attempt_key: str) -> Vec<nf.contracts.Report> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let attempt = find_attempt_row(project_id, attempt_key)?
+    let found = rows<ReportRow>(sql"SELECT id, attempt_id, kind, body, created_at FROM attempt_reports WHERE attempt_id = ${attempt.id} ORDER BY id")?
+    [nf.contracts.Report {
+        id: row.id.clone(), attempt_id: row.attempt_id.clone(), attempt_key: attempt.key.clone(),
+        kind: row.kind.value, body: row.body.clone(), created_at: row.created_at.clone(),
+    } for row in found]
+}

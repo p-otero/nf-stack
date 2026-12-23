@@ -1,0 +1,84 @@
+namespace nf.store
+
+test "only the transitions of the task contract are legal" {
+    provide { nf.sqlite.Sys, nf.sqlite.Open(":memory:", journal_wal: false), std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, Records.Live("m") } {
+        let id = demo()?
+        let key = new_task(id, "a")?
+        pass_all(id, key)?
+        let statuses: Vec<nf.contracts.TaskStatus> = nf.contracts.Literal.all()
+        for from in statuses {
+            for to in statuses {
+                exec(sql"UPDATE tasks SET status = ${from.text()}")?
+                let moved = try set_status(id, key, to.text(), TransitionOptions {})
+                if nf.domain.is_legal_transition(from, to, false) {
+                    assert moved is .Ok(task) && task.status == to
+                } else {
+                    assert refused(moved).starts_with("illegal_transition: T-001: ${from.text()} -> ${to.text()} is not allowed; ")
+                }
+            }
+        }
+        exec(sql"UPDATE tasks SET status = 'done'")?
+        assert set_status(id, key, "todo", TransitionOptions { reopen: true, reason: .Some("asked") })?.status is .Todo
+        assert kinds(id, key)?.ends_with("status reopen")
+    }
+}
+
+test "a rejected review leaves a note that the next review clears" {
+    provide { nf.sqlite.Sys, nf.sqlite.Open(":memory:", journal_wal: false), std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, Records.Live("m") } {
+        let id = demo()?
+        let key = new_task(id, "a")?
+        assert refused(try reject_review(id, key, "fix it", .User)) == "illegal_transition: T-001 is todo; only a task in review can be rejected"
+        let _ = set_status(id, key, "working", TransitionOptions {})?
+        assert refused(try set_status(id, key, "review", TransitionOptions { override: true })) == "invalid_value: T-001: --override needs a reason"
+        let _ = set_status(id, key, "review", TransitionOptions { override: true, reason: .Some("early") })?
+        assert refused(try accept_task(id, key, AcceptOptions {})) == "acceptance_incomplete: T-001: cannot be done; acceptance not passing: #1 unverified"
+        assert reject_review(id, key, " fix it ", .User)?.task.decision_needed == .Some("fix it")
+        pass_all(id, key)?
+        assert set_status(id, key, "review", TransitionOptions {})?.decision_needed is .None
+        assert intervene(id, key, "scope", .User)?.human_interventions == 1
+        assert refused(try check_item(id, key, 5, "pass", .None, .Coordinator)) == "not_found: T-001 has no acceptance item #5"
+        assert refused(try check_item(id, key, 1, "maybe", .None, .Coordinator)) == "invalid_value: invalid result 'maybe' (one of pass|fail|unverified)"
+        assert kinds(id, key)? == "created status override status review_rejected check status intervention"
+    }
+}
+
+test "a parent closes with its children, a design task with a person and a ui task with its evidence" {
+    provide { nf.sqlite.Sys, nf.sqlite.Open(":memory:", journal_wal: false), std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, Records.Live("m") } {
+        let id = demo()?
+        let app = new_task(id, "app")?
+        let child = child_task(id, "child", app)?
+        pass_all(id, app)?
+        assert refused(try accept_task(id, app, AcceptOptions {})) == "children_incomplete: T-001: cannot be accepted from todo; children not done: T-002 (todo)"
+        exec(sql"UPDATE tasks SET status = 'done' WHERE key = 'T-002'")?
+        assert accept_task(id, app, AcceptOptions {})?.task.status is .Done
+        let design = add_task(id, AddTaskInput { title: "d", goal: "g", acceptance: ["Approved by the user"], kind: .Some("design") })?.key.clone()
+        exec(sql"UPDATE tasks SET status = 'review' WHERE key = $design")?
+        assert refused(try accept_task(id, design, AcceptOptions {})).starts_with("design_needs_approval: T-003 is a design task; a person accepts it")
+        assert accept_task(id, design, AcceptOptions { approved_by_user: true })?.task.acceptance[0].evidence == .Some("approved by the user")
+        let screen = add_task(id, AddTaskInput { title: "s", goal: "g", acceptance: ["a"], ui: true })?.key.clone()
+        pass_all(id, screen)?
+        exec(sql"UPDATE tasks SET status = 'review' WHERE key = $screen")?
+        assert refused(try accept_task(id, screen, AcceptOptions {})) == "ui_not_approved: T-004 is a UI task; acceptance is missing an attempt with a screenshot per project theme (light, dark); a person's approval (UI change: not sized; NF sizes it for a task already marked ui in a project with ui.review): use Approve on the board or 'nf task accept T-004 --approved-by-user'"
+        let _ = finished(id, started(id, screen, StartAttemptInput { kind: "research", ..implementation() })?.key, "succeeded")?
+        let small = nf.domain.UiChange { size: .Small, lines: 1, files: 1, reasons: [], text: "small (1 line, 1 file)" }
+        let shown = AcceptOptions { ui_change: .Some(small), themes: .Some([]) }
+        assert accept_task(id, screen, shown)?.task.status is .Done && kinds(id, screen)? == "created check attempt_started attempt_finished ui_change accept" && !child.is_empty()
+    }
+}
+
+test "a brief edit keeps the results of the items it does not change" {
+    provide { nf.sqlite.Sys, nf.sqlite.Open(":memory:", journal_wal: false), std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, Records.Live("m") } {
+        let id = demo()?
+        let key = add_task(id, AddTaskInput { title: "t", goal: "g", acceptance: ["one", "two"] })?.key.clone()
+        let _ = check_item(id, key, 2, "pass", .Some("seen"), .Coordinator)?
+        let edited = edit_brief(id, key, BriefEdit { title: .Some("new \"t\""), add_acceptance: .Some([" three "]), remove_acceptance: .Some([1]) }, .User, false)?
+        assert ["${item.position} ${item.text} ${item.result.text()}" for item in edited.acceptance] == ["1 two pass", "2 three unverified"]
+        assert [e.note.clone() ?? "" for e in list_events(id, key)?] == ["", "#2 pass: seen", "title: \"t\" -> \"new \\\"t\\\"\"", "acceptance: [\"one\",\"two\"] -> [\"two\",\"three\"]"]
+        assert edit_brief(id, key, BriefEdit { title: .Some(" new \"t\" ") }, .User, false)? == edited
+        assert refused(try edit_brief(id, key, BriefEdit { remove_acceptance: .Some([3]) }, .User, false)) == "not_found: T-001 has no acceptance item #3"
+        assert refused(try edit_brief(id, key, BriefEdit { remove_acceptance: .Some([1, 2]) }, .User, false)) == "invalid_value: acceptance must keep at least one item"
+        let _ = set_status(id, key, "cancelled", TransitionOptions {})?
+        assert refused(try edit_brief(id, key, BriefEdit { goal: .Some("x") }, .User, false)) == "illegal_transition: T-001 is cancelled; pass --reopen to edit its title, goal or acceptance"
+        assert edit_brief(id, key, BriefEdit { goal: .Some("x") }, .User, true)?.goal == "x"
+    }
+}

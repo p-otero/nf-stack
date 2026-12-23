@@ -1,0 +1,165 @@
+namespace nf.store
+
+pub struct BlockRouteInput {
+    pub id: str,
+    pub block: nf.contracts.RouteBlock,
+    pub attempt_id: Option<str> = .None,
+    pub at: str,
+}
+
+@derive(sql.Row)
+priv struct CatalogRow {
+    priv environment_id: str,
+    priv checked_at: str,
+    priv providers: str,
+}
+
+@derive(sql.Row)
+priv struct OpenBlockRow {
+    priv id: str,
+    priv source: Word<nf.contracts.RouteBlockSource>,
+}
+
+@derive(sql.Row)
+priv struct RouteBlockRow {
+    priv provider_instance_id: str,
+    priv model: str,
+    priv reason: Word<nf.contracts.RouteBlockReason>,
+    priv source: Word<nf.contracts.RouteBlockSource>,
+    priv attempt: Option<str>,
+    priv reset_at: Option<str>,
+    priv ends_at: Option<str>,
+    priv probe_after: Option<str>,
+    priv evidence: Option<str>,
+    priv blocked_at: str,
+}
+
+@derive(sql.Row)
+priv struct RouteProbeRow {
+    priv provider_instance_id: str,
+    priv model: str,
+    priv result: Word<nf.contracts.RouteProbeResult>,
+    priv note: Option<str>,
+    priv probed_at: str,
+}
+
+priv fn catalog_of(row: CatalogRow) -> nf.contracts.Catalog fails { nf.contracts.NfError } {
+    let stored = nf.domain.from_json(.Some(row.providers.clone()))
+    let read: Result<Vec<nf.contracts.CatalogProvider>, nf.contracts.Issue> = try nf.contracts.decode_value(.List([nf.contracts.CatalogProvider.shape()]), stored)
+    match read {
+        .Ok(providers) => nf.contracts.Catalog { environment_id: row.environment_id.clone(), checked_at: row.checked_at.clone(), providers },
+        .Err(_) => fail rejection("corrupt_store", "catalog snapshot for '${row.environment_id}' is not readable; check again with 'nf policy check'"),
+    }
+}
+
+/// The cached catalog of one environment, or none when it was never checked.
+pub fn load_catalog(environment_id: str) -> Option<nf.contracts.Catalog> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let row = one<CatalogRow>(sql"SELECT environment_id, checked_at, providers FROM catalog_snapshots WHERE environment_id = $environment_id")?
+    if row is .Some(found) { .Some(catalog_of(found)?) } else { .None }
+}
+
+pub fn load_catalogs() -> Vec<nf.contracts.Catalog> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let out: Vec<nf.contracts.Catalog> = []
+    for row in rows<CatalogRow>(sql"SELECT environment_id, checked_at, providers FROM catalog_snapshots ORDER BY environment_id")? {
+        out.push(catalog_of(row)?)
+    }
+    out
+}
+
+/// Replace the environment's snapshot with the merged catalog.
+pub fn save_catalog(catalog: nf.contracts.Catalog, created_at: str) needs { sql.Db, nf.sqlite.Info, Records } fails { nf.contracts.NfError } {
+    exec(sql"INSERT INTO catalog_snapshots (environment_id, machine_id, checked_at, providers, created_at, updated_at)
+        VALUES (${catalog.environment_id}, ${Records.machine()}, ${catalog.checked_at}, ${nf.contracts.encode(catalog.providers)}, $created_at, $created_at)
+        ON CONFLICT (environment_id) DO UPDATE SET
+            checked_at = excluded.checked_at,
+            providers = excluded.providers,
+            updated_at = excluded.updated_at")?
+}
+
+/// Record a blocking period. A manual block ends every open period of the route and inserts its own;
+/// an automatic block never replaces a manual one and replaces the open automatic period, so the
+/// ledger has one open row per route and the periods before it keep their end.
+pub fn block_route(input: BlockRouteInput) -> Option<nf.contracts.RouteBlock> needs { sql.Db, nf.sqlite.Info, Records } fails { nf.contracts.NfError } {
+    let block = input.block.clone()
+    let at = input.at.clone()
+    let open = rows<OpenBlockRow>(sql"SELECT id, source FROM route_blocks
+        WHERE provider_instance_id = ${block.provider_instance_id} AND model = ${block.model}
+            AND (ends_at IS NULL OR ends_at > $at) ORDER BY blocked_at")?
+    if block.source is .Auto { for row in open { if row.source.value is .Manual { return .None } } }
+    for row in open { exec(sql"UPDATE route_blocks SET ends_at = $at, updated_at = $at WHERE id = ${row.id}")? }
+    exec(sql"INSERT INTO route_blocks (id, machine_id, provider_instance_id, model, reason, source, attempt_id, reset_at,
+            ends_at, probe_after, evidence, blocked_at, updated_at)
+        VALUES (${input.id}, ${Records.machine()}, ${block.provider_instance_id}, ${block.model}, ${block.reason.text()},
+            ${block.source.text()}, ${input.attempt_id}, ${block.reset_at}, ${block.ends_at}, ${block.probe_after},
+            ${block.evidence}, ${block.blocked_at}, $at)")?
+    .Some(block)
+}
+
+/// Blocking periods `b`, as `rest` filters and orders them.
+priv fn route_blocks(rest: sql.Query) -> Vec<nf.contracts.RouteBlock> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let found = rows<RouteBlockRow>(sql"SELECT b.provider_instance_id, b.model, b.reason, b.source, a.key AS attempt,
+            b.reset_at, b.ends_at, b.probe_after, b.evidence, b.blocked_at
+        FROM route_blocks b LEFT JOIN attempts a ON a.id = b.attempt_id $rest")?
+    [nf.contracts.RouteBlock {
+        provider_instance_id: row.provider_instance_id.clone(),
+        model: row.model.clone(),
+        reason: row.reason.value,
+        source: row.source.value,
+        attempt: row.attempt.clone(),
+        reset_at: row.reset_at.clone(),
+        ends_at: row.ends_at.clone(),
+        probe_after: row.probe_after.clone(),
+        evidence: row.evidence.clone(),
+        blocked_at: row.blocked_at.clone(),
+    } for row in found]
+}
+
+/// Every blocking period NF recorded, oldest first, with the attempt that caused it.
+pub fn list_route_blocks() -> Vec<nf.contracts.RouteBlock> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    route_blocks(sql"ORDER BY b.blocked_at, b.provider_instance_id, b.model")?
+}
+
+/// The periods that still apply at `at`, for `nf route list`.
+pub fn list_active_route_blocks(at: str) -> Vec<nf.contracts.RouteBlock> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    route_blocks(sql"WHERE b.ends_at IS NULL OR b.ends_at > $at ORDER BY b.provider_instance_id, b.model, b.blocked_at")?
+}
+
+/// End the open periods of matching routes at `at`; the ledger keeps them.
+pub fn remove_route_block(provider: Option<str>, model: Option<str>, at: str) -> Vec<nf.contracts.RouteBlock> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let removed = list_active_route_blocks(at)?.filter { block =>
+        (provider is .None || provider == .Some(block.provider_instance_id.clone())) && (model is .None || model == .Some(block.model.clone()))
+    }
+    if removed.len() == 0 { return removed }
+    let parts: Vec<sql.Query> = [sql"ends_at IS NULL OR ends_at > $at"]
+    if provider is .Some(id) { parts.push(sql"provider_instance_id = $id") }
+    if model is .Some(id) { parts.push(sql"model = $id") }
+    exec(sql"UPDATE route_blocks SET ends_at = $at, updated_at = $at ${sql.where_all(parts)}")?
+    removed
+}
+
+/// Record one probe of a route; the probe ledger is separate from the attempts.
+pub fn insert_route_probe(id: str, probe: nf.contracts.RouteProbe) -> nf.contracts.RouteProbe needs { sql.Db, nf.sqlite.Info, Records } fails { nf.contracts.NfError } {
+    exec(sql"INSERT INTO route_probes (id, machine_id, provider_instance_id, model, result, note, probed_at, updated_at)
+        VALUES ($id, ${Records.machine()}, ${probe.provider_instance_id}, ${probe.model}, ${probe.result.text()}, ${probe.note},
+            ${probe.probed_at}, ${probe.probed_at})")?
+    probe.clone()
+}
+
+/// Every probe NF recorded, oldest first; a probe never creates an attempt.
+pub fn list_route_probes() -> Vec<nf.contracts.RouteProbe> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let found = rows<RouteProbeRow>(sql"SELECT provider_instance_id, model, result, note, probed_at
+        FROM route_probes ORDER BY probed_at, provider_instance_id, model")?
+    [nf.contracts.RouteProbe {
+        provider_instance_id: row.provider_instance_id.clone(),
+        model: row.model.clone(),
+        result: row.result.value,
+        note: row.note.clone(),
+        probed_at: row.probed_at.clone(),
+    } for row in found]
+}
+
+/// Move the probe window of the route's open periods; none closes it.
+pub fn set_route_block_probe_after(provider: str, model: str, probe_after: Option<str>, at: str) needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    exec(sql"UPDATE route_blocks SET probe_after = $probe_after, updated_at = $at
+        WHERE provider_instance_id = $provider AND model = $model AND (ends_at IS NULL OR ends_at > $at)")?
+}

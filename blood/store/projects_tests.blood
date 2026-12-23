@@ -1,0 +1,57 @@
+namespace nf.store
+
+/// A migrated store in memory with one project, `demo`, whose keys start with `T`.
+priv fn memory_schema() needs { sql.Db } fails { sql.Error } {
+    for version in MIGRATIONS { for statement in migration_statements(version) { let _ = sql.exec(statement, [])? } }
+    sql.exec_script("CREATE UNIQUE INDEX projects_prefix ON projects (prefix)")?
+}
+
+priv fn demo() -> str needs { Store, std.sys.Fs } fails { nf.contracts.NfError, sql.Error } {
+    memory_schema()?
+    register_project(RegisterProjectInput { name: .Some("demo"), prefix: .Some("T"), root_path: "C:/work/demo", remote_url: .Some("https://example.test/demo.git") })?.project.id
+}
+
+/// `code: message` of an operation that was refused.
+priv fn said(e: nf.contracts.NfError) -> str { "${e.code}: ${e.message}" }
+
+test "a project is registered once per folder and keeps what a repeat does not give" {
+    provide { nf.sqlite.Sys, nf.sqlite.Open(":memory:", journal_wal: false), std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, Records.Live("m") } {
+        let id = demo()?
+        let again = register_project(RegisterProjectInput { root_path: "c:\\WORK\\other\\..\\Demo\\", coordinator_thread_id: .Some("thread-a") })?
+        assert !again.created
+        assert again.project.id == id
+        assert again.project.root_path == "C:/work/demo"
+        assert again.project.remote_url == .Some("https://example.test/demo.git")
+        assert again.project.coordinator_thread_id == .Some("thread-a")
+        assert again.project.prefix == "T"
+        let other = register_project(RegisterProjectInput { root_path: "C:/work/nf-stack/" })?.project
+        assert other.name == "nf-stack" && other.prefix == "NF"
+        let clash = try register_project(RegisterProjectInput { name: .Some("nf-stack"), root_path: "C:/else" })
+        assert clash is .Err(e) && said(e) == "conflict: a project named 'nf-stack' already exists; pass --name"
+        let taken = try register_project(RegisterProjectInput { root_path: "C:/third", prefix: .Some("nf") })
+        assert taken is .Err(e) && said(e) == "conflict: prefix NF is already used by project 'nf-stack'"
+        assert resolve_project("nf-stack")?.id == other.id
+        assert resolve_project(id)?.name == "demo"
+        assert resolve_project("C:/WORK/demo")?.id == id
+        let missing = try resolve_project("nothing")
+        assert missing is .Err(e) && said(e) == "not_found: project 'nothing' not found (run 'nf init' in the repo)"
+        assert [p.name.clone() for p in list_projects()?] == ["demo", "nf-stack"]
+    }
+}
+
+test "a new prefix re-keys tasks and attempts and a repeated or taken one does nothing" {
+    provide { nf.sqlite.Sys, nf.sqlite.Open(":memory:", journal_wal: false), std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, Records.Live("m") } {
+        let id = demo()?
+        sql.exec_script("INSERT INTO tasks (id, machine_id, project_id, seq, key, title, goal, status, created_at, updated_at) VALUES ('t1', 'm', '$id', 7, 'T-007', 'a', 'g', 'todo', '1', '1');
+            INSERT INTO attempts (id, machine_id, task_id, seq, key, kind, status, mechanism, started_at, updated_at) VALUES ('a1', 'm', 't1', 2, 'T-007-A2', 'review', 'active', 'fork', '1', '1')")?
+        assert set_project_prefix(id, " stack ")?.prefix == "STACK"
+        assert cells(sql"SELECT key AS cell FROM tasks UNION ALL SELECT key FROM attempts")? == ["STACK-007", "STACK-007-A2"]
+        assert set_project_prefix(id, "STACK")?.prefix == "STACK"
+        let _ = register_project(RegisterProjectInput { root_path: "C:/other", prefix: .Some("OT") })?
+        let taken = try set_project_prefix(id, "OT")
+        assert taken is .Err(e) && said(e) == "conflict: prefix OT is already used by project 'other'"
+        assert get_project(id)?.prefix == "STACK"
+        let missing = try get_project("p9")
+        assert missing is .Err(e) && said(e) == "not_found: project p9 not found"
+    }
+}
