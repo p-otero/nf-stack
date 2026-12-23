@@ -120,7 +120,7 @@ priv fn charts(mut v: ui.View<nf.page.Msg>, t: nf.page.theme.Theme) {
             v.row("both", ui.Box { w: .Hug, h: .Hug, gap: 16.0, align: .Center }) { mut v =>
                 nf.page.drawing.picture(mut v, "screen", "pictures/screen.png", ui.Size { w: 288.0, h: 180.0 }, "The harbour map with nine berths", 12.0)
                 nf.page.drawing.picture(mut v, "logo", "pictures/logo.png", ui.Size { w: 64.0, h: 64.0 }, "Tidewater")
-                nf.page.controls.text_button(mut v, "copy", "Copy the branch and its folder", "Copy", 32.0, 12.0, t.ink, nf.page.controls.Skin.outline(t, t.page, 8.0), .Link("copy:$COPIED"))
+                nf.page.controls.text_button(mut v, "copy", "Copy the branch and its folder", "Copy", 32.0, 12.0, t.ink, nf.page.controls.Skin.outline(t, t.page, 8.0), .Piece(.Copy(COPIED)))
             }
         }
     }
