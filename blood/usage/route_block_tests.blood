@@ -124,7 +124,6 @@ test "only a route blocked for quota can be probed" {
         let dir = std.r#test.TempDir.with_prefix("nf-route")?
         defer std.r#test.TempDir.close_quiet(move dir)
         let home = dir.path().clone()
-        let id = demo()?
         provide { At(NOON) } {
             assert refused(try probe_route(home, glm(), .Ok, .None)) == "no_route_block: no active block on pi:zai/glm-5.3; only a blocked route can be probed"
             let _ = by_hand(home, NOON, .Auth, .None)?

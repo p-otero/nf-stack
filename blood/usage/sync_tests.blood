@@ -98,7 +98,7 @@ priv fn imported(id: str, more: str) needs { nf.store.Store, std.sys.Fs } fails 
     let _ = nf.store.import_tasks_json(id, nf.contracts.parse_json("$plan$more]}]}") ?? std.json.Value.Null)?
 }
 
-priv fn options_of(dir: str, made: Sources) -> SyncOptions needs { std.sys.Fs, std.sys.Clock } fails { nf.contracts.NfError } {
+priv fn options_of(dir: str, made: Sources) -> SyncOptions needs { std.sys.Fs } fails { nf.contracts.NfError } {
     let traits = nf.sources.ModelTraits { version: 1, profiles: [], limit: 6, models: [] }
     let input = nf.sources.PricesInput { home: dir.clone(), litellm_file: beside(dir, "rates.json"), manual: Map.new(), traits, now_ms: SYNCED_AT, offline: true }
     let prices = provide { nf.sources.OpenRouter.Unreachable("offline") } { nf.sources.load_prices(input)? }
