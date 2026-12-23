@@ -1,0 +1,84 @@
+namespace nf.board
+
+priv const PROBE_MS: i64 = 1_500
+priv const HANDOVER_MS: i64 = 30_000
+priv const HANDOVER_POLL_MS: i64 = 250
+
+pub enum Bound {
+    Listening { listener: std.os.Fd, port: i64 },
+    /// The `nf serve` the port already answers with, so starting one was not needed.
+    Running { port: i64, health: Health },
+}
+
+/// A listener on the port, or none while another process holds it.
+priv fn listen_unless_held(port: i64) -> Option<std.os.Fd> needs { std.sys.Net } fails { nf.contracts.NfError } {
+    let taken: Result<std.os.Fd, std.sys.IoError> = try std.sys.Net.listen(loopback(port), std.sys.ListenOptions {})
+    match move taken {
+        .Ok(fd) => .Some(move fd),
+        .Err(e) => {
+            if e.kind == (std.sys.io_of(std.os.EADDRINUSE, "")).kind { return .None }
+            fail nf.contracts.NfError { code: "port_unavailable", message: "cannot listen on $HOST:$port: ${e.kind}" }
+        }
+    }
+}
+
+priv fn listening(move listener: std.os.Fd, port: i64) -> Bound needs { std.sys.Net } {
+    let actual: Option<u16> = if port == 0 { try std.sys.Net.local_port(listener) } else { .None }
+    .Listening { listener, port: if actual is .Some(p) { p.to_i64() } else { port } }
+}
+
+pub fn bind(port: i64) -> Bound needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { nf.contracts.NfError } {
+    match listen_unless_held(port)? {
+        .Some(listener) => listening(move listener, port),
+        .None => match port_holder(port, PROBE_MS) {
+            .Nf { health } => .Running { port, health: health.clone() },
+            _ => fail port_in_use(port),
+        },
+    }
+}
+
+/// The background server of this home that an `nf` of `version` may replace. Only an older one, so
+/// two installs that share a home settle on the newest instead of replacing each other forever.
+pub fn is_replaceable(holder: Holder, home: str, version: str) -> bool needs { std.sys.Fs } {
+    let .Nf { health } = holder else { return false }
+    health.background == .Some(true) && same_home(health.nfHome, home) && is_older(health.version, version)
+}
+
+/// Waits for the older server to leave the port, none while the home names another process.
+priv fn take_over(home: str, port: i64) -> Option<std.os.Fd> needs { std.sys.Net, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { nf.contracts.NfError } {
+    let until = now_ms() + HANDOVER_MS
+    while now_ms() < until && names_this_process(home) {
+        pause_ms(HANDOVER_POLL_MS)
+        match listen_unless_held(port)? {
+            .Some(listener) => return .Some(move listener),
+            .None => (),
+        }
+    }
+    .None
+}
+
+/// Binds a background server. An older one of the same home leaves by itself once the home names
+/// this process, so nothing is ever killed.
+pub fn bind_in_background(port: i64, home: str, version: str) -> Bound needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { nf.contracts.NfError } {
+    match bind(port)? {
+        .Listening { listener, port: bound } => {
+            let claimed: Result<(), nf.contracts.NfError> = try write_record(home, ServerRecord { port: bound, pid: own_pid(), version: version.clone() })
+            if claimed is .Err(e) {
+                std.sys.Net.close_quiet(move listener)
+                fail e
+            }
+            .Listening { listener, port: bound }
+        }
+        .Running { port: held, health } => {
+            if !is_replaceable(.Nf { health: health.clone() }, home, version) { return .Running { port: held, health: health.clone() } }
+            write_record(home, ServerRecord { port, pid: own_pid(), version: version.clone() })?
+            match take_over(home, port)? {
+                .Some(listener) => .Listening { listener, port },
+                .None => {
+                    if !names_this_process(home) { return .Running { port: held, health: health.clone() } }
+                    fail nf.contracts.NfError { code: "port_in_use", message: "the nf serve ${health.version} on port $port did not leave it" }
+                }
+            }
+        }
+    }
+}

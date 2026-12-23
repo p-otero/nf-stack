@@ -1,0 +1,67 @@
+namespace nf.board
+
+priv fn encoding(value: str) -> bool { accepts_gzip(Ask { method: "GET", target: "/", headers: [header("accept-encoding", value)] }) }
+
+test "gzip is used only when the client takes it" {
+    for value in ["gzip", "br, GZIP", "x-gzip", "gzip;q=0.5", "deflate, gzip;q=1.0", "gzip;q=0.01"] { assert encoding(value) }
+    for value in ["", "br", "gzip;q=0", "gzip; q = 0.000", "gzipped", "*"] { assert !encoding(value) }
+    assert !accepts_gzip(Ask { method: "GET", target: "/" })
+}
+
+test "a JSON answer names its length and type, and shrinks for gzip" {
+    let plain = reply_error(Ask { method: "GET", target: "/" }, 404, "no \"x\"")
+    assert std.text.from_utf8_lossy(plain.body.view_of()) == r##"{"error":"no \"x\""}"##
+    assert plain.header("content-type") == .Some("application/json; charset=utf-8")
+    assert plain.header("vary") == .Some("Accept-Encoding")
+    assert plain.header("content-encoding") is .None
+    let small = reply_error(Ask { method: "GET", target: "/", headers: [header("accept-encoding", "gzip")] }, 404, "x".repeat(500))
+    assert small.header("content-encoding") == .Some("gzip")
+    assert small.body.len() < 100
+}
+
+test "repeated headers read as Node joins them" {
+    let ask = Ask { method: "GET", target: "/", headers: [header("host", "a"), header("host", "b"), header("origin", "a"), header("origin", "b"), header("cookie", "a"), header("cookie", "b")] }
+    assert ask.header("host") == .Some("a")
+    assert ask.header("origin") == .Some("a, b")
+    assert ask.header("cookie") == .Some("a; b")
+}
+
+priv fn given(value: str) -> bool { matches_etag(Ask { method: "GET", target: "/", headers: [header("if-none-match", value)] }, "\"abc\"") }
+
+test "an etag matches itself or a star" {
+    assert given("\"abc\"")
+    assert given("*")
+    assert !given("\"abd\"")
+    assert !given("W/\"abc\"")
+}
+
+priv fn path_of(target: str) -> str { match read_target(target) { .Some(found) => found.path.clone(), .None => "invalid" } }
+
+test "a target reads like the URL a browser builds" {
+    assert path_of("/a/../b") == "/b"
+    assert path_of("/artifacts/%2e%2e/%2E%2E/x") == "/x"
+    assert path_of("/artifacts\\..\\x") == "/x"
+    assert path_of("/a%2fb") == "/a%2fb"
+    assert path_of("//evil.example/x") == "/x"
+    assert path_of("http://evil.example/api/board?x=1") == "/api/board"
+    assert path_of("/añ b") == "/a%C3%B1%20b"
+    assert path_of("/?project=X") == "/"
+    let found = read_target("/x?a=1&a=2&b&c=x+y%20z&d=%zz&e=%ff&=f") ?? Target { path: "", params: [] }
+    assert found.param("a") == .Some("1")
+    assert found.param("b") == .Some("")
+    assert found.param("c") == .Some("x y z")
+    assert found.param("d") == .Some("%zz")
+    assert found.param("e") == .Some("\u{fffd}")
+    assert found.param("") == .Some("f")
+    assert found.param("g") is .None
+}
+
+test "versions compare by their numbers" {
+    assert is_older("0.7.1", "0.8.0")
+    assert is_older("0.7.9", "0.7.10")
+    assert is_older("anything", "0.0.1")
+    assert !is_older("0.8.0", "0.8.0")
+    assert !is_older("1.0", "0.9.9")
+    assert !is_older("0.8.0-beta.1", "0.8.0")
+    assert read_release("nf v12.3") == Release { major: 12, minor: 3, patch: 0 }
+}

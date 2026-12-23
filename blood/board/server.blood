@@ -1,0 +1,279 @@
+namespace nf.board
+
+priv const WORKERS: u64 = 16
+priv const WATCH_NS: u64 = 1_000_000_000
+/// The largest answer is the page, a board or a recording; attachments stop at 15 MiB.
+priv const MAX_ANSWER_BYTES: u64 = 256 * 1024 * 1024
+/// Longer than any body a route takes, so the routes refuse it with their own words.
+priv const MAX_WIRE_BODY_BYTES: u64 = 64 * 1024
+priv const DRAIN_MS: u64 = 500
+priv const DATA_MARKER: str = "<!-- nf-board-data -->"
+
+/// Prints a command's result while it goes on running.
+pub shareable service Announcer {
+    fn announce(printed: Printed)
+}
+
+/// What a background server prints goes to its log, whoever created the process.
+pub layer Announcer.Log(home: str): Announcer needs { std.sys.Clock, std.sys.Fs } {
+    fn announce(printed: Printed) { log_line(home, printed.text) }
+}
+
+@derive(std.Json)
+priv struct LiveSource {
+    kind: str,
+    api: str,
+    actions: str,
+    token: str,
+}
+
+/// The live page: the board's bundle, pointed at the API this server answers on.
+pub fn live_page(template: str, token: str) -> str {
+    let source = nf.contracts.encode(LiveSource { kind: "live", api: BOARD_API, actions: TASKS_API, token: token.clone() })
+    let script = "<script type=\"application/json\" id=\"board-source\">${source.replace("<", "\\u003c")}</script>"
+    let pieces = template.split(DATA_MARKER)
+    let out = "${pieces[0]}"
+    for i in 1..pieces.len() {
+        out.push(if i == 1 { script } else { DATA_MARKER })
+        out.push(pieces[i])
+    }
+    out
+}
+
+/// Without random bytes there is no server: a token anyone can guess would let any page write.
+pub fn new_token() -> str needs { std.sys.Random } fails { nf.contracts.NfError } {
+    let given: Result<Vec<u8>, std.os.Errno> = try std.sys.Random.bytes(32)
+    match given {
+        .Ok(bytes) => std.enc.base64_str(bytes.view_of(), .UrlNoPad),
+        .Err(e) => fail serve_failed("the system gave no random bytes: ${e.message()}"),
+    }
+}
+
+/// Header text as Node reads it: one character for each byte.
+priv fn header_text(raw: [u8]) -> str {
+    let out: Vec<u8> = Vec.with_capacity(raw.len)
+    for b in raw {
+        if b < 0x80 {
+            out.push(b)
+        } else {
+            out.push(0xc0 | (b >> 6))
+            out.push(0x80 | (b & 0x3f))
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn is_blank(b: u8) -> bool { b == ' ' || b == '\t' }
+
+/// The header lines of a parsed head.
+priv fn read_headers(lines: [u8]) -> Vec<Header> {
+    let out: Vec<Header> = []
+    let at: u64 = 0
+    while at < lines.len {
+        let end = at
+        while end < lines.len && lines[end] != '\r' && lines[end] != '\n' { end += 1 }
+        let colon = at
+        while colon < end && lines[colon] != ':' { colon += 1 }
+        if colon > at && colon < end {
+            let from = colon + 1
+            while from < end && is_blank(lines[from]) { from += 1 }
+            let to = end
+            while to > from && is_blank(lines[to - 1]) { to -= 1 }
+            out.push(Header { name: std.text.ascii_lower_str(header_text(lines[at..colon])), value: header_text(lines[from..to]) })
+        }
+        at = end + 1
+    }
+    out
+}
+
+priv fn ask_of(req: http.Request, body: [u8]) -> Ask {
+    let raw = req.rx.view_of()
+    let target_at = req.head.target.off.to_u64()
+    let lines_at = req.head.headers.off.to_u64()
+    Ask {
+        method: http.method_name(req.head.method),
+        target: header_text(raw[target_at..target_at + req.head.target.len.to_u64()]),
+        headers: read_headers(raw[lines_at..lines_at + req.head.headers.len.to_u64()]),
+        body: std.slice.to_vec(body),
+    }
+}
+
+priv fn response_of(move reply: Reply) -> http.Response {
+    let Reply { status, headers, body } = move reply
+    let out = if body.is_empty() { http.Response.empty(status) } else { http.Response.bytes(status, move body) }
+    for item in headers {
+        out = if item.name == "Content-Type" { out.with_content_type(item.value) } else { out.with_added_header(item.name, item.value) }
+    }
+    out
+}
+
+priv fn answer_request(req: http.Request, site: Site) -> http.Outcome needs { BoardSource, Errands, PrivateAccess, std.sys.Fs } {
+    let reply = respond(ask_of(req, req.body_bytes()), site)
+    Errands.refresh()
+    .Reply(response_of(move reply))
+}
+
+/// Routes run on the worker pool, which may wait for the store or for t3.
+pub layer BoardWorker(site: Site): http.WorkerHandler needs { BoardSource, Errands, PrivateAccess, std.sys.Fs } {
+    fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome { answer_request(req, site) }
+}
+
+/// Every path goes to one route per method, so the board's own routes read the target as a URL. What
+/// the head alone settles, `/api/health` included, is answered before the body and off the workers.
+pub layer BoardExchange(site: Site): http.Exchange needs { BoardSource, Errands, PrivateAccess, std.sys.Fs } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        let id: u32 = 1
+        for method in [http.Method.Get, .Head, .Post, .Put, .Delete, .Patch, .Options, .Query] {
+            b.add_with_plan(method, "/*rest", id, .Worker {})?
+            id += 1
+        }
+    }
+    fn check_head(_meta: http.RequestMeta, req: http.Request) -> http.ExchangeHeadVerdict {
+        let length: Option<u64> = if req.head.chunked { .None } else { .Some(req.head.content_length) }
+        match respond_to_head(ask_of(req, b""), site, length) {
+            .Some(reply) => .Reply(response_of(move reply)),
+            .None => .Proceed,
+        }
+    }
+    fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome { answer_request(req, site) }
+    fn on_send(_meta: http.RequestMeta, mut head: http.ResponseHead) {
+        for item in security_headers() { let _ = try head.headers.set(item.name, item.value) }
+    }
+}
+
+/// Why the server ends: a signal, or for a background one what its watch sees.
+priv fn wait_for_end(watch: Option<BackgroundWatch>, handle: http.ServerHandle) -> BackgroundEnd needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals } {
+    let signals = std.sys.Signals.open([.Int, .Term]) ?? { return .Signal }
+    let end = wait_on(signals, watch, handle)
+    let _ = try std.sys.Signals.close(move signals)
+    end
+}
+
+priv fn wait_on(signals: std.sys.SignalWatcher, given: Option<BackgroundWatch>, handle: http.ServerHandle) -> BackgroundEnd needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals } {
+    if given is .Some(first) {
+        let watch = first.clone()
+        loop {
+            if watch.look(now_ms()) is .Some(end) { return end }
+            if handle.is_done() || was_signalled(signals) { return .Signal }
+        }
+    }
+    while !handle.is_done() && !was_signalled(signals) {}
+    .Signal
+}
+
+priv fn was_signalled(signals: std.sys.SignalWatcher) -> bool needs { std.sys.Signals } {
+    let got: Option<Option<std.sys.Signal>> = try std.sys.Signals.wait(signals, .Some(WATCH_NS))
+    got is .Some(.Some(_))
+}
+
+pub struct ServeRequest {
+    pub port: i64,
+    /// The stamp of the code a background server was started with, none in a terminal.
+    pub loaded: Option<str> = .None,
+    /// The board's page before its data script is filled in.
+    pub template: str,
+}
+
+@derive(std.Json)
+priv struct ServingJson {
+    url: str,
+    port: i64,
+    reused: bool,
+}
+
+/// `nf serve` in this process: serves until it is told to end, and says so at the start.
+pub fn serve_board(caller: Caller, request: ServeRequest) needs {
+    Announcer, BoardSource, Launcher, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks
+} fails { nf.contracts.NfError } {
+    let home = caller.home.clone()
+    let background = request.loaded is .Some(_)
+    let token = new_token()?
+    let bound = if background { bind_in_background(request.port, home, caller.version)? } else { bind(request.port)? }
+    match move bound {
+        .Running { port, health } => {
+            if background { end_start(home)? }
+            if !same_home(health.nfHome, home) { fail home_mismatch(port, health.nfHome) }
+            Announcer.announce(Printed {
+                json: nf.contracts.encode(ServingJson { url: board_url(port), port, reused: true }),
+                text: "nf serve: already running at ${board_url(port)}",
+            })
+        }
+        .Listening { listener, port } => {
+            if background { let _ = try end_start(home) }
+            let _ = try std.sys.Net.set_nonblocking(listener, true)
+            let site = Site { home: home.clone(), port: (port & 65535).to_u16(), page: live_page(request.template, token), token, health: own_health(caller.version, home, background) }
+            let end = run_site(caller, site, request.loaded, move listener)
+            if background { after_background_end(home, port, end) }
+        }
+    }
+}
+
+priv fn run_site(caller: Caller, site: Site, loaded: Option<str>, move listener: std.os.Fd) -> BackgroundEnd needs {
+    Announcer, BoardSource, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks
+} {
+    let port = site.port.to_i64()
+    let config = http.ServerConfig { port: site.port, drain_ms: DRAIN_MS, config: http.Config { max_body: MAX_WIRE_BODY_BYTES } }
+    let (server, handle): (http.BoundServer, http.ServerHandle) = http.BoundServer.from_listener(move listener, http.BoundAddr.Tcp { addr: http.LOOPBACK, port: site.port }, config)
+    defer handle.release()
+    let pool: http.WorkerPool = http.WorkerPool.new(http.WorkerConfig { workers: WORKERS, offload: http.OffloadOptions { max_in_flight: 1024 }, max_response_bytes: MAX_ANSWER_BYTES }) ?? {
+        server.close()
+        return .Signal
+    }
+    defer pool.release()
+    let queue = ErrandQueue.new()
+    let stopping: std.sync.Channel<bool> = std.sync.Channel.new(1)
+    let background = loaded is .Some(_)
+    let watch: Option<BackgroundWatch> = if loaded is .Some(stamp) { .Some(BackgroundWatch.start(home_of(caller), caller.program, stamp, now_ms())) } else { .None }
+    let entry = BoardEntry { home: home_of(caller), env: caller.env.clone(), port, background }
+    let url = board_url(port)
+    Announcer.announce(Printed {
+        json: nf.contracts.encode(ServingJson { url: url.clone(), port, reused: false }),
+        text: "nf serve: $url (live board with review actions and telemetry sync, $HOST only)",
+    })
+    let end = BackgroundEnd.Signal
+    provide { PrivateAccess.Tailnet(caller.home, caller.env), Errands.Queued(queue) } {
+        scope {
+            let work = fork { provide { BoardWorker(site), http.SseHub.None } { pool.run() } }
+            let first = fork { queue.run_sends() }
+            let second = fork { queue.run_sends() }
+            let third = fork { queue.run_sends() }
+            let fourth = fork { queue.run_sends() }
+            let retries = fork { queue.run_retries() }
+            let refreshes = fork { queue.run_refreshes() }
+            let current = fork { BoardSource.keep_current(stopping) }
+            let guard = fork {
+                let why = wait_for_end(watch, handle)
+                stopping.close()
+                why
+            }
+            let kept = fork {
+                entry.run(stopping)
+                handle.shutdown()
+            }
+            provide { BoardExchange(site), http.Ticker.None, http.SseHub.None, http.PipeLane.None, http.WorkerLane.FromPool(pool) } {
+                try { server.run()? } catch {
+                    std.sys.IoError { kind, path } => note("the server ended: ${std.sys.IoError { kind, path }}"),
+                    conflict => note("the server ended: $conflict"),
+                }
+            }
+            handle.shutdown()
+            if std.tasks.Task.join(move guard) is .Ok(why) { end = why }
+            let _ = std.tasks.Task.join(move kept)
+            pool.close()
+            queue.close()
+            let _ = std.tasks.Task.join(move current)
+            let _ = std.tasks.Task.join(move first)
+            let _ = std.tasks.Task.join(move second)
+            let _ = std.tasks.Task.join(move third)
+            let _ = std.tasks.Task.join(move fourth)
+            let _ = std.tasks.Task.join(move retries)
+            let _ = std.tasks.Task.join(move refreshes)
+            let _ = std.tasks.Task.join(move work)
+        }
+    }
+    ErrandQueue.release(move queue)
+    std.sync.Channel.release(move stopping)
+    end
+}
+
+priv fn home_of(caller: Caller) -> str { caller.home.clone() }

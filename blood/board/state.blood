@@ -1,0 +1,248 @@
+namespace nf.board
+
+pub const DEFAULT_PORT: i64 = 4646
+priv const MAX_LOG_BYTES: u64 = 128 * 1024
+/// A start that has not finished after this long failed, so the next write may try again.
+priv const START_RETRY_MS: i64 = 2 * 60_000
+
+/// The home's last background server. The next one starts on the same port.
+@derive(std.Json, Eq, Show)
+pub struct ServerRecord {
+    pub port: i64,
+    pub pid: i64,
+    pub version: str,
+}
+
+/// The tailnet address `nf serve --private on` published for this home's board.
+@derive(std.Json, Eq, Show)
+pub struct PrivateRecord {
+    pub host: str,
+    pub port: i64,
+}
+
+/// The port nf added a Tailscale entry for and has not removed yet, whatever private access says.
+@derive(Copy, std.Json, Eq, Show)
+priv struct PublishedRecord {
+    port: i64,
+}
+
+/// A background board waiting to retry a private entry claim Tailscale did not answer.
+@derive(std.Json, Eq, Show)
+pub struct PrivateRetryRecord {
+    pub port: i64,
+    pub reason: str,
+}
+
+/// Each file of `<home>/serve` has one kind of writer, so no two processes overwrite each other's
+/// news: servers write `server.json`, the stop and start commands `stopped`, launchers `starting`.
+/// Except `private.json` (the private commands, a board that moves it), `tailnet.json` (whoever
+/// adds or removes nf's Tailscale entry) and `private-retry.json` (the board and the private commands).
+@derive(Copy)
+priv enum StateFile { Server, Stopped, Starting, Log, Private, Tailnet, PrivateRetry }
+
+pub fn child_path(dir: str, name: str) -> str { std.path.join_in(std.path.host_flavor(), dir, name) }
+
+priv fn state_dir(home: str) -> str { child_path(home, "serve") }
+
+priv fn state_file(home: str, file: StateFile) -> str {
+    child_path(state_dir(home), match file {
+        .Server => "server.json",
+        .Stopped => "stopped",
+        .Starting => "starting",
+        .Log => "serve.log",
+        .Private => "private.json",
+        .Tailnet => "tailnet.json",
+        .PrivateRetry => "private-retry.json",
+    })
+}
+
+pub fn log_file(home: str) -> str { state_file(home, .Log) }
+
+pub fn now_ms() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000 }
+
+pub fn serve_failed(message: str) -> nf.contracts.NfError {
+    nf.contracts.NfError { code: "serve_failed", message: message.clone() }
+}
+
+priv fn io_failed(e: std.sys.IoError) -> nf.contracts.NfError { serve_failed("$e") }
+
+pub fn prepare_state(home: str) needs { std.sys.Fs } fails { nf.contracts.NfError } {
+    try { std.sys.Fs.make_dir_all(state_dir(home))? } catch { e => fail io_failed(e) }
+}
+
+priv fn read_file(path: str) -> Option<str> needs { std.sys.Fs } {
+    let bytes: Option<Vec<u8>> = try std.sys.Fs.read(path)
+    let .Some(found) = bytes else { return .None }
+    .Some(std.text.from_utf8_lossy(found.view_of()))
+}
+
+priv fn write_file(path: str, text: str) needs { std.sys.Fs } fails { nf.contracts.NfError } {
+    try { std.sys.Fs.write(path, text_bytes(text))? } catch { e => fail io_failed(e) }
+}
+
+/// Removes the file; one that is not there is already removed.
+priv fn remove_file(path: str) needs { std.sys.Fs } fails { nf.contracts.NfError } {
+    try { std.sys.Fs.remove(path)? } catch { e => if !(e.kind is .NotFound) { fail io_failed(e) } }
+}
+
+priv fn exists(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ?? false }
+
+/// The JSON text as `T`, or none when it is not JSON or not of that shape.
+pub fn decode_text<T: std.Json>(shape: nf.contracts.Shape, text: str) -> Option<T> {
+    let .Some(value) = nf.contracts.parse_json(text) else { return .None }
+    let decoded: Option<T> = try nf.contracts.decode_value<T>(shape, value)
+    decoded
+}
+
+priv fn read_state<T: std.Json>(home: str, file: StateFile, shape: nf.contracts.Shape) -> Option<T> needs { std.sys.Fs } {
+    let .Some(text) = read_file(state_file(home, file)) else { return .None }
+    decode_text<T>(shape, text)
+}
+
+priv fn write_state<T: std.Json>(home: str, file: StateFile, value: T) needs { std.sys.Fs } fails { nf.contracts.NfError } {
+    write_file(state_file(home, file), nf.contracts.encode(value))?
+}
+
+pub fn read_record(home: str) -> Option<ServerRecord> needs { std.sys.Fs } {
+    read_state<ServerRecord>(home, .Server, .Fields([
+        nf.contracts.required("port", .Int),
+        nf.contracts.required("pid", .Int),
+        nf.contracts.required("version", .Text),
+    ]))
+}
+
+/// When the home's server record was written, or none without one.
+pub fn record_written_at(home: str) -> Option<i64> needs { std.sys.Fs } {
+    let stat: Option<std.sys.Stat> = try std.sys.Fs.stat(state_file(home, .Server))
+    let .Some(found) = stat else { return .None }
+    .Some(found.modified.ns / 1_000_000)
+}
+
+pub fn recorded_port(home: str) -> i64 needs { std.sys.Fs } {
+    match read_record(home) { .Some(record) => record.port, .None => DEFAULT_PORT }
+}
+
+pub fn write_record(home: str, record: ServerRecord) needs { std.sys.Fs } fails { nf.contracts.NfError } {
+    write_state(home, .Server, record)?
+}
+
+pub fn own_pid() -> i64 needs { std.sys.Process } { std.sys.Process.pid().to_i64() }
+
+/// Whether the home still names this process; a record caught half-written does not say otherwise.
+pub fn names_this_process(home: str) -> bool needs { std.sys.Fs, std.sys.Process } {
+    match read_record(home) {
+        .Some(record) => record.pid == own_pid(),
+        .None => exists(state_file(home, .Server)),
+    }
+}
+
+pub fn is_stopped(home: str) -> bool needs { std.sys.Fs } { exists(state_file(home, .Stopped)) }
+
+pub fn set_stopped(home: str, stopped: bool) needs { std.sys.Fs } fails { nf.contracts.NfError } {
+    let path = state_file(home, .Stopped)
+    if stopped { write_file(path, "")? } else { remove_file(path)? }
+}
+
+pub fn read_private(home: str) -> Option<PrivateRecord> needs { std.sys.Fs } {
+    read_state<PrivateRecord>(home, .Private, .Fields([nf.contracts.required("host", .Text), nf.contracts.required("port", .Int)]))
+}
+
+pub fn write_private(home: str, record: PrivateRecord) needs { std.sys.Fs } fails { nf.contracts.NfError } {
+    write_state(home, .Private, record)?
+}
+
+pub fn clear_private(home: str) needs { std.sys.Fs } fails { nf.contracts.NfError } { remove_file(state_file(home, .Private))? }
+
+pub fn read_private_retry(home: str) -> Option<PrivateRetryRecord> needs { std.sys.Fs } {
+    read_state<PrivateRetryRecord>(home, .PrivateRetry, .Fields([nf.contracts.required("port", .Int), nf.contracts.required("reason", .Text)]))
+}
+
+pub fn write_private_retry(home: str, record: PrivateRetryRecord) needs { std.sys.Fs } fails { nf.contracts.NfError } {
+    write_state(home, .PrivateRetry, record)?
+}
+
+pub fn clear_private_retry(home: str) needs { std.sys.Fs } fails { nf.contracts.NfError } { remove_file(state_file(home, .PrivateRetry))? }
+
+pub fn read_published_port(home: str) -> Option<i64> needs { std.sys.Fs } {
+    match read_state<PublishedRecord>(home, .Tailnet, .Fields([nf.contracts.required("port", .Int)])) {
+        .Some(record) => .Some(record.port),
+        .None => .None,
+    }
+}
+
+pub fn write_published_port(home: str, port: i64) needs { std.sys.Fs } fails { nf.contracts.NfError } {
+    write_state(home, .Tailnet, PublishedRecord { port })?
+}
+
+pub fn clear_published_port(home: str) needs { std.sys.Fs } fails { nf.contracts.NfError } { remove_file(state_file(home, .Tailnet))? }
+
+@derive(Copy, Eq, Show)
+pub enum StartClaim { First, Retry, Busy }
+
+priv fn create_empty(path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let opened: Result<std.os.Fd, std.sys.IoError> = try std.sys.Fs.open(path, .CreateNew)
+    match move opened {
+        .Ok(fd) => {
+            std.sys.Fs.close(move fd)?
+            true
+        }
+        .Err(e) => if e.kind is .Exists { false } else { fail e },
+    }
+}
+
+/// Claims the start for this process, so commands that find the board down together launch one
+/// server. `Busy` while another start is recent, `Retry` when that one never finished.
+pub fn claim_start(home: str) -> StartClaim needs { std.sys.Fs, std.sys.Clock } fails { nf.contracts.NfError } {
+    let path = state_file(home, .Starting)
+    try {
+        if create_empty(path)? { return .First }
+        let claimed_at = std.sys.Fs.stat(path)?.modified.ns / 1_000_000
+        if now_ms() - claimed_at < START_RETRY_MS { return .Busy }
+        std.sys.Fs.set_times(path, .Now, .Now)?
+        .Retry
+    } catch { e => fail io_failed(e) }
+}
+
+pub fn end_start(home: str) needs { std.sys.Fs } fails { nf.contracts.NfError } { remove_file(state_file(home, .Starting))? }
+
+priv fn cut_log(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.Fs.stat(path)?.len <= MAX_LOG_BYTES { return }
+    let bytes = std.sys.Fs.read(path)?
+    let raw: [u8] = bytes.view_of()
+    let from = if raw.len > MAX_LOG_BYTES / 2 { raw.len - MAX_LOG_BYTES / 2 } else { 0 }
+    let line = from
+    while line < raw.len && raw[line] != '\n' { line += 1 }
+    if line < raw.len { from = line + 1 }
+    std.sys.Fs.write(path, std.slice.to_vec(raw[from..]))?
+}
+
+/// Keeps the newest half once the log outgrows its limit.
+pub fn trim_log(home: str) needs { std.sys.Fs } {
+    let _ = try cut_log(log_file(home))
+}
+
+priv fn append_line(path: str, line: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Append)?
+    let wrote = try std.sys.Fs.write_all(fd, line)
+    std.sys.Fs.close(move fd)?
+    wrote?
+}
+
+priv fn trim_end(text: str) -> str {
+    let kept = nf.domain.js_trim("|$text")
+    "${kept[1..]}"
+}
+
+/// The log is a courtesy: a home that cannot take a line never stops the server.
+pub fn log_line(home: str, text: str) needs { std.sys.Fs, std.sys.Clock } {
+    let _ = try append_line(log_file(home), "${nf.domain.iso_text(now_ms())} ${trim_end(text)}\n")
+}
+
+pub fn read_log(home: str) -> str needs { std.sys.Fs } { read_file(log_file(home)) ?? "" }
+
+pub fn last_log_line(home: str) -> str needs { std.sys.Fs } {
+    let lines = trim_end(read_log(home)).split("\n")
+    "${lines[lines.len() - 1]}"
+}
+
+priv fn pause_ms(ms: i64) needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.Duration { ns: ms * 1_000_000 }) }

@@ -1,0 +1,66 @@
+namespace nf.board
+
+@derive(Eq, Show)
+pub struct Target {
+    pub path: str,
+    pub params: Vec<Header>,
+}
+
+/// `new URL(target, "http://127.0.0.1")`: its path and its decoded query.
+pub fn read_target(target: str) -> Option<Target> {
+    let url: Option<std.url.Url> = try std.url.resolve("http://$HOST/", target)
+    let .Some(found) = url else { return .None }
+    .Some(Target { path: found.path.clone(), params: form_params(found.query ?? "") })
+}
+
+/// The first value of a query parameter, like `URLSearchParams.get`.
+pub fn Target.param(target: Target, name: str) -> Option<str> {
+    for item in target.params {
+        if item.name == name { return .Some(item.value.clone()) }
+    }
+    .None
+}
+
+priv fn form_params(query: str) -> Vec<Header> {
+    let out: Vec<Header> = []
+    for piece in query.split("&") {
+        if piece.len() == 0 { continue }
+        let at = piece.find("=") ?? piece.len()
+        let value = if at < piece.len() { form_text(piece[at + 1..]) } else { "" }
+        out.push(Header { name: form_text(piece[0..at]), value })
+    }
+    out
+}
+
+priv fn hex_digit(c: u8) -> Option<u8> {
+    if c >= '0' && c <= '9' { return .Some(c - '0') }
+    let low = c | 32
+    if low >= 'a' && low <= 'f' { return .Some(low - 'a' + 10) }
+    .None
+}
+
+/// Percent decoding that keeps what is not an escape and reads bad UTF-8 as U+FFFD.
+priv fn form_text(text: str) -> str {
+    let raw: [u8] = text
+    let out: Vec<u8> = Vec.with_capacity(raw.len)
+    let i: u64 = 0
+    while i < raw.len {
+        let c = raw[i]
+        i += 1
+        if c == '+' {
+            out.push(' ')
+            continue
+        }
+        if c == '%' && i + 1 < raw.len {
+            let high = hex_digit(raw[i])
+            let low = hex_digit(raw[i + 1])
+            if high is .Some(h) && low is .Some(l) {
+                out.push(h * 16 + l)
+                i += 2
+                continue
+            }
+        }
+        out.push(c)
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}

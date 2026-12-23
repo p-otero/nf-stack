@@ -1,0 +1,37 @@
+namespace nf.board
+
+test "the live page carries its source once and cannot be closed by it" {
+    let page = live_page("<head><!-- nf-board-data --></head><!-- nf-board-data -->$$&", "a<b")
+    assert page == "<head><script type=\"application/json\" id=\"board-source\">{\"kind\":\"live\",\"api\":\"/api/board\",\"actions\":\"/api/tasks\",\"token\":\"a\\u003cb\"}</script></head><!-- nf-board-data -->$$&"
+    assert live_page("no marker", "t") == "no marker"
+}
+
+test "a token is 32 random bytes, and no server starts without them" {
+    provide { std.sys.Random.Live } {
+        let one = new_token()?
+        assert one.len() == 43
+        assert one != new_token()?
+    }
+    provide { NoRandom } {
+        let none: Result<str, nf.contracts.NfError> = try new_token()
+        assert none is .Err(e) && e.code == "serve_failed"
+    }
+}
+
+priv layer NoRandom: std.sys.Random {
+    fn bytes(_n: u64) -> Vec<u8> fails { std.os.Errno } { fail std.os.Errno { code: std.os.EIO } }
+}
+
+test "header lines keep their order and repeats, in lower case and without outer blanks" {
+    let headers = read_headers(b"Host: a\r\nX-A:  one \t\r\nx-a:two\r\nEmpty:\r\nBytes: \xe9\r\n")
+    assert headers == [header("host", "a"), header("x-a", "one"), header("x-a", "two"), header("empty", ""), header("bytes", "é")]
+    assert read_headers(b"").is_empty()
+}
+
+test "a response keeps every header the routes gave it" {
+    let sent = response_of(Reply { status: 405, headers: [header("Content-Type", "application/json; charset=utf-8"), header("Allow", "POST")], body: text_bytes("{}") })
+    assert sent.status == 405
+    assert sent.content_type == "application/json; charset=utf-8"
+    assert sent.header("Allow") == .Some("POST")
+    assert response_of(not_modified("\"x\"")).header("ETag") == .Some("\"x\"")
+}

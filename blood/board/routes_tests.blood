@@ -1,0 +1,263 @@
+namespace nf.board
+
+priv fn site(home: str) -> Site {
+    Site {
+        home: home.clone(), port: 5151, token: TOKEN, page: "<html>board</html>",
+        health: Health { app: "nf", version: "0.8.0", nfHome: home.clone(), background: .Some(false), pid: .Some(7) },
+    }
+}
+
+priv fn memory(home: str) -> MemoryBoard {
+    MemoryBoard {
+        projects: [ProjectRef { id: "p1", prefix: "BX" }, ProjectRef { id: "p2", prefix: "CY" }],
+        board: r##"{"tasks":1}"##,
+        attachments: [
+            MemoryAttachment { id: "A1", file: AttachmentRef { path: child_path(child_path(home, "artifacts"), "shot.PNG"), sha256: "abc" } },
+            MemoryAttachment { id: "A2", file: AttachmentRef { path: "${child_path(home, "artifacts")}/../secret.txt", sha256: "abc" } },
+            MemoryAttachment { id: "A3", file: AttachmentRef { path: child_path(child_path(home, "artifacts"), "gone.png"), sha256: "abc" } },
+            MemoryAttachment { id: "A4", file: AttachmentRef { path: child_path("${child_path(home, "artifacts")}-other", "x.png"), sha256: "abc" } },
+        ],
+        tasks: [
+            MemoryTask { key: "BX-001" },
+            MemoryTask { key: "BX-002", refusal: .Some(refused("task_changed", "BX-002 changed since this page showed it")) },
+            MemoryTask { key: "BX-003", refusal: .Some(refused("invalid_value", "a comment is needed")) },
+            MemoryTask { key: "BX-004", refusal: .Some(refused("acceptance_open", "2 items are unchecked")) },
+            MemoryTask { key: "BX-005", refusal: .Some(.Broken { message: "database is locked" }) },
+        ],
+        notices: [memory_notice("N1", "BX-001", .Failed, .Some("t3 is not running")), memory_notice("N2", "BX-002", .Sent, .Some("old"))],
+        messages: [memory_message("M1", .Sent, .None), memory_message("M2", .Failed, .Some("no thread"))],
+        waiting: ["Q1"],
+    }
+}
+
+/// One line per answer: status, then the body.
+priv fn answer_to(ask: Ask, home: str) -> str needs { std.sys.Fs, std.sys.Clock } {
+    provide { BoardSource.Memory(memory(home)), Errands.Direct, PrivateAccess.Off } {
+        let reply = respond(ask, site(home))
+        "${reply.status} ${std.text.from_utf8_lossy(reply.body.view_of())}"
+    }
+}
+
+priv fn get(target: str) -> Ask { Ask { method: "GET", target: target.clone(), headers: [header("host", "localhost:5151")] } }
+
+priv fn post(target: str, body: str) -> Ask {
+    Ask {
+        method: "POST", target: target.clone(), body: text_bytes(body),
+        headers: [
+            header("host", "localhost:5151"), header("origin", "http://localhost:5151"),
+            header("x-nf-board-token", TOKEN), header("content-type", "application/json"),
+        ],
+    }
+}
+
+priv fn without(ask: Ask, name: str) -> Ask {
+    let headers: Vec<Header> = []
+    for item in ask.headers {
+        if item.name != name { headers.push(item.clone()) }
+    }
+    Ask { method: ask.method.clone(), target: ask.target.clone(), headers, body: ask.body.clone() }
+}
+
+priv fn with(ask: Ask, name: str, value: str) -> Ask {
+    let changed = without(ask, name)
+    changed.headers.push(header(name, value))
+    changed
+}
+
+priv const SHOWN: str = r##"{"shown":{"attempt":null,"commit":null,"updatedAt":"x"}}"##
+
+test "reads answer with their status and text" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live } {
+        assert answer_to(get("/"), "/h") == "200 <html>board</html>"
+        assert answer_to(get("/api/health"), "/h") == r##"200 {"app":"nf","version":"0.8.0","nfHome":"/h","background":false,"pid":7}"##
+        assert answer_to(get("/nope"), "/h") == r##"404 {"error":"'/nope' is not an nf serve route"}"##
+        assert answer_to(get("/api/board?project=zz"), "/h") == r##"404 {"error":"project 'zz' is not registered (known: BX, CY)"}"##
+        assert answer_to(get("/api/board?project="), "/h") == r##"404 {"error":"project '' is not registered (known: BX, CY)"}"##
+        assert answer_to(get("/api/questions?project="), "/h") == r##"200 {"questions":[]}"##
+        assert answer_to(get("/api/questions?project=zz"), "/h") == r##"404 {"error":"project 'zz' is not registered"}"##
+        assert answer_to(get("/api/questions?state=open"), "/h") == r##"400 {"error":"state is closed or waiting"}"##
+        assert answer_to(get("/api/questions?before=x"), "/h") == r##"400 {"error":"before is a question id"}"##
+        assert answer_to(get("/api/git/repos"), "/h") == r##"400 {"error":"pass project","code":"invalid_value"}"##
+        assert answer_to(get("/api/git/commit?project=BX&repo=r&sha="), "/h") == r##"400 {"error":"pass sha","code":"invalid_value"}"##
+        assert answer_to(get("/api/git/repos?project=zz"), "/h") == r##"404 {"error":"project 'zz' is not registered","code":"not_found"}"##
+        assert answer_to(get("/api/git/branches?project=BX&repo=r"), "/h") == r##"403 {"error":"repository is outside the project's workspace","code":"repo_outside_workspace"}"##
+        assert answer_to(get("/api/git/log?project=BX&repo=r"), "/h") == r##"200 {"commits":[],"total":0,"next":null}"##
+        assert answer_to(get("/api/git/other"), "/h") == r##"404 {"error":"'/api/git/other' is not an nf serve route"}"##
+        assert answer_to(get("/api/tasks/BX-001/branch"), "/h") == "200 null"
+    }
+}
+
+test "every route takes one method" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live } {
+        assert answer_to(get("/api/sync"), "/h") == r##"405 {"error":"the telemetry sync answers POST only"}"##
+        assert answer_to(get("/api/tasks/BX-001/accept"), "/h") == r##"405 {"error":"review actions answer POST only"}"##
+        assert answer_to(get("/api/answers"), "/h") == r##"405 {"error":"answers are sent with POST"}"##
+        assert answer_to(get("/api/messages/M1/retry"), "/h") == r##"405 {"error":"message retries answer POST only"}"##
+        assert answer_to(get("/api/tasks/BX-001/notices/N1/retry"), "/h") == r##"405 {"error":"notice retries answer POST only"}"##
+        for path in ["/", "/api/board", "/nope", "/api/tasks/BX-001/delete", "/api/tasks/BX/accept", "/api/tasks/BX-1a/accept", "/api/messages/a-b/retry"] {
+            assert answer_to(post(path, SHOWN), "/h") == r##"405 {"error":"nf serve answers GET only"}"##
+        }
+        provide { PrivateAccess.Off } {
+            let refusal = respond_to_head(post("/", ""), site("/h"), .None) ?? Reply { status: 0 }
+            assert refusal.header("allow") == .Some("GET")
+        }
+    }
+}
+
+test "writes come only from the served page" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live } {
+        let writes = [
+            ("/api/sync", "the sync comes from this board's own page"),
+            ("/api/tasks/BX-001/accept", "review actions come from this board's own page"),
+            ("/api/tasks/BX-001/reject", "review actions come from this board's own page"),
+            ("/api/answers", "answers come from this board's own page"),
+            ("/api/messages/M1/retry", "message retries come from this board's own page"),
+            ("/api/tasks/BX-001/notices/N1/retry", "notice retries come from this board's own page"),
+        ]
+        for (path, error) in writes {
+            let whole = post(path, SHOWN)
+            let expected = "403 {\"error\":\"$error\"}"
+            assert answer_to(without(whole, "x-nf-board-token"), "/h") == expected
+            assert answer_to(with(whole, "x-nf-board-token", "guess"), "/h") == expected
+            assert answer_to(without(whole, "origin"), "/h") == expected
+            assert answer_to(with(whole, "origin", "http://evil.example"), "/h") == expected
+            assert answer_to(with(whole, "origin", "http://127.0.0.1:5151"), "/h") == expected
+            assert answer_to(with(whole, "host", "evil.example:5151"), "/h") == r##"403 {"error":"nf serve answers only at its own address"}"##
+        }
+    }
+}
+
+test "a write checks its body before anything is looked up" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live } {
+        let accept = "/api/tasks/BX-001/accept"
+        assert answer_to(with(post(accept, SHOWN), "content-type", "text/plain"), "/h") == r##"415 {"error":"review actions take an application/json body"}"##
+        assert answer_to(with(post(accept, SHOWN), "content-type", "application/jsonp"), "/h") == r##"415 {"error":"review actions take an application/json body"}"##
+        assert answer_to(with(post(accept, SHOWN), "content-type", "Application/JSON ; charset=utf-8"), "/h").starts_with("200 ")
+        assert answer_to(post(accept, "x".repeat(16 * 1024 + 1)), "/h") == r##"413 {"error":"the body is larger than 16384 bytes"}"##
+        assert answer_to(post("/api/answers", "x".repeat(64 * 1024 + 1)), "/h") == r##"413 {"error":"the body is larger than 65536 bytes"}"##
+        let malformed = r##"400 {"error":"the body must be JSON like {\"shown\": {\"attempt\", \"commit\", \"updatedAt\"}, \"comment\": \"...\"}"}"##
+        for body in ["", "{", "null", "{}", r##"{"shown":{"attempt":null,"commit":null}}"##, r##"{"shown":{"attempt":1,"commit":null,"updatedAt":"x"}}"##, r##"{"comment":null,"shown":{"attempt":null,"commit":null,"updatedAt":"x"}}"##] {
+            assert answer_to(post(accept, body), "/h") == malformed
+        }
+        for body in ["[]", r##"{"answers":[]}"##, r##"{"answers":[{"option":"o1"}]}"##] {
+            assert answer_to(post("/api/answers", body), "/h") == r##"400 {"error":"the body must be JSON like {\"answers\": [{\"question\": \"...\", \"option\": \"o1\"}]}"}"##
+        }
+    }
+}
+
+test "a decision answers with the task and its notice, and a rule's refusal keeps its words" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live } {
+        assert answer_to(post("/api/tasks/BX-001/accept", SHOWN), "/h") == r##"200 {"key":"BX-001","action":"accept","status":"done","notice":{"state":"failed","reason":"t3 is not running"}}"##
+        assert answer_to(post("/api/tasks/BX-001/reject", SHOWN), "/h") == r##"200 {"key":"BX-001","action":"reject","status":"working","notice":{"state":"failed","reason":"t3 is not running"}}"##
+        assert answer_to(post("/api/tasks/BX-009/accept", SHOWN), "/h") == r##"404 {"error":"task 'BX-009' is not recorded"}"##
+        assert answer_to(post("/api/tasks/BX-002/accept", SHOWN), "/h") == r##"409 {"error":"BX-002 changed since this page showed it","code":"task_changed"}"##
+        assert answer_to(post("/api/tasks/BX-003/reject", SHOWN), "/h") == r##"400 {"error":"a comment is needed"}"##
+        assert answer_to(post("/api/tasks/BX-004/accept", SHOWN), "/h") == r##"409 {"error":"2 items are unchecked"}"##
+        assert answer_to(post("/api/tasks/BX-005/accept", SHOWN), "/h") == r##"500 {"error":"database is locked"}"##
+        assert answer_to(post("/api/tasks/BX-001/notices/N1/retry", "{}"), "/h") == r##"200 {"key":"BX-001","notice":{"state":"failed","reason":"t3 is not running"}}"##
+        assert answer_to(post("/api/tasks/BX-001/notices/N9/retry", "{}"), "/h") == r##"404 {"error":"notice 'N9' is not recorded"}"##
+        assert answer_to(post("/api/tasks/BX-001/notices/N2/retry", "{}"), "/h") == r##"404 {"error":"notice 'N2' belongs to BX-002, not BX-001"}"##
+        assert answer_to(post("/api/tasks/BX-002/notices/N2/retry", "{}"), "/h") == r##"409 {"error":"notice 'N2' was already sent"}"##
+    }
+}
+
+test "answers stand on their own, and none recorded is a conflict" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live } {
+        let sent = r##"{"id":"M1","thread":"thread-1","state":"sent","delivery":"started","reason":null}"##
+        assert answer_to(post("/api/answers", r##"{"answers":[{"question":"Q1","option":"o1"},{"question":"Q9","text":null}]}"##), "/h") ==
+            "200 {\"answers\":[{\"question\":\"Q1\",\"key\":\"BX-Q1\",\"outcome\":\"answered\"},{\"question\":\"Q9\",\"key\":null,\"outcome\":\"refused\",\"reason\":\"question 'Q9' is not recorded\"}],\"messages\":[$sent]}"
+        assert answer_to(post("/api/answers", r##"{"answers":[{"question":"Q8"},{"question":"Q9"}]}"##), "/h") ==
+            r##"409 {"error":"question 'Q8' is not recorded\nquestion 'Q9' is not recorded","answers":[{"question":"Q8","key":null,"outcome":"refused","reason":"question 'Q8' is not recorded"},{"question":"Q9","key":null,"outcome":"refused","reason":"question 'Q9' is not recorded"}],"messages":[]}"##
+        assert answer_to(post("/api/messages/M1/retry", "{}"), "/h") == "200 {\"message\":$sent}"
+        assert answer_to(post("/api/messages/M2/retry", "{}"), "/h") == r##"200 {"message":{"id":"M2","thread":"thread-1","state":"failed","delivery":null,"reason":"no thread"}}"##
+        assert answer_to(post("/api/messages/M9/retry", "{}"), "/h") == r##"404 {"error":"message 'M9' is not recorded"}"##
+        assert answer_to(post("/api/sync", ""), "/h") == r##"200 {"kind":"skipped","at":"2026-01-02T03:04:05.000Z","reason":"nothing to sync"}"##
+    }
+}
+
+test "attachments come from the artifact tree and nowhere else" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let dir = std.r#test.TempDir.with_prefix("nf-artifacts-")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let home = dir.path()
+        std.sys.Fs.make_dir_all(child_path(home, "artifacts"))?
+        std.sys.write_text(child_path(child_path(home, "artifacts"), "shot.PNG"), "pixels")?
+        std.sys.write_text(child_path(home, "secret.txt"), "secret")?
+        assert answer_to(get("/artifacts/A1"), home) == "200 pixels"
+        assert answer_to(get("/artifacts/A2"), home) == r##"404 {"error":"attachment 'A2' is outside the artifact tree"}"##
+        assert answer_to(get("/artifacts/A4"), home) == r##"404 {"error":"attachment 'A4' is outside the artifact tree"}"##
+        assert answer_to(get("/artifacts/A3"), home) == r##"404 {"error":"attachment 'A3' cannot be read"}"##
+        assert answer_to(get("/artifacts/A9"), home) == r##"404 {"error":"attachment 'A9' is not recorded"}"##
+        assert answer_to(get("/artifacts/../secret.txt"), home) == r##"404 {"error":"'/secret.txt' is not an nf serve route"}"##
+        assert answer_to(get("/artifacts/..%2fsecret.txt"), home) == r##"404 {"error":"'/artifacts/..%2fsecret.txt' is not an nf serve route"}"##
+        provide { BoardSource.Memory(memory(home)), Errands.Direct, PrivateAccess.Off } {
+            let reply = respond(get("/artifacts/A1"), site(home))
+            assert reply.header("content-type") == .Some("image/png")
+            assert reply.header("cache-control") == .Some("private, max-age=3600")
+            assert reply.header("etag") == .Some("\"abc\"")
+            let same = respond(with(get("/artifacts/A1"), "if-none-match", "\"abc\""), site(home))
+            assert same.status == 304 && same.body.is_empty()
+        }
+    }
+}
+
+test "the board's ETag covers its data and not the moment it was read" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, BoardSource.Memory(memory("/h")), Errands.Direct, PrivateAccess.Off } {
+        let first = respond(get("/api/board"), site("/h"))
+        assert first.status == 200
+        assert first.header("cache-control") == .Some("no-store")
+        std.sys.Clock.sleep(std.time.millis(5))
+        let etag = first.header("etag") ?? ""
+        assert etag.len() == 66
+        let second = respond(with(get("/api/board"), "if-none-match", etag), site("/h"))
+        assert second.status == 304
+        assert second.headers == [header("ETag", etag)]
+        let other = respond(with(get("/api/board?project=bx"), "if-none-match", etag), site("/h"))
+        assert other.status == 200
+    }
+}
+
+test "the head alone refuses what no body can change" {
+    provide { PrivateAccess.Off } {
+        let head = post("/api/tasks/BX-001/accept", "")
+        assert respond_to_head(head, site("/h"), .Some(100)) is .None
+        assert (respond_to_head(head, site("/h"), .Some(16 * 1024 + 1)) ?? Reply { status: 0 }).status == 413
+        assert respond_to_head(post("/api/answers", ""), site("/h"), .Some(64 * 1024)) is .None
+        assert (respond_to_head(without(head, "origin"), site("/h"), .Some(1 << 40)) ?? Reply { status: 0 }).status == 403
+        assert (respond_to_head(with(head, "host", "evil.example"), site("/h"), .None) ?? Reply { status: 0 }).status == 403
+        assert (respond_to_head(get("/api/health"), site("/h"), .None) ?? Reply { status: 0 }).status == 200
+        assert respond_to_head(get("/api/board"), site("/h"), .None) is .None
+    }
+}
+
+priv fn time_ms(move work_ms: i64) -> i64 needs { std.sys.Clock, std.tasks.Tasks } {
+    let queue = ErrandQueue.new()
+    let started = std.sys.Clock.now()
+    let took: i64 = 0
+    provide { BoardSource.Memory(MemoryBoard { send_ms: work_ms }) } {
+        scope {
+            let one = fork { queue.run_sends() }
+            let two = fork { queue.run_sends() }
+            provide { Errands.Queued(queue) } {
+                Errands.send_messages([memory_message("M1", .Sent, .None), memory_message("M2", .Sent, .None)])
+                Errands.refresh()
+                Errands.refresh()
+            }
+            took = ((std.sys.Clock.now() - started) / 1_000_000).to_i64()
+            queue.close()
+            let _ = std.tasks.Task.join(move one)
+            let _ = std.tasks.Task.join(move two)
+        }
+    }
+    ErrandQueue.release(move queue)
+    took
+}
+
+test "a response waits for the first send, side by side, and never more than five seconds" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let quick = time_ms(300)
+        assert quick >= 300 && quick < 580
+        let slow = time_ms(5600)
+        assert slow >= 4990 && slow < 5500
+    }
+}

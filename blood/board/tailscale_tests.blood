@@ -1,0 +1,117 @@
+namespace nf.board
+
+priv const BOX: str = "nfbox.example-tailnet.ts.net"
+priv const OWNER_ID: str = "9007199254740993"
+priv const GUEST_ID: str = "9007199254740992"
+
+priv fn status_json(state: str, tags: str) -> str {
+    "{\"BackendState\":\"$state\",\"Self\":{\"ID\":\"n1\",\"DNSName\":\"$BOX.\",\"UserID\":$OWNER_ID,\"Tags\":$tags},\"User\":{\"$GUEST_ID\":{\"ID\":$GUEST_ID,\"LoginName\":\"guest@example.test\"},\"$OWNER_ID\":{\"ID\":$OWNER_ID,\"LoginName\":\"owner@example.test\"}},\"CurrentTailnet\":{\"Name\":\"example-tailnet\",\"MagicDNSEnabled\":true}}"
+}
+
+priv fn identity_text(stdout: str, stderr: str) -> str {
+    let found: Result<TailnetIdentity, Unavailable> = try identity_of(stdout, stderr)
+    match found { .Ok(identity) => "${identity.host} ${identity.owner}", .Err(e) => e.message.clone() }
+}
+
+test "the owner is told apart by an id a double cannot hold" {
+    assert identity_text(status_json("Running", "null"), "") == "$BOX owner@example.test"
+    assert identity_text(status_json("Running", "[]").replace("\"UserID\":", "\"UserID\" : "), "") == "$BOX owner@example.test"
+}
+
+test "each state of Tailscale is explained" {
+    assert identity_text("", "failed to connect\nmore") == "$NOT_RUNNING (failed to connect)"
+    assert identity_text("[]", "") == NOT_RUNNING
+    assert identity_text(status_json("Stopped", "null"), "").starts_with("Tailscale is turned off on this machine")
+    assert identity_text(status_json("NeedsLogin", "null"), "").starts_with("Tailscale is signed out on this machine")
+    assert identity_text(status_json("NeedsMachineAuth", "null"), "").starts_with("this machine waits for an admin")
+    assert identity_text(status_json("Starting", "null"), "") == "Tailscale is not ready on this machine (Starting); try again in a moment"
+    assert identity_text(status_json("Running", r##"["tag:server"]"##), "").starts_with("this machine is a tagged Tailscale device")
+    assert identity_text(status_json("Running", "null").replace(":true}}", ":false}}"), "").starts_with("MagicDNS is off")
+    assert identity_text(r##"{"BackendState":"Running","Self":null}"##, "").starts_with("MagicDNS is off")
+    assert identity_text(status_json("Running", "null").replace("owner@example.test", ""), "") == "Tailscale did not say which login owns this machine"
+}
+
+priv const PROXY: str = r##"{"Handlers":{"/":{"Proxy":"http://127.0.0.1:5151"}}}"##
+
+priv fn entry_text(config: str) -> str {
+    match read_entry(config, BOX, 5151) { .Some(entry) => nf.contracts.encode(entry), .None => "unreadable" }
+}
+
+test "nf's entry is known by what it does, and everything else is left alone" {
+    let web = "\"Web\":{\"$BOX:5151\":$PROXY}"
+    assert entry_text("null") == "\"free\""
+    assert entry_text("{}") == "\"free\""
+    assert entry_text("{\"TCP\":{\"5151\":{\"HTTP\":true}},$web}") == "\"ours\""
+    assert entry_text("{\"TCP\":{\"5151\":{\"HTTP\":true}},\"Web\":{\"old.example-tailnet.ts.net:5151\":$PROXY}}") == "\"renamed\""
+    assert entry_text("{\"TCP\":{\"15151\":{\"HTTP\":true}},$web}") == "\"free\""
+    assert entry_text(r##"{"TCP":{"5151":{"HTTP":true}}}"##) == "\"foreign\""
+    assert entry_text("{\"TCP\":{\"5151\":{\"HTTP\":true,\"HTTPS\":true}},$web}") == "\"foreign\""
+    assert entry_text("{\"TCP\":{\"5151\":{\"TCPForward\":\"127.0.0.1:22\"}}}") == "\"foreign\""
+    assert entry_text("{\"TCP\":{\"5151\":{\"HTTP\":true}},${web.replace("5151\"}}", "9000\"}}")}}") == "\"foreign\""
+    assert entry_text("{\"TCP\":{\"5151\":{\"HTTP\":true}},$web,\"AllowFunnel\":{\"$BOX:5151\":true}}") == "\"funnel\""
+    assert entry_text("{\"TCP\":{\"5151\":{\"HTTP\":true}},$web,\"AllowFunnel\":{\"$BOX:5151\":false}}") == "\"ours\""
+    assert entry_text(r##"{"Foreground":{"s1":{"TCP":{"5151":{"HTTP":true}}}}}"##) == "\"foreign\""
+    assert entry_text("{\"Foreground\":{\"s1\":{\"AllowFunnel\":{\"$BOX:5151\":true}}}}") == "\"funnel\""
+    assert entry_text(r##"{"TCP":[]}"##) == "unreadable"
+    assert entry_text("nothing") == "unreadable"
+}
+
+/// Answers for the tailscale command and never starts a process.
+priv layer ScriptedTailscale(entry: str, refusal: str): std.sys.Process {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        let args = std.text.join(cmd.args, " ")
+        if args == "status --json" { return scripted(0, status_json("Running", "null"), "") }
+        if args == "serve status --json" { return scripted(0, entry, "") }
+        if refusal == "late" { fail std.sys.io(.TimedOut, cmd.program) }
+        if !refusal.is_empty() { return scripted(1, "", refusal) }
+        if args == "serve --bg --http=5151 http://127.0.0.1:5151" || args == "serve --http=5151 off" { return scripted(0, "", "") }
+        scripted(2, "", "unexpected: $args")
+    }
+    fn self_path() -> str fails { std.sys.IoError } { "nf" }
+    fn pid() -> u32 { 7 }
+    fn kill(_pid: u64, _sig: i32) fails { std.os.Errno } { () }
+    fn ignore_sigpipe() { () }
+    fn exit(_code: u8) { () }
+}
+
+priv fn scripted(code: u8, stdout: str, stderr: str) -> std.sys.Output {
+    std.sys.Output { status: .Code { code }, stdout: stdout.clone(), stderr: stderr.clone() }
+}
+
+priv fn failure_of(entry: str, refusal: str, env: Vec<EnvEntry>) -> str needs { std.sys.Clock, std.sys.Fs } {
+    provide { ScriptedTailscale(entry, refusal) } {
+        let done: Result<(), Unavailable> = try ensure_published(TailscaleCli { env: env.clone() }, BOX, 5151)
+        match done { .Ok(_) => "published", .Err(e) => "${e.message}${if e.timed_out { " [late]" } else { "" }}" }
+    }
+}
+
+test "publishing never takes another entry and says what tailscale said" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let dir = std.r#test.TempDir.with_prefix("nf-tailscale-")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let command = dir.join("tailscale")?
+        let env: Vec<EnvEntry> = [EnvEntry { name: "NF_TAILSCALE_CLI", value: command.clone() }]
+        assert failure_of("{}", "", env) == NOT_INSTALLED
+        std.sys.write_text(command, "")?
+        assert failure_of("{}", "", env) == "published"
+        assert failure_of("{\"TCP\":{\"5151\":{\"HTTP\":true}},\"Web\":{\"$BOX:5151\":$PROXY}}", "never called", env) == "published"
+        assert failure_of("{}", "  no rights here \nmore", env) == "tailscale serve failed: no rights here"
+        assert failure_of("{}", "late", env) == "tailscale serve failed: tailscale did not answer [late]"
+        assert failure_of(r##"{"TCP":{"5151":{"HTTP":true}}}"##, "", env).starts_with("Tailscale already serves another target on port 5151")
+        assert failure_of("{\"AllowFunnel\":{\"$BOX:5151\":true}}", "", env).starts_with("port 5151 is published to the internet with Tailscale Funnel")
+        assert failure_of("?", "", env) == "tailscale serve status failed: no readable answer"
+    }
+}
+
+test "a timeout from the environment is a positive number and at least the minimum" {
+    assert override_ms(.None, 1) is .None
+    assert override_ms(.Some(""), 1) is .None
+    assert override_ms(.Some("abc"), 1) is .None
+    assert override_ms(.Some("0"), 1) is .None
+    assert override_ms(.Some("-5"), 1) is .None
+    assert override_ms(.Some("Infinity"), 1) is .None
+    assert override_ms(.Some(" 250.9 "), 1) == .Some(250)
+    assert override_ms(.Some("0.2"), 1) == .Some(1)
+    assert override_ms(.Some("5"), 1000) == .Some(1000)
+    assert override_ms(.Some("1e12"), 1) == .Some(2_147_483_647)
+}

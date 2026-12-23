@@ -1,0 +1,67 @@
+namespace nf.board
+
+@derive(Eq, Show)
+pub struct EnvEntry {
+    pub name: str,
+    pub value: str,
+}
+
+/// Who runs the command and from where.
+pub struct Caller {
+    /// Absolute.
+    pub home: str,
+    pub cwd: str,
+    pub env: Vec<EnvEntry>,
+    pub version: str,
+    /// Path of the nf executable, which starts the background server.
+    pub program: str,
+    /// `serve.autoStart` of the machine's configuration.
+    pub auto_start: Option<bool> = .None,
+}
+
+/// A command's result: one JSON line for `--json`, or its text.
+pub struct Printed {
+    pub json: str,
+    pub text: str,
+}
+
+priv fn is_windows() -> bool { std.os.target() is .Windows }
+
+priv fn same_name(a: str, b: str) -> bool { if is_windows() { std.text.eq_ignore_ascii_case(a, b) } else { a == b } }
+
+pub fn env_value(env: Vec<EnvEntry>, name: str) -> Option<str> {
+    for entry in env {
+        if same_name(entry.name, name) { return .Some(entry.value.clone()) }
+    }
+    .None
+}
+
+/// This process's environment.
+pub fn read_env() -> Vec<EnvEntry> needs { std.sys.Env } {
+    let out: Vec<EnvEntry> = []
+    for entry in std.sys.Env.vars_bytes() {
+        // Windows keeps each drive's directory under a name that starts with '='.
+        let name = std.text.from_utf8_lossy(entry.key.view_of())
+        if name.is_empty() || name.starts_with("=") { continue }
+        out.push(EnvEntry { name, value: std.text.from_utf8_lossy(entry.value.view_of()) })
+    }
+    out
+}
+
+/// `path` as `resolve(dir, path)` gives it.
+pub fn absolute_from(dir: str, path: str) -> str { normal_path(child_path(dir, path)) }
+
+priv fn env_lines(env: Vec<EnvEntry>) -> Vec<str> { ["${entry.name}=${entry.value}" for entry in env] }
+
+/// A positive whole number of milliseconds, at least `least`, or none when the text is not one.
+priv fn override_ms(text: Option<str>, least: i64) -> Option<i64> {
+    let longest: i64 = 2_147_483_647
+    let given: Option<f64> = try std.num.parse_f64(nf.domain.js_trim(text ?? ""))
+    let .Some(value) = given else { return .None }
+    if !value.is_finite() || value <= 0.0 { return .None }
+    if value >= longest.to_f64() { return .Some(longest) }
+    let whole = value.to_i64()
+    .Some(if whole < least { least } else { whole })
+}
+
+priv fn note(line: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("note: $line") }

@@ -1,0 +1,583 @@
+namespace nf.board
+
+pub const BOARD_API: str = "/api/board"
+pub const TASKS_API: str = "/api/tasks"
+priv const SYNC_PATH: str = "/api/sync"
+priv const ANSWERS_PATH: str = "/api/answers"
+priv const QUESTIONS_PATH: str = "/api/questions"
+priv const GIT_API: str = "/api/git/"
+priv const ARTIFACT_BASE: str = "/artifacts"
+priv const MAX_ACTION_BODY_BYTES: u64 = 16 * 1024
+/// A send carries several answers, each possibly a paragraph.
+pub const MAX_ANSWERS_BODY_BYTES: u64 = 64 * 1024
+priv const HISTORY_PAGE: i64 = 50
+priv const TASK_CHANGED: str = "task_changed"
+
+/// What one running server answers with.
+pub struct Site {
+    pub home: str,
+    pub port: u16,
+    /// The random token of this server's page.
+    pub token: str,
+    pub page: str,
+    pub health: Health,
+}
+
+@derive(Eq, Show)
+priv enum Write {
+    Decide { task: str, accept: bool },
+    Answer,
+    RetryMessage { id: str },
+    RetryNotice { task: str, id: str },
+}
+
+@derive(Eq, Show)
+priv enum Route {
+    Sync,
+    Write(Write),
+    Read,
+}
+
+priv fn is_word(text: str) -> bool {
+    let raw: [u8] = text
+    for c in raw {
+        if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) { return false }
+    }
+    raw.len > 0
+}
+
+/// `PREFIX-123`, as the routes accept it.
+priv fn is_task_key(text: str) -> bool {
+    let at = text.find("-") ?? return false
+    let digits: [u8] = text[at + 1..]
+    for c in digits {
+        if c < '0' || c > '9' { return false }
+    }
+    digits.len > 0 && is_word("${text[0..at]}")
+}
+
+priv fn route_of(path: str) -> Route {
+    if path == SYNC_PATH { return .Sync }
+    if path == ANSWERS_PATH { return .Write(.Answer) }
+    let parts = path.split("/")
+    if parts.len() == 5 && path.starts_with("/api/tasks/") && is_task_key(parts[3]) {
+        if parts[4] == "accept" || parts[4] == "reject" {
+            return .Write(.Decide { task: "${parts[3]}", accept: parts[4] == "accept" })
+        }
+    }
+    if parts.len() == 5 && path.starts_with("/api/messages/") && is_word(parts[3]) && parts[4] == "retry" {
+        return .Write(.RetryMessage { id: "${parts[3]}" })
+    }
+    if parts.len() == 7 && path.starts_with("/api/tasks/") && is_task_key(parts[3]) && parts[4] == "notices" && is_word(parts[5]) && parts[6] == "retry" {
+        return .Write(.RetryNotice { task: "${parts[3]}", id: "${parts[5]}" })
+    }
+    .Read
+}
+
+priv fn write_name(write: Write) -> str {
+    match write {
+        .Decide { .. } => "review actions",
+        .Answer => "answers",
+        .RetryMessage { .. } => "message retries",
+        .RetryNotice { .. } => "notice retries",
+    }
+}
+
+priv fn body_limit(write: Write) -> u64 {
+    match write {
+        .Decide { .. } | .RetryNotice { .. } => MAX_ACTION_BODY_BYTES,
+        .Answer | .RetryMessage { .. } => MAX_ANSWERS_BODY_BYTES,
+    }
+}
+
+priv fn too_large(ask: Ask, limit: u64) -> Reply { reply_error(ask, 413, "the body is larger than $limit bytes") }
+
+priv fn takes_json(ask: Ask) -> bool {
+    let kind = nf.domain.js_lower(ask.header("content-type") ?? "")
+    if !kind.starts_with("application/json") { return false }
+    let rest = nf.domain.js_trim(kind["application/json".len()..])
+    rest.is_empty() || rest.starts_with(";")
+}
+
+/// The answer to a request nothing of the board's data can change, before its body is read.
+priv fn refuse_early(ask: Ask, site: Site, route: Route) -> Option<Reply> needs { PrivateAccess } {
+    match route {
+        .Read => if ask.method == "GET" { .None } else { .Some(wrong_method(ask, "GET", "nf serve answers GET only")) },
+        .Sync => {
+            if ask.method != "POST" { return .Some(wrong_method(ask, "POST", "the telemetry sync answers POST only")) }
+            if page_may_write(ask, site.token, site.port) { return .None }
+            .Some(reply_error(ask, 403, "the sync comes from this board's own page"))
+        }
+        .Write(write) => {
+            let name = write_name(write)
+            if ask.method != "POST" {
+                let error = if write is .Answer { "answers are sent with POST" } else { "$name answer POST only" }
+                return .Some(wrong_method(ask, "POST", error))
+            }
+            if !page_may_write(ask, site.token, site.port) { return .Some(reply_error(ask, 403, "$name come from this board's own page")) }
+            if !takes_json(ask) { return .Some(reply_error(ask, 415, "$name take an application/json body")) }
+            .None
+        }
+    }
+}
+
+priv fn invalid_target(ask: Ask) -> Reply { reply_error(ask, 500, "Invalid URL") }
+
+/// What can be answered from the head of a request, so that a body nobody will read is refused
+/// before it arrives. `length` is what the client says it will send, none when it does not say.
+/// It never asks Tailscale who owns the machine: that request goes on and `respond` asks.
+pub fn respond_to_head(ask: Ask, site: Site, length: Option<u64>) -> Option<Reply> needs { PrivateAccess } {
+    match judge_head(ask, site.port) {
+        .Refused(refusal) => return .Some(reply_error(ask, refusal.status, refusal.error)),
+        .Owner { .. } => {
+            if (length ?? 0) > MAX_ANSWERS_BODY_BYTES { return .Some(too_large(ask, MAX_ANSWERS_BODY_BYTES)) }
+            return .None
+        }
+        .Admitted => (),
+    }
+    let .Some(target) = read_target(ask.target) else { return .Some(invalid_target(ask)) }
+    let route = route_of(target.path)
+    let refused = refuse_early(ask, site, route)
+    if refused is .Some(_) { return refused }
+    if route is .Write(write) {
+        let limit = body_limit(write)
+        if (length ?? 0) > limit { return .Some(too_large(ask, limit)) }
+    }
+    if ask.method == "GET" && target.path == HEALTH_API { return .Some(reply_json(ask, 200, site.health)) }
+    .None
+}
+
+pub fn respond(ask: Ask, site: Site) -> Reply needs { BoardSource, Errands, PrivateAccess, std.sys.Fs } {
+    if refusal_of(ask, site.port) is .Some(refusal) { return reply_error(ask, refusal.status, refusal.error) }
+    let .Some(target) = read_target(ask.target) else { return invalid_target(ask) }
+    let route = route_of(target.path)
+    if refuse_early(ask, site, route) is .Some(reply) { return move reply }
+    try {
+        match route {
+            .Sync => sync_reply(ask),
+            .Write(write) => if ask.body.len() > body_limit(write) { too_large(ask, body_limit(write)) } else { write_reply(ask, write)? },
+            .Read => read_reply(ask, site, target)?,
+        }
+    } catch { e => reply_error(ask, 500, source_text(e)) }
+}
+
+priv fn source_text(e: SourceError) -> str {
+    match e {
+        .Refused { error } => error.message.clone(),
+        .Broken { message } => message.clone(),
+    }
+}
+
+@derive(std.Json)
+priv struct SyncReply {
+    kind: str,
+    at: str,
+    @std.Json(omit_empty: true) result: Option<nf.contracts.SyncResult> = .None,
+    @std.Json(omit_empty: true) reason: Option<str> = .None,
+}
+
+/// Undelivered messages are tried again beside the sync, without holding the answer.
+priv fn sync_reply(ask: Ask) -> Reply needs { BoardSource, Errands } {
+    Errands.retry_messages()
+    match BoardSource.sync() {
+        .Failed { message, .. } => reply_error(ask, 500, message),
+        .Ok { at, result } => reply_json(ask, 200, SyncReply { kind: "ok", at: at.clone(), result: .Some(result.clone()) }),
+        .Skipped { at, reason } => reply_json(ask, 200, SyncReply { kind: "skipped", at: at.clone(), reason: .Some(reason.clone()) }),
+    }
+}
+
+priv fn action_failure(ask: Ask, e: SourceError) -> Reply {
+    match e {
+        .Broken { message } => reply_error(ask, 500, message),
+        .Refused { error } => {
+            let status: u16 = if error.code == "not_found" { 404 } else if error.code == "invalid_value" { 400 } else { 409 }
+            if error.code == TASK_CHANGED { reply_coded(ask, status, error.message, TASK_CHANGED) } else { reply_error(ask, status, error.message) }
+        }
+    }
+}
+
+priv fn write_reply(ask: Ask, write: Write) -> Reply needs { BoardSource, Errands } fails { SourceError } {
+    match write {
+        .Decide { task, accept } => decide_reply(ask, task, accept)?,
+        .Answer => answers_reply(ask),
+        .RetryMessage { id } => try { message_retry_reply(ask, id)? } catch { e => action_failure(ask, e) },
+        .RetryNotice { task, id } => notice_retry_reply(ask, task, id)?,
+    }
+}
+
+priv fn body_text(ask: Ask) -> str { std.text.from_utf8_lossy(ask.body.view_of()) }
+
+@derive(std.Json)
+priv struct ActionBody {
+    comment: Option<str> = .None,
+    shown: Shown,
+}
+
+priv fn text_or_null() -> nf.contracts.Shape { .OneOf([.Text, .Null]) }
+
+priv fn action_body_shape() -> nf.contracts.Shape {
+    .Fields([
+        nf.contracts.optional("comment", .Text),
+        nf.contracts.required("shown", .Fields([
+            nf.contracts.required("attempt", text_or_null()),
+            nf.contracts.required("commit", text_or_null()),
+            nf.contracts.required("updatedAt", .Text),
+        ])),
+    ])
+}
+
+/// The notice as a response reports it; a send still in flight reads as `pending`.
+@derive(std.Json)
+priv struct NoticeReport {
+    state: nf.contracts.CoordinatorNoticeState,
+    @std.Json(omit_empty: true) reason: Option<str> = .None,
+}
+
+priv fn notice_report(notice: nf.contracts.CoordinatorNotice) -> NoticeReport {
+    match notice.state {
+        .Sending | .Pending => NoticeReport { state: .Pending },
+        .Sent => NoticeReport { state: .Sent },
+        .Failed | .NoCoordinator | .Expired => NoticeReport { state: notice.state, reason: notice.reason.clone() },
+    }
+}
+
+@derive(std.Json)
+priv struct DecisionReport {
+    key: str,
+    action: str,
+    status: nf.contracts.TaskStatus,
+    notice: NoticeReport,
+}
+
+@derive(std.Json)
+priv struct NoticeRetryReport {
+    key: str,
+    notice: NoticeReport,
+}
+
+priv fn sent_notice(notice: nf.contracts.CoordinatorNotice) -> nf.contracts.CoordinatorNotice needs { BoardSource, Errands } fails { SourceError } {
+    Errands.send_notice(notice)
+    BoardSource.notice(notice.id)? ?? notice.clone()
+}
+
+/// Accept or reject one review task on the board, then try once to wake its coordinator.
+priv fn decide_reply(ask: Ask, key: str, accept: bool) -> Reply needs { BoardSource, Errands } fails { SourceError } {
+    let .Some(body) = decode_text<ActionBody>(action_body_shape(), body_text(ask)) else {
+        return reply_error(ask, 400, r##"the body must be JSON like {"shown": {"attempt", "commit", "updatedAt"}, "comment": "..."}"##)
+    }
+    let .Some(task) = BoardSource.task(key)? else { return reply_error(ask, 404, "task '$key' is not recorded") }
+    let decision: Decision = if accept { .Accept { reason: body.comment.clone() } } else { .Reject { comment: body.comment ?? "" } }
+    try {
+        let decided = BoardSource.decide(task, decision, body.shown)?
+        let notice = sent_notice(decided.notice)?
+        reply_json(ask, 200, DecisionReport {
+            key: decided.key.clone(),
+            action: if accept { "accept" } else { "reject" },
+            status: decided.status,
+            notice: notice_report(notice),
+        })
+    } catch { e => action_failure(ask, e) }
+}
+
+/// Send one notice again on the page's request, even one that had already expired.
+priv fn notice_retry_reply(ask: Ask, task: str, id: str) -> Reply needs { BoardSource, Errands } fails { SourceError } {
+    let .Some(notice) = BoardSource.notice(id)? else { return reply_error(ask, 404, "notice '$id' is not recorded") }
+    if notice.task_key != task { return reply_error(ask, 404, "notice '$id' belongs to ${notice.task_key}, not $task") }
+    try {
+        let sent = sent_notice(BoardSource.requeue_notice(id)?)?
+        reply_json(ask, 200, NoticeRetryReport { key: notice.task_key.clone(), notice: notice_report(sent) })
+    } catch { e => action_failure(ask, e) }
+}
+
+@derive(std.Json)
+priv struct AnswersBody {
+    answers: Vec<GivenAnswer>,
+}
+
+priv fn answers_shape() -> nf.contracts.Shape {
+    .Fields([nf.contracts.required("answers", .List([.Fields([
+        nf.contracts.required("question", .Text),
+        nf.contracts.optional("option", text_or_null()),
+        nf.contracts.optional("text", text_or_null()),
+    ])]))])
+}
+
+@derive(std.Json)
+priv struct OutcomeReport {
+    question: str,
+    key: Option<str>,
+    outcome: str,
+    @std.Json(omit_empty: true) reason: Option<str> = .None,
+}
+
+priv fn outcome_report(outcome: AnswerOutcome) -> OutcomeReport {
+    match outcome {
+        .Answered { question, key } => OutcomeReport { question: question.clone(), key: .Some(key.clone()), outcome: "answered" },
+        .Refused { question, key, reason } => OutcomeReport { question: question.clone(), key: key.clone(), outcome: "refused", reason: .Some(reason.clone()) },
+    }
+}
+
+/// A message as a response reports it; a send still in flight reads as `pending`.
+@derive(std.Json)
+priv struct MessageReport {
+    id: str,
+    thread: str,
+    state: nf.contracts.CoordinatorMessageState,
+    delivery: Option<nf.contracts.NoticeDelivery>,
+    reason: Option<str>,
+}
+
+priv fn message_report(message: nf.contracts.CoordinatorMessage) -> MessageReport {
+    MessageReport {
+        id: message.id.clone(),
+        thread: message.thread_id.clone(),
+        state: if message.state is .Sending { .Pending } else { message.state },
+        delivery: message.delivery,
+        reason: if message.state is .Failed { message.reason.clone() } else { .None },
+    }
+}
+
+@derive(std.Json)
+priv struct AnswersReport {
+    @std.Json(omit_empty: true) error: Option<str> = .None,
+    answers: Vec<OutcomeReport>,
+    messages: Vec<MessageReport>,
+}
+
+@derive(std.Json)
+priv struct MessageRetryReport {
+    message: MessageReport,
+}
+
+priv fn sent_messages(messages: Vec<nf.contracts.CoordinatorMessage>) -> Vec<MessageReport> needs { BoardSource, Errands } fails { SourceError } {
+    Errands.send_messages(messages)
+    let out: Vec<MessageReport> = []
+    for message in messages { out.push(message_report(BoardSource.message(message.id)? ?? message.clone())) }
+    out
+}
+
+/// Every answer is answered on its own: a refused one names why, and a send that recorded none of
+/// them is a 409.
+priv fn answers_reply(ask: Ask) -> Reply needs { BoardSource, Errands } {
+    let body = decode_text<AnswersBody>(answers_shape(), body_text(ask)) ?? AnswersBody { answers: [] }
+    if body.answers.is_empty() {
+        return reply_error(ask, 400, r##"the body must be JSON like {"answers": [{"question": "...", "option": "o1"}]}"##)
+    }
+    try {
+        let result = BoardSource.answer(body.answers)?
+        let reasons: Vec<str> = []
+        for outcome in result.outcomes {
+            if outcome is .Refused { reason, .. } { reasons.push(reason.clone()) }
+        }
+        let answers = [outcome_report(outcome) for outcome in result.outcomes]
+        if reasons.len() == answers.len() {
+            return reply_json(ask, 409, AnswersReport { error: .Some(std.text.join(reasons, "\n")), answers, messages: [] })
+        }
+        reply_json(ask, 200, AnswersReport { answers, messages: sent_messages(result.messages)? })
+    } catch { e => action_failure(ask, e) }
+}
+
+/// Send a message that did not arrive again, on the page's request.
+priv fn message_retry_reply(ask: Ask, id: str) -> Reply needs { BoardSource, Errands } fails { SourceError } {
+    let requeued = BoardSource.requeue_message(id)?
+    Errands.send_messages([requeued.clone()])
+    reply_json(ask, 200, MessageRetryReport { message: message_report(BoardSource.message(id)? ?? requeued) })
+}
+
+priv fn read_reply(ask: Ask, site: Site, target: Target) -> Reply needs { BoardSource, std.sys.Fs } fails { SourceError } {
+    if target.path == "/" {
+        return Reply {
+            status: 200,
+            headers: [header("Content-Type", "text/html; charset=utf-8"), header("Cache-Control", "no-store")],
+            body: text_bytes(site.page),
+        }
+    }
+    if target.path == HEALTH_API { return reply_json(ask, 200, site.health) }
+    if target.path == BOARD_API { return board_reply(ask, target.param("project"))? }
+    if target.path == QUESTIONS_PATH { return questions_reply(ask, target)? }
+    if git_reply(ask, target) is .Some(reply) { return move reply }
+    if target.path.starts_with("$ARTIFACT_BASE/") {
+        let id = "${target.path[ARTIFACT_BASE.len() + 1..]}"
+        if is_word(id) { return artifact_reply(ask, site.home, id)? }
+    }
+    reply_error(ask, 404, "'${target.path}' is not an nf serve route")
+}
+
+priv fn project_of(projects: Vec<ProjectRef>, ref: str) -> Option<ProjectRef> {
+    let prefix = nf.domain.js_upper(ref)
+    for project in projects {
+        if project.prefix == prefix { return .Some(project.clone()) }
+    }
+    .None
+}
+
+priv fn board_reply(ask: Ask, ref: Option<str>) -> Reply needs { BoardSource } fails { SourceError } {
+    let project_id: Option<str> = .None
+    if ref is .Some(asked) {
+        let projects = BoardSource.projects()?
+        let .Some(project) = project_of(projects, asked) else {
+            let known = std.text.join([item.prefix.clone() for item in projects], ", ")
+            return reply_error(ask, 404, "project '$asked' is not registered (known: ${if known.is_empty() { "none" } else { known }})")
+        }
+        project_id = .Some(project.id.clone())
+    }
+    let board = BoardSource.board(BoardQuery { project_id, artifact_base: ARTIFACT_BASE })?
+    let etag = "\"${sha256_hex(board.stable)}\""
+    if matches_etag(ask, etag) { return not_modified(etag) }
+    reply_encoded(ask, 200, board.body, [header("Cache-Control", "no-store"), header("ETag", etag)])
+}
+
+@derive(std.Json)
+priv struct QuestionsReport {
+    questions: Vec<nf.contracts.QuestionView>,
+}
+
+/// History: closed questions, newest first, with words to find and a page boundary.
+priv fn questions_reply(ask: Ask, target: Target) -> Reply needs { BoardSource } fails { SourceError } {
+    let ref = target.param("project") ?? ""
+    let project_id: Option<str> = .None
+    if !ref.is_empty() {
+        let .Some(project) = project_of(BoardSource.projects()?, ref) else {
+            return reply_error(ask, 404, "project '$ref' is not registered")
+        }
+        project_id = .Some(project.id.clone())
+    }
+    let state = target.param("state") ?? "closed"
+    if state != "closed" && state != "waiting" { return reply_error(ask, 400, "state is closed or waiting") }
+    let states: Vec<nf.contracts.QuestionState> = if state == "closed" { [.Answered, .AnsweredInChat, .Withdrawn] } else { [.Waiting] }
+    try {
+        let questions = BoardSource.questions(QuestionQuery {
+            project_id,
+            states,
+            search: target.param("search"),
+            before: target.param("before"),
+            limit: HISTORY_PAGE,
+        })?
+        reply_json(ask, 200, QuestionsReport { questions })
+    } catch { e => action_failure(ask, e) }
+}
+
+priv struct Missing { name: str }
+
+priv fn needed(target: Target, name: str) -> str fails { Missing } {
+    let value = target.param(name) ?? ""
+    if value.is_empty() { fail Missing { name: name.clone() } }
+    value
+}
+
+priv fn is_on(target: Target, name: str) -> bool {
+    let value = target.param(name)
+    value == .Some("1") || value == .Some("true")
+}
+
+/// The read a git route asks for, or none when the path is not one.
+priv fn git_read(target: Target) -> Option<GitRead> fails { Missing } {
+    let parts = target.path.split("/")
+    if parts.len() == 5 && target.path.starts_with("/api/tasks/") && is_task_key(parts[3]) && parts[4] == "branch" {
+        return .Some(.TaskBranch { task: "${parts[3]}" })
+    }
+    if !target.path.starts_with(GIT_API) { return .None }
+    let name = "${target.path[GIT_API.len()..]}"
+    if name == "repos" { return .Some(.Repos { project: needed(target, "project")? }) }
+    if name == "worktrees" { return .Some(.Worktrees { project: needed(target, "project")?, repo: needed(target, "repo")? }) }
+    if name == "branches" {
+        return .Some(.Branches { project: needed(target, "project")?, repo: needed(target, "repo")?, worktree: target.param("worktree") })
+    }
+    if name == "log" {
+        return .Some(.Log {
+            project: needed(target, "project")?,
+            repo: needed(target, "repo")?,
+            worktree: target.param("worktree"),
+            branch: target.param("branch"),
+            all: is_on(target, "all"),
+            cursor: target.param("cursor"),
+            limit: target.param("limit"),
+        })
+    }
+    if name == "commit" {
+        return .Some(.Commit { project: needed(target, "project")?, repo: needed(target, "repo")?, sha: needed(target, "sha")? })
+    }
+    if name == "compare" {
+        return .Some(.Compare {
+            project: needed(target, "project")?,
+            repo: needed(target, "repo")?,
+            base: needed(target, "base")?,
+            head: needed(target, "head")?,
+        })
+    }
+    if name == "worktree" {
+        return .Some(.Worktree {
+            project: target.param("project"),
+            repo: target.param("repo"),
+            task: target.param("task"),
+            worktree: target.param("worktree"),
+        })
+    }
+    .None
+}
+
+priv fn git_json(answer: GitAnswer) -> str {
+    match answer {
+        .Repos(list) => nf.contracts.encode(list),
+        .Worktrees(list) => nf.contracts.encode(list),
+        .Branches(list) => nf.contracts.encode(list),
+        .Log(page) => nf.contracts.encode(page),
+        .Commit(detail) => nf.contracts.encode(detail),
+        .Compare(found) => nf.contracts.encode(found),
+        .Worktree(found) => nf.contracts.encode(found),
+        .TaskBranch(found) => nf.contracts.encode(found),
+    }
+}
+
+priv fn git_status(code: str) -> u16 {
+    if code == "invalid_value" { 400 } else if code == "repo_outside_workspace" { 403 } else if code == "not_found" { 404 } else { 500 }
+}
+
+priv fn git_reply(ask: Ask, target: Target) -> Option<Reply> needs { BoardSource } {
+    let read: Result<Option<GitRead>, Missing> = try git_read(target)
+    match read {
+        .Err(missing) => .Some(reply_coded(ask, 400, "pass ${missing.name}", "invalid_value")),
+        .Ok(.None) => .None,
+        .Ok(.Some(asked)) => .Some(try {
+            reply_encoded(ask, 200, git_json(BoardSource.git(asked)?), [header("Cache-Control", "no-store")])
+        } catch {
+            SourceError.Refused { error } => reply_coded(ask, git_status(error.code), error.message, error.code),
+            SourceError.Broken { message } => reply_error(ask, 500, message),
+        }),
+    }
+}
+
+priv fn media_type(path: str) -> str {
+    let extension = nf.domain.attachment_extension(path)
+    if extension == ".png" { return "image/png" }
+    if extension == ".jpg" || extension == ".jpeg" { return "image/jpeg" }
+    if extension == ".webp" { return "image/webp" }
+    if extension == ".gif" { return "image/gif" }
+    if extension == ".webm" { return "video/webm" }
+    if extension == ".mp4" { return "video/mp4" }
+    if extension == ".mov" { return "video/quicktime" }
+    if extension == ".mkv" { return "video/x-matroska" }
+    "application/octet-stream"
+}
+
+/// Whether the normalised path stays under the normalised folder.
+priv fn is_inside(path: str, folder: str) -> bool {
+    path.starts_with(child_path(folder, "x")[0..folder.len() + 1])
+}
+
+priv fn artifact_reply(ask: Ask, home: str, id: str) -> Reply needs { BoardSource, std.sys.Fs } fails { SourceError } {
+    let .Some(attachment) = BoardSource.attachment(id)? else { return reply_error(ask, 404, "attachment '$id' is not recorded") }
+    let path = normal_path(attachment.path)
+    if !is_inside(path, normal_path(child_path(home, "artifacts"))) {
+        return reply_error(ask, 404, "attachment '$id' is outside the artifact tree")
+    }
+    let bytes: Option<Vec<u8>> = try std.sys.Fs.read(path)
+    let .Some(found) = move bytes else { return reply_error(ask, 404, "attachment '$id' cannot be read") }
+    let etag = "\"${attachment.sha256}\""
+    if matches_etag(ask, etag) { return not_modified(etag) }
+    Reply {
+        status: 200,
+        headers: [header("Content-Type", media_type(path)), header("Cache-Control", "private, max-age=3600"), header("ETag", etag)],
+        body: found,
+    }
+}

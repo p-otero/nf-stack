@@ -1,0 +1,196 @@
+namespace nf.board
+
+/// Removing the entry delays a stopping board at most this long.
+priv const RELEASE_MS: u64 = 15_000
+priv const RETRY_REASON: str = "tailscale did not answer"
+priv const MIN_RETRY_MS: i64 = 1_000
+priv const OWNER_TTL_MS: i64 = 60_000
+priv const OWNER_RETRY_MS: i64 = 10_000
+
+priv fn retry_delays(env: Vec<EnvEntry>) -> Vec<i64> {
+    let out: Vec<i64> = []
+    for part in (env_value(env, "NF_TAILSCALE_RETRY_MS") ?? "").split(",") {
+        if override_ms(.Some("$part"), MIN_RETRY_MS) is .Some(ms) { out.push(ms) }
+    }
+    if out.is_empty() { [30_000, 60_000, 120_000, 300_000] } else { out }
+}
+
+pub fn private_url(host: str, port: i64) -> str { "http://$host:$port/" }
+
+pub fn removal_failed(port: i64, reason: str) -> str {
+    "could not remove the Tailscale entry on port $port: $reason; remove it with 'tailscale serve --http=$port off'"
+}
+
+/// Adds nf's entry and remembers the port, so a later stop removes it even with private access off.
+pub fn publish_board(home: str, cli: TailscaleCli, host: str, port: i64) needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Unavailable, nf.contracts.NfError } {
+    ensure_published(cli, host, port)?
+    write_published_port(home, port)?
+}
+
+/// Removes nf's entry on the port, and only nf's.
+pub fn withdraw_board(home: str, cli: TailscaleCli, host: str, port: i64) -> ServeEntry needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Unavailable, nf.contracts.NfError } {
+    let entry = withdraw(cli, host, port)?
+    if read_published_port(home) == .Some(port) { clear_published_port(home)? }
+    entry
+}
+
+priv struct ClaimOutcome {
+    line: Option<str> = .None,
+    retry: bool = false,
+}
+
+priv fn claim_entry(home: str, cli: TailscaleCli, port: i64, before: i64) -> Option<str> needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Unavailable, nf.contracts.NfError } {
+    let host = tailnet_identity(cli)?.host
+    publish_board(home, cli, host, port)?
+    if read_private(home) is .None {
+        let _ = withdraw_board(home, cli, host, port)?
+        return .None
+    }
+    write_private(home, PrivateRecord { host: host.clone(), port })?
+    if before != port { let _ = withdraw_board(home, cli, host, before)? }
+    .Some("private access at ${private_url(host, port)}")
+}
+
+/// Publishes the tailnet address for a board that just bound `port`. A background board takes the
+/// address to its port when that changed; a terminal board only serves the recorded port. Private
+/// access turned off while it published takes the entry away again.
+priv fn attempt_claim(home: str, cli: TailscaleCli, port: i64, background: bool) -> ClaimOutcome needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    let .Some(before) = read_private(home) else { return ClaimOutcome {} }
+    if !background && before.port != port { return ClaimOutcome {} }
+    try { ClaimOutcome { line: claim_entry(home, cli, port, before.port)? } } catch {
+        Unavailable { message, timed_out } => ClaimOutcome { line: .Some("private access is not available: $message"), retry: timed_out },
+        nf.contracts.NfError { message, .. } => ClaimOutcome { line: .Some("private access is not available: $message") },
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum PrivateClaimWait { Published, Retrying, Settled, Pending }
+
+/// What the log says of the claim the board `pid` made on `port`, none while it says nothing.
+priv fn claim_seen(home: str, pid: str, port: i64) -> Option<PrivateClaimWait> needs { std.sys.Fs } {
+    if read_private(home) is .None { return .Some(.Settled) }
+    let needle = "pid $pid private access "
+    for line in read_log(home).split("\n") {
+        if !line.contains(needle) { continue }
+        if line.contains("private access at ") { return .Some(.Published) }
+        return if read_private_retry(home) is .Some(retry) && retry.port == port { .Some(.Retrying) } else { .Some(.Settled) }
+    }
+    .None
+}
+
+/// Waits for the background board's claim.
+pub fn await_private_claim(home: str, pid: Option<i64>, port: i64, timeout_ms: i64) -> PrivateClaimWait needs { std.sys.Clock, std.sys.Fs } {
+    let name = match pid { .Some(id) => "$id", .None => "null" }
+    let until = now_ms() + timeout_ms
+    while now_ms() < until {
+        if claim_seen(home, name, port) is .Some(seen) { return seen }
+        pause_ms(100)
+    }
+    .Pending
+}
+
+/// Whether nf may have an entry on the port: private access names it, or nf added one there.
+priv fn may_hold_entry(home: str, port: i64) -> bool needs { std.sys.Fs } {
+    if read_private(home) is .Some(record) && record.port == port { return true }
+    read_published_port(home) == .Some(port)
+}
+
+/// Removes nf's entry on `port` while no board answers there, so nothing else that takes the port is
+/// reachable from the tailnet. Answers the line to note, or none when there was nothing to do.
+pub fn release_entry(home: str, env: Vec<EnvEntry>, port: i64) -> Option<str> needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    if !may_hold_entry(home, port) { return .None }
+    let until = std.sys.Clock.now() + RELEASE_MS * 1_000_000
+    let cli = TailscaleCli { env: env.clone(), until: .Some(until) }
+    let entry = try {
+        let host = tailnet_identity(cli)?.host
+        withdraw_board(home, cli, host, port)?
+    } catch {
+        Unavailable { message, .. } => return .Some(removal_failed(port, if std.sys.Clock.now() >= until { RETRY_REASON } else { message })),
+        nf.contracts.NfError { message, .. } => return .Some(removal_failed(port, message)),
+    }
+    if !(entry is .Ours || entry is .Renamed) { return .None }
+    .Some(if read_private(home) is .None { "removed nf's Tailscale entry on port $port; private access is off" } else { "private access paused until the board starts again" })
+}
+
+/// The ports `nf serve stop` cleans: the board's, and one nf published on before a port change.
+pub fn ports_to_release(home: str, recorded: i64) -> Vec<i64> needs { std.sys.Fs } {
+    let out: Vec<i64> = [recorded]
+    if read_published_port(home) is .Some(port) && port != recorded { out.push(port) }
+    out
+}
+
+priv fn clear_own_retry(home: str, port: i64) needs { std.sys.Fs } {
+    if read_private_retry(home) is .Some(retry) && retry.port == port { let _ = try clear_private_retry(home) }
+}
+
+/// The board whose entry `BoardEntry.run` keeps.
+pub struct BoardEntry {
+    pub home: str,
+    pub env: Vec<EnvEntry>,
+    pub port: i64,
+    /// Tries again when Tailscale does not answer, and notes to the log instead of the terminal.
+    pub background: bool,
+}
+
+priv fn BoardEntry.note(entry: BoardEntry, line: Option<str>) needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let .Some(text) = line else { return }
+    if entry.background { log_line(entry.home, "pid ${own_pid()} $text") } else { note(text) }
+}
+
+/// One claim. Answers whether to try again.
+priv fn BoardEntry.claim(entry: BoardEntry, stopping: std.sync.Channel<bool>) -> bool needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let outcome = attempt_claim(entry.home, TailscaleCli { env: entry.env.clone() }, entry.port, entry.background)
+    let retrying = entry.background && outcome.retry && !stopping.is_closed() && read_private(entry.home) is .Some(_)
+    if retrying {
+        let _ = try write_private_retry(entry.home, PrivateRetryRecord { port: entry.port, reason: RETRY_REASON })
+    } else if entry.background {
+        clear_own_retry(entry.home, entry.port)
+    }
+    entry.note(outcome.line)
+    retrying
+}
+
+/// The board's entry follows its server: added once it listens, removed when `stopping` closes,
+/// which is before the server does.
+pub fn BoardEntry.run(entry: BoardEntry, stopping: std.sync.Channel<bool>) needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let delays = retry_delays(entry.env)
+    let failures: u64 = 0
+    while entry.claim(stopping) {
+        let wait = delays[if failures < delays.len() { failures } else { delays.len() - 1 }]
+        failures += 1
+        let _ = stopping.recv_timeout(wait.to_u64() * 1_000_000)
+        if stopping.is_closed() || read_private(entry.home) is .None { break }
+    }
+    if entry.background { clear_own_retry(entry.home, entry.port) }
+    let _ = try stopping.recv()
+    entry.note(release_entry(entry.home, entry.env, entry.port))
+}
+
+/// Who owns this machine, as Tailscale last said.
+priv struct KnownOwner {
+    owner: Option<str>,
+    until: i64,
+}
+
+priv fn look_up_owner(env: Vec<EnvEntry>) -> KnownOwner needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    let identity: Option<TailnetIdentity> = try tailnet_identity(TailscaleCli { env: env.clone() })
+    match identity {
+        .Some(found) => KnownOwner { owner: .Some(found.owner.clone()), until: now_ms() + OWNER_TTL_MS },
+        .None => KnownOwner { owner: .None, until: now_ms() + OWNER_RETRY_MS },
+    }
+}
+
+/// Requests that need the owner while it is being looked up wait for that one answer.
+pub layer PrivateAccess.Tailnet(home: str, env: Vec<EnvEntry>): PrivateAccess needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    let known: std.sync.Shared<std.sync.Mutex<KnownOwner>> = std.sync.Shared.new_mutex(KnownOwner { owner: .None, until: 0 })
+    fn origin(port: u16) -> Option<str> {
+        let .Some(record) = read_private(home) else { return .None }
+        if record.port == port.to_i64() { .Some("http://${record.host}:$port") } else { .None }
+    }
+    fn owner() -> Option<str> {
+        std.sync.Shared.with_mutex(known, |mut last: KnownOwner| -> Option<str> {
+            if now_ms() >= last.until { last = look_up_owner(env) }
+            last.owner.clone()
+        })
+    }
+}

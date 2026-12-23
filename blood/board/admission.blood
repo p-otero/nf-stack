@@ -1,0 +1,90 @@
+namespace nf.board
+
+pub const HOST: str = "127.0.0.1"
+/// Set by `tailscale serve` from the tailnet peer's identity; it strips any value a client sent.
+priv const LOGIN_HEADER: str = "tailscale-user-login"
+priv const FUNNEL_HEADER: str = "tailscale-funnel-request"
+priv const TOKEN_HEADER: str = "x-nf-board-token"
+priv const OWNER_ONLY: str = "this board opens only for the Tailscale login that owns its machine"
+
+/// The tailnet address of the board while `nf serve --private on` covers this server's port.
+pub shareable service PrivateAccess {
+    fn origin(port: u16) -> Option<str>
+    /// The login that owns this machine, none while Tailscale cannot say.
+    fn owner() -> Option<str>
+}
+
+pub layer PrivateAccess.Off: PrivateAccess {
+    fn origin(_port: u16) -> Option<str> { .None }
+    fn owner() -> Option<str> { .None }
+}
+
+@derive(Eq, Show)
+pub struct Refusal {
+    pub status: u16,
+    pub error: str,
+}
+
+/// Both ways of naming the loopback address the server listens on.
+pub fn local_origins(port: u16) -> Vec<str> { ["http://localhost:$port", "http://$HOST:$port"] }
+
+/// What `tailscale serve` adds to a request it forwards; a browser on this machine sends none.
+priv fn is_forwarded(name: str) -> bool {
+    name.starts_with("tailscale-") || name == "x-forwarded-for" || name == "x-forwarded-host"
+}
+
+priv fn same_secret(left: str, right: str) -> bool {
+    std.crypto.ct_eq(std.crypto.sha256(left), std.crypto.sha256(right))
+}
+
+/// What the headers alone say of a request; `Owner` still has to match the login Tailscale gives.
+@derive(Eq, Show)
+pub enum HeadVerdict {
+    Admitted,
+    Refused(Refusal),
+    Owner { login: str },
+}
+
+/// Every request names this server: its loopback address, which keeps DNS rebinding out of reads
+/// too, or its tailnet address with the login of the person who owns this machine.
+pub fn judge_head(ask: Ask, port: u16) -> HeadVerdict needs { PrivateAccess } {
+    let origin = "http://${nf.domain.js_lower(ask.header("host") ?? "")}"
+    if local_origins(port).contains(origin) {
+        for item in ask.headers {
+            if is_forwarded(item.name) {
+                return .Refused(Refusal { status: 403, error: "a forwarded request must name the board's tailnet address" })
+            }
+        }
+        return .Admitted
+    }
+    if PrivateAccess.origin(port) != .Some(origin) {
+        return .Refused(Refusal { status: 403, error: "nf serve answers only at its own address" })
+    }
+    let login = ask.header(LOGIN_HEADER)
+    if ask.header(FUNNEL_HEADER) is .Some(_) || login is .None { return .Refused(Refusal { status: 403, error: OWNER_ONLY }) }
+    .Owner { login: login ?? "" }
+}
+
+/// Why the request may not come in, or none when it may.
+pub fn refusal_of(ask: Ask, port: u16) -> Option<Refusal> needs { PrivateAccess } {
+    match judge_head(ask, port) {
+        .Admitted => .None,
+        .Refused(refusal) => .Some(refusal.clone()),
+        .Owner { login } => {
+            let .Some(owner) = PrivateAccess.owner() else {
+                return .Some(Refusal { status: 503, error: "nf cannot ask Tailscale who owns this machine right now" })
+            }
+            if same_secret(login, owner) { .None } else { .Some(Refusal { status: 403, error: OWNER_ONLY }) }
+        }
+    }
+}
+
+/// Only a page this server served writes: its own token, and the origin and host it was opened at.
+pub fn page_may_write(ask: Ask, token: str, port: u16) -> bool needs { PrivateAccess } {
+    let .Some(given) = ask.header(TOKEN_HEADER) else { return false }
+    let .Some(origin) = ask.header("origin") else { return false }
+    let .Some(host) = ask.header("host") else { return false }
+    let origins = local_origins(port)
+    if PrivateAccess.origin(port) is .Some(tailnet) { origins.push(tailnet.clone()) }
+    origins.contains(origin) && origin == "http://${nf.domain.js_lower(host)}" && same_secret(given, token)
+}

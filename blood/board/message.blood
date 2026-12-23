@@ -1,0 +1,144 @@
+namespace nf.board
+
+@derive(Eq, Show)
+pub struct Header {
+    pub name: str,
+    pub value: str,
+}
+
+pub fn header(name: str, value: str) -> Header { Header { name: name.clone(), value: value.clone() } }
+
+/// A request as the routes read it. Header names are in lower case.
+pub struct Ask {
+    pub method: str,
+    pub target: str,
+    pub headers: Vec<Header> = [],
+    pub body: Vec<u8> = [],
+}
+
+pub struct Reply {
+    pub status: u16,
+    pub headers: Vec<Header> = [],
+    pub body: Vec<u8> = [],
+}
+
+/// Headers Node keeps the first of when a client repeats them.
+priv fn keeps_first(name: str) -> bool {
+    let single: Vec<str> = [
+        "age", "authorization", "content-length", "content-type", "etag", "expires", "from", "host",
+        "if-modified-since", "if-unmodified-since", "last-modified", "location", "max-forwards",
+        "proxy-authorization", "referer", "retry-after", "server", "user-agent",
+    ]
+    single.contains(name)
+}
+
+/// The header's value; repeated ones read as Node joins them.
+pub fn Ask.header(ask: Ask, name: str) -> Option<str> {
+    let found: Option<str> = .None
+    for item in ask.headers {
+        if item.name != name { continue }
+        if found is .Some(earlier) {
+            if keeps_first(name) { return .Some(earlier.clone()) }
+            let joint = if name == "cookie" { "; " } else { ", " }
+            found = .Some("$earlier$joint${item.value}")
+        } else {
+            found = .Some(item.value.clone())
+        }
+    }
+    found
+}
+
+pub fn Reply.header(reply: Reply, name: str) -> Option<str> {
+    for item in reply.headers {
+        if std.text.eq_ignore_ascii_case(item.name, name) { return .Some(item.value.clone()) }
+    }
+    .None
+}
+
+/// On every response: no page may frame the board and trick its owner into a click.
+pub fn security_headers() -> Vec<Header> {
+    [
+        header("Content-Security-Policy", "frame-ancestors 'none'"),
+        header("X-Frame-Options", "DENY"),
+        header("X-Content-Type-Options", "nosniff"),
+    ]
+}
+
+priv fn is_zero_quality(parameter: str) -> bool {
+    let text = nf.domain.js_trim(parameter)
+    if !text.starts_with("q") { return false }
+    let after = nf.domain.js_trim(text[1..])
+    if !after.starts_with("=") { return false }
+    let value = nf.domain.js_trim(after[1..])
+    if value == "0" { return true }
+    if !value.starts_with("0.") { return false }
+    let zeros: [u8] = value[2..]
+    for c in zeros {
+        if c != '0' { return false }
+    }
+    true
+}
+
+pub fn accepts_gzip(ask: Ask) -> bool {
+    let .Some(accepted) = ask.header("accept-encoding") else { return false }
+    for part in accepted.split(",") {
+        let pieces = nf.domain.js_lower(nf.domain.js_trim(part)).split(";")
+        if pieces[0] != "gzip" && pieces[0] != "x-gzip" { continue }
+        let refused = false
+        for i in 1..pieces.len() {
+            if is_zero_quality(pieces[i]) { refused = true }
+        }
+        if !refused { return true }
+    }
+    false
+}
+
+pub fn text_bytes(text: str) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(text.len())
+    out.push_str(text)
+    out
+}
+
+/// JSON already encoded, compressed when the client takes gzip.
+pub fn reply_encoded(ask: Ask, status: u16, json: str, move extra: Vec<Header>) -> Reply {
+    let headers: Vec<Header> = [header("Content-Type", "application/json; charset=utf-8"), header("Vary", "Accept-Encoding")]
+    for item in extra { headers.push(header(item.name, item.value)) }
+    if !accepts_gzip(ask) { return Reply { status, headers: move headers, body: text_bytes(json) } }
+    headers.push(header("Content-Encoding", "gzip"))
+    Reply { status, headers: move headers, body: std.compress.gzip.compress(json) }
+}
+
+pub fn reply_json<T: std.Json>(ask: Ask, status: u16, value: T) -> Reply {
+    reply_encoded(ask, status, nf.contracts.encode(value), [])
+}
+
+@derive(std.Json)
+priv struct Problem {
+    error: str,
+    @std.Json(omit_empty: true) code: Option<str> = .None,
+}
+
+pub fn reply_error(ask: Ask, status: u16, error: str) -> Reply {
+    reply_json(ask, status, Problem { error: error.clone() })
+}
+
+pub fn reply_coded(ask: Ask, status: u16, error: str, code: str) -> Reply {
+    reply_json(ask, status, Problem { error: error.clone(), code: .Some(code.clone()) })
+}
+
+pub fn wrong_method(ask: Ask, allow: str, error: str) -> Reply {
+    reply_encoded(ask, 405, nf.contracts.encode(Problem { error: error.clone() }), [header("Allow", allow)])
+}
+
+pub fn not_modified(etag: str) -> Reply { Reply { status: 304, headers: [header("ETag", etag)] } }
+
+pub fn matches_etag(ask: Ask, etag: str) -> bool {
+    let given = ask.header("if-none-match")
+    given == .Some(etag.clone()) || given == .Some("*")
+}
+
+pub fn sha256_hex(text: str) -> str {
+    let out = ""
+    std.enc.push_hex(mut out, std.crypto.sha256(text), 32)
+    out
+}

@@ -1,0 +1,72 @@
+namespace nf.board
+
+priv const PORT: u16 = 5151
+priv const TOKEN: str = "a-page-token"
+
+priv layer Published(login: str): PrivateAccess {
+    fn origin(port: u16) -> Option<str> { if port == PORT { .Some("http://box.example.ts.net:$port") } else { .None } }
+    fn owner() -> Option<str> { if login.is_empty() { .None } else { .Some(login.clone()) } }
+}
+
+priv fn asking(move headers: Vec<Header>) -> Ask { Ask { method: "GET", target: "/", headers: move headers } }
+
+priv fn status_of(ask: Ask) -> u16 needs { PrivateAccess } {
+    match refusal_of(ask, PORT) { .Some(refusal) => refusal.status, .None => 200 }
+}
+
+test "only the loopback names of this port come in" {
+    provide { PrivateAccess.Off } {
+        assert status_of(asking([header("host", "localhost:5151")])) == 200
+        assert status_of(asking([header("host", "LOCALHOST:5151")])) == 200
+        assert status_of(asking([header("host", "127.0.0.1:5151")])) == 200
+        for host in ["evil.example:5151", "localhost", "localhost:5152", "[::1]:5151", "127.0.0.1.evil.example:5151", ""] {
+            assert status_of(asking([header("host", host)])) == 403
+        }
+        assert status_of(asking([])) == 403
+        assert status_of(asking([header("host", "box.example.ts.net:5151"), header("tailscale-user-login", "ana@example.com")])) == 403
+    }
+}
+
+test "a forwarded request cannot name the loopback address" {
+    provide { PrivateAccess.Off } {
+        for name in ["tailscale-user-login", "tailscale-funnel-request", "x-forwarded-for", "x-forwarded-host"] {
+            assert status_of(asking([header("host", "localhost:5151"), header(name, "x")])) == 403
+        }
+        assert status_of(asking([header("host", "localhost:5151"), header("x-forwarded-proto", "http")])) == 200
+    }
+}
+
+test "the tailnet address opens only for the owner of the machine, and never through Funnel" {
+    let host = header("host", "BOX.example.ts.net:5151")
+    provide { Published("ana@example.com") } {
+        assert status_of(asking([host.clone(), header("tailscale-user-login", "ana@example.com")])) == 200
+        assert status_of(asking([host.clone(), header("tailscale-user-login", "leo@example.com")])) == 403
+        assert status_of(asking([host.clone()])) == 403
+        assert status_of(asking([host.clone(), header("tailscale-user-login", "ana@example.com"), header("tailscale-funnel-request", "?1")])) == 403
+    }
+    provide { Published("") } {
+        assert status_of(asking([host.clone(), header("tailscale-user-login", "ana@example.com")])) == 503
+    }
+}
+
+priv fn writes(host: str, origin: str, token: str) -> bool needs { PrivateAccess } {
+    let headers: Vec<Header> = [header("host", host)]
+    if origin.len() > 0 { headers.push(header("origin", origin)) }
+    if token.len() > 0 { headers.push(header("x-nf-board-token", token)) }
+    page_may_write(asking(move headers), TOKEN, PORT)
+}
+
+test "only the served page writes: its token, its origin and the host it was opened at" {
+    provide { Published("ana@example.com") } {
+        assert writes("localhost:5151", "http://localhost:5151", TOKEN)
+        assert writes("127.0.0.1:5151", "http://127.0.0.1:5151", TOKEN)
+        assert writes("box.example.ts.net:5151", "http://box.example.ts.net:5151", TOKEN)
+        assert !writes("localhost:5151", "http://127.0.0.1:5151", TOKEN)
+        assert !writes("localhost:5151", "http://evil.example", TOKEN)
+        assert !writes("localhost:5151", "null", TOKEN)
+        assert !writes("localhost:5151", "https://localhost:5151", TOKEN)
+        assert !writes("localhost:5151", "", TOKEN)
+        assert !writes("localhost:5151", "http://localhost:5151", "")
+        assert !writes("localhost:5151", "http://localhost:5151", "another")
+    }
+}

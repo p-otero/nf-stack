@@ -1,0 +1,158 @@
+namespace nf.board
+
+/// Why an operation on the board's data did not answer.
+@derive(Eq, Show)
+pub enum SourceError {
+    /// A rule said no; its code picks the status and its message is shown as it is.
+    Refused { error: nf.contracts.NfError },
+    /// Something broke: a 500 with this text.
+    Broken { message: str },
+}
+
+pub fn refused(code: str, message: str) -> SourceError {
+    .Refused { error: nf.contracts.NfError { code: code.clone(), message: message.clone() } }
+}
+
+@derive(Eq, Show)
+pub struct ProjectRef {
+    pub id: str,
+    pub prefix: str,
+}
+
+@derive(Eq, Show)
+pub struct BoardQuery {
+    pub project_id: Option<str>,
+    /// Path attachments are linked under.
+    pub artifact_base: str,
+}
+
+/// The board as JSON, twice. `body` is the answer. `stable` is the same object as its ETag sees it:
+/// `generatedAt` and the `from`/`to` of `telemetry.{strategy,model,coordinator}.range` are "", and
+/// `sync` has `running` false and `error` and `skipped` null.
+pub struct BoardAnswer {
+    pub body: str,
+    pub stable: str,
+}
+
+@derive(Eq, Show)
+pub struct AttachmentRef {
+    pub path: str,
+    pub sha256: str,
+}
+
+@derive(Eq, Show)
+pub struct TaskRef {
+    pub project_id: str,
+    pub key: str,
+}
+
+/// What the page showed: a decision on anything else is refused.
+@derive(std.Json, Eq, Show)
+pub struct Shown {
+    pub attempt: Option<str>,
+    pub commit: Option<str>,
+    pub updatedAt: str,
+}
+
+@derive(Eq, Show)
+pub enum Decision {
+    Accept { reason: Option<str> },
+    Reject { comment: str },
+}
+
+@derive(Eq, Show)
+pub struct Decided {
+    pub key: str,
+    pub status: nf.contracts.TaskStatus,
+    pub notice: nf.contracts.CoordinatorNotice,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct GivenAnswer {
+    pub question: str,
+    pub option: Option<str> = .None,
+    pub text: Option<str> = .None,
+}
+
+@derive(Eq, Show)
+pub enum AnswerOutcome {
+    Answered { question: str, key: str },
+    Refused { question: str, key: Option<str>, reason: str },
+}
+
+@derive(Eq, Show)
+pub struct Answered {
+    pub outcomes: Vec<AnswerOutcome>,
+    /// One message per thread that asked, still to be sent.
+    pub messages: Vec<nf.contracts.CoordinatorMessage>,
+}
+
+/// Newest first, at most `limit`.
+@derive(Eq, Show)
+pub struct QuestionQuery {
+    pub project_id: Option<str>,
+    pub states: Vec<nf.contracts.QuestionState>,
+    pub search: Option<str>,
+    pub before: Option<str>,
+    pub limit: i64,
+}
+
+@derive(Eq, Show)
+pub enum SyncOutcome {
+    Ok { at: str, result: nf.contracts.SyncResult },
+    Failed { at: str, message: str },
+    Skipped { at: str, reason: str },
+}
+
+@derive(Eq, Show)
+pub enum GitRead {
+    Repos { project: str },
+    Worktrees { project: str, repo: str },
+    Branches { project: str, repo: str, worktree: Option<str> },
+    Log { project: str, repo: str, worktree: Option<str>, branch: Option<str>, all: bool, cursor: Option<str>, limit: Option<str> },
+    Commit { project: str, repo: str, sha: str },
+    Compare { project: str, repo: str, base: str, head: str },
+    Worktree { project: Option<str>, repo: Option<str>, task: Option<str>, worktree: Option<str> },
+    TaskBranch { task: str },
+}
+
+pub enum GitAnswer {
+    Repos(Vec<nf.contracts.GitRepo>),
+    Worktrees(Vec<nf.contracts.GitWorktreeEntry>),
+    Branches(Vec<nf.contracts.GitBranch>),
+    Log(nf.contracts.GitLogPage),
+    Commit(nf.contracts.GitCommitDetail),
+    Compare(nf.contracts.GitCompare),
+    Worktree(nf.contracts.GitWorktree),
+    TaskBranch(Option<nf.contracts.TaskBranch>),
+}
+
+/// Everything the server asks of the board's data. Several requests call it at once.
+pub shareable service BoardSource {
+    fn projects() -> Vec<ProjectRef> fails { SourceError }
+    fn board(query: BoardQuery) -> BoardAnswer fails { SourceError }
+    fn attachment(id: str) -> Option<AttachmentRef> fails { SourceError }
+    fn task(key: str) -> Option<TaskRef> fails { SourceError }
+    /// Records the user's decision and its notice, not yet sent.
+    fn decide(task: TaskRef, decision: Decision, shown: Shown) -> Decided fails { SourceError }
+    fn notice(id: str) -> Option<nf.contracts.CoordinatorNotice> fails { SourceError }
+    fn requeue_notice(id: str) -> nf.contracts.CoordinatorNotice fails { SourceError }
+    /// One delivery attempt, as long as it takes. Its result is read back with `notice`.
+    fn send_notice(notice: nf.contracts.CoordinatorNotice) fails { SourceError }
+    fn answer(answers: Vec<GivenAnswer>) -> Answered fails { SourceError }
+    fn message(id: str) -> Option<nf.contracts.CoordinatorMessage> fails { SourceError }
+    fn requeue_message(id: str) -> nf.contracts.CoordinatorMessage fails { SourceError }
+    /// One delivery attempt, as long as it takes. Its result is read back with `message`.
+    fn send_message(message: nf.contracts.CoordinatorMessage) fails { SourceError }
+    fn questions(query: QuestionQuery) -> Vec<nf.contracts.QuestionView> fails { SourceError }
+    /// One telemetry sync; it joins a pass already running.
+    fn sync() -> SyncOutcome
+    fn git(read: GitRead) -> GitAnswer fails { SourceError }
+    /// Tries the undelivered messages again. Called off the request.
+    fn retry_messages()
+    /// Reads the next pull request facts and git answers, so no poll waits for them. Called off the request.
+    fn refresh()
+    /// The telemetry schedule and the message retry timer, from the server's start until `stopping`
+    /// closes.
+    fn keep_current(stopping: std.sync.Channel<bool>)
+}

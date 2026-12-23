@@ -1,0 +1,133 @@
+namespace nf.board
+
+/// A response waits this long for the first send; the sender keeps going after it.
+priv const INLINE_SEND_NS: u64 = 5_000_000_000
+
+/// Work a request starts and does not finish.
+pub shareable service Errands {
+    /// Waits for the first try of the notice, at most `INLINE_SEND_NS`.
+    fn send_notice(notice: nf.contracts.CoordinatorNotice)
+    /// Sends the messages side by side and waits for all first tries, at most `INLINE_SEND_NS`.
+    fn send_messages(messages: Vec<nf.contracts.CoordinatorMessage>)
+    fn retry_messages()
+    fn refresh()
+}
+
+/// Does each errand on the spot, for tests.
+pub layer Errands.Direct: Errands needs { BoardSource } {
+    fn send_notice(notice: nf.contracts.CoordinatorNotice) { let _ = try BoardSource.send_notice(notice) }
+    fn send_messages(messages: Vec<nf.contracts.CoordinatorMessage>) {
+        for message in messages { let _ = try BoardSource.send_message(message) }
+    }
+    fn retry_messages() { BoardSource.retry_messages() }
+    fn refresh() { BoardSource.refresh() }
+}
+
+priv enum Letter {
+    Notice(nf.contracts.CoordinatorNotice),
+    Message(nf.contracts.CoordinatorMessage),
+}
+
+priv struct Errand {
+    letter: Letter,
+    done: std.sync.Sink<bool>,
+}
+
+/// Where requests leave errands for the tasks of `ErrandQueue.run_*`.
+pub struct ErrandQueue {
+    priv sends: std.sync.Channel<Errand>,
+    priv retries: std.sync.Channel<bool>,
+    priv refreshes: std.sync.Channel<bool>,
+}
+
+pub fn ErrandQueue.new() -> ErrandQueue {
+    ErrandQueue { sends: std.sync.Channel.new(0), retries: std.sync.Channel.new(1), refreshes: std.sync.Channel.new(1) }
+}
+
+pub fn ErrandQueue.close(queue: ErrandQueue) {
+    queue.sends.close()
+    queue.retries.close()
+    queue.refreshes.close()
+}
+
+pub fn ErrandQueue.release(move queue: ErrandQueue) {
+    let ErrandQueue { sends, retries, refreshes } = move queue
+    std.sync.Channel.close_drain(move sends) { move errand => {
+        let Errand { letter: _, done } = move errand
+        std.sync.Sink.release(move done)
+    } }
+    std.sync.Channel.release(move retries)
+    std.sync.Channel.release(move refreshes)
+}
+
+priv fn do_errand(move errand: Errand) needs { BoardSource } {
+    let Errand { letter, done } = move errand
+    match letter {
+        .Notice(notice) => { let _ = try BoardSource.send_notice(notice) }
+        .Message(message) => { let _ = try BoardSource.send_message(message) }
+    }
+    let _ = done.try_send(true)
+    std.sync.Sink.release(move done)
+}
+
+/// Sends until the queue closes. Several tasks may run it.
+pub fn ErrandQueue.run_sends(queue: ErrandQueue) needs { BoardSource } {
+    loop {
+        let next: Result<Errand, std.sync.ChannelClosed> = try queue.sends.recv()
+        match move next {
+            .Ok(errand) => do_errand(move errand),
+            .Err(_) => break,
+        }
+    }
+}
+
+pub fn ErrandQueue.run_retries(queue: ErrandQueue) needs { BoardSource } {
+    loop {
+        let next: Option<bool> = try queue.retries.recv()
+        if next is .None { break }
+        BoardSource.retry_messages()
+    }
+}
+
+pub fn ErrandQueue.run_refreshes(queue: ErrandQueue) needs { BoardSource } {
+    loop {
+        let next: Option<bool> = try queue.refreshes.recv()
+        if next is .None { break }
+        BoardSource.refresh()
+    }
+}
+
+priv fn drop_errand(move errand: Errand) {
+    let Errand { letter: _, done } = move errand
+    std.sync.Sink.release(move done)
+}
+
+priv fn send_and_wait(queue: ErrandQueue, move letters: Vec<Letter>) needs { std.sys.Clock } {
+    let count = letters.len()
+    let done: std.sync.Channel<bool> = std.sync.Channel.new(count)
+    for letter in move letters {
+        match queue.sends.try_send(move Errand { letter, done: done.sink() }) {
+            .Ok(_) => (),
+            .Err(.Full { item }) => drop_errand(move item),
+            .Err(.Closed { item }) => drop_errand(move item),
+        }
+    }
+    let until = std.sys.Clock.now() + INLINE_SEND_NS
+    for _sent in 0..count {
+        let now = std.sys.Clock.now()
+        if now >= until { break }
+        if done.recv_timeout(until - now) is .Err(_) { break }
+    }
+    std.sync.Channel.release(move done)
+}
+
+pub layer Errands.Queued(queue: ErrandQueue): Errands needs { std.sys.Clock } {
+    fn send_notice(notice: nf.contracts.CoordinatorNotice) {
+        send_and_wait(queue, [Letter.Notice(notice.clone())])
+    }
+    fn send_messages(messages: Vec<nf.contracts.CoordinatorMessage>) {
+        if !messages.is_empty() { send_and_wait(queue, [Letter.Message(message.clone()) for message in messages]) }
+    }
+    fn retry_messages() { let _ = queue.retries.try_send(true) }
+    fn refresh() { let _ = queue.refreshes.try_send(true) }
+}

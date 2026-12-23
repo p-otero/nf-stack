@@ -1,0 +1,109 @@
+namespace nf.board
+
+bundle Tailnet = { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemStdio, std.tasks.PoolTasks }
+
+priv fn ran(caller: Caller, mode: PrivateMode) -> Printed needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let done: Result<Printed, nf.contracts.NfError> = try private_command(caller, mode)
+    match done { .Ok(printed) => Printed { json: printed.json.clone(), text: printed.text.clone() }, .Err(e) => Printed { json: e.code.clone(), text: e.message.clone() } }
+}
+
+priv fn caller_of(bench: Bench) -> Caller {
+    let caller = caller_in(bench.home)
+    caller.env = [entry.clone() for entry in bench.env]
+    caller
+}
+
+test "private access is off by default, takes three modes and nothing else" {
+    provide { Tailnet } {
+        let dir = std.r#test.TempDir.with_prefix("nf-private-")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let bench = bench_in(dir.path(), "")?
+        let state: std.sync.Shared<std.sync.Mutex<FakeState>> = std.sync.Shared.new_mutex(FakeState {})
+        defer std.sync.Shared.release_mutex(move state)
+        provide { StatefulTailscale(state) } {
+            let caller = caller_of(bench)
+            assert ran(caller, .Status).json == r##"{"private":false}"##
+            assert ran(caller, .Status).text == "nf serve: private access off; 'nf serve --private on' opens the board on your tailnet"
+            assert ran(caller, .Off).json == r##"{"private":false,"removed":false}"##
+        }
+        assert calls_of(state).is_empty()
+        assert read_private_mode("maybe") is .None
+        assert bad_private_mode("maybe") == "--private takes on|off|status, not 'maybe'"
+    }
+}
+
+test "on while the board is down records the wish and publishes nothing" {
+    provide { Tailnet } {
+        let dir = std.r#test.TempDir.with_prefix("nf-private-down-")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let bench = bench_in(dir.path(), "")?
+        let port = free_port()?
+        write_record(bench.home, ServerRecord { port, pid: 0, version: "0.9.0" })?
+        let state: std.sync.Shared<std.sync.Mutex<FakeState>> = std.sync.Shared.new_mutex(FakeState {})
+        defer std.sync.Shared.release_mutex(move state)
+        provide { StatefulTailscale(state) } {
+            let caller = caller_of(bench)
+            let on = ran(caller, .On)
+            assert on.json == "{\"private\":true,\"url\":\"http://$BOX:$port/\",\"port\":$port,\"running\":false}"
+            assert on.text.ends_with("\n  the board is not running, so nothing is published yet; the address works once it starts ('nf serve --background')")
+            assert changes_of(state) == ""
+            let status = ran(caller, .Status)
+            assert status.json == "{\"private\":true,\"url\":\"http://$BOX:$port/\",\"port\":$port,\"tailscale\":\"ready\",\"entry\":\"free\",\"running\":false,\"retrying\":null}"
+            assert status.text == "nf serve: private access on at http://$BOX:$port/\n  tailscale   ready\n  entry       none while the board is down\n  board       not running: start it with 'nf serve --background'\n  who         only the Tailscale login that owns this machine"
+            assert ran(caller, .Off).json == r##"{"private":false,"removed":false,"note":null}"##
+            assert read_private(bench.home) is .None
+        }
+    }
+}
+
+test "a board that answers is published, and off removes the entry" {
+    provide { Tailnet } {
+        let dir = std.r#test.TempDir.with_prefix("nf-private-up-")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let bench = bench_in(dir.path(), "")?
+        let state: std.sync.Shared<std.sync.Mutex<FakeState>> = std.sync.Shared.new_mutex(FakeState {})
+        defer std.sync.Shared.release_mutex(move state)
+        let stopping: std.sync.Channel<bool> = std.sync.Channel.new(1)
+        defer std.sync.Channel.release(move stopping)
+        let held: std.sync.Channel<i64> = std.sync.Channel.new(1)
+        defer std.sync.Channel.release(move held)
+        let health = Health { app: "nf", version: "0.9.0", nfHome: bench.home.clone(), background: .Some(true), pid: .Some(7) }
+        let seen: Vec<str> = []
+        let port: i64 = 0
+        provide { StatefulTailscale(state) } {
+            let caller = caller_of(bench)
+            scope {
+                let served = fork { provide { std.sys.Net.Live, std.sys.Clock.Live } { hold_port(health, held, stopping) } }
+                let given: Option<i64> = try held.recv()
+                port = given ?? 0
+                let _ = try write_record(bench.home, ServerRecord { port, pid: 7, version: "0.9.0" })
+                seen.push(ran(caller, .On).json.clone())
+                seen.push(changes_of(state))
+                seen.push(ran(caller, .Off).text.clone())
+                stopping.close()
+                let _ = std.tasks.Task.join(move served)
+            }
+        }
+        assert seen[0] == "{\"private\":true,\"url\":\"http://$BOX:$port/\",\"port\":$port,\"running\":true}"
+        assert seen[1] == "serve --bg --http=$port http://127.0.0.1:$port"
+        assert seen[2].starts_with("nf serve: private access off")
+        assert read_private(bench.home) is .None
+    }
+}
+
+test "a failure of Tailscale changes nothing" {
+    provide { Tailnet } {
+        let dir = std.r#test.TempDir.with_prefix("nf-private-fail-")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let bench = bench_in(dir.path(), "")?
+        remove_file(child_path(bench.home, "tailscale"))?
+        let state: std.sync.Shared<std.sync.Mutex<FakeState>> = std.sync.Shared.new_mutex(FakeState {})
+        defer std.sync.Shared.release_mutex(move state)
+        provide { StatefulTailscale(state) } {
+            let on = ran(caller_of(bench), .On)
+            assert on.json == "tailscale_unavailable"
+            assert on.text == NOT_INSTALLED
+            assert read_private(bench.home) is .None
+        }
+    }
+}

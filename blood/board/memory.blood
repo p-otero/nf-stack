@@ -1,0 +1,177 @@
+namespace nf.board
+
+pub struct MemoryAttachment {
+    pub id: str,
+    pub file: AttachmentRef,
+}
+
+pub struct MemoryTask {
+    pub key: str,
+    /// What deciding on it is refused with, none when it goes through.
+    pub refusal: Option<SourceError> = .None,
+}
+
+/// Fixed answers for tests. A notice or a message reads as it is here once it was sent, and as
+/// pending when it is queued again.
+pub struct MemoryBoard {
+    pub projects: Vec<ProjectRef> = [],
+    pub board: str = "{}",
+    /// The whole answer to a board request, instead of one built around `board`.
+    pub whole: Option<BoardAnswer> = .None,
+    /// The same when the request names a project.
+    pub whole_project: Option<BoardAnswer> = .None,
+    pub attachments: Vec<MemoryAttachment> = [],
+    pub tasks: Vec<MemoryTask> = [],
+    pub notices: Vec<nf.contracts.CoordinatorNotice> = [],
+    pub messages: Vec<nf.contracts.CoordinatorMessage> = [],
+    /// Questions that can be answered; any other is refused.
+    pub waiting: Vec<str> = [],
+    pub sync: SyncOutcome = .Skipped { at: "2026-01-02T03:04:05.000Z", reason: "nothing to sync" },
+    /// How long one send takes.
+    pub send_ms: i64 = 0,
+    /// Every read fails with this text while it is not empty.
+    pub broken: str = "",
+}
+
+priv fn intact(board: MemoryBoard) fails { SourceError } {
+    if !board.broken.is_empty() { fail .Broken { message: board.broken.clone() } }
+}
+
+priv fn missing(what: str, id: str) -> SourceError { refused("not_found", "$what '$id' is not recorded") }
+
+priv fn empty_changes() -> nf.contracts.GitChangeSet { nf.contracts.GitChangeSet { files: [], patch: "", truncated: false } }
+
+pub layer BoardSource.Memory(board: MemoryBoard): BoardSource needs { std.sys.Clock } {
+    fn projects() -> Vec<ProjectRef> fails { SourceError } {
+        intact(board)?
+        board.projects.clone()
+    }
+    fn board(query: BoardQuery) -> BoardAnswer fails { SourceError } {
+        intact(board)?
+        if query.project_id is .Some(_) && board.whole_project is .Some(whole) { return BoardAnswer { body: whole.body.clone(), stable: whole.stable.clone() } }
+        if board.whole is .Some(whole) { return BoardAnswer { body: whole.body.clone(), stable: whole.stable.clone() } }
+        let body = "{\"generatedAt\":\"${nf.domain.iso_text(now_ms())}\",\"project\":${nf.contracts.encode(query.project_id)},\"board\":${board.board}}"
+        BoardAnswer { body, stable: "${nf.contracts.encode(query.project_id)}${board.board}" }
+    }
+    fn attachment(id: str) -> Option<AttachmentRef> fails { SourceError } {
+        intact(board)?
+        for item in board.attachments {
+            if item.id == id { return .Some(item.file.clone()) }
+        }
+        .None
+    }
+    fn task(key: str) -> Option<TaskRef> fails { SourceError } {
+        intact(board)?
+        for item in board.tasks {
+            if item.key == key { return .Some(TaskRef { project_id: "p1", key: item.key.clone() }) }
+        }
+        .None
+    }
+    fn decide(task: TaskRef, decision: Decision, _shown: Shown) -> Decided fails { SourceError } {
+        for item in board.tasks {
+            if item.key != task.key { continue }
+            if item.refusal is .Some(error) { fail error.clone() }
+            let status: nf.contracts.TaskStatus = if decision is .Accept { .. } { .Done } else { .Working }
+            let notice = board.notices[0].clone()
+            notice.state = .Pending
+            return Decided { key: item.key.clone(), status, notice }
+        }
+        fail missing("task", task.key)
+    }
+    fn notice(id: str) -> Option<nf.contracts.CoordinatorNotice> fails { SourceError } {
+        intact(board)?
+        for item in board.notices {
+            if item.id == id { return .Some(item.clone()) }
+        }
+        .None
+    }
+    fn requeue_notice(id: str) -> nf.contracts.CoordinatorNotice fails { SourceError } {
+        for item in board.notices {
+            if item.id != id { continue }
+            if item.state is .Sent { fail refused("conflict", "notice '$id' was already sent") }
+            let again = item.clone()
+            again.state = .Pending
+            return again
+        }
+        fail missing("notice", id)
+    }
+    fn send_notice(_notice: nf.contracts.CoordinatorNotice) fails { SourceError } { std.sys.Clock.sleep(std.time.millis(board.send_ms)) }
+    fn answer(answers: Vec<GivenAnswer>) -> Answered fails { SourceError } {
+        let outcomes: Vec<AnswerOutcome> = []
+        let messages: Vec<nf.contracts.CoordinatorMessage> = []
+        for given in answers {
+            if board.waiting.contains(given.question) {
+                outcomes.push(.Answered { question: given.question.clone(), key: "BX-Q1" })
+                if messages.is_empty() { messages.push(board.messages[0].clone()) }
+            } else {
+                outcomes.push(.Refused { question: given.question.clone(), key: .None, reason: "question '${given.question}' is not recorded" })
+            }
+        }
+        Answered { outcomes, messages }
+    }
+    fn message(id: str) -> Option<nf.contracts.CoordinatorMessage> fails { SourceError } {
+        intact(board)?
+        for item in board.messages {
+            if item.id == id { return .Some(item.clone()) }
+        }
+        .None
+    }
+    fn requeue_message(id: str) -> nf.contracts.CoordinatorMessage fails { SourceError } {
+        for item in board.messages {
+            if item.id != id { continue }
+            let again = item.clone()
+            again.state = .Pending
+            return again
+        }
+        fail missing("message", id)
+    }
+    fn send_message(_message: nf.contracts.CoordinatorMessage) fails { SourceError } { std.sys.Clock.sleep(std.time.millis(board.send_ms)) }
+    fn questions(query: QuestionQuery) -> Vec<nf.contracts.QuestionView> fails { SourceError } {
+        intact(board)?
+        if query.before is .Some(before) {
+            if !nf.domain.is_ulid(before) { fail refused("invalid_value", "before is a question id") }
+        }
+        []
+    }
+    fn sync() -> SyncOutcome { board.sync.clone() }
+    fn git(read: GitRead) -> GitAnswer fails { SourceError } {
+        intact(board)?
+        let outside = refused("repo_outside_workspace", "repository is outside the project's workspace")
+        match read {
+            .Repos { project } => {
+                if !(project_of(board.projects, project) is .Some(_)) { fail refused("not_found", "project '$project' is not registered") }
+                .Repos([])
+            }
+            .Log { .. } => .Log(nf.contracts.GitLogPage { commits: [], total: .Some(0), next: .None }),
+            .Worktree { .. } => .Worktree(nf.contracts.GitWorktree {
+                repo: "", path: "", branch: .None, head: .None,
+                staged: empty_changes(), unstaged: empty_changes(), untracked: empty_changes(), untrackedTruncated: false,
+            }),
+            .TaskBranch { .. } => .TaskBranch(.None),
+            _ => fail outside,
+        }
+    }
+    fn retry_messages() { () }
+    fn refresh() { () }
+    fn keep_current(stopping: std.sync.Channel<bool>) { let _ = try stopping.recv() }
+}
+
+/// A notice as the store keeps it, for tests.
+pub fn memory_notice(id: str, task: str, state: nf.contracts.CoordinatorNoticeState, reason: Option<str>) -> nf.contracts.CoordinatorNotice {
+    nf.contracts.CoordinatorNotice {
+        id: id.clone(), project_id: "p1", task_id: "t1", task_key: task.clone(), task_event_id: "e1",
+        thread_id: .Some("thread-1"), text: "text", state, error_kind: .None, reason: reason.clone(), delivery: .None,
+        t3_message_id: .None, t3_run_id: .None, tries: 1,
+        created_at: "2026-01-02T03:04:05.000Z", updated_at: "2026-01-02T03:04:05.000Z",
+    }
+}
+
+/// A message as the store keeps it, for tests.
+pub fn memory_message(id: str, state: nf.contracts.CoordinatorMessageState, reason: Option<str>) -> nf.contracts.CoordinatorMessage {
+    nf.contracts.CoordinatorMessage {
+        id: id.clone(), project_id: "p1", machine_id: "m1", thread_id: "thread-1", text: "text", state,
+        error_kind: .None, reason: reason.clone(), delivery: if state is .Sent { .Some(.Started) } else { .None },
+        t3_message_id: .None, t3_run_id: .None, tries: 1,
+        created_at: "2026-01-02T03:04:05.000Z", updated_at: "2026-01-02T03:04:05.000Z",
+    }
+}
