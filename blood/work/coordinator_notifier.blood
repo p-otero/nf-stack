@@ -73,7 +73,7 @@ priv fn send_with(cli: T3Cli, thread: str, text: str) -> nf.store.NoticeResult n
     let ran: Result<std.sys.Output, std.sys.IoError> = try run_with_input(command, text)
     match ran {
         .Ok(output) => result_of(output),
-        .Err(e) => if e.kind is .TimedOut { failed(.Unreachable, "t3 did not answer within ${cli.timeout_ms} ms") } else { not_found_cli(command.program) },
+        .Err(e) => if e.kind is .TimedOut { failed(.Unreachable, "t3 did not answer within ${cli.timeout_ms} ms") } else { not_found_cli(if is_batch(cli.path) { cli.shell } else { cli.path }) },
     }
 }
 

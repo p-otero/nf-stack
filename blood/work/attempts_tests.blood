@@ -1,0 +1,155 @@
+namespace nf.work
+
+test "a key is named only as a whole word" {
+    assert names_attempt("Work on NF-056-A1.", "NF-056-A1")
+    assert !names_attempt("Work on NF-056-A10", "NF-056-A1")
+    assert names_attempt("NF-056-A10 and NF-056-A1", "NF-056-A1")
+}
+
+test "a report records the work of its checkout, and a delivery confirms its evidence" {
+    provide { std.sys.Host, nf.sqlite.Sys, nf.store.Notice.Silent } {
+        let dir = std.r#test.TempDir.with_prefix("nf-work")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        provide { nf.sqlite.Open(":memory:", nf.store.connection()), nf.store.Records.Live("m"), nf.sources.Git.Installed(nf.sources.read_only_env()) } {
+            provide { nf.store.Migrated(nf.store.Options { home: dir.path().clone() }) } {
+                let Checkout { root, work, base } = new_checkout(dir.path())?
+                let project = new_project(root)?
+                let task = new_task(project, ["one", "two"])?
+                let t3 = at(dir.path(), "none.sqlite")
+                assert said(try deliver_task(project, task, DeliverTaskInput { pass: .All, t3_state: t3.clone() })) == "nothing_to_deliver: $task has no live or succeeded implementation attempt to deliver"
+                let attempt = started(project, task, .Some(base.clone()))?
+                let report = ReportAttemptInput { kind: "result", body: " done ", cwd: work.clone(), t3_state: t3.clone(), proposals: [EvidenceProposal { item: 1, evidence: "ran it" }] }
+                let early = report_attempt(project, attempt.key, report)?
+                assert early.report.body == "done" && early.notes.len() == 1 && early.notes[0].contains("is the base of ${attempt.key} or older, with 0 uncommitted changes; commit the work and report again")
+                let head = commit(work, "one.txt")?
+                assert report_attempt(project, attempt.key, report)?.notes.len() == 0
+                let recorded = nf.store.get_attempt(project, attempt.key)?
+                assert recorded.commits == [head.clone()] && recorded.branch == .Some("feat/lamp") && recorded.worktree is .Some(_)
+                std.sys.write_text(at(work, "loose.txt"), "x")?
+                assert (uncommitted_work(recorded, [recorded.clone()]) ?? "").ends_with("has 1 uncommitted change, which no recorded commit holds")
+                let missing = said(try deliver_task(project, task, DeliverTaskInput { pass: .All, t3_state: t3.clone() }))
+                assert missing.starts_with("evidence_missing: ${attempt.key} proposed no evidence for acceptance #2")
+                assert said(try deliver_task(project, task, DeliverTaskInput { pass: .Items { positions: [3] }, t3_state: t3.clone() })) == "not_found: $task has no acceptance item #3"
+                let first = deliver_task(project, task, DeliverTaskInput { pass: .Items { positions: [1, 1] }, t3_state: t3.clone() })?
+                assert first.passed == [1] && first.attempt.status is .Succeeded && first.task.status is .Working
+                report.proposals = [EvidenceProposal { item: 2, evidence: "ran it too" }]
+                let _ = report_attempt(project, attempt.key, report)?
+                assert deliver_task(project, task, DeliverTaskInput { pass: .All, t3_state: t3 })?.task.status is .Review
+            }
+        }
+    }
+}
+
+test "a repair continues the thread and the commit its attempt ended at" {
+    provide { std.sys.Host, nf.sqlite.Sys, nf.store.Notice.Silent } {
+        let dir = std.r#test.TempDir.with_prefix("nf-repair")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        provide { nf.sqlite.Open(":memory:", nf.store.connection()), nf.store.Records.Live("m"), nf.sources.Git.Installed(nf.sources.read_only_env()) } {
+            provide { nf.store.Migrated(nf.store.Options { home: dir.path().clone() }) } {
+                let Checkout { root, work, base } = new_checkout(dir.path())?
+                let project = new_project(root)?
+                let task = new_task(project, ["one"])?
+                let head = commit(work, "one.txt")?
+                let key = started(project, task, .Some(base.clone()))?.key.clone()
+                let asked = RepairStartInput { task: nf.store.get_task(project, task)?, repair_of: key.clone(), root: root.clone() }
+                assert said(try repair_start(asked)).starts_with("reuse_refused: $key is still dispatching; finish it first")
+                let _ = nf.store.finish_attempt(project, key, nf.store.FinishAttemptInput { status: "failed", failure_class: .Some("failed") })?
+                assert said(try repair_start(asked)).starts_with("reuse_refused: $key records no thread to continue")
+                let _ = nf.store.update_attempt(project, key, nf.store.AttemptPatch { thread_id: .Some(.Some(THREAD)), add_commits: [head.clone()] })?
+                let found = repair_start(asked)?
+                assert found.source_thread == THREAD && found.base_commit == .Some(head.clone()) && found.kind is .Implementation && found.branch is .None
+                let source = nf.store.get_attempt(project, key)?
+                assert task_change_base(root, source, [source.clone()]) is .Base { sha } && sha == base
+                assert recorded_head_of(root, source) is .Resolved { sha } && sha == head
+                let decision = decide_review(ReviewDecisionInput { task: nf.store.get_task(project, task)?, attempts: [source.clone()], root, gate: .None, head: .Some(head), base: .Some(base) })?
+                assert decision.review
+                let refusals = nf.store.list_events(project, task)?.filter { event => event.kind == "reuse_refused" }
+                assert refusals.len() == 2
+            }
+        }
+    }
+}
+
+priv fn attaching(project: str, key: str, input: AttachArtifactInput) -> str needs { nf.store.Store, std.sys.Fs } fails { std.sys.IoError } {
+    try {
+        let _ = attach_artifact(project, key, input)?
+        "accepted"
+    } catch {
+        nf.contracts.NfError { code, message, .. } => "$code: $message",
+        std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path },
+    }
+}
+
+priv fn detaching(project: str, key: str, input: DetachArtifactInput) -> str needs { nf.store.Store, std.sys.Fs } fails { std.sys.IoError } {
+    try {
+        let _ = detach_artifact(project, key, input)?
+        "accepted"
+    } catch {
+        nf.contracts.NfError { code, message, .. } => "$code: $message",
+        std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path },
+    }
+}
+
+test "an artifact is copied under a name of its content, and detached with or without its file" {
+    provide { std.sys.Host, nf.sqlite.Sys, nf.store.Notice.Silent } {
+        let dir = std.r#test.TempDir.with_prefix("nf-artifacts")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        provide { nf.sqlite.Open(":memory:", nf.store.connection()), nf.store.Records.Live("m") } {
+            provide { nf.store.Migrated(nf.store.Options { home: dir.path().clone() }) } {
+                let project = new_project(at(dir.path(), "repo"))?
+                let key = started(project, new_task(project, ["one"])?, .None)?.key.clone()
+                let shot = at(dir.path(), "Checkout page.PNG")
+                std.sys.write_text(shot, "pixels")?
+                let input = AttachArtifactInput { home: dir.path().clone(), file: shot.clone(), kind: .Some("screenshot") }
+                assert attaching(project, key, input)? == "invalid_value: a screenshot needs --theme light|dark so each project theme captures the same screen"
+                input.theme = .Some("light")
+                let kept = attach_artifact(project, key, input)?
+                assert kept.name == "Checkout page" && kept.bytes == 6 && std.sys.Fs.read_text(kept.path)? == "pixels"
+                assert attach_artifact(project, key, input)?.id == kept.id
+                input.theme = .None
+                input.kind = .Some("recording")
+                assert attaching(project, key, input)?.starts_with("invalid_value: --kind recording needs a video (")
+                let removed = detach_artifact(project, key, DetachArtifactInput { home: dir.path().clone(), reference: "Checkout page", delete_file: true })?
+                assert removed.len() == 1 && !nf.sources.path_exists(kept.path) && nf.sources.path_exists(shot)
+                assert detaching(project, key, DetachArtifactInput { home: dir.path().clone(), reference: "Checkout page" })? == "not_found: $key has no attachments"
+            }
+        }
+    }
+}
+
+test "liveness reads T3, and only apply records what it says" {
+    provide { std.sys.Host, nf.sqlite.Sys, nf.store.Notice.Silent } {
+        let dir = std.r#test.TempDir.with_prefix("nf-liveness")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        provide { nf.sqlite.Open(":memory:", nf.store.connection()), nf.store.Records.Live("m") } {
+            provide { nf.store.Migrated(nf.store.Options { home: dir.path().clone() }) } {
+                let project = new_project(at(dir.path(), "repo"))?
+                let gone = started(project, new_task(project, ["one"])?, .None)?.key.clone()
+                let failed = started(project, new_task(project, ["one"])?, .None)?.key.clone()
+                let lost = started(project, new_task(project, ["one"])?, .None)?.key.clone()
+                for (key, thread) in [(gone.clone(), "thread-gone"), (failed.clone(), "thread-failed")] {
+                    let _ = nf.store.update_attempt(project, key, nf.store.AttemptPatch { status: .Some("active"), thread_id: .Some(.Some(thread.clone())) })?
+                }
+                let t3 = t3_state(dir.path(), [
+                    "INSERT INTO orchestration_v2_projection_threads (thread_id, title) VALUES ('thread-failed', 'x')",
+                    "INSERT INTO orchestration_v2_projection_runs (run_id, thread_id, ordinal, status, requested_at, completed_at) VALUES ('r', 'thread-failed', 1, 'failed', '2999-01-01T00:00:00.000Z', '2999-01-01T00:01:00.000Z')",
+                ])?
+                provide { Later(3_600_000) } {
+                    let options = AttemptLivenessOptions { t3_state: t3 }
+                    let read = attempt_liveness(project, options)?
+                    assert ["${view.attempt} ${if view.liveness is .Some(it) { it.text() } else { "?" }}" for view in read.attempts] == ["$gone missing", "$failed finished_failed", "$lost stale_dispatch"]
+                    assert !read.applied && read.changes.len() == 3 && nf.store.live_attempts(project)?.len() == 3
+                    options.apply = true
+                    assert attempt_liveness(project, options)?.changes.len() == 3
+                }
+                assert nf.store.get_attempt(project, gone)?.status is .Unknown
+                assert nf.store.get_attempt(project, failed)?.status is .Failed
+                assert nf.store.get_attempt(project, lost)?.failure_class == .Some("dispatch_lost")
+                let nowhere = AttemptLivenessOptions { t3_state: at(dir.path(), "none.sqlite") }
+                assert said(try attempt_liveness(project, nowhere)).starts_with("source_missing: ")
+                nowhere.best_effort = true
+                assert attempt_liveness(project, nowhere)?.warnings.len() == 1
+            }
+        }
+    }
+}
