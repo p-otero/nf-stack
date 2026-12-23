@@ -88,6 +88,15 @@ fn DateRange.view(range: DateRange, at: str) -> nf.contracts.TelemetryRange {
     nf.contracts.TelemetryRange { from: nf.domain.iso_text(range.from ?? fallback), to: nf.domain.iso_text(range.to ?? fallback) }
 }
 
+/// The key of a task outside the scope that a coordinator's turn belongs to, after those of the scope.
+priv fn foreign_key(mut foreign: Map<str, u64>, task: Option<str>, first: u64) -> Option<u64> {
+    let .Some(id) = task else { return .None }
+    if foreign.lookup(id) is .Some(key) { return .Some(key) }
+    let key = first + foreign.len()
+    foreign.insert(id.clone(), key)
+    .Some(key)
+}
+
 /// Everything of the view but its rows: no grouping changes the totals, the cache or the days.
 /// Without `prices`, the machine's price chain, cache savings stay unknown, never guessed.
 pub fn telemetry_groupings(move inputs: TelemetryInputs, at: str, prices: Option<nf.sources.PriceBook>) -> TelemetryGroupings {
@@ -95,6 +104,7 @@ pub fn telemetry_groupings(move inputs: TelemetryInputs, at: str, prices: Option
     let work = EntityTally.new()
     let turns = EntityTally.new()
     let coordinated: i64 = 0
+    let foreign: Map<str, u64> = Map.new()
     let range = DateRange {}
     let unpriced = TokenTally {}
     let unpriced_events: i64 = 0
@@ -115,7 +125,8 @@ pub fn telemetry_groupings(move inputs: TelemetryInputs, at: str, prices: Option
         }
         if index.coordination[place] {
             coordinated += 1
-            turns.add(inputs.events[place], key, true)
+            let task = if key is .Some(_) { key } else { foreign_key(mut foreign, inputs.events[place].task_key, index.task_of.len()) }
+            turns.add(inputs.events[place], task, true)
             daily.add_coordination(inputs.events[place])
         }
         if key is .None && !index.coordination[place] { continue }
