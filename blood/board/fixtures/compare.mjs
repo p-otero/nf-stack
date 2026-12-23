@@ -195,7 +195,6 @@ async function compareWire() {
   const groups = {};
   const different = [];
   const known = [];
-  const silent = [];
   const statuses = {};
   const work = cases.values();
   const worker = async () => {
@@ -205,8 +204,10 @@ async function compareWire() {
       const right = comparable(b, blood, one.look);
       groups[one.group] ??= { same: 0, different: 0, known: 0 };
       statuses[a.status] = (statuses[a.status] ?? 0) + 1;
-      if (a.status === -1 && b.status === -1) silent.push(`${one.group}: ${one.name}`);
-      if (left === right) groups[one.group].same += 1;
+      if (a.status === -1 && b.status === -1) {
+        groups[one.group].different += 1;
+        different.push({ ...one, left, right });
+      } else if (left === right) groups[one.group].same += 1;
       else if (one.known !== undefined) {
         groups[one.group].known += 1;
         known.push({ ...one, left, right });
@@ -220,7 +221,6 @@ async function compareWire() {
   console.table(groups);
   console.log(`${String(cases.length)} requests, statuses ${JSON.stringify(statuses)}`);
   if (flags.known) for (const { group, name, known: why, left, right } of known) console.log(`known  ${group}: ${name}: ${why}\n   ts    ${left.slice(0, 300)}\n   blood ${right.slice(0, 300)}`);
-  if (silent.length > 0) console.log(`no answer from either in three seconds: ${silent.join("; ")}`);
   return different;
 }
 
@@ -228,10 +228,8 @@ const started = performance.now();
 const kept = flags.home === undefined ? join(dir, "data") : resolve(flags.home);
 let cleanup;
 try {
-  const [wire, data] = await Promise.all([
-    flags.only === "data" ? [] : compareWire(),
-    flags.only === "wire" ? { counts: {}, different: [] } : compareData(exe, kept, flags.reads),
-  ]);
+  const wire = flags.only === "data" ? [] : await compareWire();
+  const data = flags.only === "wire" ? { counts: {}, different: [] } : await compareData(exe, kept, flags.reads);
   cleanup = data.cleanup;
   if (flags.only !== "wire") {
     console.table(data.counts);
