@@ -1,0 +1,129 @@
+namespace nf
+
+/// Every type of this file holds what the formatters read from a result whose own type arrives with the
+/// sources or the store, and goes away then.
+priv struct PolicyCheck {
+    environments: Vec<str>,
+    drift: nf.domain.PolicyDrift,
+}
+
+@derive(Copy, Eq, Show)
+priv enum CatalogState { Ok, Stale, Never }
+
+priv struct PolicyStatus {
+    state: CatalogState,
+    environment: str,
+    age_ms: Option<i64>,
+    drift: nf.domain.PolicyDrift,
+}
+
+@derive(std.Json, Copy, Eq, Show)
+priv enum ProposalAction {
+    @std.Json(rename: "add") Add,
+    @std.Json(rename: "keep") Keep,
+    @std.Json(rename: "reorder") Reorder,
+    @std.Json(rename: "remove") Remove,
+    @std.Json(rename: "unavailable") Unavailable,
+    @std.Json(rename: "over_cap") OverCap,
+}
+
+@derive(std.Json)
+priv struct ProposalCandidate {
+    provider: str,
+    model: str,
+    @std.Json(omit_empty: true) options: Option<Map<str, nf.contracts.OptionScalar>> = .None,
+    action: ProposalAction,
+    reason: str,
+}
+
+@derive(std.Json)
+priv struct ProposalProfile {
+    name: str,
+    action: str,
+    candidates: Vec<ProposalCandidate>,
+}
+
+@derive(std.Json)
+priv struct ProposalOverCap {
+    profile: str,
+    provider: str,
+    model: str,
+    price: str,
+    reason: str,
+}
+
+@derive(std.Json)
+priv struct ProposalUnclassified {
+    provider: str,
+    model: str,
+}
+
+@derive(std.Json)
+priv struct ProposalSummary {
+    add: i64,
+    reorder: i64,
+    remove: i64,
+    unavailable: i64,
+    over_cap: i64,
+    disabled: i64,
+    changed_profiles: i64,
+}
+
+@derive(std.Json)
+priv struct PolicyProposal {
+    environment: str,
+    policy_file: str,
+    profiles: Vec<ProposalProfile>,
+    disabled_add: Vec<str>,
+    unclassified: Vec<ProposalUnclassified>,
+    over_cap: Vec<ProposalOverCap>,
+    summary: ProposalSummary,
+}
+
+@derive(std.Json)
+priv struct ApplyResult {
+    file: str,
+    backup: Option<str>,
+    profiles: Vec<str>,
+    disabled: Vec<str>,
+}
+
+@derive(std.Json)
+priv struct TargetOption {
+    id: str,
+    value: nf.contracts.OptionScalar,
+}
+
+/// `target` holds the options to delegate with, and is there only with an eligible candidate.
+priv struct PolicyResolution {
+    profile: str,
+    environment: str,
+    eligible: Option<nf.contracts.PolicyCandidate>,
+    price: Option<str>,
+    verdicts: Vec<nf.domain.CandidateVerdict>,
+    target: Option<Vec<TargetOption>>,
+}
+
+@derive(std.Json)
+priv struct RouteProbeReport {
+    provider_instance_id: str,
+    model: str,
+    result: nf.contracts.RouteProbeResult,
+    note: Option<str>,
+    probe_after: Option<str>,
+}
+
+@derive(std.Json)
+priv struct LinkResult {
+    source: str,
+    target: str,
+    action: str,
+    @std.Json(omit_empty: true) note: Option<str> = .None,
+}
+
+@derive(std.Json)
+priv struct DeliveredTask {
+    task: nf.contracts.Task,
+    attempt: nf.contracts.Attempt,
+    passed: Vec<i64>,
+}

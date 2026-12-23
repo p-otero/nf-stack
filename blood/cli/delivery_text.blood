@@ -1,0 +1,91 @@
+namespace nf
+
+/// The delivery stands whether or not the review decision could be computed after it.
+priv enum Outcome {
+    Decided(nf.contracts.ReviewDecision),
+    Undecided { message: str, retry: str },
+}
+
+/// An item that keeps the task in working, with the evidence this attempt proposed for it.
+priv struct PendingItem {
+    item: nf.contracts.AcceptanceItem,
+    proposed: Option<str>,
+}
+
+priv fn pending_items(delivered: DeliveredTask) -> Vec<PendingItem> {
+    let out: Vec<PendingItem> = []
+    for item in delivered.task.acceptance {
+        if !nf.domain.needs_check(item) { continue }
+        let proposed = nf.domain.proposed_evidence(delivered.attempt.checks, item.position, item.text)
+        out.push(PendingItem { item: item.clone(), proposed })
+    }
+    out
+}
+
+priv fn is_failing(item: nf.contracts.AcceptanceItem) -> bool {
+    item.result is .Fail && !nf.domain.is_stale_result(item)
+}
+
+/// What to run next, in order.
+priv fn next_steps(delivered: DeliveredTask, outcome: Outcome) -> Vec<str> {
+    let key = delivered.task.key.clone()
+    for item in delivered.task.acceptance {
+        if is_failing(item) { return ["nf attempt start $key --repair-of ${delivered.attempt.key}"] }
+    }
+    let steps: Vec<str> = []
+    let proposed: Vec<str> = []
+    for pending in pending_items(delivered) {
+        if pending.proposed is .Some(_) {
+            proposed.push("${pending.item.position}")
+        } else {
+            steps.push(nf.domain.check_command(key, pending.item.position, "pass|fail"))
+        }
+    }
+    if steps.len() + proposed.len() > 0 {
+        let pass = if proposed.len() == 0 { "" } else { " --pass ${std.text.join(proposed, ",")}" }
+        steps.push("nf task deliver $key$pass")
+        return steps
+    }
+    match outcome {
+        .Undecided { retry, .. } => [retry.clone()],
+        .Decided(decision) => if decision.review {
+            ["nf attempt start $key --kind review --mechanism delegate_task"]
+        } else {
+            ["nf task accept $key  (once the change is merged)"]
+        },
+    }
+}
+
+priv fn proposed_text(proposed: Option<str>) -> str {
+    if proposed is .Some(evidence) { "  (proposed: $evidence)" } else { "" }
+}
+
+priv fn delivery_text(delivered: DeliveredTask, outcome: Outcome) -> str {
+    let task = delivered.task.clone()
+    let attempt = delivered.attempt.clone()
+    let url: Option<str> = attempt.pr_url.clone() ?? .None
+    let pr = if url is .Some(address) { "  pr $address" } else { "" }
+    let out: Vec<str> = [task_line(task, ""), "${attempt.key}  ${attempt.status.text()}$pr"]
+    if delivered.passed.len() > 0 {
+        out.push("passed: ${std.text.join(["#$item" for item in delivered.passed], ", ")}")
+    }
+    for item in task.acceptance {
+        if is_failing(item) { out.push("failing: #${item.position} ${item.text}") }
+    }
+    let pending = pending_items(delivered)
+    for found in pending {
+        if nf.domain.is_stale_result(found.item) { continue }
+        out.push("unverified: #${found.item.position} ${found.item.text}${proposed_text(found.proposed)}")
+    }
+    for found in pending {
+        if !nf.domain.is_stale_result(found.item) { continue }
+        out.push("stale: #${found.item.position} ${found.item.text}  (${found.item.result.text()} ${nf.domain.stale_origin(found.item)})${proposed_text(found.proposed)}")
+    }
+    if task.status is .Working { out.push("${task.key} stays in working until every acceptance item is checked") }
+    match outcome {
+        .Undecided { message, .. } => out.push("delivered, but the review decision was not recorded: $message"),
+        .Decided(decision) => out.push("review decision: ${review_decision_text(task.key, decision)}"),
+    }
+    for step in next_steps(delivered, outcome) { out.push("next: $step") }
+    std.text.join(out, "\n")
+}

@@ -1,0 +1,69 @@
+namespace nf
+
+/// Where this nf reads its store and policy, for `nf status` and `nf policy show`.
+priv fn policy_location_text(home: str, policy_file: str) -> str { "home  $home  policy $policy_file" }
+
+priv fn counts_text(counts: nf.contracts.StatusCounts) -> str {
+    let statuses: Vec<nf.contracts.TaskStatus> = nf.contracts.Literal.all()
+    std.text.join(["${status.text()} ${counts.get(status)}" for status in statuses if counts.get(status) > 0], ", ")
+}
+
+priv fn liveness_word(liveness: Option<nf.contracts.AttemptLiveness>) -> str {
+    if liveness is .Some(found) { found.text() } else { "unknown" }
+}
+
+priv fn live_attempt_line(attempt: nf.contracts.LiveAttempt) -> str {
+    let thread = if filled(attempt.thread_id) is .Some(id) { " thread=$id" } else { "" }
+    "  ${attempt.key}  ${attempt.status.text()} ${attempt.kind.text()}$thread liveness=${liveness_word(attempt.liveness ?? .None)}"
+}
+
+priv fn task_ref_lines(title: str, tasks: Vec<nf.contracts.TaskRef>) -> Vec<str> {
+    let out: Vec<str> = [title.clone()]
+    for task in tasks { out.push("  ${task.key}  ${task.title}") }
+    out
+}
+
+priv fn status_text(project: nf.contracts.Project, summary: nf.contracts.StatusSummary, home: str, policy_file: str) -> str {
+    let counts = counts_text(summary.counts)
+    let total = if counts.is_empty() { "" } else { ": $counts" }
+    let out: Vec<str> = [
+        "${project.name}  ${project.root_path}",
+        policy_location_text(home, policy_file),
+        "tasks ${summary.total}$total",
+        if summary.live_attempts.len() > 0 { "live attempts:" } else { "live attempts: none" },
+    ]
+    for attempt in summary.live_attempts { out.push(live_attempt_line(attempt)) }
+    append(mut out, if summary.ready.len() > 0 { task_ref_lines("ready:", summary.ready) } else { ["ready: none"] })
+    if summary.proposals.len() > 0 { append(mut out, task_ref_lines("awaiting approval:", summary.proposals)) }
+    std.text.join(out, "\n")
+}
+
+priv fn liveness_lines(attempt: nf.contracts.AttemptLivenessView) -> Vec<str> {
+    [
+        "${attempt.attempt}  ${pad_end(attempt.status.text(), 11)} ${pad_end(liveness_word(attempt.liveness), 13)} last activity ${attempt.last_activity_at ?? UNKNOWN}",
+        "  ${attempt.evidence}",
+        "  task ${attempt.task}  thread ${attempt.thread_id ?? UNKNOWN}  run ${attempt.run_id ?? UNKNOWN}",
+    ]
+}
+
+/// `nf attempt reconcile`: the liveness of each attempt with its evidence, then what `--apply` did.
+priv fn liveness_text(project: nf.contracts.Project, report: nf.contracts.AttemptLivenessReport) -> str {
+    let mode = if report.applied { "applied" } else { "read-only" }
+    let out: Vec<str> = [
+        "${project.name}  ${project.root_path}  stall ${report.stall_minutes}m  dispatch ${report.dispatch_timeout_minutes}m  $mode",
+    ]
+    if report.attempts.len() == 0 { out.push("no live attempts") }
+    for attempt in report.attempts { append(mut out, liveness_lines(attempt)) }
+    for warning in report.warnings { out.push("warning: $warning") }
+    if report.changes.len() > 0 {
+        out.push("")
+        out.push("${if report.applied { "applied" } else { "would apply" }} ${plural(report.changes.len(), "change")}:")
+        for change in report.changes {
+            out.push("  ${change.attempt}  ${change.from.text()} -> ${change.to.text()}  (${change.liveness.text()})")
+        }
+        if !report.applied { out.push("rerun with --apply to record them") }
+    } else if report.applied {
+        append(mut out, ["", "no changes"])
+    }
+    std.text.join(out, "\n")
+}

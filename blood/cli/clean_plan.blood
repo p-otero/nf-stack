@@ -1,0 +1,221 @@
+namespace nf
+
+@derive(std.Json, Copy, Eq, Show)
+priv enum CleanKind {
+    @std.Json(rename: "attachments") Attachments,
+    @std.Json(rename: "backup") Backup,
+    @std.Json(rename: "board") Board,
+    @std.Json(rename: "worktree") Worktree,
+}
+
+@derive(Eq, Show)
+priv struct CleanItem {
+    kind: CleanKind,
+    path: str,
+    /// Space the item frees; none for a worktree folder, which is only listed.
+    bytes: Option<i64>,
+    files: Vec<str> = [],
+    dirs: Vec<str> = [],
+    project: Option<str> = .None,
+    project_id: Option<str> = .None,
+    task: Option<str> = .None,
+    closed_at: Option<str> = .None,
+    records: Option<i64> = .None,
+}
+
+/// One name of a folder, as the caller found it.
+priv struct FoundFile {
+    name: str,
+    bytes: i64,
+    is_folder: bool,
+}
+
+/// Two paths with one key are the same folder: Windows does not tell upper from lower case.
+priv fn folder_key(path: str) -> str {
+    let key = normal_path(path).replace("\\", "/")
+    while key.len() > 1 && key.ends_with("/") { key = key[..key.len() - 1].clone() }
+    if std.path.host_flavor() is .Windows { nf.domain.js_lower(key) } else { key }
+}
+
+/// Whether `path` lies inside `folder`; both are absolute.
+priv fn is_under(folder: str, path: str) -> bool { folder_key(path).starts_with("${folder_key(folder)}/") }
+
+/// Whether `file` lies inside `home`; as in Node's `relative`, a name that starts with two dots does not.
+priv fn inside_home(home: str, file: str) -> bool {
+    let base = "${folder_key(home)}/"
+    let key = folder_key(file)
+    key.starts_with(base) && !key[base.len()..].starts_with("..")
+}
+
+priv fn size_of(files: Vec<FoundFile>, name: str) -> Option<i64> {
+    for file in files {
+        if file.name == name { return .Some(file.bytes) }
+    }
+    .None
+}
+
+/// Backups of `dir` past the newest `keep`, each `.db` with the `-shm` and `-wal` files beside it.
+priv fn backup_plan(dir: str, found: Vec<FoundFile>, keep: u64) -> Vec<CleanItem> {
+    let names: Vec<str> = [file.name.clone() for file in found]
+    let items: Vec<CleanItem> = []
+    for name in nf.store.outdated_backups(names, keep, "") {
+        let files: Vec<str> = []
+        let bytes: i64 = 0
+        for suffix in ["", "-shm", "-wal"] {
+            if size_of(found, "$name$suffix") is .Some(size) {
+                files.push(child_path(dir, "$name$suffix"))
+                bytes += size
+            }
+        }
+        items.push(CleanItem { kind: .Backup, path: child_path(dir, name), bytes: .Some(bytes), files })
+    }
+    items
+}
+
+priv struct Snapshot {
+    project: str,
+    stamp: str,
+}
+
+/// `nf board` names a snapshot `<project>-<UTC stamp>.html` or `.json`.
+priv fn read_snapshot(name: str) -> Option<Snapshot> {
+    if !name.ends_with(".html") && !name.ends_with(".json") { return .None }
+    let base: str = name[..name.len() - 5].clone()
+    if base.len() < 18 || !base.is_char_boundary(base.len() - 17) { return .None }
+    let project: str = base[..base.len() - 17].clone()
+    let tail: str = base[base.len() - 17..].clone()
+    if !tail.starts_with("-") || digit_run(tail, 1) != 8 || !tail[9..].starts_with("T") { return .None }
+    if digit_run(tail, 10) != 6 || !tail.ends_with("Z") { return .None }
+    .Some(Snapshot { project, stamp: tail[1..].clone() })
+}
+
+priv fn by_locale(names: Vec<str>) -> Vec<str> {
+    let out = names.clone()
+    out.sort_by { a, b => nf.domain.locale_compare(a, b) }
+    out
+}
+
+/// Snapshots of `dir` past the newest `keep` of each project; an `.html` and a `.json` of one stamp are one.
+priv fn board_plan(dir: str, found: Vec<FoundFile>, keep: u64) -> Vec<CleanItem> {
+    let by_project: Map<str, Map<str, Vec<str>>> = Map.new()
+    for file in found {
+        if file.is_folder { continue }
+        let .Some(snapshot) = read_snapshot(file.name) else { continue }
+        let stamps: Map<str, Vec<str>> = by_project.get(snapshot.project) ?? Map.new()
+        let names: Vec<str> = stamps.get(snapshot.stamp) ?? []
+        names.push(file.name.clone())
+        stamps.insert(snapshot.stamp.clone(), names)
+        by_project.insert(snapshot.project.clone(), stamps)
+    }
+    let items: Vec<CleanItem> = []
+    for project in by_locale([name.clone() for name in by_project.keys_view()]) {
+        let stamps: Map<str, Vec<str>> = by_project.get(project) ?? Map.new()
+        let newest_first: Vec<str> = [stamp.clone() for stamp in stamps.keys_view()]
+        newest_first.sort_by { a, b => b.cmp(a) }
+        for i in keep..newest_first.len() {
+            let names = by_locale(stamps.get(newest_first[i]) ?? [])
+            let bytes: i64 = 0
+            for name in names { bytes += size_of(found, name) ?? 0 }
+            let files: Vec<str> = [child_path(dir, name) for name in names]
+            items.push(CleanItem {
+                kind: .Board,
+                path: files[0].clone(),
+                bytes: .Some(bytes),
+                files,
+                project: .Some(project.clone()),
+            })
+        }
+    }
+    items
+}
+
+/// A folder without `.git` that still holds a quarter of the repository's top-level entries, and at least
+/// three: an interrupted removal deletes them in order and leaves the rest.
+priv fn looks_like_checkout(names: Vec<str>, tracked: Vec<str>) -> bool {
+    if tracked.len() == 0 { return false }
+    let shared = 0u64
+    for name in tracked {
+        if names.contains(name) { shared += 1 }
+    }
+    let few = if tracked.len() < 3 { tracked.len() } else { 3 }
+    let quarter = (tracked.len() + 3) / 4
+    shared >= if few > quarter { few } else { quarter }
+}
+
+/// The `.git` of a folder: a checkout has a folder and a worktree a file that names another place.
+priv enum GitEntry {
+    Absent,
+    Folder,
+    File(str),
+}
+
+/// A folder that may be a worktree git forgot, as the caller found it.
+priv struct Candidate {
+    path: str,
+    git: GitEntry,
+    names: Vec<str>,
+}
+
+priv fn linked_git_dir(folder: str, text: str) -> Option<str> {
+    for line in text.split("\n") {
+        if !line.starts_with("gitdir:") { continue }
+        let target = nf.domain.js_trim(line[7..])
+        if !target.is_empty() { return .Some(child_path(folder, target)) }
+    }
+    .None
+}
+
+priv fn belongs_to(common: str, tracked: Vec<str>, folder: Candidate) -> bool {
+    match folder.git {
+        .Absent => looks_like_checkout(folder.names, tracked),
+        .Folder => false,
+        .File(text) => {
+            let .Some(target) = linked_git_dir(folder.path, text) else { return false }
+            is_under(common, target)
+        },
+    }
+}
+
+/// The checkouts `git worktree list --porcelain` names, the main one first.
+priv fn known_worktrees(porcelain: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in porcelain.split("\n") {
+        if line.starts_with("worktree ") { out.push(nf.domain.js_trim(line[9..])) }
+    }
+    out
+}
+
+priv fn parent_folder(path: str) -> str {
+    let whole = normal_path(path)
+    std.path.parent_in(std.path.host_flavor(), whole) ?? whole
+}
+
+/// The folders whose children may be forgotten worktrees: those that hold a known worktree or one an
+/// attempt recorded, but not the folder of the repository itself.
+priv fn worktree_parents(root: str, known: Vec<str>, recorded: Vec<str>) -> Vec<str> {
+    let own = folder_key(parent_folder(root))
+    let parents: Map<str, str> = Map.new()
+    let paths: Vec<str> = []
+    for i in 1..known.len() { paths.push(known[i].clone()) }
+    append(mut paths, recorded)
+    for path in paths {
+        let parent = parent_folder(path)
+        if folder_key(parent) != own { parents.insert(folder_key(parent), parent) }
+    }
+    [parent.clone() for (_, parent) in parents.entries()]
+}
+
+/// The candidates that `known` does not name and still point into the repository whose common git folder
+/// is `common`, or look like a checkout of it.
+priv fn stray_worktrees(common: str, known: Vec<str>, tracked: Vec<str>, candidates: Vec<Candidate>) -> Vec<str> {
+    let seen: Set<str> = Set.new()
+    for path in known { seen.insert(folder_key(path)) }
+    let stray: Vec<str> = []
+    for candidate in candidates {
+        let key = folder_key(candidate.path)
+        if seen.contains(key) || !belongs_to(common, tracked, candidate) { continue }
+        seen.insert(key)
+        stray.push(candidate.path.clone())
+    }
+    by_locale(stray)
+}

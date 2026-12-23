@@ -1,5 +1,6 @@
 // What the recorders share: the TS modules of the CLI and one Blood test file out of their answers.
 import { writeFileSync } from "node:fs";
+import { registerHooks } from "node:module";
 import { coreImport, list, lit, opt, variant } from "../../domain/fixtures/blood-test.mjs";
 
 export { coreImport, list, lit, opt, variant };
@@ -18,4 +19,21 @@ export function suite(module) {
       writeFileSync(new URL(`../${module}_tests.blood`, import.meta.url), `namespace nf\n\n${[...helpers.map((helper) => `${helper}\n`), ...tests].join("\n")}`);
     },
   };
+}
+
+/** Imports a TS module of the CLI with names it keeps to itself. */
+export async function privateImport(file, names) {
+  const wanted = new URL(`../../../packages/cli/src/${file}`, import.meta.url).href;
+  const hook = registerHooks({
+    load(url, context, nextLoad) {
+      const loaded = nextLoad(url, context);
+      if (url !== `${wanted}?private`) return loaded;
+      return { ...loaded, source: `${loaded.source}\nexport { ${names.join(", ")} };\n` };
+    },
+  });
+  try {
+    return await import(`${wanted}?private`);
+  } finally {
+    hook.deregister();
+  }
 }

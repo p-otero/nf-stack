@@ -1,0 +1,304 @@
+namespace nf
+
+priv fn compact(value: f64) -> str {
+    if value >= 100.0 { return nf.domain.to_fixed(value, 0) }
+    nf.domain.to_fixed(value, if value >= 10.0 { 1 } else { 2 })
+}
+
+priv fn token_text(value: Option<i64>) -> str {
+    let .Some(count) = value else { return UNKNOWN }
+    if count < 1000 { return "$count" }
+    let amount = count.to_f64()
+    if count < 1_000_000 { return "${compact(amount / 1_000.0)}k" }
+    if count < 1_000_000_000 { return "${compact(amount / 1_000_000.0)}M" }
+    "${compact(amount / 1_000_000_000.0)}B"
+}
+
+priv fn money(value: Option<f64>) -> str {
+    if value is .Some(amount) { "$$${nf.domain.to_fixed(amount, 6)}" } else { UNKNOWN }
+}
+
+priv fn cost(summary: nf.contracts.CostSummary) -> str {
+    if summary.value is .None { return UNKNOWN }
+    let mark = if summary.quality is .Estimated { "~" } else { "" }
+    "$mark${money(summary.value)}"
+}
+
+priv fn percent(rate: Option<f64>) -> str {
+    if rate is .Some(share) { "${nf.domain.to_fixed(share * 100.0, 0)}%" } else { UNKNOWN }
+}
+
+/// Columns two spaces apart: the first to the left, the others to the right.
+priv fn table(rows: Vec<Vec<str>>) -> str {
+    let widths: Vec<u64> = [nf.domain.utf16_len(cell) for cell in rows[0]]
+    for row in rows {
+        for i in 0..row.len() {
+            let width = nf.domain.utf16_len(row[i])
+            if width > widths[i] { widths[i] = width }
+        }
+    }
+    let lines: Vec<str> = []
+    for row in rows {
+        let cells: Vec<str> = []
+        for i in 0..row.len() { cells.push(if i == 0 { pad_end(row[i], widths[i]) } else { pad_start(row[i], widths[i]) }) }
+        lines.push(std.text.join(cells, "  ").trim_end())
+    }
+    std.text.join(lines, "\n")
+}
+
+priv fn metric_names() -> Vec<str> {
+    ["EVENTS", "IN", "OUT", "READ", "WRITE", "REASONING", "COST", "AGG-EV", "AGG-IN", "AGG-OUT"]
+}
+
+priv fn metric_cells(t: nf.contracts.UsageTotals) -> Vec<str> {
+    [
+        "${t.events}",
+        token_text(t.tokens.input_tokens),
+        token_text(t.tokens.output_tokens),
+        token_text(t.tokens.cache_read_tokens),
+        token_text(t.tokens.cache_write_tokens),
+        token_text(t.tokens.reasoning_tokens),
+        cost(t.cost),
+        "${t.aggregate.events}",
+        token_text(t.aggregate.input_tokens),
+        token_text(t.aggregate.output_tokens),
+    ]
+}
+
+/// The metrics that make sense of a group of subagents: the aggregates are left out.
+priv const SUBAGENT_METRICS: u64 = 7
+
+priv fn first_cells(cells: Vec<str>, count: u64) -> Vec<str> { cells[..count].to_vec() }
+
+priv fn row_of(first: Vec<str>, rest: Vec<str>) -> Vec<str> {
+    let out = first.clone()
+    append(mut out, rest)
+    out
+}
+
+priv fn aggregate_note(t: nf.contracts.UsageTotals) -> str {
+    "AGG-* are unpriced T3 subagent aggregates (${t.aggregate.events} events, ${token_text(t.aggregate.input_tokens)} input, ${token_text(t.aggregate.output_tokens)} output)"
+}
+
+priv fn unpriced_note(unknown: i64, aggregates: i64) -> str {
+    let including = if aggregates > 0 { " including $aggregates subagent aggregates" } else { "" }
+    "$unknown events have no known price$including"
+}
+
+/// Which price layers the costs in this view were estimated from.
+priv fn price_sources_note(sources: Vec<str>) -> Option<str> {
+    if sources.len() == 0 { .None } else { .Some("prices: ${std.text.join(sources, ", ")}") }
+}
+
+priv fn scope_text(all_projects: bool, project: Option<nf.contracts.ProjectRef>) -> str {
+    if all_projects { return "all projects" }
+    if project is .Some(found) { "project ${found.name}" } else { "" }
+}
+
+priv fn list_text(data: nf.contracts.UsageStats) -> str {
+    let out: Vec<str> = [scope_text(data.all_projects, data.project), ""]
+    if data.rows.len() == 0 {
+        out.push("no usage recorded; run 'nf sync'")
+        return std.text.join(out, "\n")
+    }
+    let by_model = data.by is .Model
+    let headers = row_of(if by_model { ["SPAWNS"] } else { [] }, metric_names())
+    let rows: Vec<Vec<str>> = [row_of([std.text.ascii_upper_str(data.by.text())], headers)]
+    for row in data.rows {
+        let first: Vec<str> = [row.key.clone()]
+        if by_model { first.push("${row.spawns}") }
+        rows.push(row_of(first, metric_cells(row.usage)))
+    }
+    let total: Vec<str> = [""]
+    if by_model { total.push("${data.spawns}") }
+    append(mut out, [table(rows), "", table([row_of(["TOTAL"], headers), row_of(total, metric_cells(data.totals))])])
+    if data.totals.aggregate.events > 0 { out.push(aggregate_note(data.totals)) }
+    if data.totals.cost.unknown_events > 0 {
+        out.push("${unpriced_note(data.totals.cost.unknown_events, data.totals.aggregate.events)} (see price file)")
+    }
+    put(mut out, price_sources_note(data.price_sources))
+    std.text.join(out, "\n")
+}
+
+priv const SMALL_SAMPLE: str = "n < 10: indicative"
+
+/// `strategy` and `context` share one layout: tasks, sample and cost.
+priv fn groups_text(scope: str, rows: Vec<Vec<str>>, notes: Vec<str>) -> str {
+    let out: Vec<str> = [scope.clone(), ""]
+    if rows.len() == 1 {
+        out.push("no tasks")
+        return std.text.join(out, "\n")
+    }
+    out.push(table(rows))
+    if notes.len() > 0 {
+        out.push("")
+        append(mut out, notes)
+    }
+    std.text.join(out, "\n")
+}
+
+priv fn group_headers(first: str) -> Vec<str> { [first.clone(), "TASKS", "SPAWNS", "N", "FIRST-PASS", "COST"] }
+
+/// Small samples make a first-pass rate noise: they are marked as indicative, not comparable.
+priv fn strategy_stats_text(data: nf.contracts.StrategyStats) -> str {
+    let rows: Vec<Vec<str>> = [group_headers("STRATEGY")]
+    let small = false
+    let coordination = false
+    for row in data.rows {
+        let own = row.coordination == .Some(true)
+        if row.n < 10 { small = true }
+        if own { coordination = true }
+        let label = if own { "coordination" } else { strategy_text(row.strategy) }
+        rows.push([label, "${row.tasks}", "${row.spawns}", "${row.n}", percent(row.first_pass_rate), cost(row.cost_to_acceptance)])
+    }
+    let notes: Vec<str> = []
+    if small { notes.push(SMALL_SAMPLE.clone()) }
+    if coordination { notes.push("coordination: the coordinator thread's own usage, not a task") }
+    put(mut notes, price_sources_note(data.price_sources))
+    groups_text(scope_text(data.all_projects, data.project), rows, notes)
+}
+
+priv fn context_stats_text(data: nf.contracts.ContextStats) -> str {
+    let rows: Vec<Vec<str>> = [group_headers("CONTEXT")]
+    let small = false
+    let counted = false
+    for row in data.rows {
+        if row.n < 10 { small = true }
+        if row.tasks > 0 { counted = true }
+        rows.push([row.context.text(), "${row.tasks}", "${row.spawns}", "${row.n}", percent(row.first_pass_rate), cost(row.cost_to_acceptance)])
+    }
+    let notes: Vec<str> = []
+    if small { notes.push(SMALL_SAMPLE.clone()) }
+    if counted { notes.push("a task that changed context counts in each one") }
+    put(mut notes, price_sources_note(data.price_sources))
+    groups_text(scope_text(data.all_projects, data.project), rows, notes)
+}
+
+priv const COORDINATOR_NOTE: str = "coordination: the coordinator threads' own turns, priced by the model that ran each one"
+priv const PER_ACCEPTED_NOTE: str = "total/accepted: known coordination plus worker cost of the accepted tasks, divided by them"
+priv const PROFILE_NOTE: str = "profile rows carry no coordination cost: a coordinator thread's turns belong to the coordinator"
+
+/// A row without a profile is the coordinator's own; one with an empty profile has tasks without any.
+priv fn profile_cell(profile: Option<Option<str>>) -> str {
+    let .Some(given) = profile else { return UNKNOWN }
+    if given is .Some(name) { name.clone() } else { "(no profile)" }
+}
+
+priv fn coordinator_stats_text(data: nf.contracts.CoordinatorStats) -> str {
+    let out: Vec<str> = [scope_text(data.all_projects, data.project), ""]
+    if data.rows.len() == 0 {
+        out.push("no usage recorded; run 'nf sync'")
+        return std.text.join(out, "\n")
+    }
+    let first: Vec<str> = ["COORDINATOR"]
+    if data.profile_breakdown { first.push("PROFILE") }
+    let rows: Vec<Vec<str>> = [row_of(first, ["TASKS", "ACCEPTED", "N", "FIRST-PASS", "REPAIRS", "INTERV", "COORD", "WORKER", "TOTAL/ACCEPTED"])]
+    let small = false
+    for row in data.rows {
+        if row.profile is .None && row.n < 10 { small = true }
+        let labels: Vec<str> = [row.coordinator.clone() ?? UNKNOWN]
+        if data.profile_breakdown { labels.push(profile_cell(row.profile)) }
+        rows.push(row_of(labels, [
+            "${row.tasks}",
+            "${row.accepted}",
+            "${row.n}",
+            percent(row.first_pass_rate),
+            "${row.repairs}",
+            "${row.human_interventions}",
+            cost(row.coordination_cost),
+            cost(row.worker_cost),
+            money(row.cost_per_accepted_task),
+        ]))
+    }
+    append(mut out, [table(rows), ""])
+    if small { out.push(SMALL_SAMPLE.clone()) }
+    append(mut out, [COORDINATOR_NOTE, PER_ACCEPTED_NOTE])
+    if data.profile_breakdown { out.push(PROFILE_NOTE.clone()) }
+    put(mut out, price_sources_note(data.price_sources))
+    std.text.join(out, "\n")
+}
+
+priv const REVIEW_NOTE: str = "one decision per task: its latest review_decision event; no_decision counts the tasks without one"
+
+priv fn is_small(outcome: nf.contracts.ReviewBranchOutcome) -> bool {
+    outcome.first_pass_rate is .Some(_) && outcome.n < 10
+}
+
+priv fn review_stats_text(data: nf.contracts.ReviewStats) -> str {
+    let out: Vec<str> = [scope_text(data.all_projects, data.project), ""]
+    if data.rows.len() == 0 {
+        out.push("no tasks")
+        return std.text.join(out, "\n")
+    }
+    let rows: Vec<Vec<str>> = [["RULE", "DECISIONS", "REVIEWED", "SKIPPED", "REV-REPAIRS", "REV-FIRST-PASS", "SKIP-REPAIRS", "SKIP-FIRST-PASS"]]
+    let small = false
+    for row in data.rows {
+        if is_small(row.reviewed_outcome) || is_small(row.skipped_outcome) { small = true }
+        rows.push([
+            row.rule.clone(),
+            "${row.decisions}",
+            "${row.reviewed}",
+            "${row.skipped}",
+            "${row.reviewed_outcome.repairs}",
+            percent(row.reviewed_outcome.first_pass_rate),
+            "${row.skipped_outcome.repairs}",
+            percent(row.skipped_outcome.first_pass_rate),
+        ])
+    }
+    append(mut out, [table(rows), "", REVIEW_NOTE])
+    if small { out.push(SMALL_SAMPLE.clone()) }
+    std.text.join(out, "\n")
+}
+
+priv fn elapsed(value: Option<i64>) -> str {
+    let .Some(ms) = value else { return UNKNOWN }
+    if ms < 1000 { return "${ms}ms" }
+    let seconds = (ms + 500) / 1000
+    if seconds < 60 { return "${seconds}s" }
+    let minutes = seconds / 60
+    if minutes < 60 { return if seconds % 60 == 0 { "${minutes}m" } else { "${minutes}m${seconds % 60}s" } }
+    let hours = minutes / 60
+    if minutes % 60 == 0 { "${hours}h" } else { "${hours}h${minutes % 60}m" }
+}
+
+priv fn subagent_lines(usage: nf.contracts.TaskUsage) -> Vec<str> {
+    let rows: Vec<Vec<str>> = [row_of(["ATTEMPT", "KIND", "MODEL", "SPAWNS"], first_cells(metric_names(), SUBAGENT_METRICS))]
+    let native = false
+    for attempt in usage.attempts {
+        for group in attempt.subagents.groups {
+            if group.kind is .Native { native = true }
+            let first: Vec<str> = [attempt.key.clone(), group.kind.text(), group.model.clone() ?? UNKNOWN, "${group.count}"]
+            rows.push(row_of(first, first_cells(metric_cells(group.usage), SUBAGENT_METRICS)))
+        }
+    }
+    if rows.len() == 1 { return [] }
+    let out: Vec<str> = ["", "SUBAGENTS", table(rows)]
+    if native { out.push("native subagent usage is inside the parent's AGG-* columns") }
+    out
+}
+
+priv fn task_usage_text(usage: nf.contracts.TaskUsage) -> str {
+    let rows: Vec<Vec<str>> = [row_of(["ATTEMPT", "KIND", "STATUS"], metric_names())]
+    let spawns: i64 = 0
+    for attempt in usage.attempts {
+        rows.push(row_of([attempt.key.clone(), attempt.kind.clone(), attempt.status.text()], metric_cells(attempt.usage)))
+        spawns += attempt.subagents.count
+    }
+    let out: Vec<str> = ["${usage.task.key}  ${usage.task.status.text()}  ${usage.task.title}", "", table(rows)]
+    if usage.wall_ms is .Some(_) {
+        out.push("")
+        out.push("wall: ${elapsed(usage.wall_ms)}  blocked on route: ${elapsed(usage.blocked_on_route_ms)}  wall excluding blocks: ${elapsed(usage.wall_ms_excluding_blocks)}")
+    }
+    append(mut out, subagent_lines(usage))
+    out.push("")
+    if usage.totals.aggregate.events > 0 { out.push(aggregate_note(usage.totals)) }
+    let label = if usage.done { "cost to acceptance" } else { "cost so far (task not done)" }
+    out.push("$label: ${cost(usage.cost_to_acceptance)}")
+    let spawned = if spawns > 0 { "  spawns: $spawns" } else { "" }
+    out.push("events: ${usage.totals.events}  attempts: ${usage.attempts.len()}$spawned")
+    if usage.cost_to_acceptance.unknown_events > 0 {
+        out.push(unpriced_note(usage.cost_to_acceptance.unknown_events, usage.totals.aggregate.events))
+    }
+    put(mut out, price_sources_note(usage.price_sources))
+    std.text.join(out, "\n")
+}

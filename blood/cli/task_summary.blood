@@ -1,0 +1,67 @@
+namespace nf
+
+@derive(std.Json, Eq, Show)
+priv struct AcceptanceCount {
+    total: u64,
+    pass: u64,
+}
+
+/// What `nf task list --json` prints per task; `--full` prints the whole record instead.
+@derive(std.Json, Eq)
+priv struct TaskSummary {
+    @std.Json(omit_empty: true) project: Option<str>,
+    key: str,
+    title: str,
+    status: nf.contracts.TaskStatus,
+    kind: nf.contracts.TaskKind,
+    profile: Option<str>,
+    strategy: Option<nf.contracts.Strategy>,
+    ui: bool,
+    parents: Vec<str>,
+    needs: Vec<str>,
+    acceptance: AcceptanceCount,
+    blocker: std.json.Value,
+    decision_needed: Option<str>,
+    updated_at: str,
+}
+
+priv fn dependency_keys(task: nf.contracts.Task, kind: nf.contracts.DependencyKind) -> Vec<str> {
+    [dependency.key.clone() for dependency in task.dependencies if dependency.kind == kind]
+}
+
+priv fn is_blank(text: str) -> bool { nf.domain.js_trim(text).is_empty() }
+
+priv fn is_empty_value(value: std.json.Value) -> bool {
+    match value {
+        .Null => true,
+        .Str { value: text } => is_blank(text),
+        .List { items } => items.len() == 0,
+        .Object { keys, .. } => keys.len() == 0,
+        _ => false,
+    }
+}
+
+priv fn not_blank(value: Option<str>) -> Option<str> {
+    let .Some(text) = value else { return .None }
+    if is_blank(text) { .None } else { .Some(text.clone()) }
+}
+
+priv fn task_summary(task: nf.contracts.Task, project: Option<str>) -> TaskSummary {
+    let passing = [item.position for item in task.acceptance if nf.domain.is_passing(item)]
+    TaskSummary {
+        project: project.clone(),
+        key: task.key.clone(),
+        title: task.title.clone(),
+        status: task.status,
+        kind: task.kind,
+        profile: task.profile.clone(),
+        strategy: task.strategy,
+        ui: task.ui,
+        parents: dependency_keys(task, .Parent),
+        needs: dependency_keys(task, .Needs),
+        acceptance: AcceptanceCount { total: task.acceptance.len(), pass: passing.len() },
+        blocker: if is_empty_value(task.blocker) { .Null } else { task.blocker.clone() },
+        decision_needed: not_blank(task.decision_needed),
+        updated_at: task.updated_at.clone(),
+    }
+}

@@ -1,18 +1,18 @@
 namespace nf
 
 /// What one command line leaves: its exit code, stdout and stderr.
-priv struct Outcome {
+priv struct Ran {
     code: u8,
     out: str,
     err: str,
 }
 
-priv fn outcome(argv: Vec<str>, home: str, input: str) -> Outcome needs { std.sys.Fs, std.sys.Clock, nf.sqlite.Sys } fails { std.Malformed } {
+priv fn ran(argv: Vec<str>, home: str, input: str) -> Ran needs { std.sys.Fs, std.sys.Clock, nf.sqlite.Sys } fails { std.Malformed } {
     provide { std.sys.Env.Test, std.sys.Process.Test, std.sys.Stdio.Capture } {
         std.sys.Env.Test.set("NF_HOME", home)
         std.sys.Stdio.Capture.feed_text(input)
         let code = run(argv)
-        Outcome { code, out: std.sys.Stdio.Capture.stdout_text()?, err: std.sys.Stdio.Capture.stderr_text()? }
+        Ran { code, out: std.sys.Stdio.Capture.stdout_text()?, err: std.sys.Stdio.Capture.stderr_text()? }
     }
 }
 
@@ -21,16 +21,16 @@ test "the exit code tells a usage error from a rejected operation" {
         let dir = std.r#test.TempDir.with_prefix("nf-main")?
         defer std.r#test.TempDir.close_quiet(move dir)
         let home = dir.path()
-        let none = outcome([], home, "")?
+        let none = ran([], home, "")?
         assert none.code == 2 && none.out == "${help_index()}\n" && none.err == ""
-        let version = outcome(["version"], home, "")?
+        let version = ran(["version"], home, "")?
         assert version.code == 0 && version.out == "nf $VERSION\n"
-        let usage = outcome(["task", "add"], home, "")?
+        let usage = ran(["task", "add"], home, "")?
         assert usage.code == 2 && usage.out == ""
         assert usage.err == "nf: missing --title (see 'nf help')\n"
-        let rejected = outcome(["policy", "check", "--file", "nope"], home, "")?
+        let rejected = ran(["policy", "check", "--file", "nope"], home, "")?
         assert rejected.code == 1 && rejected.err == "nf: nope cannot be read\n"
-        let waiting = outcome(["route", "list"], home, "")?
+        let waiting = ran(["route", "list"], home, "")?
         assert waiting.code == 1 && waiting.out == ""
         assert waiting.err == "nf: 'nf route list' does not work in this build yet: it waits for the store queries\n"
     }
@@ -38,9 +38,9 @@ test "the exit code tells a usage error from a rejected operation" {
 
 test "a dash where an option stands asks for help, and as a value does not" {
     provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, nf.sqlite.Sys } {
-        let page = outcome(["task", "intervene", "NF-001", "--note", "-h", "-h"], ".", "")?
+        let page = ran(["task", "intervene", "NF-001", "--note", "-h", "-h"], ".", "")?
         assert page.code == 0 && page.out.starts_with("nf task intervene - ")
-        let value = outcome(["task", "intervene", "--note", "-h"], ".", "")?
+        let value = ran(["task", "intervene", "--note", "-h"], ".", "")?
         assert value.code == 2 && value.err == "nf: missing <task> (see 'nf help')\n"
     }
 }
@@ -50,7 +50,7 @@ test "a backup prints its file and lands in the home" {
         let dir = std.r#test.TempDir.with_prefix("nf-main")?
         defer std.r#test.TempDir.close_quiet(move dir)
         let home = dir.path()
-        let done = outcome(["backup"], home, "")?
+        let done = ran(["backup"], home, "")?
         assert done.code == 0 && done.err == ""
         let file = done.out.trim_end()
         assert file.starts_with(child_path(home, "backups"))
@@ -66,11 +66,11 @@ test "the lint of a brief reads both files and ends with 4 when something was ad
         let worker = child_path(dir.path(), "worker.md")
         std.sys.write_text(source, "Never push.\n")?
         std.sys.write_text(worker, "Never push.\n")?
-        let clean = outcome(["brief", "lint", worker.clone(), "--source", source.clone()], ".", "")?
+        let clean = ran(["brief", "lint", worker.clone(), "--source", source.clone()], ".", "")?
         assert clean.code == 0
         assert clean.out == "$worker: no added constraints (1 prohibition line, all quoted from $source)\n"
         std.sys.write_text(worker, "Never push.\nNever wait.\n")?
-        let added = outcome(["brief", "lint", worker.clone(), "--source", source.clone()], ".", "")?
+        let added = ran(["brief", "lint", worker.clone(), "--source", source.clone()], ".", "")?
         assert added.code == 4
         assert added.out == "$worker: 1 added constraint not in $source:\n  line 2: Never wait.\n"
     }

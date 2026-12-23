@@ -1,0 +1,146 @@
+namespace nf
+
+priv fn size_text(bytes: i64) -> str {
+    let value = bytes.to_f64()
+    let units: Vec<str> = ["B", "KB", "MB", "GB", "TB"]
+    let unit = 0u64
+    while value >= 1024.0 && unit < units.len() - 1 {
+        value = value / 1024.0
+        unit += 1
+    }
+    if unit == 0 { "$bytes B" } else { "${nf.domain.to_fixed(value, 1)} ${units[unit]}" }
+}
+
+priv fn kind_text(kind: CleanKind) -> str {
+    match kind {
+        .Attachments => "attachments",
+        .Backup => "backup",
+        .Board => "board",
+        .Worktree => "worktree",
+    }
+}
+
+priv fn item_detail(item: CleanItem) -> str {
+    match item.kind {
+        .Attachments => {
+            let closed = item.closed_at.clone() ?? ""
+            let day: str = if closed.len() > 10 { closed[..10].clone() } else { closed }
+            "${item.task.clone() ?? ""} closed $day  ${item.path}"
+        },
+        .Worktree => "${item.path}  (git no longer knows it; listed, never deleted)",
+        _ => if item.files.len() > 1 { "${item.path} (+${item.files.len() - 1} files)" } else { item.path.clone() },
+    }
+}
+
+priv fn item_line(item: CleanItem) -> str {
+    let size = if item.bytes is .Some(bytes) { size_text(bytes) } else { "-" }
+    "${pad_end(kind_text(item.kind), 12)}${pad_start(size, 10)}  ${item_detail(item)}"
+}
+
+/// An item in the JSON of `nf clean`; the last two are there once it was deleted.
+@derive(std.Json)
+priv struct CleanItemView {
+    kind: CleanKind,
+    path: str,
+    bytes: Option<i64>,
+    files: u64,
+    @std.Json(omit_empty: true) project: Option<str>,
+    @std.Json(omit_empty: true) task: Option<str>,
+    @std.Json(omit_empty: true) closed_at: Option<str>,
+    @std.Json(omit_empty: true) records: Option<i64>,
+    @std.Json(omit_empty: true) freed_bytes: Option<i64> = .None,
+    @std.Json(omit_empty: true) failed: Option<Vec<str>> = .None,
+}
+
+priv fn item_view(item: CleanItem) -> CleanItemView {
+    CleanItemView {
+        kind: item.kind,
+        path: item.path.clone(),
+        bytes: item.bytes,
+        files: item.files.len(),
+        project: item.project.clone(),
+        task: item.task.clone(),
+        closed_at: item.closed_at.clone(),
+        records: item.records,
+    }
+}
+
+/// What deleting one item freed, and the files it could not delete.
+priv struct Removal {
+    item: CleanItem,
+    bytes: i64,
+    failed: Vec<str>,
+}
+
+@derive(std.Json)
+priv struct CleanPreview {
+    dry_run: bool,
+    older_than_days: i64,
+    keep_backups: i64,
+    keep_boards: i64,
+    items: Vec<CleanItemView>,
+    total_bytes: i64,
+}
+
+@derive(std.Json)
+priv struct CleanResult {
+    dry_run: bool,
+    older_than_days: i64,
+    keep_backups: i64,
+    keep_boards: i64,
+    items: Vec<CleanItemView>,
+    freed_bytes: i64,
+    detached_attachments: i64,
+    failed: Vec<str>,
+}
+
+priv fn worktree_note(count: u64) -> Vec<str> {
+    if count == 0 { return [] }
+    ["${plural(count, "worktree folder")} listed only; nf clean never deletes them"]
+}
+
+priv fn total_bytes(items: Vec<CleanItem>) -> i64 {
+    let total: i64 = 0
+    for item in items { total += item.bytes ?? 0 }
+    total
+}
+
+/// `nf clean`: what `--yes` would delete.
+priv fn clean_preview_text(items: Vec<CleanItem>) -> str {
+    if items.len() == 0 { return "nothing to clean" }
+    let worktrees = 0u64
+    for item in items {
+        if item.kind is .Worktree { worktrees += 1 }
+    }
+    let deletable = items.len() - worktrees
+    let lines: Vec<str> = [item_line(item) for item in items]
+    lines.push("")
+    lines.push(if deletable == 0 {
+        "nothing to delete"
+    } else {
+        "would free ${size_text(total_bytes(items))} in ${plural(deletable, "item")}; nf clean --yes deletes them"
+    })
+    append(mut lines, worktree_note(worktrees))
+    std.text.join(lines, "\n")
+}
+
+/// `nf clean --yes`: what it deleted, and the worktree folders it only lists.
+priv fn clean_result_text(removed: Vec<Removal>, listed: Vec<CleanItem>, detached: u64) -> str {
+    if removed.len() + listed.len() == 0 { return "nothing to clean" }
+    let lines: Vec<str> = []
+    let failed: Vec<str> = []
+    let freed: i64 = 0
+    let deleted = 0u64
+    for removal in removed {
+        lines.push(item_line(CleanItem { bytes: .Some(removal.bytes), ..removal.item.clone() }))
+        append(mut failed, removal.failed)
+        freed += removal.bytes
+        if removal.failed.len() == 0 { deleted += 1 }
+    }
+    for item in listed { lines.push(item_line(item)) }
+    lines.push("")
+    lines.push("deleted ${plural(deleted, "item")}, freed ${size_text(freed)}; ${plural(detached, "attachment")} detached from the store")
+    for file in failed { lines.push("could not delete $file") }
+    append(mut lines, worktree_note(listed.len()))
+    std.text.join(lines, "\n")
+}

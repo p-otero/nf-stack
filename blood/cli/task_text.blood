@@ -1,0 +1,160 @@
+namespace nf
+
+priv const UNKNOWN: str = "—"
+
+priv fn kv(label: str, value: Option<str>) -> Option<str> {
+    let .Some(text) = filled(value) else { return .None }
+    .Some("$label: $text")
+}
+
+/// Adds the line, when there is one.
+priv fn put(mut out: Vec<str>, line: Option<str>) {
+    if line is .Some(text) { out.push(text.clone()) }
+}
+
+priv fn strategy_text(strategy: Option<nf.contracts.Strategy>) -> str {
+    if strategy is .Some(given) { given.text() } else { UNKNOWN }
+}
+
+priv fn task_line(task: nf.contracts.Task, prefix: str) -> str {
+    let after = if task.depends_on.len() > 0 { "  (after ${std.text.join(task.depends_on, ", ")})" } else { "" }
+    let ui = if task.ui { "  [ui]" } else { "" }
+    let design = if task.kind is .Design { "  [design]" } else { "" }
+    "$prefix${task.key}  ${pad_end(task.status.text(), 9)} ${task.title}$ui$design$after"
+}
+
+priv fn attempt_line(attempt: nf.contracts.Attempt) -> str {
+    let bits: Vec<str> = [attempt.kind.text()]
+    if filled(attempt.model) is .Some(model) { bits.push("model=$model") }
+    if filled(attempt.thread_id) is .Some(thread) { bits.push("thread=$thread") }
+    if attempt.verdict is .Some(verdict) { bits.push("verdict=${verdict.text()}") }
+    "${attempt.key}  ${pad_end(attempt.status.text(), 11)} ${std.text.join(bits, " ")}"
+}
+
+priv fn attachment_line(attachment: nf.contracts.AttemptAttachment) -> str {
+    let theme = if attachment.theme is .Some(it) { " ${it.text()}" } else { "" }
+    "${attachment.kind.text()}$theme  ${attachment.name}  ${attachment.bytes}B  ${attachment.path}"
+}
+
+/// The evidence a `ui` task needs, on stderr so the key line on stdout stays parseable.
+priv fn ui_evidence_hint(attempt_key: str, themes: Vec<nf.contracts.AttachmentTheme>) -> str {
+    let names: Vec<str> = [theme.text() for theme in themes]
+    let lines: Vec<str> = [
+        "ui task: attach a screenshot of every changed screen, state and component, once per project theme (${std.text.join(names, ", ")})",
+    ]
+    for theme in names {
+        lines.push("  nf attempt attach $attempt_key --file <screen>-$theme.png --kind screenshot --theme $theme --name <screen>")
+    }
+    std.text.join(lines, "\n")
+}
+
+priv fn acceptance_line(item: nf.contracts.AcceptanceItem) -> str {
+    let stale = nf.domain.is_stale_result(item)
+    let mark = if stale { "stale " } else { "" }
+    let evidence = if filled(item.evidence) is .Some(text) { "  -- $text" } else { "" }
+    let origin = if stale { "  (${nf.domain.stale_origin(item)})" } else { "" }
+    "  ${item.position}. [$mark${item.result.text()}] ${item.text}$evidence$origin"
+}
+
+priv fn event_line(event: nf.contracts.TaskEvent) -> str {
+    let from = filled(event.from_status)
+    let to = filled(event.to_status)
+    let move_text = if from is .None && to is .None {
+        ""
+    } else {
+        let origin = if from is .Some(status) { "$status " } else { "" }
+        " $origin-> ${to ?? ""}"
+    }
+    let note = if filled(event.note) is .Some(text) { "  $text" } else { "" }
+    "  ${event.created_at} ${event.actor_role.text()} ${event.kind}$move_text$note"
+}
+
+priv fn task_meta(task: nf.contracts.Task) -> str {
+    let meta: Vec<str> = []
+    put(mut meta, kv("profile", task.profile))
+    if task.analysis_mode is .Some(mode) { meta.push("mode: ${mode.text()}") }
+    meta.push("strategy: ${strategy_text(task.strategy)}")
+    if task.ui { meta.push("ui: yes") }
+    if task.kind is .Design { meta.push("kind: design") }
+    if task.accepted_first_pass is .Some(first) { meta.push("first-pass: ${flag_text(first)}") }
+    if task.human_interventions > 0 { meta.push("interventions: ${task.human_interventions}") }
+    std.text.join(meta, "  ")
+}
+
+priv fn task_detail(task: nf.contracts.Task, attempts: Vec<nf.contracts.Attempt>, events: Option<Vec<nf.contracts.TaskEvent>>, ui_change: Option<str>) -> str {
+    let out: Vec<str> = ["${task.key}  ${task.status.text()}  ${task.title}", "goal: ${task.goal}", task_meta(task)]
+    let dependencies: Vec<str> = ["${found.key} (${found.kind.text()})" for found in task.dependencies]
+    put(mut out, kv("ui change", ui_change))
+    put(mut out, kv("depends on", .Some(std.text.join(dependencies, ", "))))
+    put(mut out, kv("superseded by", task.superseded_by))
+    put(mut out, kv("authorization", task.authorization))
+    put(mut out, kv("decision needed", task.decision_needed))
+    if !(task.blocker is .Null) { out.push("blocker: ${nf.contracts.encode(task.blocker)}") }
+    put(mut out, kv("source", task.source))
+    put(mut out, kv("design", task.design_ref))
+    out.push("acceptance:")
+    for item in task.acceptance { out.push(acceptance_line(item)) }
+    if attempts.len() > 0 { out.push("attempts:") }
+    for attempt in attempts { out.push("  ${attempt_line(attempt)}") }
+    put(mut out, kv("evidence", task.evidence))
+    if events is .Some(found) {
+        out.push("events:")
+        for event in found { out.push(event_line(event)) }
+    }
+    std.text.join(out, "\n")
+}
+
+/// The parts that are there and not empty.
+priv fn joined(parts: Vec<Option<str>>, separator: str) -> Option<str> {
+    let out: Vec<str> = []
+    for part in parts { put(mut out, filled(part)) }
+    .Some(std.text.join(out, separator))
+}
+
+priv fn check_line(check: nf.contracts.AttemptCheck) -> str {
+    let detail = if filled(check.detail) is .Some(text) { " ($text)" } else { "" }
+    "check ${check.position}: ${check.command} -> ${check.result.text()}$detail"
+}
+
+priv fn attempt_detail(a: nf.contracts.Attempt, reports: Option<Vec<nf.contracts.Report>>) -> str {
+    let out: Vec<str> = ["${a.key}  ${a.status.text()}  ${a.kind.text()}  (${a.mechanism.text()}, ${a.context_mode.text()})"]
+    let commits: Option<str> = if a.commits.len() > 0 { .Some(std.text.join(a.commits, ", ")) } else { .None }
+    let verdict: Option<str> = if a.verdict is .Some(given) { .Some(given.text()) } else { .None }
+    for (label, value) in [
+        ("model", joined([a.provider_instance_id.clone(), a.model.clone()], "/")),
+        ("executed model", a.executed_model.clone()),
+        ("profile", a.profile.clone()),
+        ("strategy", .Some(strategy_text(a.strategy))),
+        ("reason", a.reason.clone()),
+        ("thread", a.thread_id.clone()),
+        ("thread link", a.thread_link.clone()),
+        ("t3 task", a.t3_task_id.clone()),
+        ("worktree", a.worktree.clone()),
+        ("branch", a.branch.clone()),
+        ("pr", a.pr_url.clone() ?? .None),
+        ("base", a.base_commit.clone()),
+        ("commits", commits),
+        ("diff", a.diff_location.clone()),
+        ("repair of", a.repair_of.clone()),
+        ("started", .Some(a.started_at.clone())),
+        ("ended", a.ended_at.clone()),
+        ("outcome", a.outcome.clone()),
+        ("verdict", verdict),
+        ("reviewed head", a.reviewed_head.clone()),
+        ("failure", joined([a.failure_class.clone(), a.failure_detail.clone()], ": ")),
+        ("retry at", a.retry_at.clone()),
+        ("last verified", a.last_verified.clone()),
+        ("remaining", a.remaining.clone()),
+    ] {
+        put(mut out, kv(label, value))
+    }
+    for check in a.checks { out.push(check_line(check)) }
+    if reports is .Some(found) {
+        out.push("reports: ${found.len()}")
+        for report in found {
+            out.push("--- ${report.kind.text()} ${report.created_at}")
+            out.push(report.body.clone())
+        }
+    }
+    std.text.join(out, "\n")
+}

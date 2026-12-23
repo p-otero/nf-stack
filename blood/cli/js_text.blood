@@ -49,3 +49,14 @@ priv fn one_line(text: str) -> str {
     }
     out
 }
+
+/// `String(value)` of a flag in JavaScript.
+priv fn flag_text(value: bool) -> str { if value { "true" } else { "false" } }
+
+/// A text that JavaScript counts as true: there and not empty.
+priv fn filled(value: Option<str>) -> Option<str> {
+    if value is .Some(text) {
+        if !text.is_empty() { return .Some(text.clone()) }
+    }
+    .None
+}
