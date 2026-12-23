@@ -1,0 +1,26 @@
+namespace nf.store
+
+test "the board reads what the single reads answer" {
+    provide { nf.sqlite.Sys, nf.sqlite.Open(":memory:", journal_wal: false), std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, Records.Live("m") } {
+        let id = demo()?
+        let first = new_task(id, "a")?
+        let second = add_task(id, AddTaskInput { title: "b", goal: "g", acceptance: ["one", "two"], ui: true })?.key.clone()
+        let _ = depend(id, first, second, .None)?
+        let third = new_task(id, "c")?
+        let _ = update_task(id, third, TaskPatch { superseded_by: .Some(.Some(first.clone())) }, .User)?
+        let work = started(id, second, implementation())?.key.clone()
+        let _ = update_attempt(id, work, AttemptPatch { add_commits: ["aaaaaaa1", "bbbbbbb1"], add_checks: [CheckInput { command: "bun test", result: "pass" }] })?
+        let image = AddAttachmentInput { kind: "screenshot", theme: .Some("light"), name: "home", path: "home.png", bytes: 3, sha256: "a".repeat(64) }
+        let _ = add_attachment(id, work, image)?
+        let _ = finished(id, work, "succeeded")?
+        let _ = started(id, second, StartAttemptInput { repair_of: .Some(work.clone()), ..implementation() })?
+        let board = select_board_records(id)?
+        assert board.tasks == list_tasks(.Some(id.clone()), .None)?
+        assert board.ready_keys.items() == [task.key.clone() for task in ready_tasks(id)?]
+        let owner = get_task(id, second)?.id.clone()
+        assert board.attempts.len() == 1 && board.attempts.lookup(owner) == .Some(list_attempts(id, second)?)
+        assert board.attachments.lookup(get_attempt(id, work)?.id) == .Some(list_attachments(id, work)?)
+        assert board.ui_events.len() == 1 && board.ui_events.lookup(owner) == .Some(list_events(id, second)?)
+        assert attempt_threads(id)?.len() == 0
+    }
+}

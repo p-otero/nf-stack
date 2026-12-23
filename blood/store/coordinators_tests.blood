@@ -1,0 +1,92 @@
+namespace nf.store
+
+priv fn turn(key: str, thread: str, model: str, ts: str) -> nf.contracts.UsageEventInput {
+    nf.contracts.UsageEventInput {
+        tokens: nf.domain.empty_tokens(),
+        source: .T3,
+        source_key: key.clone(),
+        t3_thread_id: .Some(thread.clone()),
+        native_session_id: .None,
+        run_id: .None,
+        turn_id: .None,
+        provider: .Some("codex"),
+        model: .Some(model.clone()),
+        ts: ts.clone(),
+        usage_status: .Unavailable,
+        is_subagent: false,
+        cost_usd: .Some(0.5),
+        cost_quality: .Estimated,
+        price_source: .Some("litellm"),
+        price_date: .None,
+    }
+}
+
+priv fn pass_now() -> SyncPass needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    SyncPass { index: load_attribution_index([])?, child_attempts: load_child_attempts()?, created_at: "2026-01-09T00:00:00.000Z", dry_run: false }
+}
+
+test "a new coordinator thread takes its stored turns and the attempts it started" {
+    provide { nf.sqlite.Sys, nf.sqlite.Open(":memory:", journal_wal: false), std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, Records.Live("m") } {
+        let id = demo()?
+        let key = new_task(id, "a")?
+        let attempt = started(id, key, implementation())?
+        let existing = load_existing_events()?
+        let seen = persist_events([turn("t3:1", "lead", "gpt-lead", "2026-01-01T00:00:00.000Z")], mut existing, pass_now()?)?
+        assert seen.inserted == 1 && seen.results[0].bucket is .Unattributed
+        assert refused(try register_coordinator_thread(id, "  ")) == "invalid_value: coordinator thread must not be empty"
+        assert register_coordinator_thread(id, " lead ")? == (RegisteredThread { thread: "lead", created: true, threads: ["lead"] })
+        assert !register_coordinator_thread(id, "lead")?.created
+        assert get_attempt(id, attempt.key)?.coordinator_model == .Some("gpt-lead")
+        let costs = select_coordination_model_costs(.Project { threads: ["lead"] })?
+        assert costs.len() == 1 && costs[0].model == .Some("gpt-lead") && costs[0].cost_usd == .Some(0.5)
+        assert select_coordination_model_costs(.Project { threads: [] })?.len() == 0 && select_coordination_model_costs(.All)?.len() == 1
+        let tasks = select_coordinator_tasks(.Project { id: id.clone() })?
+        assert tasks.len() == 1 && tasks[0].tasks == 1 && tasks[0].accepted == 0 && tasks[0].coordinator == .Some("gpt-lead")
+    }
+}
+
+test "the coordinator of an attempt is the thread with the closest turn before it" {
+    provide { nf.sqlite.Sys, nf.sqlite.Open(":memory:", journal_wal: false), std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, Records.Live("m") } {
+        let id = demo()?
+        exec(sql"INSERT INTO coordinator_threads (project_id, thread_id, created_at) VALUES ($id, 'one', 'x'), ($id, 'two', 'y')")?
+        let existing = load_existing_events()?
+        let turns: Vec<nf.contracts.UsageEventInput> = [
+            turn("t3:1", "one", "m1", "2026-01-01T00:00:00.000Z"),
+            turn("t3:2", "two", "m2", "2026-01-02T00:00:00.000Z"),
+            turn("t3:3", "one", "m3", "2026-01-04T00:00:00.000Z"),
+        ]
+        let _ = persist_events(turns, mut existing, pass_now()?)?
+        let threads = list_coordinator_threads(id)?
+        let middle = coordinator_turn(threads, "2026-01-03T00:00:00.000Z")?
+        assert middle is .Some(found) && found.thread == "two" && found.model == .Some("m2")
+        let early = coordinator_turn(threads, "2025-12-31T00:00:00.000Z")?
+        assert early is .Some(found) && found.thread == "one" && found.model == .Some("m1")
+        assert coordinator_turn(["x", "y"], "2026-01-03T00:00:00.000Z")? is .None
+    }
+}
+
+test "a notice goes out once, is claimed by one sender and is reclaimed when it stalls" {
+    provide { nf.sqlite.Sys, nf.sqlite.Open(":memory:", journal_wal: false), std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, Records.Live("m") } {
+        let id = demo()?
+        let key = new_task(id, "a")?
+        let task = get_task(id, key)?
+        let decision = list_events(id, key)?[0].id.clone()
+        assert notice_recipient(id, task.id)? is .None
+        let _ = register_coordinator_thread(id, "lead")?
+        assert notice_recipient(id, task.id)? == .Some("lead")
+        let input = EnqueueNoticeInput { task_event_id: decision, thread_id: .Some("lead"), text: "done" }
+        let notice = enqueue_notice(id, key, input)?
+        assert notice.state is .Pending && notice.task_key == key
+        assert refused(try enqueue_notice(id, key, input)) == "conflict: T-001: the decision event already has a notice"
+        assert claim_notice(notice.id)? && !claim_notice(notice.id)?
+        assert list_stale_notices("9999")?.len() == 1 && reclaim_stale_notice(notice.id, "2000")? is .None
+        assert reclaim_stale_notice(notice.id, "9999")? is .Some(back) && back.error_kind is .Some(.Unreachable)
+        let closed = mark_notice_result(notice.id, .Failed { error_kind: "server_not_running", reason: .Some(" off ") })?
+        assert closed.tries == 0 && closed.reason == .Some("off")
+        assert requeue_notice(notice.id)?.state is .Pending
+        assert refused(try requeue_notice(notice.id)) == "conflict: notice ${notice.id} is pending; only a failed or expired notice is sent again"
+        let sent = mark_notice_result(notice.id, .Sent { delivery: "queued", message_id: "msg", run_id: .None })?
+        assert sent.tries == 1 && sent.delivery is .Some(.Queued) && list_latest_notices(id)? == [sent]
+        assert list_drainable_notices()?.len() == 0
+    }
+}

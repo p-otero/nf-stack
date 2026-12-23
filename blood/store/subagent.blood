@@ -1,0 +1,229 @@
+namespace nf.store
+
+/// A stored spawn, as a sync compares it with what T3 reports now.
+@derive(std.Json, Eq, Show)
+pub struct ExistingSpawn {
+    @std.Json(flatten: true) pub spawn: nf.contracts.SubagentSpawnInput,
+    pub id: str,
+    pub attempt_id: Option<str>,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct PersistedSpawns {
+    pub inserted: i64,
+    pub updated: i64,
+    pub skipped: i64,
+    pub seen: i64,
+}
+
+/// One spawn grouping of an attempt.
+@derive(sql.Row, std.Json, Eq, Show)
+pub struct SpawnGroupRow {
+    pub attempt_id: str,
+    pub kind: Word<nf.contracts.SubagentKind>,
+    pub model: Option<str>,
+    pub count: i64,
+}
+
+@derive(sql.Row, std.Json, Eq, Show)
+pub struct ChildSpawnRow {
+    pub child_t3_thread_id: str,
+    pub attempt_id: str,
+    pub kind: Word<nf.contracts.SubagentKind>,
+    pub model: Option<str>,
+}
+
+@derive(sql.Row, std.Json, Eq, Show)
+pub struct StrategySpawnsRow {
+    pub strategy: Option<Word<nf.contracts.Strategy>>,
+    pub n: i64,
+}
+
+@derive(sql.Row, std.Json, Eq, Show)
+pub struct ContextSpawnsRow {
+    pub context: Word<nf.contracts.ContextMode>,
+    pub n: i64,
+}
+
+pub enum SpawnScope {
+    All,
+    Project { id: str, coordinator_threads: Vec<str> },
+}
+
+@derive(sql.Row)
+priv struct SpawnRow {
+    priv id: str,
+    priv source_key: str,
+    priv parent_t3_thread_id: str,
+    priv parent_run_id: Option<str>,
+    priv child_t3_thread_id: Option<str>,
+    priv provider: Option<str>,
+    priv model: Option<str>,
+    priv kind: Word<nf.contracts.SubagentKind>,
+    priv started_at: str,
+    priv ended_at: Option<str>,
+    priv attempt_id: Option<str>,
+}
+
+@derive(sql.Row)
+priv struct SpawnAttemptRow {
+    priv id: str,
+    priv parent_t3_thread_id: str,
+    priv started_at: str,
+    priv attempt_id: Option<str>,
+}
+
+@derive(sql.Row)
+priv struct CountRow {
+    priv name: Option<str>,
+    priv n: i64,
+}
+
+/// Every stored spawn by its source key.
+pub fn load_existing_spawns() -> Map<str, ExistingSpawn> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let existing: Map<str, ExistingSpawn> = Map.new()
+    for row in rows<SpawnRow>(sql"SELECT id, source_key, parent_t3_thread_id, parent_run_id, child_t3_thread_id,
+        provider, model, kind, started_at, ended_at, attempt_id FROM subagent_spawns")? {
+        let spawn = nf.contracts.SubagentSpawnInput {
+            source_key: row.source_key.clone(),
+            parent_t3_thread_id: row.parent_t3_thread_id.clone(),
+            parent_run_id: row.parent_run_id.clone(),
+            child_t3_thread_id: row.child_t3_thread_id.clone(),
+            provider: row.provider.clone(),
+            model: row.model.clone(),
+            kind: row.kind.value,
+            started_at: row.started_at.clone(),
+            ended_at: row.ended_at.clone(),
+        }
+        existing.insert(row.source_key.clone(), ExistingSpawn { spawn, id: row.id.clone(), attempt_id: row.attempt_id.clone() })
+    }
+    existing
+}
+
+/// App-owned child thread to the attempt that spawned it. Child threads that host an NF attempt are
+/// still listed; `attribute_parent` keeps their events on that attempt.
+pub fn load_child_attempts() -> Map<str, str> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let children: Map<str, str> = Map.new()
+    for row in rows<ChildSpawnRow>(sql"SELECT child_t3_thread_id, attempt_id, kind, model FROM subagent_spawns
+        WHERE kind = 'app_owned' AND child_t3_thread_id IS NOT NULL AND attempt_id IS NOT NULL")? {
+        children.insert(row.child_t3_thread_id.clone(), row.attempt_id.clone())
+    }
+    children
+}
+
+/// The attempt whose window holds the start of a spawn.
+priv fn spawning_attempt(index: nf.domain.AttributionIndex, thread: str, started_at: str) -> Option<str> {
+    nf.domain.attribute(index, .Some(thread.clone()), started_at).attempt_id
+}
+
+/// Insert new spawns and update changed ones by `source_key`; the spawn attempt is re-derived.
+pub fn persist_spawns(spawns: Vec<nf.contracts.SubagentSpawnInput>, mut existing: Map<str, ExistingSpawn>, index: nf.domain.AttributionIndex, created_at: str, dry_run: bool) -> PersistedSpawns needs { sql.Db, nf.sqlite.Info, Records } fails { nf.contracts.NfError } {
+    let done = PersistedSpawns { inserted: 0, updated: 0, skipped: 0, seen: spawns.len().to_i64() }
+    for spawn in spawns {
+        let attempt_id = spawning_attempt(index, spawn.parent_t3_thread_id, spawn.started_at)
+        if existing.lookup(spawn.source_key) is .Some(row) {
+            if row.spawn == spawn && row.attempt_id == attempt_id {
+                done.skipped += 1
+                continue
+            }
+            done.updated += 1
+            if !dry_run {
+                exec(sql"UPDATE subagent_spawns SET parent_t3_thread_id = ${spawn.parent_t3_thread_id},
+                    parent_run_id = ${spawn.parent_run_id}, child_t3_thread_id = ${spawn.child_t3_thread_id},
+                    provider = ${spawn.provider}, model = ${spawn.model}, kind = ${spawn.kind.text()},
+                    started_at = ${spawn.started_at}, ended_at = ${spawn.ended_at}, attempt_id = $attempt_id
+                    WHERE id = ${row.id}")?
+            }
+            existing.insert(spawn.source_key.clone(), ExistingSpawn { spawn: spawn.clone(), id: row.id.clone(), attempt_id })
+            continue
+        }
+        done.inserted += 1
+        if dry_run { continue }
+        let id = Records.fresh_id()?
+        exec(sql"INSERT INTO subagent_spawns (id, source_key, parent_t3_thread_id, parent_run_id, child_t3_thread_id,
+                provider, model, kind, started_at, ended_at, attempt_id, created_at)
+            VALUES ($id, ${spawn.source_key}, ${spawn.parent_t3_thread_id}, ${spawn.parent_run_id}, ${spawn.child_t3_thread_id},
+                ${spawn.provider}, ${spawn.model}, ${spawn.kind.text()}, ${spawn.started_at}, ${spawn.ended_at}, $attempt_id, $created_at)")?
+        existing.insert(spawn.source_key.clone(), ExistingSpawn { spawn: spawn.clone(), id, attempt_id })
+    }
+    done
+}
+
+/// Re-derive `attempt_id` for every spawn: attempt windows may have changed since the last sync.
+pub fn reattribute_spawns(index: nf.domain.AttributionIndex, dry_run: bool) needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    for row in rows<SpawnAttemptRow>(sql"SELECT id, parent_t3_thread_id, started_at, attempt_id FROM subagent_spawns")? {
+        let want = spawning_attempt(index, row.parent_t3_thread_id, row.started_at)
+        if want == row.attempt_id || dry_run { continue }
+        exec(sql"UPDATE subagent_spawns SET attempt_id = $want WHERE id = ${row.id}")?
+    }
+}
+
+/// App-owned child thread to the attempt whose window spawned it.
+pub fn child_attempt_map(index: nf.domain.AttributionIndex, spawns: Vec<nf.contracts.SubagentSpawnInput>) -> Map<str, str> {
+    let children: Map<str, str> = Map.new()
+    for spawn in spawns {
+        if !(spawn.kind is .AppOwned) { continue }
+        let .Some(child) = spawn.child_t3_thread_id.clone() else { continue }
+        if given(spawning_attempt(index, spawn.parent_t3_thread_id, spawn.started_at)) is .Some(id) { children.insert(child, id.clone()) }
+    }
+    children
+}
+
+pub fn select_spawn_groups(attempt_ids: Vec<str>) -> Vec<SpawnGroupRow> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    if attempt_ids.len() == 0 { return [] }
+    rows<SpawnGroupRow>(sql"SELECT attempt_id, kind, model, COUNT(*) AS count FROM subagent_spawns
+        WHERE attempt_id IN ${sql.list(attempt_ids)}
+        GROUP BY attempt_id, kind, model ORDER BY attempt_id, kind, model")?
+}
+
+/// App-owned child threads of these attempts, to group their usage into the spawning spawn.
+pub fn select_child_spawns(attempt_ids: Vec<str>) -> Vec<ChildSpawnRow> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    if attempt_ids.len() == 0 { return [] }
+    rows<ChildSpawnRow>(sql"SELECT child_t3_thread_id, attempt_id, kind, model FROM subagent_spawns
+        WHERE attempt_id IN ${sql.list(attempt_ids)} AND kind = 'app_owned' AND child_t3_thread_id IS NOT NULL")?
+}
+
+priv fn counts(q: sql.Query) -> Map<str, i64> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let out: Map<str, i64> = Map.new()
+    for row in rows<CountRow>(q)? { out.insert(row.name.clone() ?? "(unknown)", row.n) }
+    out
+}
+
+pub fn select_spawn_counts_by_attempt(scope: Scope) -> Map<str, i64> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    match scope {
+        .All => counts(sql"SELECT attempt_id AS name, COUNT(*) AS n FROM subagent_spawns WHERE attempt_id IS NOT NULL GROUP BY attempt_id")?,
+        .Project { id } => counts(sql"SELECT s.attempt_id AS name, COUNT(*) AS n FROM subagent_spawns s
+            JOIN attempts a ON a.id = s.attempt_id JOIN tasks t ON t.id = a.task_id
+            WHERE s.attempt_id IS NOT NULL AND t.project_id = $id GROUP BY s.attempt_id")?,
+    }
+}
+
+/// Spawns per model; one that names no model counts under `(unknown)`.
+pub fn select_spawn_counts_by_model(scope: SpawnScope) -> Map<str, i64> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    match scope {
+        .All => counts(sql"SELECT model AS name, COUNT(*) AS n FROM subagent_spawns GROUP BY model")?,
+        .Project { id, coordinator_threads } => {
+            let parts: Vec<sql.Query> = [sql"t.project_id = $id"]
+            if coordinator_threads.len() > 0 { parts.push(sql"s.parent_t3_thread_id IN ${sql.list(coordinator_threads)}") }
+            counts(sql"SELECT s.model AS name, COUNT(*) AS n FROM subagent_spawns s
+                LEFT JOIN attempts a ON a.id = s.attempt_id LEFT JOIN tasks t ON t.id = a.task_id
+                ${sql.where_clause(sql.or_all(parts))} GROUP BY s.model")?
+        }
+    }
+}
+
+pub fn select_spawn_counts_by_strategy(scope: Scope) -> Vec<StrategySpawnsRow> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    rows<StrategySpawnsRow>(sql"SELECT t.strategy AS strategy, COUNT(*) AS n FROM subagent_spawns s
+        JOIN attempts a ON a.id = s.attempt_id JOIN tasks t ON t.id = a.task_id ${scoped(scope, [])} GROUP BY t.strategy")?
+}
+
+pub fn select_spawn_counts_by_context(scope: Scope) -> Vec<ContextSpawnsRow> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    rows<ContextSpawnsRow>(sql"SELECT a.context_mode AS context, COUNT(*) AS n FROM subagent_spawns s
+        JOIN attempts a ON a.id = s.attempt_id JOIN tasks t ON t.id = a.task_id ${scoped(scope, [])} GROUP BY a.context_mode")?
+}
+
+/// Spawns the coordinator threads made themselves: they belong to no attempt, so no task counts them.
+pub fn select_coordinator_spawn_count(coordinator_threads: Vec<str>) -> i64 needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    if coordinator_threads.len() == 0 { return 0 }
+    number(sql"SELECT COUNT(*) FROM subagent_spawns WHERE parent_t3_thread_id IN ${sql.list(coordinator_threads)}")?
+}

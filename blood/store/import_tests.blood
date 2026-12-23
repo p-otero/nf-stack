@@ -1,0 +1,49 @@
+namespace nf.store
+
+priv fn parsed(json: str) -> std.json.Value { nf.contracts.parse_json(json) ?? std.json.Value.Null }
+
+const OLD_TASKS: str = r#"{"schema_version":"1","coordinator":{"thread_id":"lead"},"tasks":[
+  {"id":"T-002","title":"second","status":"done","depends_on":["T-001"],"superseded_by":"T-009","acceptance":["one",{"check":["a",{"b":1.0}]}],"human_interventions":2},
+  {"id":"T-001","title":"first","accepted_first_pass":true,"evidence":{"x":1},"attempts":[
+    {"kind":"implementation","status":"failed","mechanism":"odd","failure":{"class":"quota","detail":"spent"},"commits":["abc",12]},
+    {"id":"T-001-A2","status":"succeeded","routing":{"mode":"direct","considered":["m1"]},"repair_of":"T-001-A1"},
+    {"id":"T-001-A3","repair_of":"T-001-A8"}]}]}"#
+
+test "an old tasks file is imported once" {
+    provide { nf.sqlite.Sys, nf.sqlite.Open(":memory:", journal_wal: false), std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, Records.Live("m") } {
+        let id = demo()?
+        let result = import_tasks_json(id, parsed(OLD_TASKS))?
+        assert result.schema_version == 1 && result.tasks_created == 2 && result.attempts_created == 3
+        assert result.warnings == [
+            "T-001-A1: unknown mechanism 'odd', recorded as delegate_task",
+            "T-001-A3: no mechanism in source, recorded as delegate_task",
+            "T-001-A3: repair_of T-001-A8 not found, dropped",
+            "T-002: superseded_by T-009 not found, dropped",
+        ]
+        let second = get_task(id, "T-2")?
+        assert second.depends_on == ["T-001"] && second.human_interventions == 2 && second.goal == "second"
+        assert ["${item.text} ${item.result.text()} ${item.evidence.clone() ?? ""}" for item in second.acceptance]
+            == ["one pass imported: task was done in the source file", "a\n{\"b\":1} pass imported: task was done in the source file"]
+        assert get_task(id, "T-1")?.evidence == .Some("{\"x\":1}") && get_project(id)?.coordinator_thread_id == .Some("lead")
+        let attempts = list_attempts(id, "T-1")?
+        assert attempts[0].commits == ["abc", "12"] && attempts[0].failure_detail == .Some("spent") && attempts[1].repair_of == .Some("T-001-A1")
+        assert attempts[1].mechanism is .Direct && attempts[1].fallbacks.len() == 1
+        let again = import_tasks_json(id, parsed(OLD_TASKS))?
+        assert again.tasks_skipped == 2 && again.attempts_skipped == 3 && again.warnings.len() == 0
+    }
+}
+
+test "a file that cannot be read leaves nothing behind" {
+    provide { nf.sqlite.Sys, nf.sqlite.Open(":memory:", journal_wal: false), std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, Records.Live("m") } {
+        let id = demo()?
+        assert refused(try import_tasks_json(id, parsed("[]"))) == "bad_import: tasks.json must be a JSON object"
+        assert refused(try import_tasks_json(id, parsed("{}"))) == "bad_import: unsupported schema_version 'undefined' (expected 1 or 2)"
+        assert refused(try import_tasks_json(id, parsed("{\"schema_version\":3}"))) == "bad_import: unsupported schema_version '3' (expected 1 or 2)"
+        assert refused(try import_tasks_json(id, parsed("{\"schema_version\":2}"))) == "bad_import: tasks.json has no 'tasks' array"
+        let missing_dependency = "{\"schema_version\":2,\"tasks\":[{\"id\":\"T-1\",\"title\":\"a\",\"depends_on\":[7]}]}"
+        assert refused(try import_tasks_json(id, parsed(missing_dependency))) == "bad_key: invalid task key '7' (expected T-001 or T-001)"
+        let unknown = "{\"schema_version\":2,\"tasks\":[{\"id\":\"T-1\",\"title\":\"a\",\"depends_on\":[\"T-7\"]}]}"
+        assert refused(try import_tasks_json(id, parsed(unknown))) == "bad_import: T-001 depends on unknown task T-007"
+        assert list_tasks(.Some(id), .None)?.len() == 0
+    }
+}

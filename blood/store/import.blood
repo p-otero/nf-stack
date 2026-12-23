@@ -1,0 +1,271 @@
+namespace nf.store
+
+/// An import under way: what it counts, and the links that wait for every task to exist.
+priv struct ImportRun {
+    priv project_id: str,
+    priv prefix: str,
+    priv result: nf.contracts.ImportResult,
+    priv links: Vec<PendingLinks>,
+}
+
+priv struct PendingLinks {
+    priv task: TaskNode,
+    priv needs_keys: Vec<str>,
+    priv superseded_by: Option<str>,
+}
+
+priv struct PendingRepair {
+    priv attempt_id: str,
+    priv key: str,
+    priv repair_of: str,
+}
+
+priv fn bad_import(message: str) -> nf.contracts.NfError { rejection("bad_import", message) }
+
+/// `record[key]`, with an absent one as null.
+priv fn member(record: std.json.Value, key: str) -> std.json.Value {
+    if record.get_view(key) is .Some(value) { value.to_owned() } else { .Null }
+}
+
+priv fn list_member(record: std.json.Value, key: str) -> Option<Vec<std.json.Value>> {
+    if member(record, key) is .List { items } { .Some([items[i].clone() for i in 0..items.len()]) } else { .None }
+}
+
+/// `String(value)` in JavaScript.
+priv fn js_string(value: std.json.Value) -> str {
+    match value {
+        .Null => "null",
+        .Bool { value } => if value { "true" } else { "false" },
+        .Number { .. } => nf.contracts.encode(value),
+        .Str { value } => value.clone(),
+        .List { items } => std.text.join([if items[i].is_null() { "" } else { js_string(items[i]) } for i in 0..items.len()], ","),
+        .Object { .. } => "[object Object]",
+    }
+}
+
+/// A plain value as text; a blank one, a list and an object are absent.
+priv fn plain(value: std.json.Value) -> Option<str> {
+    match value {
+        .Str { value } => if nf.domain.js_trim(value).is_empty() { .None } else { .Some(value.clone()) },
+        .Bool { .. } | .Number { .. } => .Some(js_string(value)),
+        _ => .None,
+    }
+}
+
+priv fn field(record: std.json.Value, key: str) -> Option<str> { plain(member(record, key)) }
+
+/// Free text that older files sometimes hold as a list or an object.
+priv fn flat(value: std.json.Value) -> Option<str> {
+    match value {
+        .Null => .None,
+        .Str { .. } => plain(value),
+        .List { items } => {
+            let parts = [items[i].as_str() ?? nf.contracts.encode(items[i]) for i in 0..items.len()]
+            if parts.len() == 0 { .None } else { .Some(std.text.join(parts, "\n")) }
+        }
+        _ => .Some(nf.contracts.encode(value)),
+    }
+}
+
+priv fn flat_field(record: std.json.Value, key: str) -> Option<str> { flat(member(record, key)) }
+
+/// The first of `keys` that holds something other than null.
+priv fn first_member(record: std.json.Value, keys: Vec<str>) -> std.json.Value {
+    for key in keys {
+        let value = member(record, key)
+        if !value.is_null() { return value }
+    }
+    .Null
+}
+
+priv fn schema_version(record: std.json.Value) -> i64 fails { nf.contracts.NfError } {
+    let stored = member(record, "schema_version")
+    let version = std.num.parse_f64(nf.domain.js_trim(js_string(stored))) ?? 0.0
+    if version == 1.0 || stored.as_bool() == .Some(true) { return 1 }
+    if version == 2.0 { return 2 }
+    let said = if record.get_view("schema_version") is .None { "undefined" } else { js_string(stored) }
+    fail bad_import("unsupported schema_version '$said' (expected 1 or 2)")
+}
+
+/// Import a parsed `.nf/tasks.json` (schema v1 or v2) into the store. Idempotent by project, task key
+/// and attempt key: existing records are left untouched. All or nothing.
+pub fn import_tasks_json(project_id: str, input: std.json.Value) -> nf.contracts.ImportResult needs { Store, std.sys.Fs } fails { nf.contracts.NfError } {
+    if !input.is_object() { fail bad_import("tasks.json must be a JSON object") }
+    let version = schema_version(input)?
+    let .Some(tasks) = list_member(input, "tasks") else { fail bad_import("tasks.json has no 'tasks' array") }
+    let run = ImportRun {
+        project_id: project_id.clone(),
+        prefix: get_project(project_id)?.prefix.clone(),
+        result: nf.contracts.ImportResult { schema_version: version, tasks_created: 0, tasks_skipped: 0, attempts_created: 0, attempts_skipped: 0, warnings: [] },
+        links: [],
+    }
+    transaction { tx => provide { sql.InTx(tx) } { import_all(mut run, input, tasks)? } }?
+    run.result.clone()
+}
+
+priv fn import_all(mut run: ImportRun, doc: std.json.Value, tasks: Vec<std.json.Value>) needs { Store, std.sys.Fs } fails { nf.contracts.NfError } {
+    if nf.domain.object_field(doc, "coordinator") is .Some(coordinator) { import_coordinator(run.project_id, coordinator)? }
+    for i in 0..tasks.len() { import_task(mut run, "tasks[$i]", tasks[i])? }
+    for links in run.links.clone() { link_imported(mut run, links)? }
+}
+
+/// What `source` gives for a field the store does not hold yet.
+priv fn missing(held: Option<str>, source: std.json.Value, key: str) -> Option<str> {
+    if given(held) is .Some(_) { .None } else { field(source, key) }
+}
+
+/// Registering again only fills the coordinator fields the store does not know yet.
+priv fn import_coordinator(project_id: str, coordinator: std.json.Value) needs { Store, std.sys.Fs } fails { nf.contracts.NfError } {
+    let project = get_project(project_id)?
+    let _ = register_project(RegisterProjectInput {
+        root_path: project.root_path.clone(),
+        coordinator_environment_id: missing(project.coordinator_environment_id, coordinator, "environment_id"),
+        coordinator_thread_id: missing(project.coordinator_thread_id, coordinator, "thread_id"),
+        coordinator_thread_link: missing(project.coordinator_thread_link, coordinator, "thread_link"),
+    })?
+}
+
+priv fn import_task(mut run: ImportRun, place: str, raw: std.json.Value) needs { Store } fails { nf.contracts.NfError } {
+    if !raw.is_object() { fail bad_import("$place is not an object") }
+    let .Some(raw_id) = field(raw, "id") else { fail bad_import("$place has no id") }
+    let key = nf.domain.normalize_task_key(run.prefix, raw_id)?
+    let .Some(seq) = nf.domain.task_seq(key) else { fail bad_import("$place has an invalid key '$key'") }
+    let known_id = task_id_of(run.project_id, key)?
+    let task = if known_id is .Some(id) {
+        run.result.tasks_skipped += 1
+        TaskNode { id: id.clone(), key }
+    } else {
+        create_imported(mut run, key, seq, raw)?
+    }
+    let attempts = list_member(raw, "attempts") ?? []
+    let repairs: Vec<PendingRepair> = []
+    for i in 0..attempts.len() { import_attempt(mut run, mut repairs, task, i.to_i64(), attempts[i])? }
+    for repair in repairs {
+        let seq = nf.domain.split_attempt_key(repair.repair_of)?.seq
+        if one_cell(sql"SELECT id AS cell FROM attempts WHERE task_id = ${task.id} AND seq = $seq")? is .Some(target) {
+            exec(sql"UPDATE attempts SET repair_of = $target WHERE id = ${repair.attempt_id}")?
+        } else {
+            run.result.warnings.push("${repair.key}: repair_of ${repair.repair_of} not found, dropped")
+        }
+    }
+}
+
+priv fn create_imported(mut run: ImportRun, key: str, seq: i64, raw: std.json.Value) -> TaskNode needs { Store } fails { nf.contracts.NfError } {
+    let status: nf.contracts.TaskStatus = nf.domain.one_of("$key status", .Some(field(raw, "status") ?? "todo"))?
+    let .Some(title) = field(raw, "title") else { fail bad_import("$key has no title") }
+    let goal = field(raw, "goal") ?? title.clone()
+    let mode = word_of<nf.contracts.AnalysisMode>("$key analysis_mode", field(raw, "analysis_mode"))?
+    let first_pass: Option<i64> = if member(raw, "accepted_first_pass").as_bool() is .Some(flag) { .Some(if flag { 1 } else { 0 }) } else { .None }
+    let interventions = member(raw, "human_interventions").as_f64() ?? 0.0
+    let counted: i64 = if interventions > 0.0 && interventions == interventions.floor() { interventions.to_i64() } else { 0 }
+    let blocker = nf.domain.to_json(member(raw, "blocker"))
+    let id = Records.fresh_id()?
+    let now = now_text()
+    let created_at = field(raw, "created_at")
+    exec(sql"INSERT INTO tasks (id, machine_id, project_id, seq, key, title, goal, status, profile, analysis_mode, authorization,
+            decision_needed, blocker, evidence, accepted_first_pass, human_interventions, source, design_ref, created_at, updated_at)
+        VALUES ($id, ${Records.machine()}, ${run.project_id}, $seq, $key, $title, $goal, ${status.text()}, ${field(raw, "profile")}, $mode,
+            ${flat_field(raw, "authorization")}, ${flat_field(raw, "decision_needed")}, $blocker, ${flat_field(raw, "evidence")},
+            $first_pass, $counted, ${field(raw, "source")}, ${field(raw, "design_ref")}, ${created_at.clone() ?? now.clone()},
+            ${either(field(raw, "updated_at"), created_at) ?? now.clone()})")?
+    let acceptance = list_member(raw, "acceptance") ?? []
+    for i in 0..acceptance.len() { import_acceptance(id, key, i.to_i64() + 1, acceptance[i], status is .Done)? }
+    let _ = event(id, "imported", .System, EventExtra { to: .Some(status.text()), note: .Some("from tasks.json") })?
+    let needs_keys: Vec<str> = []
+    for needed in list_member(raw, "depends_on") ?? [] { needs_keys.push(nf.domain.normalize_task_key(run.prefix, js_string(needed))?) }
+    let successor: Option<str> = if field(raw, "superseded_by") is .Some(other) { .Some(nf.domain.normalize_task_key(run.prefix, other)?) } else { .None }
+    run.links.push(PendingLinks { task: TaskNode { id: id.clone(), key: key.clone() }, needs_keys, superseded_by: successor })
+    run.result.tasks_created += 1
+    TaskNode { id, key: key.clone() }
+}
+
+/// An item without a result was accepted under the old contract when its task is done, which keeps
+/// the rule that a done task has every item passing.
+priv fn import_acceptance(task_id: str, key: str, position: i64, item: std.json.Value, done: bool) needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let written = if item.is_object() { first_member(item, ["text", "check", "description"]) } else { item.clone() }
+    let .Some(text) = flat(written) else { fail bad_import("$key acceptance #$position is empty") }
+    let stated = field(item, "result")
+    let evidence = flat_field(item, "evidence")
+    if stated is .None && done && evidence is .None { evidence = .Some("imported: task was done in the source file") }
+    let result: nf.contracts.AcceptanceResult = nf.domain.one_of("$key acceptance result", .Some(stated ?? (if done { "pass" } else { "unverified" })))?
+    exec(sql"INSERT INTO task_acceptance (task_id, position, text, result, evidence) VALUES ($task_id, $position, $text, ${result.text()}, $evidence)")?
+}
+
+/// The attempt's number: the one its id names, else its place in the list.
+priv fn imported_seq(run: ImportRun, task: TaskNode, place: str, index: i64, raw: std.json.Value) -> i64 fails { nf.contracts.NfError } {
+    let .Some(id) = field(raw, "id") else { return index + 1 }
+    let parts = nf.domain.split_attempt_key(id)?
+    if nf.domain.normalize_task_key(run.prefix, parts.task_ref)? != task.key { fail bad_import("$place: id $id does not belong to ${task.key}") }
+    parts.seq
+}
+
+priv fn imported_mechanism(mut run: ImportRun, key: str, raw: std.json.Value, routing: std.json.Value) -> nf.contracts.Mechanism {
+    let named = either(field(raw, "mechanism"), either(field(routing, "mechanism"), either(field(routing, "mode"), field(routing, "delegated_mode"))))
+    let .Some(word) = named else {
+        run.result.warnings.push("$key: no mechanism in source, recorded as delegate_task")
+        return .DelegateTask
+    }
+    let found: Option<nf.contracts.Mechanism> = nf.contracts.parse(word)
+    if found is .Some(mechanism) { return mechanism }
+    run.result.warnings.push("$key: unknown mechanism '$word', recorded as delegate_task")
+    .DelegateTask
+}
+
+priv fn import_attempt(mut run: ImportRun, mut repairs: Vec<PendingRepair>, task: TaskNode, index: i64, raw: std.json.Value) needs { Store } fails { nf.contracts.NfError } {
+    let place = "${task.key} attempts[$index]"
+    if !raw.is_object() { fail bad_import("$place is not an object") }
+    let seq = imported_seq(run, task, place, index, raw)?
+    let key = nf.domain.format_attempt_key(task.key, seq)
+    if exists(sql"SELECT 1 AS found FROM attempts WHERE task_id = ${task.id} AND seq = $seq")? {
+        run.result.attempts_skipped += 1
+        return
+    }
+    let routing = nf.domain.object_field(raw, "routing") ?? std.json.Value.Null
+    let mechanism = imported_mechanism(mut run, key, raw, routing)
+    let kind: nf.contracts.AttemptKind = nf.domain.one_of("$key kind", .Some(field(raw, "kind") ?? "implementation"))?
+    let status: nf.contracts.AttemptStatus = nf.domain.one_of("$key status", .Some(field(raw, "status") ?? "unknown"))?
+    let context: nf.contracts.ContextMode = nf.domain.one_of("$key context_mode", .Some(field(raw, "context_mode") ?? "fresh"))?
+    let started = field(raw, "started_at") ?? now_text()
+    let fallbacks = list_member(raw, "fallbacks") ?? (list_member(routing, "considered") ?? [])
+    let failure = member(raw, "failure")
+    let failure_detail = if failure.is_object() { flat(first_member(failure, ["evidence", "detail"])) } else { flat(failure) }
+    let reason = either(flat_field(raw, "reason"), either(flat_field(routing, "reason"), flat_field(routing, "selection_reason")))
+    let id = Records.fresh_id()?
+    exec(sql"INSERT INTO attempts (id, machine_id, task_id, seq, key, kind, status, mechanism, environment_id, thread_id, thread_link,
+            t3_task_id, client_request_id, provider_instance_id, model, options, executed_model, profile, reason, fallbacks,
+            context_mode, source_thread_id, started_at, ended_at, base_commit, worktree, branch, pr_url, diff_location, outcome,
+            failure_class, failure_detail, retry_at, last_verified, remaining, updated_at)
+        VALUES ($id, ${Records.machine()}, ${task.id}, $seq, $key, ${kind.text()}, ${status.text()}, ${mechanism.text()},
+            ${field(raw, "environment_id")}, ${field(raw, "thread_id")}, ${field(raw, "thread_link")},
+            ${either(field(raw, "t3_task_id"), field(raw, "task_id"))}, ${field(raw, "client_request_id")},
+            ${field(raw, "provider_instance_id")}, ${field(raw, "model")}, ${nf.domain.to_json(member(raw, "options"))},
+            ${field(raw, "executed_model")}, ${either(field(raw, "profile"), field(routing, "profile"))}, $reason, ${nf.contracts.encode(fallbacks)},
+            ${context.text()}, ${field(raw, "source_thread_id")}, $started, ${field(raw, "ended_at")}, ${field(raw, "base_commit")},
+            ${field(raw, "worktree")}, ${field(raw, "branch")}, ${either(field(raw, "pr_url"), field(raw, "pr"))},
+            ${either(field(raw, "diff_location"), field(raw, "diff"))}, ${flat_field(raw, "outcome")}, ${field(failure, "class")},
+            $failure_detail, ${field(raw, "retry_at")}, ${flat_field(raw, "last_verified")}, ${flat_field(raw, "remaining")}, $started)")?
+    let commits = list_member(raw, "commits") ?? []
+    for i in 0..commits.len() {
+        exec(sql"INSERT INTO attempt_commits (attempt_id, position, sha) VALUES ($id, ${i.to_i64() + 1}, ${js_string(commits[i])})")?
+    }
+    if field(raw, "repair_of") is .Some(repaired) { repairs.push(PendingRepair { attempt_id: id, key, repair_of: repaired.clone() }) }
+    run.result.attempts_created += 1
+}
+
+priv fn task_id_of(project_id: str, key: str) -> Option<str> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    one_cell(sql"SELECT id AS cell FROM tasks WHERE project_id = $project_id AND key = $key")?
+}
+
+/// Dependencies and supersession need every task to exist first.
+priv fn link_imported(mut run: ImportRun, links: PendingLinks) needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    for key in links.needs_keys {
+        let .Some(id) = task_id_of(run.project_id, key)? else { fail bad_import("${links.task.key} depends on unknown task $key") }
+        insert_dependency(links.task, TaskNode { id, key: key.clone() }, .Needs)?
+    }
+    let .Some(successor) = links.superseded_by.clone() else { return }
+    if task_id_of(run.project_id, successor)? is .Some(id) {
+        exec(sql"UPDATE tasks SET superseded_by = $id WHERE id = ${links.task.id}")?
+    } else {
+        run.result.warnings.push("${links.task.key}: superseded_by $successor not found, dropped")
+    }
+}

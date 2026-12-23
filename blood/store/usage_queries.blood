@@ -1,0 +1,269 @@
+namespace nf.store
+
+/// Every project, or one.
+pub enum Scope {
+    All,
+    Project { id: str },
+}
+
+pub enum StatsScope {
+    All,
+    Project { id: str, coordinator_threads: Vec<str> },
+    Attempts { ids: Vec<str> },
+}
+
+/// A stored event joined with its attempt and task, as stats need it.
+@derive(sql.Row, std.Json, Eq, Show)
+pub struct StatsEventRow {
+    pub source_key: str,
+    pub ts: str,
+    pub model: Option<str>,
+    pub bucket: Word<nf.contracts.UsageBucket>,
+    pub is_subagent: i64,
+    pub cost_usd: Option<f64>,
+    pub cost_quality: Word<nf.contracts.CostQuality>,
+    /// The layer the cost estimate came from (`litellm`, `openrouter`, `manual`) or `pi`.
+    pub price_source: Option<str>,
+    pub input_tokens: Option<i64>,
+    pub output_tokens: Option<i64>,
+    pub cache_read_tokens: Option<i64>,
+    pub cache_write_tokens: Option<i64>,
+    pub reasoning_tokens: Option<i64>,
+    pub attempt_id: Option<str>,
+    pub parent_attempt_id: Option<str>,
+    pub t3_thread_id: Option<str>,
+    /// The task of the event's attempt, or of the attempt that spawned it; the next fields alike.
+    pub task_id: Option<str>,
+    pub attempt_coordinator_model: Option<str>,
+    pub attempt_key: Option<str>,
+    pub task_key: Option<str>,
+    pub profile: Option<str>,
+    /// Set when the event's attempt repairs another one: its cost is repair, not base.
+    pub attempt_repair_of: Option<str>,
+    pub context_mode: Option<Word<nf.contracts.ContextMode>>,
+}
+
+@derive(sql.Row, std.Json, Eq, Show)
+pub struct StrategyTaskRow {
+    pub strategy: Option<Word<nf.contracts.Strategy>>,
+    pub tasks: i64,
+    /// Accepted tasks that have a first-pass verdict: the rate's denominator.
+    pub n: i64,
+    pub first_pass: i64,
+}
+
+/// A task as the telemetry view groups it.
+@derive(sql.Row, std.Json, Eq, Show)
+pub struct TelemetryTaskRow {
+    pub id: str,
+    pub key: str,
+    pub title: str,
+    pub strategy: Option<Word<nf.contracts.Strategy>>,
+    pub profile: Option<str>,
+    pub status: Word<nf.contracts.TaskStatus>,
+    /// 1, 0 or none: no verdict yet.
+    pub accepted_first_pass: Option<i64>,
+}
+
+/// An attempt of the scope, to attribute spawns and repairs to the task that owns it.
+@derive(sql.Row, std.Json, Eq, Show)
+pub struct ScopeAttemptRow {
+    pub id: str,
+    pub task_id: str,
+    pub repair_of: Option<str>,
+    pub coordinator_model: Option<str>,
+    pub context_mode: Word<nf.contracts.ContextMode>,
+}
+
+@derive(sql.Row, std.Json, Eq, Show)
+pub struct CostRow {
+    pub cost_usd: Option<f64>,
+    pub cost_quality: Word<nf.contracts.CostQuality>,
+    pub price_source: Option<str>,
+}
+
+@derive(sql.Row, std.Json, Eq, Show)
+pub struct StrategyCostRow {
+    pub strategy: Option<Word<nf.contracts.Strategy>>,
+    pub cost_usd: Option<f64>,
+    pub cost_quality: Word<nf.contracts.CostQuality>,
+    pub price_source: Option<str>,
+}
+
+@derive(sql.Row, std.Json, Eq, Show)
+pub struct ContextTaskRow {
+    pub context: Word<nf.contracts.ContextMode>,
+    pub tasks: i64,
+    /// Accepted tasks that have a first-pass verdict: the rate's denominator.
+    pub n: i64,
+    pub first_pass: i64,
+}
+
+@derive(sql.Row, std.Json, Eq, Show)
+pub struct ContextCostRow {
+    pub context: Word<nf.contracts.ContextMode>,
+    pub cost_usd: Option<f64>,
+    pub cost_quality: Word<nf.contracts.CostQuality>,
+    pub price_source: Option<str>,
+}
+
+@derive(sql.Row, std.Json, Eq, Show)
+pub struct ReviewDecisionRow {
+    pub task_id: str,
+    /// The decision JSON; none for a task without a `review_decision` event.
+    pub note: Option<str>,
+    pub accepted_first_pass: Option<i64>,
+}
+
+@derive(sql.Row, std.Json, Eq, Show)
+pub struct TaskRepairRow {
+    pub task_id: str,
+    pub repairs: i64,
+}
+
+@derive(sql.Row, std.Json, Eq, Show)
+pub struct TaskAttemptWindowRow {
+    pub task_id: str,
+    pub started_at: str,
+    pub ended_at: Option<str>,
+    pub provider_instance_id: Option<str>,
+    pub model: Option<str>,
+    pub executed_model: Option<str>,
+    /// Stored JSON of the routes the attempt fell back to; decoded by the caller.
+    pub fallbacks: Option<str>,
+}
+
+@derive(sql.Row)
+priv struct AcceptedAtRow {
+    priv task_id: str,
+    priv at: str,
+}
+
+/// The `WHERE` of tasks `t` in the scope that also meet `others`.
+priv fn scoped(scope: Scope, others: Vec<sql.Query>) -> sql.Query {
+    let parts = others.clone()
+    if scope is .Project { id } { parts.push(sql"t.project_id = $id") }
+    sql.where_all(parts)
+}
+
+/// Every task of the scope, open ones included: telemetry rows group tasks, not only usage.
+pub fn select_telemetry_tasks(scope: Scope) -> Vec<TelemetryTaskRow> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    rows<TelemetryTaskRow>(sql"SELECT t.id, t.key, t.title, t.strategy, t.profile, t.status, t.accepted_first_pass
+        FROM tasks t ${scoped(scope, [])}")?
+}
+
+pub fn select_scope_attempts(scope: Scope) -> Vec<ScopeAttemptRow> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    rows<ScopeAttemptRow>(sql"SELECT a.id, a.task_id, a.repair_of, a.coordinator_model, a.context_mode
+        FROM attempts a JOIN tasks t ON t.id = a.task_id ${scoped(scope, [])}")?
+}
+
+/// The coordinator threads' own usage. It belongs to no task, so no strategy or task row covers it.
+pub fn select_coordination_costs(coordinator_threads: Vec<str>) -> Vec<CostRow> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    if coordinator_threads.len() == 0 { return [] }
+    rows<CostRow>(sql"SELECT e.cost_usd, e.cost_quality, e.price_source FROM usage_events e
+        WHERE e.bucket = 'coordination' AND e.t3_thread_id IN ${sql.list(coordinator_threads)}")?
+}
+
+/// Task counts and first-pass verdicts per strategy; none is its own group.
+pub fn select_strategy_tasks(scope: Scope) -> Vec<StrategyTaskRow> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    rows<StrategyTaskRow>(sql"SELECT t.strategy AS strategy, COUNT(*) AS tasks,
+            SUM(CASE WHEN t.accepted_first_pass IS NOT NULL THEN 1 ELSE 0 END) AS n,
+            SUM(CASE WHEN t.accepted_first_pass = 1 THEN 1 ELSE 0 END) AS first_pass
+        FROM tasks t ${scoped(scope, [])} GROUP BY t.strategy")?
+}
+
+/// What reaching acceptance cost under each strategy: one row per priced or unpriced event.
+pub fn select_strategy_costs(scope: Scope) -> Vec<StrategyCostRow> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    rows<StrategyCostRow>(sql"SELECT t.strategy AS strategy, e.cost_usd AS cost_usd,
+            e.cost_quality AS cost_quality, e.price_source AS price_source
+        FROM usage_events e
+        JOIN attempts a ON a.id = COALESCE(e.attempt_id, e.parent_attempt_id)
+        JOIN tasks t ON t.id = a.task_id ${scoped(scope, [sql"t.status = 'done'"])}")?
+}
+
+/// Task counts and first-pass verdicts per attempt context transfer; a task may be in several.
+pub fn select_context_tasks(scope: Scope) -> Vec<ContextTaskRow> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    rows<ContextTaskRow>(sql"SELECT a.context_mode AS context,
+            COUNT(DISTINCT t.id) AS tasks,
+            COUNT(DISTINCT CASE WHEN t.accepted_first_pass IS NOT NULL THEN t.id END) AS n,
+            COUNT(DISTINCT CASE WHEN t.accepted_first_pass = 1 THEN t.id END) AS first_pass
+        FROM attempts a JOIN tasks t ON t.id = a.task_id ${scoped(scope, [])} GROUP BY a.context_mode")?
+}
+
+/// What attempts of each context cost on tasks that reached acceptance.
+pub fn select_context_costs(scope: Scope) -> Vec<ContextCostRow> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    rows<ContextCostRow>(sql"SELECT a.context_mode AS context, e.cost_usd AS cost_usd,
+            e.cost_quality AS cost_quality, e.price_source AS price_source
+        FROM usage_events e
+        JOIN attempts a ON a.id = COALESCE(e.attempt_id, e.parent_attempt_id)
+        JOIN tasks t ON t.id = a.task_id ${scoped(scope, [sql"t.status = 'done'"])}")?
+}
+
+/// Every task of the scope with its latest `review_decision` event, if it has one: ids are
+/// monotonic, so the highest one is the newest decision.
+pub fn select_review_decisions(scope: Scope) -> Vec<ReviewDecisionRow> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    rows<ReviewDecisionRow>(sql"SELECT t.id AS task_id, e.note AS note, t.accepted_first_pass AS accepted_first_pass
+        FROM tasks t
+        LEFT JOIN (SELECT r.task_id AS task_id, MAX(r.id) AS id FROM task_events r
+            WHERE r.kind = 'review_decision' GROUP BY r.task_id) AS newest ON newest.task_id = t.id
+        LEFT JOIN task_events e ON e.id = newest.id ${scoped(scope, [])}")?
+}
+
+/// Repair attempts per task of the scope.
+pub fn select_task_repairs(scope: Scope) -> Vec<TaskRepairRow> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    rows<TaskRepairRow>(sql"SELECT a.task_id AS task_id, COUNT(*) AS repairs
+        FROM attempts a JOIN tasks t ON t.id = a.task_id ${scoped(scope, [sql"a.repair_of IS NOT NULL"])}
+        GROUP BY a.task_id")?
+}
+
+/// The attempts of these tasks, as wall time needs them: their spans and routes.
+pub fn select_task_attempt_windows(task_ids: Vec<str>) -> Vec<TaskAttemptWindowRow> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    if task_ids.len() == 0 { return [] }
+    rows<TaskAttemptWindowRow>(sql"SELECT task_id, started_at, ended_at, provider_instance_id, model, executed_model, fallbacks
+        FROM attempts WHERE task_id IN ${sql.list(task_ids)} ORDER BY task_id, started_at, id")?
+}
+
+/// When each of these tasks last reached done; a task never accepted has no entry.
+pub fn select_task_acceptances(task_ids: Vec<str>) -> Map<str, str> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let out: Map<str, str> = Map.new()
+    if task_ids.len() == 0 { return out }
+    for row in rows<AcceptedAtRow>(sql"SELECT task_id, MAX(created_at) AS at FROM task_events
+        WHERE to_status = 'done' AND task_id IN ${sql.list(task_ids)} GROUP BY task_id")? {
+        out.insert(row.task_id.clone(), row.at.clone())
+    }
+    out
+}
+
+pub fn select_stats_events(scope: StatsScope) -> Vec<StatsEventRow> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let filter = match scope {
+        .All => sql"",
+        .Project { id, coordinator_threads } => {
+            let parts: Vec<sql.Query> = [
+                sql"e.attempt_id IS NOT NULL AND t.project_id = $id",
+                sql"e.parent_attempt_id IS NOT NULL AND pt.project_id = $id",
+            ]
+            if coordinator_threads.len() > 0 {
+                parts.push(sql"e.bucket = 'coordination' AND e.t3_thread_id IN ${sql.list(coordinator_threads)}")
+            }
+            sql.where_clause(sql.or_all(parts))
+        }
+        .Attempts { ids } => {
+            if ids.len() == 0 { return [] }
+            sql.where_clause(sql.or_all([sql"e.attempt_id IN ${sql.list(ids)}", sql"e.parent_attempt_id IN ${sql.list(ids)}"]))
+        }
+    }
+    rows<StatsEventRow>(sql"SELECT e.source_key, e.ts, e.model, e.bucket, e.is_subagent, e.cost_usd, e.cost_quality,
+            e.price_source, e.input_tokens, e.output_tokens, e.cache_read_tokens, e.cache_write_tokens,
+            e.reasoning_tokens, e.attempt_id, e.parent_attempt_id, e.t3_thread_id,
+            COALESCE(t.id, pt.id) AS task_id,
+            COALESCE(a.coordinator_model, pa.coordinator_model) AS attempt_coordinator_model,
+            COALESCE(a.key, pa.key) AS attempt_key, COALESCE(t.key, pt.key) AS task_key,
+            COALESCE(a.profile, pa.profile, t.profile, pt.profile) AS profile,
+            COALESCE(a.repair_of, pa.repair_of) AS attempt_repair_of,
+            COALESCE(a.context_mode, pa.context_mode) AS context_mode
+        FROM usage_events e
+        LEFT JOIN attempts a ON a.id = e.attempt_id
+        LEFT JOIN tasks t ON t.id = a.task_id
+        LEFT JOIN attempts pa ON pa.id = e.parent_attempt_id
+        LEFT JOIN tasks pt ON pt.id = pa.task_id $filter")?
+}

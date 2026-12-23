@@ -21,7 +21,7 @@ impl<T: nf.contracts.Literal + Copy> sql.FromVal for Word<T> {
     }
 }
 
-priv fn known<T: Copy>(word: Option<Word<T>>) -> Option<T> {
+pub fn known<T: Copy>(word: Option<Word<T>>) -> Option<T> {
     if word is .Some(w) { .Some(w.value) } else { .None }
 }
 
