@@ -1,0 +1,242 @@
+namespace nf.view
+
+/// The criteria as the lists show them. A result from before the latest attempt reads as not
+/// verified, and says what it was.
+pub fn with_stale_acceptance(items: Vec<nf.contracts.AcceptanceItemView>) -> Vec<nf.contracts.AcceptanceItemView> {
+    let out: Vec<nf.contracts.AcceptanceItemView> = []
+    for item in items {
+        let shown = item.clone()
+        if item.staleSince is .Some(since) {
+            let result = match item.result {
+                .Pass => "passed",
+                .Fail => "failed",
+                .Unverified => "not verified",
+            }
+            let on = if item.attempt is .Some(attempt) { " on $attempt" } else { "" }
+            let origin = "Stale: $result$on, before $since started."
+            shown.result = .Unverified
+            shown.evidence = .Some(if item.evidence is .Some(evidence) { "$origin $evidence" } else { origin })
+        }
+        out.push(shown)
+    }
+    out
+}
+
+@derive(std.Json, Eq, Copy, Show)
+pub struct AcceptanceCounts {
+    pub pass: i64 = 0,
+    pub fail: i64 = 0,
+    pub unverified: i64 = 0,
+}
+
+pub fn AcceptanceCounts.of(items: Vec<nf.contracts.AcceptanceItemView>) -> AcceptanceCounts {
+    let out = AcceptanceCounts {}
+    for item in items {
+        match item.result {
+            .Pass => { out.pass += 1 }
+            .Fail => { out.fail += 1 }
+            .Unverified => { out.unverified += 1 }
+        }
+    }
+    out
+}
+
+pub fn AcceptanceCounts.total(counts: AcceptanceCounts) -> i64 { counts.pass + counts.fail + counts.unverified }
+
+/// `1 of 3 passed, 1 failed`
+pub fn AcceptanceCounts.text(counts: AcceptanceCounts) -> str {
+    let passed = "${counts.pass} of ${counts.total()} passed"
+    if counts.fail > 0 { "$passed, ${counts.fail} failed" } else { passed }
+}
+
+/// A message to a coordinator on its way: a task's notice, or one of answers.
+@derive(std.Json, Eq, Show)
+pub struct Delivery {
+    pub state: nf.contracts.CoordinatorNoticeState,
+    pub delivery: Option<nf.contracts.NoticeDelivery>,
+    pub reason: Option<str>,
+}
+
+pub fn Delivery.of(notice: nf.contracts.TaskNoticeView) -> Delivery {
+    Delivery { state: notice.state, delivery: notice.delivery, reason: notice.reason.clone() }
+}
+
+pub fn Delivery.is_waiting(shown: Delivery) -> bool { shown.state == .Pending || shown.state == .Sending }
+
+/// Only a failed or an expired message is sent again by a person.
+pub fn Delivery.may_retry(shown: Delivery) -> bool { shown.state == .Failed || shown.state == .Expired }
+
+pub fn Delivery.text(shown: Delivery) -> str {
+    if shown.state == .Sent {
+        return if shown.delivery == .Some(.Queued) { "Coordinator notified (queued after its current turn)" } else { "Coordinator notified" }
+    }
+    if shown.is_waiting() { return "Notifying coordinator…" }
+    let reason = if shown.reason is .Some(given) { given.clone() } else {
+        match shown.state {
+            .NoCoordinator => "no coordinator registered — run `nf coordinator register`",
+            .Expired => "it was not delivered within 24 hours",
+            _ => "it was not delivered",
+        }
+    }
+    "Not notified: $reason"
+}
+
+pub fn Delivery.tone(shown: Delivery) -> BadgeTone {
+    if shown.state == .Sent { return .Success }
+    if shown.is_waiting() { .Info } else { .Warning }
+}
+
+/// Pressing "Notify again": until the board brings another notice, the pressed one reads as waiting.
+@derive(Eq, Show)
+pub struct NoticePress {
+    pub pressed: Option<nf.contracts.TaskNoticeView> = .None,
+    pub error: Option<str> = .None,
+}
+
+pub fn NoticePress.press(mut press: NoticePress, notice: nf.contracts.TaskNoticeView) {
+    press.pressed = .Some(notice.clone())
+    press.error = .None
+}
+
+/// The answer to a press that did not go well. After a good one the board is read again.
+pub fn NoticePress.failed(mut press: NoticePress, message: str) {
+    press.pressed = .None
+    press.error = .Some(message.clone())
+}
+
+pub fn NoticePress.is_waiting(press: NoticePress, notice: nf.contracts.TaskNoticeView) -> bool {
+    if press.pressed is .Some(pressed) { pressed == notice } else { false }
+}
+
+pub fn NoticePress.shown(press: NoticePress, notice: nf.contracts.TaskNoticeView) -> Delivery {
+    let out = Delivery.of(notice)
+    if press.is_waiting(notice) {
+        out.state = .Pending
+        out.reason = .None
+    }
+    out
+}
+
+/// The attachments of one attempt; one recorded before they carried it has none.
+@derive(std.Json, Eq, Show)
+pub struct AttachmentGroup {
+    pub attempt: Option<str>,
+    pub attachments: Vec<nf.contracts.AttachmentView>,
+}
+
+/// `BX-001-A1 · 2 attachments`
+pub fn AttachmentGroup.text(group: AttachmentGroup) -> str {
+    "${group.attempt ?? "Earlier"} · ${plain_count(group.attachments.len().to_i64(), "attachment", "attachments")}"
+}
+
+/// The attachments by attempt with the latest first, which is the only one that starts open.
+pub fn attachment_groups(task: nf.contracts.TaskView) -> Vec<AttachmentGroup> {
+    let keys: Vec<str> = []
+    let groups: Map<str, Vec<nf.contracts.AttachmentView>> = Map.new()
+    for attachment in task.attachments ?? [] {
+        let key = "${attachment.attempt ?? ""}"
+        if !groups.contains(key) { keys.push(key.clone()) }
+        groups.push_entry(key, attachment.clone())
+    }
+    let ordered: Vec<str> = [attempt.id.clone() for attempt in task.attempts if groups.contains(attempt.id)]
+    for key in keys {
+        let known = false
+        for attempt in task.attempts { if attempt.id == key { known = true } }
+        if !known { ordered.push(key.clone()) }
+    }
+    let out: Vec<AttachmentGroup> = []
+    let at = ordered.len()
+    while at > 0 {
+        at -= 1
+        let key = ordered[at].clone()
+        out.push(AttachmentGroup { attempt: if key.is_empty() { .None } else { .Some(key.clone()) }, attachments: groups.lookup(key) ?? [] })
+    }
+    out
+}
+
+pub fn awaits_approval(task: nf.contracts.TaskView) -> bool { task.awaitingApproval == .Some(true) }
+
+/// What the detail shows between the goal and the activity, or nothing at all.
+pub fn has_evidence(task: nf.contracts.TaskView) -> bool {
+    awaits_approval(task) || task.uiChange is .Some(_) || (task.attachments ?? []).len() > 0
+}
+
+/// The commands a board without a server gives in place of its buttons.
+pub fn review_commands(task: str) -> Vec<str> {
+    ["nf task accept $task --approved-by-user", "nf task reject $task --comment \"<what to fix>\""]
+}
+
+/// The sum is a floor, so it is estimated, when any part is estimated or missing.
+pub fn sum_quantities(parts: Vec<nf.contracts.Quantity>) -> nf.contracts.Quantity {
+    let known: u64 = 0
+    let total = 0.0
+    let quality = nf.contracts.Quality.Derived
+    let guessed = false
+    for part in parts {
+        let .Some(value) = known_value(part) else { continue }
+        known += 1
+        total += value
+        quality = part.quality
+        if part.quality == .Estimated { guessed = true }
+    }
+    if known == 0 { return unknown_quantity() }
+    if guessed || known < parts.len() { quality = .Estimated } else if known > 1 { quality = .Derived }
+    nf.contracts.Quantity { value: .Some(total), quality }
+}
+
+pub fn task_cost(task: nf.contracts.TaskView) -> nf.contracts.Quantity {
+    if task.usage is .Some(usage) { return usage.costUsd.clone() }
+    sum_quantities([if attempt.usage is .Some(usage) { usage.costUsd.clone() } else { unknown_quantity() } for attempt in task.attempts])
+}
+
+/// Every token of a task, or unknown when any of them is.
+pub fn task_tokens(task: nf.contracts.TaskView) -> nf.contracts.Quantity {
+    let usages: Vec<Option<nf.contracts.UsageSummary>> = if task.usage is .Some(_) { [task.usage.clone()] } else { [attempt.usage.clone() for attempt in task.attempts] }
+    let total = 0.0
+    for one in usages {
+        let .Some(usage) = one else { return unknown_quantity() }
+        for part in [usage.inputTokens.value, usage.outputTokens.value, usage.cacheReadTokens.value, usage.cacheWriteTokens.value] {
+            let .Some(value) = part else { return unknown_quantity() }
+            total += value
+        }
+    }
+    if usages.is_empty() { unknown_quantity() } else { nf.contracts.Quantity { value: .Some(total), quality: .Measured } }
+}
+
+/// The figures over a task's detail, each with its name.
+@derive(std.Json, Eq, Show)
+pub struct TaskStats {
+    pub cost: QuantityText,
+    pub tokens: QuantityText,
+    pub attempts: str,
+    pub repairs: str,
+    pub reviews: str,
+    pub people: str,
+    pub first_pass: str,
+    pub acceptance: AcceptanceCounts,
+}
+
+pub fn TaskStats.of(task: nf.contracts.TaskView) -> TaskStats {
+    let (repairs, reviews, people) = (UNKNOWN_TEXT, UNKNOWN_TEXT, UNKNOWN_TEXT)
+    let attempts = task.attempts.len().to_i64()
+    if task.counts is .Some(counts) {
+        attempts = counts.attempts
+        repairs = "${counts.repairs}"
+        reviews = "${counts.reviews}"
+        people = "${counts.humanInterventions}"
+    }
+    TaskStats {
+        cost: usage_text(task_cost(task), .Cost),
+        tokens: usage_text(task_tokens(task), .Tokens),
+        attempts: "$attempts",
+        repairs,
+        reviews,
+        people,
+        first_pass: match task.acceptedFirstPass {
+            .Some(true) => "Yes",
+            .Some(false) => "No",
+            .None => UNKNOWN_TEXT,
+        },
+        acceptance: AcceptanceCounts.of(task.acceptance),
+    }
+}

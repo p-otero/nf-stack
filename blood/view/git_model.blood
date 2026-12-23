@@ -89,6 +89,7 @@ pub enum BadgeTone {
     @std.Json(rename: "violet") Violet,
     @std.Json(rename: "outline") Outline,
     @std.Json(rename: "secondary") Secondary,
+    @std.Json(rename: "muted") Muted,
 }
 
 @derive(std.Json, Eq, Show)

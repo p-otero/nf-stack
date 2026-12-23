@@ -5,7 +5,10 @@ priv fn read_file(path: str) -> str needs { std.sys.Fs } {
     text ?? ""
 }
 
-priv fn print_line(line: str) needs { std.sys.Stdio } { std.sys.Stdio.println(line) }
+priv fn print_line(line: str) needs { std.sys.Stdio } {
+    let written = try std.sys.Stdio.write_out("$line\n")
+    if written is .Err(_) { std.sys.Stdio.eprintln("nf-view-dev: the answer could not be written") }
+}
 
 priv fn hash(text: str) -> str {
     let out = ""

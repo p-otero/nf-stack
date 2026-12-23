@@ -1,0 +1,218 @@
+namespace nf.view
+
+/// `BX-014-A1` goes by `A1` inside its task; any other name stays whole.
+pub fn attempt_name(id: str) -> str {
+    let at = id.rfind("-") ?? id.len()
+    if at + 2 >= id.len() || id.byte(at + 1) != 'A' { return id.clone() }
+    for i in at + 2..id.len() { if id.byte(i) < '0' || id.byte(i) > '9' { return id.clone() } }
+    "${id[at + 1..]}"
+}
+
+pub fn attempt_kind_text(kind: str) -> str {
+    match kind {
+        "implementation" => "Implementation",
+        "integration" => "Integration",
+        "research" => "Research",
+        "design" => "Design",
+        "review" => "Review",
+        _ => kind.clone(),
+    }
+}
+
+pub fn attempt_status_badge(status: nf.contracts.AttemptStatus) -> StateBadge {
+    match status {
+        .Dispatching => StateBadge { text: "Dispatching", tone: .Neutral },
+        .Active => StateBadge { text: "Active", tone: .Info },
+        .Succeeded => StateBadge { text: "Succeeded", tone: .Success },
+        .Failed => StateBadge { text: "Failed", tone: .Destructive },
+        .Cancelled => StateBadge { text: "Cancelled", tone: .Muted },
+        .Superseded => StateBadge { text: "Superseded", tone: .Muted },
+        .Unknown => StateBadge { text: "Unknown", tone: .Muted },
+    }
+}
+
+/// The parts of an agent, in the order they are read: `pi`, `gpt-6`, `effort: high`, `@remote`.
+pub fn agent_parts(agent: nf.contracts.AgentRef) -> Vec<str> {
+    let out: Vec<str> = [agent.provider.clone(), agent.model.clone()]
+    if agent.effort is .Some(effort) { out.push("${effort.name}: ${effort.value}") }
+    if agent.environment is .Some(environment) { if environment.len() > 0 { out.push("@$environment") } }
+    out
+}
+
+priv fn effort_value(agent: nf.contracts.AgentRef) -> str { if agent.effort is .Some(effort) { "+${effort.value}" } else { "" } }
+
+/// The attempt ran with something other than what it was set up with.
+pub fn agent_differs(attempt: nf.contracts.AttemptView) -> bool {
+    let .Some(executed) = attempt.executed else { return false }
+    executed.provider != attempt.configured.provider || executed.model != attempt.configured.model
+        || effort_value(executed) != effort_value(attempt.configured)
+}
+
+@derive(std.Json, Eq, Show)
+pub struct CheckRow {
+    pub name: str,
+    pub result: StateBadge,
+    pub note: Option<str>,
+}
+
+/// An attempt as the task's timeline tells it.
+@derive(std.Json, Eq, Show)
+pub struct AttemptEntry {
+    pub id: str,
+    /// `A1 · Implementation`
+    pub title: str,
+    pub status: StateBadge,
+    pub live: bool,
+    pub started: str,
+    pub ended: Option<str>,
+    /// What it was set up with, only when it ran with something else.
+    pub requested: Option<nf.contracts.AgentRef>,
+    pub agent: nf.contracts.AgentRef,
+    /// `2 earlier routes`, or empty.
+    pub earlier_routes: str,
+    /// `Reused context`, and where from when it has a source with a name.
+    pub context: Option<str>,
+    pub source: Option<nf.contracts.ThreadRef>,
+    pub repairs: Option<str>,
+    pub reason: Option<str>,
+    pub checks: Vec<CheckRow>,
+    pub commits: Vec<str>,
+    /// `Blocked: decision`, what about, and `Retry at …`.
+    pub blocker: Vec<str>,
+    pub thread: Option<nf.contracts.ThreadRef>,
+}
+
+priv fn context_text(mode: nf.contracts.ContextMode) -> str {
+    match mode {
+        .Fresh => "Fresh context",
+        .Reuse => "Reused context",
+        .Fork => "Forked context",
+        .Compact => "Compacted context",
+    }
+}
+
+priv fn check_badge(result: nf.contracts.CheckResult) -> StateBadge {
+    match result {
+        .Pass => StateBadge { text: "Passed", tone: .Success },
+        .Fail => StateBadge { text: "Failed", tone: .Destructive },
+        .NotRun => StateBadge { text: "Not run", tone: .Neutral },
+    }
+}
+
+pub fn AttemptEntry.of(attempt: nf.contracts.AttemptView, now: i64, zone: Zone, viewer: Zone) -> AttemptEntry {
+    let blocker: Vec<str> = []
+    if attempt.blocker is .Some(found) {
+        blocker.push("Blocked: ${found.kind}")
+        blocker.push(found.summary.clone())
+        if found.retryAt is .Some(at) { blocker.push("Retry at ${format_instant(at, zone, viewer)}") }
+    }
+    let forked = attempt.contextMode == .Some(.Reuse) || attempt.contextMode == .Some(.Fork)
+    let differs = agent_differs(attempt)
+    let routes = (attempt.fallbacks ?? []).len().to_i64()
+    let agent = if attempt.executed is .Some(executed) { executed.clone() } else { attempt.configured.clone() }
+    AttemptEntry {
+        id: attempt.id.clone(),
+        title: "${attempt_name(attempt.id)} · ${attempt_kind_text(attempt.kind)}",
+        status: attempt_status_badge(attempt.status),
+        live: attempt.status == .Active || attempt.status == .Dispatching,
+        started: "Started ${format_ago(attempt.startedAt, now)}",
+        ended: if attempt.endedAt is .Some(at) { .Some("Ended ${format_ago(at, now)}") } else { .None },
+        requested: if differs { .Some(attempt.configured.clone()) } else { .None },
+        agent,
+        earlier_routes: if routes > 0 { plain_count(routes, "earlier route", "earlier routes") } else { "" },
+        context: if attempt.contextMode is .Some(mode) { .Some(context_text(mode)) } else { .None },
+        source: if forked { attempt.sourceThread.clone() } else { .None },
+        repairs: if attempt.repairOf is .Some(id) { .Some("Repairs ${attempt_name(id)}") } else { .None },
+        reason: attempt.reason.clone(),
+        checks: [CheckRow { name: check.name.clone(), result: check_badge(check.result), note: check.note.clone() } for check in attempt.checks ?? []],
+        commits: [short_hash(sha) for sha in attempt.commits ?? []],
+        blocker,
+        thread: attempt.thread.clone(),
+    }
+}
+
+/// The attempts of a task from the oldest, and how many of them start folded.
+pub struct AttemptTimeline {
+    pub order: Vec<u64>,
+    pub folded: u64,
+}
+
+pub fn AttemptTimeline.of(attempts: Vec<nf.contracts.AttemptView>, shown: u64 = 5) -> AttemptTimeline {
+    let order: Vec<u64> = []
+    let times = [instant_ms(attempt.startedAt) ?? 0 for attempt in attempts]
+    for i in 0..attempts.len() {
+        order.push(i)
+        let at = i
+        while at > 0 && times[order[at - 1]] > times[i] {
+            order[at] = order[at - 1]
+            order[at - 1] = i
+            at -= 1
+        }
+    }
+    AttemptTimeline { folded: if order.len() > shown { order.len() - shown } else { 0 }, order }
+}
+
+/// `Show 2 earlier attempts`
+pub fn AttemptTimeline.toggle_text(timeline: AttemptTimeline, open: bool) -> str {
+    "${if open { "Hide" } else { "Show" }} ${plain_count(timeline.folded.to_i64(), "earlier attempt", "earlier attempts")}"
+}
+
+/// Between the agent that was asked for and the one that ran, for a screen reader.
+pub const RAN_AS_TEXT: str = "ran as"
+pub const OPEN_THREAD_TEXT: str = "Open in T3"
+pub const COPY_THREAD_TEXT: str = "Copy thread id"
+
+/// A thread without a link offers its id to copy.
+pub fn thread_text(thread: nf.contracts.ThreadRef) -> str { if thread.href is .Some(_) { OPEN_THREAD_TEXT } else { COPY_THREAD_TEXT } }
+
+/// A task's consumption for the side of its detail, the main figures first.
+pub fn usage_grid(usage: nf.contracts.UsageSummary) -> Vec<UsageRow> {
+    let rows = usage_rows(usage)
+    [rows[at].clone() for at in [0u64, 1, 2, 4, 7, 5, 3, 6]]
+}
+
+pub fn needs_decision(task: nf.contracts.TaskView) -> bool {
+    (task.decisionNeeded ?? "").len() > 0 || task.status == .Proposed && task.analysisMode == .Some(.Review)
+}
+
+@derive(std.Json, Eq, Copy, Show)
+pub enum DetailSection {
+    @std.Json(rename: "goal") Goal,
+    @std.Json(rename: "decision") Decision,
+    @std.Json(rename: "attachments") Attachments,
+    @std.Json(rename: "activity") Activity,
+    @std.Json(rename: "details") Details,
+    @std.Json(rename: "dependencies") Dependencies,
+    @std.Json(rename: "usage") Usage,
+    @std.Json(rename: "links") Links,
+    @std.Json(rename: "location") Location,
+}
+
+pub fn DetailSection.title(section: DetailSection) -> str {
+    match section {
+        .Goal => "Goal",
+        .Decision => "Decision needed",
+        .Attachments => "Attachments",
+        .Activity => "Activity",
+        .Details => "",
+        .Dependencies => "Dependencies",
+        .Usage => "Usage",
+        .Links => "Links",
+        .Location => "Location",
+    }
+}
+
+/// The parts of a task's detail that have something to show: the main column and the side one.
+pub fn detail_sections(task: nf.contracts.TaskView) -> (Vec<DetailSection>, Vec<DetailSection>) {
+    let main: Vec<DetailSection> = []
+    if (task.goal ?? "").len() > 0 { main.push(.Goal) }
+    if needs_decision(task) { main.push(.Decision) }
+    main.push(.Attachments)
+    main.push(.Activity)
+    let side: Vec<DetailSection> = [.Details]
+    if task.dependsOn.len() > 0 { side.push(.Dependencies) }
+    if task.usage is .Some(_) { side.push(.Usage) }
+    if (task.links ?? []).len() > 0 { side.push(.Links) }
+    if task.location is .Some(_) { side.push(.Location) }
+    (main, side)
+}
