@@ -43,12 +43,24 @@ priv fn source_of(decl: ui.engine.Decl, image: u64) -> str {
     ""
 }
 
+/// Where a PNG ends: browsers let other bytes follow, and `image` refuses them.
+fn png_end(file: [u8]) -> u64 {
+    let at: u64 = 8u64
+    while at + 12u64 <= file.len {
+        let size = (file[at].to_u64() << 24) | (file[at + 1u64].to_u64() << 16) | (file[at + 2u64].to_u64() << 8) | file[at + 3u64].to_u64()
+        let ends = file[at + 4u64] == 0x49u8 && file[at + 5u64] == 0x45u8 && file[at + 6u64] == 0x4Eu8 && file[at + 7u64] == 0x44u8
+        at += 12u64 + size
+        if ends && at <= file.len { return at }
+    }
+    file.len
+}
+
 /// `image.decode` knows every format and makes the program 0.4 MB larger.
 priv fn decoded(file: [u8]) -> Option<image.Image> {
     if file.len > 1u64 && file[0] == 0xFFu8 && file[1] == 0xD8u8 {
         (try image.jpeg_decode_with(file, image.Caps.default(), image.JpegOptions {})).ok()
     } else {
-        (try image.png_decode(file, image.Caps.default(), .Libpng)).ok()
+        (try image.png_decode(file[0u64..png_end(file)], image.Caps.default(), .Libpng)).ok()
     }
 }
 
