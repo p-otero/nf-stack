@@ -1,0 +1,82 @@
+namespace nf.view
+
+priv fn char_text(c: u32) -> str {
+    let out = ""
+    out.push_char(std.text.Char(c))
+    out
+}
+
+/// The ASCII letter that `c` is with an accent or in another case, or `c` itself.
+priv fn base_letter(c: u32) -> u32 {
+    if c < 0xc0 || c > 0x17f { return c }
+    let one = char_text(c)
+    for letter in 97u32..123 {
+        let plain = char_text(letter)
+        let below = nf.domain.locale_compare("${one}a", "${plain}b") == .Less
+        if below && nf.domain.locale_compare("${one}b", "${plain}a") == .Greater { return letter }
+    }
+    c
+}
+
+/// A text without case or accents, as `sensitivity: "base"` reads it.
+priv fn base_text(text: str) -> str {
+    if text.is_ascii() { return std.text.lower(text) }
+    let out = ""
+    for c in nf.domain.js_lower(text).chars() {
+        match c {
+            0xdf => out.push("ss"),
+            0xe6 => out.push("ae"),
+            0x153 => out.push("oe"),
+            _ => out.push_char(std.text.Char(base_letter(c))),
+        }
+    }
+    out
+}
+
+/// Where a run of digits that starts at `from` ends.
+priv fn digits_end(text: str, from: u64) -> u64 {
+    let end = from
+    while end < text.len() && text.byte(end) >= '0' && text.byte(end) <= '9' { end += 1 }
+    end
+}
+
+/// Where the text that starts at `from` ends and digits begin.
+priv fn words_end(text: str, from: u64) -> u64 {
+    let end = from
+    while end < text.len() && !(text.byte(end) >= '0' && text.byte(end) <= '9') { end += 1 }
+    end
+}
+
+priv fn without_zeros(digits: str) -> str {
+    let from: u64 = 0
+    while from + 1 < digits.len() && digits.byte(from) == '0' { from += 1 }
+    digits[from..]
+}
+
+/// `new Intl.Collator("en", { numeric: true, sensitivity: "base" }).compare`: `T-9` before `T-10`,
+/// and `Éa` with `ea`.
+pub fn compare_labels(a: str, b: str) -> Ordering {
+    let left = base_text(a)
+    let right = base_text(b)
+    let i: u64 = 0
+    let j: u64 = 0
+    while i < left.len() && j < right.len() {
+        let words_i = words_end(left, i)
+        let words_j = words_end(right, j)
+        let same = left[i..words_i] == right[j..words_j]
+        if !same { return nf.domain.locale_compare(left[i..], right[j..]) }
+        i = words_i
+        j = words_j
+        let end_i = digits_end(left, i)
+        let end_j = digits_end(right, j)
+        if end_i == i || end_j == j { break }
+        let x = without_zeros(left[i..end_i])
+        let y = without_zeros(right[j..end_j])
+        let order = x.len().cmp(y.len())
+        if order == .Equal { order = nf.domain.compare_units(x, y) }
+        if order != .Equal { return order }
+        i = end_i
+        j = end_j
+    }
+    nf.domain.locale_compare(left[i..], right[j..])
+}

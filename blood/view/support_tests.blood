@@ -1,0 +1,12 @@
+namespace nf.view
+
+/// Nothing when both agree, or a line that says what was found.
+priv fn differs(what: str, found: str, wanted: str) -> str {
+    if found == wanted { "" } else { "\n[$what]\n  found  $found\n  wanted $wanted" }
+}
+
+priv fn read<T: std.Json>(json: str) -> T {
+    try { std.json.decode<T>(json)? } catch { e => assert false }
+}
+
+priv fn json<T: std.Json>(value: T) -> str { nf.contracts.encode(value) }

@@ -1,0 +1,74 @@
+namespace nf.view
+
+/// Costs run from fractions of a cent to dollars, so the number of decimals follows the size.
+pub fn format_cost(value: f64) -> str {
+    let size = value.abs()
+    format_usd(value, if size >= 1.0 { 2 } else if size >= 0.01 { 4 } else { 6 })
+}
+
+/// A number under an axis tick: three significant digits.
+pub fn format_axis(value: f64) -> str { format_significant(value, 3) }
+
+/// A day of the daily chart, `Dec 23`. The day starts in UTC and is read on the viewer's clocks, so
+/// west of Greenwich it is the day before, as on the React board.
+pub fn format_day(date: str, viewer: Zone) -> str {
+    if instant_ms("${date}T00:00:00Z") is .Some(ms) { format_month_day(ms, viewer) } else { date.clone() }
+}
+
+/// `Dec 23, 2026`, for the range the figures cover.
+pub fn format_date(at: str, viewer: Zone) -> str {
+    if instant_ms(at) is .Some(ms) { format_date_ms(ms, viewer) } else { UNKNOWN_TEXT }
+}
+
+/// The share of tasks accepted at the first review, or nothing before any review.
+pub fn first_pass_rate(first: nf.contracts.TelemetryFirstPass) -> Option<f64> {
+    if first.total == 0 { .None } else { .Some(first.accepted.to_f64() / first.total.to_f64()) }
+}
+
+pub fn first_pass_text(first: nf.contracts.TelemetryFirstPass) -> str {
+    if first_pass_rate(first) is .Some(rate) { format_percent(rate) } else { UNKNOWN_TEXT }
+}
+
+pub fn cost_text(quantity: nf.contracts.Quantity) -> QuantityText {
+    quantity_text(quantity, format_cost(quantity.value ?? 0.0))
+}
+
+pub fn tokens_text(quantity: nf.contracts.Quantity) -> QuantityText {
+    quantity_text(quantity, format_compact(quantity.value ?? 0.0))
+}
+
+/// The number of the chart colour for a row of the cache card.
+pub fn cache_color(index: u64) -> i64 { (index % 5).to_i64() + 1 }
+
+/// A long name cut for an axis; the table and the tooltip keep all of it.
+pub fn short_label(label: str, limit: u64 = 22) -> str {
+    if nf.domain.utf16_len(label) <= limit { return label.clone() }
+    "${nf.domain.utf16_slice(label, 0, limit - 1)}…"
+}
+
+/// How far a sample can be trusted: the figures carry `n`, and the judgement is made here.
+@derive(std.Json, Eq, Copy, Show)
+pub enum SampleLevel {
+    @std.Json(rename: "indicative") Indicative,
+    @std.Json(rename: "low") Low,
+}
+
+pub const SAMPLE_INDICATIVE: i64 = 10
+pub const SAMPLE_LOW: i64 = 30
+
+pub fn sample_level(n: i64) -> Option<SampleLevel> {
+    if n < SAMPLE_INDICATIVE { return .Some(.Indicative) }
+    if n < SAMPLE_LOW { .Some(.Low) } else { .None }
+}
+
+/// The rows the task charts draw, the most expensive first. The coordinator's own row is no
+/// strategy and no model: only the table shows it.
+pub fn chart_rows(view: nf.contracts.TelemetryView) -> Vec<nf.contracts.TelemetryRow> {
+    let rows: Vec<nf.contracts.TelemetryRow> = [row.clone() for row in view.rows if row.entity.kind != .Coordination]
+    rows.sort_by(|a, b| compare_numbers(cost_or_zero(b), cost_or_zero(a)))
+    rows
+}
+
+priv fn cost_or_zero(row: nf.contracts.TelemetryRow) -> f64 { row.metrics.costToAcceptance.cost.value ?? 0.0 }
+
+priv fn compare_numbers(a: f64, b: f64) -> Ordering { if a < b { .Less } else if a > b { .Greater } else { .Equal } }

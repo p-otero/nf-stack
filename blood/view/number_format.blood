@@ -1,0 +1,185 @@
+namespace nf.view
+
+/// A finite number as its shortest digits, with the decimal point after the first `point`.
+/// `Intl.NumberFormat` rounds these digits, not the binary value that `toFixed` rounds.
+priv struct Decimal {
+    negative: bool,
+    digits: Vec<u8>,
+    point: i64,
+}
+
+priv fn Decimal.of(x: f64) -> Decimal {
+    let text = nf.contracts.number_text(x.abs())
+    let bytes: [u8] = text
+    let digits: Vec<u8> = []
+    let point: i64 = 0
+    let seen_point = false
+    let exponent: i64 = 0
+    for i in 0..bytes.len {
+        let c = bytes[i]
+        if c == 'e' {
+            exponent = std.num.parse_i64("${text[i + 1..]}".replace("+", "")) ?? 0
+            break
+        }
+        if c == '.' {
+            seen_point = true
+            continue
+        }
+        if !seen_point { point += 1 }
+        if c == '0' && digits.len() == 0 {
+            point -= 1
+            continue
+        }
+        digits.push(c - '0')
+    }
+    let out = Decimal { negative: is_negative(x), digits, point: point + exponent }
+    Decimal.trim(mut out)
+    out
+}
+
+priv fn Decimal.trim(mut d: Decimal) {
+    while d.digits.len() > 0 && d.digits[d.digits.len() - 1] == 0 { d.digits.truncate(d.digits.len() - 1) }
+    if d.digits.len() == 0 { d.point = 0 }
+}
+
+priv fn Decimal.digit(d: Decimal, at: i64) -> u8 {
+    if at < 0 || at >= d.digits.len().to_i64() { 0 } else { d.digits[at.to_u64()] }
+}
+
+/// Keeps the first `keep` digits, a half away from zero.
+priv fn Decimal.round_at(mut d: Decimal, keep: i64) {
+    if keep >= d.digits.len().to_i64() { return }
+    let up = keep >= 0 && d.digit(keep) >= 5
+    while d.digits.len() > 0 && d.digits.len().to_i64() > keep { d.digits.truncate(d.digits.len() - 1) }
+    if up {
+        while d.digits.len() > 0 && d.digits[d.digits.len() - 1] == 9 { d.digits.truncate(d.digits.len() - 1) }
+        if d.digits.len() > 0 {
+            d.digits[d.digits.len() - 1] += 1
+        } else {
+            d.digits.push(1)
+            d.point += 1
+        }
+    }
+    Decimal.trim(mut d)
+}
+
+priv fn Decimal.round_fraction(mut d: Decimal, digits: i64) { Decimal.round_at(mut d, d.point + digits) }
+
+/// The digits with at least `least` after the point, in groups of three once the whole part has
+/// `grouped_from` digits.
+priv fn Decimal.text(d: Decimal, least: i64, grouped_from: i64) -> str {
+    let out = ""
+    if d.point <= 0 { out.push("0") }
+    for i in 0i64..d.point {
+        let left = d.point - i
+        if i > 0 && left % 3 == 0 && d.point >= grouped_from { out.push(",") }
+        out.push("${d.digit(i)}")
+    }
+    let known = d.digits.len().to_i64() - d.point
+    let fraction = if known < least { least } else { known }
+    if fraction > 0 {
+        out.push(".")
+        for i in 0i64..fraction { out.push("${d.digit(d.point + i)}") }
+    }
+    out
+}
+
+priv fn signed(negative: bool, text: str) -> str { if negative { "-$text" } else { text.clone() } }
+
+/// Whether JavaScript prints a minus: `-0` has one, `NaN` never does.
+priv fn is_negative(x: f64) -> bool { !x.is_nan() && (x < 0.0 || (x == 0.0 && x.to_bits() != 0)) }
+
+/// What stands for a value that has no digits.
+priv fn not_finite(x: f64) -> Option<str> {
+    if x.is_nan() { return .Some("NaN") }
+    if x.is_finite() { .None } else { .Some("∞") }
+}
+
+/// The digits of `x`, without its sign, with between `least` and `most` after the point.
+priv fn fraction_text(x: f64, least: i64, most: i64) -> str {
+    if not_finite(x) is .Some(text) { return text }
+    let d = Decimal.of(x)
+    Decimal.round_fraction(mut d, most)
+    d.text(least, 4)
+}
+
+/// `new Intl.NumberFormat("en", { maximumFractionDigits })`.
+pub fn format_decimal(x: f64, most: u64 = 3) -> str { signed(is_negative(x), fraction_text(x, 0, most.to_i64())) }
+
+/// `new Intl.NumberFormat("en")` on a whole number.
+pub fn format_count(n: i64) -> str { format_decimal(n.to_f64()) }
+
+/// `new Intl.NumberFormat("en", { style: "currency", currency: "USD", maximumFractionDigits })`.
+pub fn format_usd(x: f64, most: u64 = 2) -> str {
+    signed(is_negative(x), "$$${fraction_text(x, 2, most.to_i64())}")
+}
+
+/// `new Intl.NumberFormat("en", { style: "percent", maximumFractionDigits: 0 })`.
+pub fn format_percent(x: f64) -> str {
+    if not_finite(x) is .Some(text) { return signed(is_negative(x), "$text%") }
+    let d = Decimal.of(x)
+    if d.digits.len() > 0 { d.point += 2 }
+    Decimal.round_fraction(mut d, 0)
+    signed(d.negative, "${d.text(0, 4)}%")
+}
+
+/// `new Intl.NumberFormat("en", { maximumSignificantDigits })`.
+pub fn format_significant(x: f64, most: u64) -> str {
+    if not_finite(x) is .Some(text) { return signed(is_negative(x), text) }
+    let d = Decimal.of(x)
+    Decimal.round_at(mut d, most.to_i64())
+    signed(d.negative, d.text(0, 4))
+}
+
+/// `new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 })`.
+pub fn format_compact(x: f64) -> str {
+    if not_finite(x) is .Some(text) { return signed(is_negative(x), text) }
+    let d = Decimal.of(x)
+    let step = if d.point <= 3 { 0 } else { min_i64((d.point - 1) / 3, 4) }
+    d.point -= step * 3
+    Decimal.round_fraction(mut d, 1)
+    if d.point > 3 && step < 4 {
+        step += 1
+        d.point -= 3
+    }
+    let suffixes: [str; 5] = ["", "K", "M", "B", "T"]
+    signed(d.negative, "${d.text(0, 5)}${suffixes[step.to_u64()]}")
+}
+
+priv fn min_i64(a: i64, b: i64) -> i64 { if a < b { a } else { b } }
+
+priv fn max_i64(a: i64, b: i64) -> i64 { if a > b { a } else { b } }
+
+@derive(Eq, Copy, Show)
+pub enum UnitWidth {
+    Long,
+    Short,
+    Narrow,
+}
+
+/// `new Intl.NumberFormat("en", { style: "unit", unit, unitDisplay, maximumFractionDigits })`.
+pub fn format_unit(x: f64, unit: str, width: UnitWidth, most: u64 = 3) -> str {
+    let digits = fraction_text(x, 0, most.to_i64())
+    signed(is_negative(x), "$digits${unit_name(unit, width, digits == "1")}")
+}
+
+priv fn unit_name(unit: str, width: UnitWidth, one: bool) -> str {
+    let plural = if one { "" } else { "s" }
+    if width == .Long { return " $unit$plural" }
+    let short = width == .Short
+    match unit {
+        "second" => if short { " sec" } else { "s" },
+        "minute" => if short { " min" } else { "m" },
+        "hour" => if short { " hr" } else { "h" },
+        "day" => if short { " day$plural" } else { "d" },
+        "week" => if short { " wk$plural" } else { "w" },
+        "month" => if short { " mth$plural" } else { "m" },
+        "year" => if short { " yr$plural" } else { "y" },
+        "byte" => if short { " byte" } else { "B" },
+        "kilobyte" => if short { " kB" } else { "kB" },
+        "megabyte" => if short { " MB" } else { "MB" },
+        "gigabyte" => if short { " GB" } else { "GB" },
+        "terabyte" => if short { " TB" } else { "TB" },
+        _ => " $unit$plural",
+    }
+}
