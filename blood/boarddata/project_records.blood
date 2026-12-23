@@ -3,6 +3,7 @@ namespace nf.boarddata
 fn unknown_quantity() -> nf.contracts.Quantity { nf.contracts.Quantity { value: .None, quality: .Unknown } }
 
 /// A sum that is known only when some event reported it: no row means unknown, never zero.
+@derive(Copy)
 priv struct Tally {
     sum: f64 = 0.0,
     known: bool = false,
