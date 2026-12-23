@@ -1,0 +1,59 @@
+namespace nf.work_probe
+
+@derive(std.Json)
+priv struct UiAnswer {
+    size: nf.contracts.UiChangeSize,
+    lines: i64,
+    files: i64,
+    reasons: Vec<str>,
+    text: str,
+}
+
+priv fn ui_policy(wire: Option<PolicyWire>) -> Option<nf.domain.UiReviewPolicy> {
+    let .Some(p) = wire else { return .None }
+    .Some(nf.domain.UiReviewPolicy { paths: p.paths.clone(), max_changed_lines: p.max_changed_lines, max_changed_files: p.max_changed_files, new_screens: p.new_screens, theme_or_tokens: p.theme_or_tokens })
+}
+
+priv fn ui_answer(request: Request) -> str needs { nf.sources.Git } fails { nf.contracts.NfError } {
+    let input: UiWire = input_of<UiWire>(request)?
+    let review = ui_policy(input.review)
+    if request.op == "task_ui_change" { return nf.contracts.encode(nf.work.task_ui_change(input.root, input.attempts, review, input.events)) }
+    let .Some(change) = nf.work.ui_change_of(input.root, input.attempts, review, input.events) else { return "null" }
+    nf.contracts.encode(UiAnswer { size: change.size, lines: change.lines, files: change.files, reasons: change.reasons.clone(), text: change.text.clone() })
+}
+
+@derive(std.Json)
+priv struct BaseAnswer {
+    kind: str,
+    @std.Json(omit_empty: true) sha: Option<str> = .None,
+    @std.Json(omit_empty: true) detail: Option<str> = .None,
+}
+
+priv fn change_base(input: ChainWire) -> str needs { nf.sources.Git } {
+    nf.contracts.encode(match nf.work.task_change_base(input.root, input.attempt, input.attempts) {
+        .Base { sha } => BaseAnswer { kind: "base", sha: .Some(sha) },
+        .None => BaseAnswer { kind: "none" },
+        .Unresolved { detail } => BaseAnswer { kind: "unresolved", detail: .Some(detail) },
+    })
+}
+
+priv fn git_answer(request: Request) -> str needs { nf.sources.Git } fails { nf.contracts.NfError } {
+    match request.op {
+        "task_ui_change" | "ui_change_of" => ui_answer(request)?,
+        "merged_main" => {
+            let input: RangeWire = input_of<RangeWire>(request)?
+            nf.contracts.encode(nf.work.merged_main(input.root, input.base, input.head, input.attempts, input.configured))
+        },
+        "uncommitted_work" => {
+            let input: ChainWire = input_of<ChainWire>(request)?
+            nf.contracts.encode(nf.work.uncommitted_work(input.attempt, input.attempts))
+        },
+        "change_base" => change_base(input_of<ChainWire>(request)?),
+        "change_stretches" => {
+            let input: ChainWire = input_of<ChainWire>(request)?
+            nf.contracts.encode([attempt.key.clone() for attempt in nf.work.change_stretches(input.attempt, input.attempts)])
+        },
+        "answers_message" => nf.contracts.encode(nf.work.answers_message(input_of<QuestionsWire>(request)?.questions)),
+        _ => fail bad_request("unknown operation ${request.op}"),
+    }
+}
