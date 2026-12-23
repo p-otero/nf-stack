@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process"
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs"
 import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
+import { writeSnapshot } from "./snapshot.mjs"
 
 const here = dirname(fileURLToPath(import.meta.url))
 const root = resolve(here, "../..")
@@ -69,6 +70,9 @@ const PATCHES = {
       "canvas.height = Math.round(height * scale)\n      canvas.style.width = `${width}px`\n      canvas.style.height = `${height}px`"],
   ],
   "render.js": [
+    ["a saved page carries its files inside, packed",
+      "const r = await fetch(path)",
+      "const inner = document.getElementById(path)?.textContent\n  if (inner) return new Response((await fetch(`data:;base64,${inner}`)).body.pipeThrough(new DecompressionStream('gzip')))\n  const r = await fetch(path)"],
     ["the app's fonts", "const FACES = {", FACES],
     ["the baseline sits where the browser and the native window put it, and a line is never squeezed",
       "ink.fillText(text, x + (align & 3) * w / 2, Math.round((y + h / 2) * scale) / scale, w)", BASELINE],
@@ -102,4 +106,5 @@ copyFileSync(join(packageWith("linux/shaders.wgsl.inc"), "linux/shaders.wgsl.inc
 for (const file of readdirSync(join(here, "page"))) copyFileSync(join(here, "page", file), join(out, file))
 for (const file of readdirSync(join(root, "blood/assets/fonts"))) copyFileSync(join(root, "blood/assets/fonts", file), join(out, "fonts", file))
 copyFileSync(join(root, "blood/page/fixtures/board.json"), join(out, "board.json"))
+writeSnapshot(out)
 console.log(out)

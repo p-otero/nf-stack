@@ -172,8 +172,8 @@ pub struct ServeRequest {
     pub loaded: Option<str> = .None,
     /// The board's page before its data script is filled in.
     pub template: str,
-    /// The folder of the page made in Blood, which need not be there.
-    pub blood_page: str = "",
+    /// Where the other files of the page are.
+    pub page_folder: str = "",
 }
 
 @derive(std.Json)
@@ -203,7 +203,7 @@ pub fn serve_board(caller: Caller, request: ServeRequest) needs {
         .Listening { listener, port } => {
             if background { let _ = try end_start(home) }
             let _ = try std.sys.Net.set_nonblocking(listener, true)
-            let site = Site { home: home.clone(), port: (port & 65535).to_u16(), page: live_page(request.template, token), blood_page: request.blood_page.clone(), token, health: own_health(caller.version, home, background) }
+            let site = Site { home: home.clone(), port: (port & 65535).to_u16(), page: live_page(request.template, token), page_folder: request.page_folder.clone(), token, health: own_health(caller.version, home, background) }
             let end = run_site(caller, site, request.loaded, move listener)
             if background { after_background_end(home, port, end) }
         }

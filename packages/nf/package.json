@@ -5,7 +5,7 @@
   "license": "MIT",
   "type": "module",
   "bin": {
-    "nf": "./bin/nf.js"
+    "nf": "./bin/nf.exe"
   },
   "files": [
     "bin",
@@ -15,9 +15,12 @@
     "THIRD-PARTY-NOTICES.md",
     "README.md"
   ],
-  "engines": {
-    "node": ">=24.13"
-  },
+  "os": [
+    "win32"
+  ],
+  "cpu": [
+    "x64"
+  ],
   "repository": {
     "type": "git",
     "url": "git+https://github.com/p-otero/nf-stack.git",
@@ -42,8 +45,5 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "prepack": "node scripts/build.mjs"
-  },
-  "dependencies": {
-    "sharp": "0.35.5"
   }
 }

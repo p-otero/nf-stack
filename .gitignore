@@ -2,6 +2,7 @@ node_modules/
 *.log
 .nf/
 packages/board/dist/
+packages/nf/bin/
 packages/nf/dist/
 packages/nf/skills/
 packages/nf/LICENSE
