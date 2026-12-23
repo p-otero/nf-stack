@@ -17,6 +17,7 @@ import { createRequire } from "node:module";
 import { DatabaseSync } from "node:sqlite";
 import { parseArgs } from "node:util";
 import { fakeTailscale, statusJson } from "../../../packages/cli/test/fake-tailscale.ts";
+import { buildFakeGh } from "../../board/fixtures/data-home.mjs";
 import { oddState } from "../../sources/fixtures/odd-t3.mjs";
 import { inCheckout, openTwins } from "./twins.mjs";
 
@@ -476,6 +477,9 @@ const SCENARIOS = {
     thread.forEach((name, n) => {
       insert("questions", { id: id("QU", n), project_id: project, seq: n + 1, machine_id: machine, environment_id: n === 1 ? "env-ask" : null, thread_id: name, thread_title: n === 2 || n === 3 ? "Kept title" : null, title: `Which ${n}?`, state: "waiting", options: '[{"id":"o1","label":"One"},{"id":"o2","label":"Two","detail":"more"}]', recommended: n === 0 ? "o2" : null, recommendation_reason: n === 0 ? "because" : null, asked_at: `2026-0${n + 1}-0${n + 2}T23:30:00.000Z`, updated_at: ago(1) });
     });
+    for (let month = 1; month <= 12; month += 1) {
+      insert("questions", { id: id("QM", month), project_id: project, seq: 20 + month, machine_id: machine, thread_id: `untitled-${month}`, title: `Month ${month}`, state: "waiting", options: '[{"id":"o1","label":"One"},{"id":"o2","label":"Two"}]', asked_at: `2026-${String(month).padStart(2, "0")}-14T12:00:00.000Z`, updated_at: ago(1) });
+    }
     insert("question_blocks", { question_id: id("QU", 0), task_id: id("TK", 1) });
     ["unreachable", "thread_not_found", "rejected"].forEach((kind, n) => {
       insert("coordinator_messages", { id: id("ME", n), project_id: project, machine_id: machine, thread_id: n === 0 ? "thread-97" : "thread-20", text: "1 answer from the board.", state: "failed", error_kind: kind, reason: `why ${n}`, created_at: ago(5_000), updated_at: ago(5_000) });
@@ -497,6 +501,11 @@ const SCENARIOS = {
     for (const [at, own] of board[0].tasks.entries()) equal(`rare: ${own.id}`, both, board.map(({ tasks }) => JSON.stringify(tasks[at])));
     equal("rare: the inbox", both, board.map(({ inbox }) => JSON.stringify(inbox)));
     equal("rare: the rest", both, board.map((data) => JSON.stringify({ ...data, tasks: data.tasks.length, inbox: 0 })));
+    for (const at of both) {
+      mkdirSync(join(at.home, "projects"), { recursive: true });
+      writeFileSync(join(at.home, "projects/BX.yaml"), "defaultBranch: 7\nstages: x\n");
+    }
+    equal("rare: a project config that is not valid", both, await Promise.all(both.map((at) => body(at, "/api/board"))));
     await Promise.all(servers.map(({ end }) => end()));
   },
   "thumbnails": async (both) => {
@@ -534,6 +543,38 @@ const SCENARIOS = {
       if (flags.show) console.log(`${name}: ${sizes[0]}, ${mean.toFixed(2)} levels apart`);
       equal(`thumbnails: ${name}`, both, [`${sizes[0]} close`, `${sizes[1]} ${mean < 3 ? "close" : `${mean.toFixed(1)} levels apart`}`]);
     }
+  },
+  "a gh that is late or says too much": async (both) => {
+    for (const at of both) {
+      const gh = join(at.root, "gh");
+      mkdirSync(gh);
+      buildFakeGh(gh);
+      const [path] = Object.keys(at.env).filter((name) => name.toUpperCase() === "PATH");
+      Object.assign(at.env, { [path]: `${gh};${at.env[path]}`, NF_FAKE_GH_DIR: gh, NF_FAKE_GH_LOG: join(gh, "log") });
+      execFileSync("git", ["remote", "add", "origin", "https://github.com/example/box.git"], { cwd: at.cwd });
+      const pull = { number: 5, url: "https://github.com/example/box/pull/5", state: "OPEN", isDraft: false, baseRefName: "main", headRefName: "feat/x", mergedAt: null };
+      writeFileSync(join(gh, "pr-list-repo-example-box.json"), JSON.stringify([pull]));
+    }
+    await same("gh: init", both, ["init", "--prefix", "BX"]);
+    await same("gh: task", both, TASK);
+    await same("gh: attempt", both, ["attempt", "start", "BX-001", "--kind", "implementation", "--mechanism", "delegate_task", "--provider", "pi", "--model", "small/model", "--branch", "feat/x"]);
+    await same("gh: its pull request", both, ["attempt", "update", "BX-001-A1", "--pr", "https://github.com/example/box/pull/5"]);
+    const links = async (name, env, least) => {
+      const from = performance.now();
+      const look = (at) => {
+        const [task] = JSON.parse(readFileSync(join(at.cwd, "board.json"), "utf8"));
+        const seconds = (performance.now() - from) / 1000;
+        return `${JSON.stringify([task.links, task.location])}\n${readFileSync(join(at.root, "gh/log"), "utf8").split("\n").toSorted().join("\n")}\n${seconds >= least && seconds < 20 ? "in time" : `${seconds} s`}`;
+      };
+      await same(`gh: ${name}`, both, ["board", "--json-only", "--out", "board.json"], { env: () => env, look });
+    };
+    await links("answers", {}, 0);
+    await links("takes a minute", { NF_FAKE_GH_WAIT: "60000" }, 4);
+    for (const at of both) {
+      const file = join(at.root, "gh/pr-list-repo-example-box.json");
+      writeFileSync(file, readFileSync(file, "utf8") + " ".repeat(9 * 1024 * 1024));
+    }
+    await links("says 9 MiB", {}, 0);
   },
   "a store that is locked": async (both) => {
     await same("locked: init", both, ["init", "--prefix", "BX"]);
