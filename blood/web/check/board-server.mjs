@@ -27,7 +27,7 @@ const bodyOf = async (request) => {
 export const boardServer = async (folder, { port = 0, home = "invented" } = {}) => {
   const board = JSON.parse(readFileSync(FIXTURE, "utf8"))
   const heard = [], rules = {}, open = new Set()
-  let token = "", server
+  let token = "", messages = 0, server
   const task = (id) => board.tasks.find((own) => own.id === id)
   const touch = (own) => { own.updatedAt = new Date(Date.parse(own.updatedAt) + 60_000).toISOString() }
 
@@ -41,19 +41,51 @@ export const boardServer = async (folder, { port = 0, home = "invented" } = {}) 
     touch(own)
     return [200, { key: id, action, status: own.status, notice: { state: "pending" } }]
   }
+  /** Records the answers in a message to their coordinator that does not arrive until it is sent again. */
+  const answers = ({ answers: given = [] }) => {
+    if (given.length === 0) return [400, { error: "the body must be JSON like {\"answers\": []}" }]
+    const id = `message-${++messages}`
+    const outcomes = given.map(({ question, option, text }) => {
+      const own = board.inbox.questions.find((one) => one.id === question && one.state === "waiting")
+      if (!own) return { question, key: null, outcome: "refused", reason: `${question} is not waiting` }
+      Object.assign(own, { state: "answered", answer: { ...(option && { option }), ...(text && { text }) }, message: id, closedAt: new Date().toISOString() })
+      board.inbox.waiting[own.project]--
+      const known = board.inbox.messages.find((one) => one.id === id)
+      if (!known) board.inbox.messages.push({ id, thread: own.thread, state: "failed", delivery: null, reason: "T3 is not running", createdAt: new Date().toISOString() })
+      return { question, key: own.key, outcome: "answered" }
+    })
+    const refused = outcomes.flatMap((one) => one.reason ?? [])
+    return refused.length === outcomes.length ? [409, { error: refused.join("\n"), answers: outcomes, messages: [] }] : [200, { answers: outcomes, messages: [] }]
+  }
+  const retry = (id) => {
+    const own = board.inbox.messages.find((one) => one.id === id)
+    if (!own) return [404, { error: `message '${id}' is not recorded` }]
+    Object.assign(own, { state: "sent", delivery: "started", reason: null })
+    return [200, { message: own }]
+  }
   const write = async (request, path, call) => {
     const mine = [`http://127.0.0.1:${port}`, `http://localhost:${port}`]
     if (request.headers["x-nf-board-token"] !== token || !mine.includes(request.headers.origin) || request.headers.origin !== `http://${request.headers.host}`) return [403, { error: "review actions come from this board's own page" }]
     const text = (call.body = await bodyOf(request))
-    if (path === "/api/sync") return [200, { running: false }]
+    if (path === "/api/sync") {
+      board.sync.lastRunAt = new Date().toISOString()
+      return [202, board.sync]
+    }
     if (!/^application\/json\s*(;|$)/i.test(request.headers["content-type"] ?? "")) return [415, { error: "review actions take an application/json body" }]
     const body = JSON.parse(text)
     const [, id, action, notice] = /^\/api\/tasks\/([A-Z]+-\d+)\/(accept|reject|notices\/(\w+)\/retry)$/.exec(path) ?? []
     if (notice) return [200, { key: id, notice: { state: "sent" } }]
+    if (path === "/api/answers") return answers(body)
+    const [, message] = /^\/api\/messages\/([\w-]+)\/retry$/.exec(path) ?? []
+    if (message) return retry(message)
     return id ? decide(id, action, body) : [404, { error: `'${path}' is not an nf serve route` }]
   }
   const read = (path, query) => {
     if (path === "/api/health") return [200, { app: "nf", version: "0.0.0", nfHome: home }]
+    if (path === "/api/questions") {
+      const words = (query.get("search") ?? "").toLowerCase()
+      return [200, { questions: board.inbox.questions.filter((own) => own.state !== "waiting" && own.title.toLowerCase().includes(words)) }]
+    }
     if (path !== "/api/board") return null
     const prefix = query.get("project")
     if (prefix && !board.projects.some((own) => own.prefix === prefix)) return [404, { error: `project '${prefix}' is not registered` }]

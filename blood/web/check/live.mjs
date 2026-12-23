@@ -128,6 +128,50 @@ const CASES = {
     await until("the choice of another tab", () => page.evaluate("document.documentElement.dataset.scheme === 'light'"), 3000)
     same((await kept())["nf-board.theme"], "liquid", "a choice this page does not have")
   },
+  "answers a question, sends its message again and finds it in the history": async (open, server, shot) => {
+    const page = await open({ query: "?project=TDW&view=inbox" })
+    await shows(page, "Keep the price it was sold at")
+    await press(page, "Keep the price it was sold at")
+    await shows(page, "1 answer ready", 1000)
+    const kept = () => page.evaluate("localStorage.getItem('nf-board.inbox-drafts')")
+    assert((await kept())?.includes("keep"), "the draft is kept", await kept())
+    await press(page, "Send")
+    await shows(page, "1 answer saved, not delivered", 3000)
+    const [sent] = posts(server)
+    same([sent.path, JSON.parse(sent.body)], ["/api/answers", { answers: [{ question: "01M7H0JBEGKFHSADG282SQE0E7", option: "keep" }] }], "the answer")
+    await shot(page, "not-delivered")
+    server.rules["/api/messages/message-1/retry"] = () => [500, { error: "T3 is still not running" }]
+    await press(page, "Notify again")
+    await shows(page, "T3 is still not running", 2000)
+    delete server.rules["/api/messages/message-1/retry"]
+    await press(page, "Notify again")
+    await until("the delivered answer to go", async () => !(await seen(page, "1 answer")), 3000)
+    await press(page, "History")
+    await until("the history", () => server.count("GET", "/api/questions?state=closed&project=TDW") === 1, 2000)
+    await shows(page, "What happens to a booking", 2000)
+    await shot(page, "history")
+  },
+  "refreshes telemetry": async (open, server, shot) => {
+    const page = await open({ query: "?project=TDW&view=telemetry" })
+    await shows(page, "Refresh")
+    server.rules["/api/sync"] = () => [500, { error: "the sync is broken" }]
+    await press(page, "Refresh")
+    await shows(page, "the sync is broken", 3000).catch(() => shows(page, "The telemetry sync failed", 100))
+    await shot(page, "sync-failed")
+    delete server.rules["/api/sync"]
+    await press(page, "Refresh")
+    await until("the failure to go", async () => !(await seen(page, "The telemetry sync failed")) && !(await seen(page, "the sync is broken")), 3000)
+    same(posts(server).map((own) => [own.path, own.body ?? ""]), [["/api/sync", ""], ["/api/sync", ""]], "the requests")
+  },
+  "says the time as it passes, in the person's zone": async (open, server) => {
+    const page = await open({ query: "?project=TDW&view=inbox", before: "const start = Date.now(); window.__ahead = 0; const real = Date.now; Date.now = () => real() + window.__ahead" })
+    await shows(page, "Asked ")
+    const asked = () => page.evaluate("wordsOf().map(node => node.textContent).filter(text => text.startsWith('Asked '))")
+    const first = await asked()
+    server.rules["/api/board"] = () => [500, { error: "away" }]
+    await page.evaluate("window.__ahead = 2 * 86_400_000")
+    await until("the texts to move on", async () => JSON.stringify(await asked()) !== JSON.stringify(first), 6500)
+  },
   "the address follows the page, with Back and Forward": async (open, server) => {
     const page = await open({ query: "?project=TDW&view=table&repo=x&look=1#here" })
     await shows(page, "Harbour map")

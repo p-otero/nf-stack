@@ -193,6 +193,27 @@ test "after a write a read on its way is made again" {
     assert d.calls() == "4 GET /api/tasks/TDW-005/branch\n5 GET /api/board?project=TDW"
 }
 
+test "the page is told the time with each board, and every half a minute without one" {
+    let d = Desk.open()
+    d.now = 1_000
+    let _ = d.calls()
+    assert d.s.now_ms == 1_000
+    d.now = 31_000
+    assert d.f.rest_ms(30_500) == .Some(500)
+    let _ = d.calls()
+    assert d.s.now_ms == 31_000
+    d.now = 32_000
+    d.answer(1, 200, board("first"))
+    assert d.s.now_ms == 32_000
+    d.f.see(false)
+    d.now = 90_000
+    let _ = d.calls()
+    assert d.s.now_ms == 32_000
+    d.f.see(true)
+    let _ = d.calls()
+    assert d.s.now_ms == 90_000
+}
+
 test "the picture of a board is read once" {
     let d = Desk.open()
     d.f = nf.words.feed.Feed.open(false)
@@ -201,4 +222,6 @@ test "the picture of a board is read once" {
     d.now = 90_000
     d.f.hurry()
     assert d.calls() == ""
+    assert d.f.rest_ms(d.now) is .None
+    assert d.s.now_ms == (nf.domain.date_ms("2026-12-22T20:42:29.000Z") ?? 0)
 }

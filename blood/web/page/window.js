@@ -5,6 +5,7 @@ import { boardServer } from './server.js'
 import { address } from './address.js'
 import { shapes } from './shapes.js'
 import { textLayer } from './text.js'
+import { localZone } from './zone.js'
 
 const RELAY = '\uE800'
 const COMMAND = 1, SHIFT = 2
@@ -222,6 +223,7 @@ export async function openWindow(bytes, width, height, reduced) {
     relay()
   })
   blood.system_dark(handle, dark.matches)
+  withText(JSON.stringify(localZone()), (ptr, len) => blood.zone_page(handle, ptr, len))
   choose(kept())
   place.visit()
   window.addEventListener('popstate', () => {

@@ -3,6 +3,8 @@
 namespace nf.words.feed
 
 pub const POLL_MS: i64 = 5_000
+/// How often the texts like "2 min. ago" are told the time between two boards.
+pub const TICK_MS: i64 = 30_000
 /// How many projects keep their last board at hand.
 priv const KEPT: u64 = 6u64
 
@@ -48,6 +50,8 @@ pub struct Feed {
     /// When to read the board; none while it is being read or a picture is in view.
     priv due_ms: Option<i64> = .Some(0)
     priv stirred: bool = false
+    /// When the page was told the time; none when it is due.
+    priv told_ms: Option<i64> = .None
 }
 
 pub fn Feed.open(live: bool) -> Feed { Feed { live } }
@@ -61,19 +65,32 @@ pub fn board_path(project: Option<str>) -> str {
 
 /// A page seen again reads the board at once.
 pub fn Feed.see(mut f: Feed, seen: bool) {
-    if seen && f.hidden { f.hurry() }
+    if seen && f.hidden {
+        f.told_ms = .None
+        f.hurry()
+    }
     f.hidden = !seen
 }
 
 /// Reads the board at the next turn, as when the connection is back.
 pub fn Feed.hurry(mut f: Feed) { if f.live && !f.reads() { f.due_ms = .Some(0) } }
 
-/// How long a host may sleep before the board is due, or none when nothing is.
+/// How long a host may sleep before the board or the clock is due, or none when nothing is.
 pub fn Feed.rest_ms(f: Feed, now_ms: i64) -> Option<i64> {
-    match f.due_ms {
-        .Some(at) => if f.hidden { .None } else { .Some(std.num.max<i64>(at - now_ms, 0)) },
-        .None => .None,
+    if f.hidden { return .None }
+    let next = f.due_ms
+    if f.live {
+        let tick = (f.told_ms ?? now_ms - TICK_MS) + TICK_MS
+        next = .Some(std.num.min<i64>(next ?? tick, tick))
     }
+    match next { .Some(at) => .Some(std.num.max<i64>(at - now_ms, 0)), .None => .None }
+}
+
+/// The picture of a board keeps the time at which it was made.
+priv fn Feed.tell_time(mut f: Feed, now_ms: i64) {
+    if !f.live { return }
+    f.told_ms = .Some(now_ms)
+    f.news.push(.Clock(now_ms))
 }
 
 /// Whether the last turn changed what the page shows, so that a frame is due.
@@ -170,6 +187,11 @@ pub fn Feed.turn(mut f: Feed, mut s: nf.page.State, now_ms: i64) -> Vec<Errand> 
         if errand is .Some(own) { out.push(own.clone()) }
     }
     f.follow(mut s, now_ms, mut out)
+    let since = now_ms - (f.told_ms ?? now_ms - TICK_MS)
+    if f.live && !f.hidden && (since >= TICK_MS || since < 0) {
+        f.tell_time(now_ms)
+        f.stirred = true
+    }
     move out
 }
 
@@ -191,7 +213,8 @@ priv fn Feed.follow(mut f: Feed, mut s: nf.page.State, now_ms: i64, mut out: Vec
         f.due_ms = .Some(0)
     }
     let .Some(at) = f.due_ms else { return }
-    if f.hidden || at > now_ms { return }
+    // A clock set back must not leave the board without news.
+    if f.hidden || (at > now_ms && at <= now_ms + POLL_MS) { return }
     f.due_ms = .None
     if f.send(.None, "GET", path, "") is .Some(errand) { out.push(errand.clone()) }
 }
@@ -216,7 +239,11 @@ pub fn Feed.answer(mut f: Feed, id: i64, status: i64, body: str, now_ms: i64) {
         return
     }
     f.due_ms = if f.live { .Some(now_ms + POLL_MS) } else { .None }
-    if status >= 200 && status < 300 { f.give(flight.path, body); return }
+    if status >= 200 && status < 300 {
+        f.tell_time(now_ms)
+        f.give(flight.path, body)
+        return
+    }
     if f.board(flight.path) is .Some(_) { return }
     let said = (try std.json.decode<Complaint>(body)).ok() ?? Complaint {}
     f.news.push(.Fail(said.error ?? (if status == 0 { "$body" } else { "the board API answered $status" })))

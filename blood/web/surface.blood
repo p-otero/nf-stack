@@ -7,6 +7,8 @@ struct State {
     feed: nf.words.feed.Feed
     /// What `turn_page` could not hand over yet, as its buffer was too small.
     said: str
+    /// The control that had the keyboard at the last frame.
+    ring: ui.Id
 }
 
 @export("open_surface")
@@ -17,6 +19,7 @@ pub fn open_surface(width: f32, height: f32, reduced: bool) -> u64 {
         text: nf.words.TextFrame.empty()
         feed: nf.words.feed.Feed.open(true)
         said: ""
+        ring: ui.Id.none()
     })
 }
 
@@ -31,9 +34,22 @@ pub fn step_surface(
 ) -> u32 {
     let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
     defer { std.hot.box_put<State>(handle, move s) }
-    let h = s.surface.step_with(mut s.model, now_ns, kind, mods, a, b, nf.page.draw, on)
+    let h = s.frame(now_ns, kind, mods, a, b)
+    if s.surface.win.eph.focus != s.ring || s.model.dark() != (s.surface.shell.core.theme is .Dark) {
+        s.ring = s.surface.win.eph.focus
+        s.surface.win.invalidate()
+        h = s.frame(now_ns, ui.engine.EV_TICK, 0u32, 0i32, 0i32)
+    }
     s.text.note(s.surface.win)
     ui.web.write_header(h, mut header)
+}
+
+priv fn State.theme(s: State) -> ui.tokens.Theme { if s.model.dark() { .Dark } else { .Light } }
+
+priv fn State.frame(mut s: State, now_ns: u64, kind: u32, mods: u32, a: i32, b: i32) -> ui.web.FrameHeader {
+    s.surface.shell.core.theme = s.theme()
+    let ring = s.ring
+    s.surface.step_with(mut s.model, now_ns, kind, mods, a, b, |m, mut v| { nf.page.draw(m, mut v); ring_on(mut v, ring) }, on)
 }
 
 @export("edit_surface")
@@ -43,7 +59,18 @@ pub fn edit_surface(
     let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
     defer { std.hot.box_put<State>(handle, move s) }
     s.text.stale = true
-    s.surface.edit_with(mut s.model, id, time_ns, basis, command, anchor, caret, data, nf.page.draw, on)
+    let ring = s.ring
+    s.surface.edit_with(mut s.model, id, time_ns, basis, command, anchor, caret, data, |m, mut v| { nf.page.draw(m, mut v); ring_on(mut v, ring) }, on)
+}
+
+/// The ring of the button with the keyboard: `pkg/ui` gives one only to what names it, and no button of the page does.
+priv fn ring_on(mut v: ui.View<nf.page.Msg>, focus: ui.Id) {
+    if focus.is_none() { return }
+    let .Some(node) = v.decl.find(focus) else { return }
+    let i = node.to_u64()
+    if !(v.decl.kind[i] is .Button) { return }
+    let own = v.decl.styles[v.decl.style[i].to_u64()]
+    if own.focus_for.is_none() { v.decl.style[i] = v.decl.intern_style(node, ui.Style { focus_for: focus, ..own }) }
 }
 
 priv fn on(mut s: nf.page.State, move msg: nf.page.Msg, move cmds: ui.Cmds<nf.page.Msg>) -> ui.Cmds<nf.page.Msg> {
@@ -53,7 +80,8 @@ priv fn on(mut s: nf.page.State, move msg: nf.page.Msg, move cmds: ui.Cmds<nf.pa
 }
 
 priv fn State.tell(mut s: State, move msg: nf.page.Msg) {
-    ui.dispatch_with(mut s.surface.win, mut s.model, move msg, nf.page.draw, on)
+    let ring = s.ring
+    ui.dispatch_with(mut s.surface.win, mut s.model, move msg, |m, mut v| { nf.page.draw(m, mut v); ring_on(mut v, ring) }, on)
     s.surface.win.invalidate()
 }
 
@@ -63,6 +91,8 @@ pub fn still_page(handle: u64) -> bool {
     let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
     defer { std.hot.box_put<State>(handle, move s) }
     s.feed = nf.words.feed.Feed.open(false)
+    s.model.inbox.live = false
+    s.model.telemetry.live = false
     true
 }
 
@@ -81,6 +111,16 @@ pub fn choose_page(handle: u64, kept: [u8]) -> bool {
     defer { std.hot.box_put<State>(handle, move s) }
     let .Some(choices) = (try std.json.decode<std.Map<str, str>>(std.text.from_utf8_lossy(kept))).ok() else { return false }
     for (key, value) in choices.entries() { s.tell(.Choose("$key", "$value")) }
+    true
+}
+
+/// The zone of the browser's clocks, as JSON.
+@export("zone_page")
+pub fn zone_page(handle: u64, zone: [u8]) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let .Some(own) = (try std.json.decode<nf.view.Zone>(std.text.from_utf8_lossy(zone))).ok() else { return false }
+    s.tell(.Zone(own.clone()))
     true
 }
 

@@ -123,6 +123,20 @@ const CASES = {
     same(await page.evaluate("document.title.includes('Git') || boxOf('Git') !== null"), true, "Enter runs the choice")
     assert(await page.evaluate("document.activeElement.tagName !== 'INPUT'"), "and closes the search")
   },
+  "the ring follows the keyboard, and not the pointer": async (open, shot) => {
+    const page = await open()
+    const ringed = () => page.evaluate("document.getElementById('access').classList.contains('blood-focus')")
+    const tab = async () => { await page.key("Tab", { vk: 9 }); await page.settle() }
+    await tab()
+    assert(await ringed(), "after the first Tab")
+    await shot(page, "ring")
+    await tab()
+    assert(await ringed(), "after the second")
+    await press(page, "Table")
+    assert(!(await ringed()), "none after a press")
+    await tab()
+    assert(await ringed(), "and again with the keyboard")
+  },
   "a comment of several lines": async (open, shot) => {
     const page = await open()
     await press(page, "Reject")
