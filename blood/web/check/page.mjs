@@ -173,9 +173,17 @@ const CASES = {
   "a field that a press or a key opens has the keyboard": async (open) => {
     const page = await open()
     const field = () => page.evaluate("document.activeElement.placeholder")
-    await press(page, "Reject")
-    same(await field(), "Comment", "the field after a press on words")
-    await page.key("Escape", { vk: 27 })
+    const at = await box(page, "Reject")
+    for (const [what, x, y] of [["words", at.x, at.y], ["the edge of the button", at.left - 6, at.top - 2]]) {
+      await page.click(x, y)
+      await page.settle(300)
+      same(await field(), "Comment", `the field after a press on ${what}`)
+      await page.call("Input.insertText", { text: "Late" })
+      await page.settle()
+      same(await page.evaluate("document.activeElement.value"), "Late", "what is written")
+      await page.key("Escape", { vk: 27 })
+      await page.settle(300)
+    }
     await page.settle(300)
     await select(page, "TDW-010", "bounded")
     await page.key("k", { code: "KeyK", vk: 75, modifiers: CTRL })

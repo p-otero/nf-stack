@@ -55,9 +55,10 @@ const keep = (key, value) => { try { localStorage.setItem(key, value) } catch {}
 
 /** Lets a press become a selection: once text is being selected the app no longer has the pointer. */
 const selectByPointer = (surface, ownsDrag) => {
-  let press = null
+  let press = null, touched = false
   const listen = (type, heard) => window.addEventListener(type, heard, { capture: true })
   listen('pointerdown', e => {
+    touched = e.pointerType === 'touch'
     if (!e.isPrimary || e.button !== 0) return
     press = surface.contains(e.target) ? { id: e.pointerId, selecting: false } : null
     if (press && e.pointerType !== 'touch' && !e.shiftKey && !isTyping(e.target)) getSelection().removeAllRanges()
@@ -81,7 +82,10 @@ const selectByPointer = (surface, ownsDrag) => {
     press = null
   })
   surface.addEventListener('selectstart', e => { if (ownsDrag()) e.preventDefault() })
-  surface.addEventListener('mousedown', e => { if (e.detail > 1 && e.target.closest?.('.words [aria-hidden]')) e.preventDefault() })
+  surface.addEventListener('mousedown', e => {
+    // After a tap it comes when the app has already moved the keyboard, and would take it to the words.
+    if (touched ? !isTyping(e.target) : e.detail > 1 && e.target.closest?.('.words [aria-hidden]')) e.preventDefault()
+  })
   surface.addEventListener('dragstart', e => e.preventDefault())
   surface.addEventListener('touchmove', e => { if (e.cancelable && ownsDrag()) e.preventDefault() }, { passive: false })
 }
@@ -173,6 +177,12 @@ export async function openWindow(bytes, width, height, reduced) {
       errands[name]?.(value)
     }
   }
+  let held = 0n
+  /** The page moves the keyboard only where it already is, and a page just open, or one whose control went away, leaves it nowhere. */
+  const takeFrom = focus => {
+    if (focus !== held && focus && document.activeElement === document.body) surface.focus({ preventScroll: true })
+    held = focus
+  }
   /** Runs once the frame is painted: what it calls may move the memory the frame is read from. */
   const placed = (at, length) => () => {
     words.sync(() => new Uint8Array(blood.memory.buffer, at, length))
@@ -183,6 +193,7 @@ export async function openWindow(bytes, width, height, reduced) {
     if (frame.quit) return frame
     contrasted(frame, document.documentElement.dataset.scheme === 'dark')
     frame.runs = [...shapes(frame, pictures), ...frame.runs]
+    takeFrom(frame.focus)
     frame.placed = placed(frame.text.byteOffset, frame.textBytes)
     return frame
   }

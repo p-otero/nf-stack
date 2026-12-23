@@ -126,7 +126,7 @@ priv fn Known.ask(mut k: Known, place: Place, r: nf.words.feed.Request) -> Answe
     }
     let reached = reach(place, mut k)
     let base: str = match reached { .Ok(own) => "$own", .Err(why) => return silent(why) }
-    if !r.path.starts_with("/api/") { return fetch("$base${r.path}") }
+    if r.id < 0 { return fetch("$base${r.path}") }
     let answer = if r.method == "GET" { call("GET", "$base${r.path}", [("Accept", "application/json")], "") } else {
         if k.token == "" { let _ = k.renew(base) }
         let first = k.write(base, r)

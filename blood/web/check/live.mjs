@@ -1,7 +1,8 @@
 // node blood/web/check/live.mjs FOLDER [--browser chrome|edge] [--only WORD] [--shots FOLDER] : the built page against an invented server.
+import { crc32, deflateSync } from "node:zlib"
 import { boardServer } from "./board-server.mjs"
 import { sleep, until } from "./browser.mjs"
-import { assert, press, runCases, same, seen } from "./person.mjs"
+import { assert, box, press, runCases, same, seen } from "./person.mjs"
 
 const folder = process.argv[2]
 const reads = (server) => server.count("GET", "/api/board")
@@ -11,6 +12,39 @@ const hide = (page, hidden) => page.evaluate(`Object.defineProperty(document, 'h
 const say = async (page, text) => {
   await page.call("Input.insertText", { text })
   await page.settle(200)
+}
+
+const tab = async (page, back = false) => {
+  await page.key("Tab", { vk: 9, modifiers: back ? 8 : 0 })
+  await page.settle(120)
+}
+const holder = (page) => page.evaluate("document.activeElement.getAttribute('aria-label') ?? document.activeElement.tagName")
+/** Presses Tab until the control called `name` has the keyboard, and returns the ones before it. */
+const tabTo = async (page, name, back = false) => {
+  const passed = []
+  for (let i = 0; i < 40; i++) {
+    await tab(page, back)
+    const at = await holder(page)
+    if (at.startsWith(name)) return passed
+    passed.push(at)
+  }
+  throw Error(`Tab does not reach "${name}": ${passed.join(", ")}`)
+}
+/** A picture of three upright bands: red, green and blue. */
+const bands = (width, height) => {
+  const chunk = (type, data) => {
+    const body = Buffer.concat([Buffer.from(type), data]), out = Buffer.alloc(body.length + 8)
+    out.writeUInt32BE(data.length, 0)
+    body.copy(out, 4)
+    out.writeUInt32BE(crc32(body), body.length + 4)
+    return out
+  }
+  const head = Buffer.alloc(13)
+  head.writeUInt32BE(width, 0)
+  head.writeUInt32BE(height, 4)
+  head.set([8, 2], 8)
+  const row = Buffer.concat([Buffer.from([0]), ...Array.from({ length: width }, (_, x) => Buffer.from([0, 1, 2].map((band) => (band === Math.floor((3 * x) / width) ? 255 : 0))))])
+  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk("IHDR", head), chunk("IDAT", deflateSync(Buffer.concat(Array(height).fill(row)))), chunk("IEND", Buffer.alloc(0))])
 }
 
 const CASES = {
@@ -35,9 +69,12 @@ const CASES = {
     await shows(page, "Approve")
     const task = server.task("TDW-005"), was = task.updatedAt, before = reads(server)
     server.rules["/api/tasks/TDW-005/accept"] = async () => { await sleep(400) }
-    await press(page, "Approve")
-    await press(page, "Approve")
-    await until("the task to leave review", async () => !(await seen(page, "Approve")), 3000)
+    const { x, y } = await box(page, "Approve")
+    for (let i = 0; i < 2; i++) {
+      await page.click(x, y)
+      await page.settle(150)
+    }
+    await until("the task to leave review", async () => task.status === "done" && !(await seen(page, "Approve")), 3000)
     const [sent, ...more] = posts(server)
     same([sent.path, more.length], ["/api/tasks/TDW-005/accept", 0], "the decision")
     same([sent.headers["content-type"], sent.headers.origin], ["application/json", server.url.slice(0, -1)], "its headers")
@@ -56,6 +93,9 @@ const CASES = {
     await until("an answer", () => posts(server).length === 1)
     await page.settle(400)
     same(server.task("TDW-005").status, "review", "the task")
+    assert(await seen(page, "The pier is missing"), "what was written is shown with the news")
+    await shot(page, "task-changed")
+    await press(page, "Close")
     await press(page, "Reject")
     assert(await seen(page, "The pier is missing"), "the comment is still there")
     await shot(page, "kept-comment")
@@ -65,6 +105,102 @@ const CASES = {
     await until("the task to go back", () => server.task("TDW-005").status === "working", 3000)
     await until("the card to go", async () => !(await seen(page, "Approve")), 3000)
     same(JSON.parse(posts(server).at(-1).body).comment, "The pier is missing\nand the lights", "its comment")
+  },
+  "a decision that finds no server says so and can go again": async (open, server, shot) => {
+    const page = await open()
+    await shows(page, "Reject")
+    await press(page, "Reject")
+    await say(page, "Not yet")
+    await server.stop()
+    await press(page, "Send back to working")
+    await shows(page, "The board's server does not answer.", 4000)
+    await shot(page, "decision-without-server")
+    await server.start()
+    await press(page, "Send back to working")
+    await until("the task to go back", () => server.task("TDW-005").status === "working", 3000)
+    await until("the dialog to close", async () => !(await seen(page, "Send back to working")), 2000)
+  },
+  "a review with the keyboard, in a window too low for it": async (open, server, shot) => {
+    const page = await open({ height: 420 })
+    await shows(page, "Harbour map")
+    await press(page, "Harbour map")
+    await until("the keyboard in the task", async () => (await holder(page)).startsWith("Details of"), 1000)
+    const passed = await tabTo(page, "Usage for A2")
+    assert(passed.some((name) => name.startsWith("Approve")) && passed.some((name) => name.startsWith("Reject")), "it goes by both decisions", passed)
+    await shot(page, "low-window")
+    const back = await tabTo(page, "Reject TDW-005", true)
+    same(back.filter((name) => name === "BODY"), [], "and back")
+    await page.key("Enter", { vk: 13, text: "\r" })
+    await until("the comment's field", async () => (await holder(page)) === "Comment", 1000)
+    await say(page, "one")
+    await page.key("Enter", { vk: 13, text: "\r" })
+    await say(page, "two")
+    await page.key("Enter", { vk: 13, modifiers: 2 })
+    await tabTo(page, "Send back")
+    await page.key("Enter", { vk: 13, text: "\r" })
+    await until("the task to go back", () => server.task("TDW-005").status === "working", 3000)
+    same(JSON.parse(posts(server)[0].body).comment, "one\ntwo", "its comment")
+  },
+  "a tap opens the comment with the keyboard in it": async (open) => {
+    const page = await open({ width: 390, height: 844, scale: 2, touch: true })
+    await shows(page, "Reject")
+    let at
+    await until("the button to be in view", async () => {
+      await page.evaluate(`(() => {
+        const own = boxOf('Reject'), node = wordsOf().find(node => node.textContent === 'Reject')
+        for (let area = node?.closest('.area'); area; area = area.parentElement.closest('.area')) {
+          if (area.scrollWidth > area.clientWidth) area.scrollLeft += own.x - 195
+          if (area.scrollHeight > area.clientHeight) area.scrollTop += own.y - 422
+        }
+      })()`)
+      await page.settle(400)
+      at = await page.evaluate("boxOf('Reject')")
+      return at && at.left > 0 && at.right < 390
+    }, 6000)
+    await page.touch("touchStart", [[at.x, at.y]])
+    await page.settle(60)
+    await page.touch("touchEnd", [])
+    await until("the comment's field", async () => (await holder(page)) === "Comment", 1500)
+  },
+  "the pictures of a task keep their proportions": async (open, server, shot) => {
+    const task = server.task("TDW-005")
+    task.attachments = [{ id: "wide", attempt: task.attempts.at(-1).id, name: "wide.png", kind: "image", src: "/api/attachments/wide", alt: "Three bands" }]
+    server.files["/api/attachments/wide"] = bands(900, 100)
+    const page = await open({ query: "?project=TDW&task=TDW-005" })
+    const colours = (across) => page.evaluate(`(() => {
+      const at = document.querySelector('[aria-label*="Three bands"], [aria-label*="wide.png"]')?.getBoundingClientRect()
+      if (!at) return ['no picture']
+      const inks = [...document.querySelectorAll('canvas')].map(node => node.getContext('2d')).filter(ink => ink)
+      const pixel = part => inks.map(ink => ink.getImageData((at.left + at.width * part) * devicePixelRatio, (at.top + at.height / 2) * devicePixelRatio, 1, 1).data)
+      return ${JSON.stringify(across)}.map(part => ['red', 'green', 'blue'].find((_, i) => pixel(part).some(data => data[i] > 200 && data[(i + 1) % 3] < 50 && data[(i + 2) % 3] < 50)) ?? 'none')
+    })()`)
+    await until("the picture", async () => (await colours([0.5]))?.[0] === "green", 4000)
+    await shot(page, "thumbnail")
+    same(await colours([0.05, 0.95]), ["green", "green"], "the thumbnail shows its middle and does not squeeze it")
+  },
+  "a task has its address": async (open) => {
+    const page = await open()
+    const reaches = (wanted) => until(`the address ${wanted}`, () => page.evaluate(`location.search === ${JSON.stringify(wanted)}`), 2000)
+    const shown = (on) => until(`the task ${on ? "in" : "out of"} view`, () => page.evaluate(`(document.querySelector('[aria-label^="Details of TDW-006"]') !== null) === ${on}`), 2000)
+    await shows(page, "Hold a berth")
+    const first = await page.evaluate("history.length")
+    await press(page, "Hold a berth")
+    await reaches("?project=TDW&task=TDW-006")
+    await shown(true)
+    await page.evaluate("history.back()")
+    await reaches("?project=TDW")
+    await shown(false)
+    await page.evaluate("history.forward()")
+    await reaches("?project=TDW&task=TDW-006")
+    await shown(true)
+    await page.key("Escape", { vk: 27 })
+    await reaches("?project=TDW")
+    await shown(false)
+    same(await page.evaluate("history.length"), first + 1, "closing leaves no step")
+    const straight = await open({ query: "?project=TDW&view=table&task=TDW-006" })
+    await until("the task at once", async () => (await holder(straight)).startsWith("Details of TDW-006"), 2000)
+    await straight.key("Escape", { vk: 27 })
+    await until("the table's address", () => straight.evaluate("location.search === '?project=TDW&view=table'"), 2000)
   },
   "no server, one that breaks and one that comes back": async (open, server, shot) => {
     server.rules["/api/board"] = () => [500, { error: "the store is locked" }]
