@@ -53,6 +53,7 @@ test "a port says who holds it" {
         assert holder_answering(sized("403 Forbidden", current), 0, 2000)? == .Other
         assert holder_answering(sized("200 OK", r##"{"app":"another"}"##), 0, 2000)? == .Other
         assert holder_answering("HTTP/1.1 200 OK\r\nContent-Length: 90\r\n\r\n{", 0, 2000)? == .Other
+        assert holder_answering(sized("200 OK", "$current${" ".repeat(20_000)}"), 0, 2000)? == .Other
         assert holder_answering("SSH-2.0-example\r\n", 0, 2000)? == .Other
         assert holder_answering("", 0, 2000)? == .Other
         assert holder_answering("", 600, 200)? == .Silent

@@ -15,6 +15,7 @@ import { DatabaseSync } from "node:sqlite";
 import { gunzipSync } from "node:zlib";
 import { BIN, raw, send, start, stopAll } from "./servers.mjs";
 import { compareData } from "./compare-data.mjs";
+import { pageData } from "./page-data.mjs";
 
 const { values: flags, positionals } = parseArgs({ allowPositionals: true, options: { all: { type: "boolean" }, known: { type: "boolean" }, only: { type: "string" }, reads: { type: "string" }, home: { type: "string" } } });
 if (positionals.length !== 1) throw new Error("usage: compare.mjs <nf executable> [--all] [--known] [--only wire|data] [--reads <text>] [--home <folder>]");
@@ -67,6 +68,13 @@ function comparable(answer, server, look) {
     delete headers["content-length"];
   }
   let text = body.toString("latin1");
+  // Each version serves its own page, so only what the page carries has to match.
+  const carried = headers["content-type"]?.startsWith("text/html") ? pageData(text) : undefined;
+  if (carried !== undefined) {
+    text = carried;
+    delete headers["content-length"];
+    headers["content-security-policy"] = headers["content-security-policy"]?.split("; ").find((rule) => rule.startsWith("frame-ancestors"));
+  }
   if (look === "status") return JSON.stringify({ status: answer.status });
   if (look === "board" && answer.status === 200) text = JSON.stringify(stable(JSON.parse(body.toString("utf8"))));
   if (look === "health" && text.startsWith('{"app"')) {
@@ -195,7 +203,6 @@ async function compareWire() {
   const groups = {};
   const different = [];
   const known = [];
-  const silent = [];
   const statuses = {};
   const work = cases.values();
   const worker = async () => {
@@ -205,8 +212,10 @@ async function compareWire() {
       const right = comparable(b, blood, one.look);
       groups[one.group] ??= { same: 0, different: 0, known: 0 };
       statuses[a.status] = (statuses[a.status] ?? 0) + 1;
-      if (a.status === -1 && b.status === -1) silent.push(`${one.group}: ${one.name}`);
-      if (left === right) groups[one.group].same += 1;
+      if (a.status === -1 && b.status === -1) {
+        groups[one.group].different += 1;
+        different.push({ ...one, left, right });
+      } else if (left === right) groups[one.group].same += 1;
       else if (one.known !== undefined) {
         groups[one.group].known += 1;
         known.push({ ...one, left, right });
@@ -220,7 +229,6 @@ async function compareWire() {
   console.table(groups);
   console.log(`${String(cases.length)} requests, statuses ${JSON.stringify(statuses)}`);
   if (flags.known) for (const { group, name, known: why, left, right } of known) console.log(`known  ${group}: ${name}: ${why}\n   ts    ${left.slice(0, 300)}\n   blood ${right.slice(0, 300)}`);
-  if (silent.length > 0) console.log(`no answer from either in three seconds: ${silent.join("; ")}`);
   return different;
 }
 
@@ -228,10 +236,8 @@ const started = performance.now();
 const kept = flags.home === undefined ? join(dir, "data") : resolve(flags.home);
 let cleanup;
 try {
-  const [wire, data] = await Promise.all([
-    flags.only === "data" ? [] : compareWire(),
-    flags.only === "wire" ? { counts: {}, different: [] } : compareData(exe, kept, flags.reads),
-  ]);
+  const wire = flags.only === "data" ? [] : await compareWire();
+  const data = flags.only === "wire" ? { counts: {}, different: [] } : await compareData(exe, kept, flags.reads);
   cleanup = data.cleanup;
   if (flags.only !== "wire") {
     console.table(data.counts);

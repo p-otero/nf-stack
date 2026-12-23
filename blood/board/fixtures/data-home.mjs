@@ -11,11 +11,13 @@ const from = (path) => import(pathToFileURL(join(ROOT, path)).href);
 const CSC = join(process.env.SystemRoot ?? "C:\\Windows", "Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe");
 const WHO = { GIT_AUTHOR_NAME: "Fixture", GIT_AUTHOR_EMAIL: "fixture@example.test", GIT_COMMITTER_NAME: "Fixture", GIT_COMMITTER_EMAIL: "fixture@example.test" };
 
-/** A `gh.exe` that comes before the real one when `bin` opens the path. */
-export function buildFakeGh(bin) {
-  const built = spawnSync(CSC, ["/nologo", `/out:${join(bin, "gh.exe")}`, join(import.meta.dirname, "fake-gh.cs")], { encoding: "utf8" });
+/** A program made from one C# file. */
+export function buildFake(exe, source) {
+  const built = spawnSync(CSC, ["/nologo", `/out:${exe}`, source], { encoding: "utf8" });
   if (built.status !== 0) throw new Error(`csc: ${built.stdout}`);
 }
+/** A `gh.exe` that comes before the real one when `bin` opens the path. */
+export const buildFakeGh = (bin) => buildFake(join(bin, "gh.exe"), join(import.meta.dirname, "fake-gh.cs"));
 
 let clock = Date.parse("2026-11-20T08:00:00Z") / 1000;
 export function git(cwd, ...args) {
@@ -133,8 +135,10 @@ function oldQuestions(file) {
   const model = db.prepare("SELECT * FROM questions WHERE title = 'Answered in the chat'").get();
   const columns = Object.keys(model);
   const insert = db.prepare(`INSERT INTO questions (${columns.join(", ")}) VALUES (${columns.map(() => "?").join(", ")})`);
+  // Another random part, which no question of the same millisecond can have.
+  const id = `${model.id.slice(0, 10)}${model.id[10] === "0" ? "1" : "0"}${model.id.slice(11, -2)}`;
   for (let i = 7; i < 60; i += 1) {
-    const own = { ...model, id: `${model.id.slice(0, -2)}${String(i).padStart(2, "0")}`, seq: i, title: `Old question ${i} 100% _x_`, answer_text: `answer ${i}` };
+    const own = { ...model, id: `${id}${String(i).padStart(2, "0")}`, seq: i, title: `Old question ${i} 100% _x_`, answer_text: `answer ${i}` };
     insert.run(...columns.map((column) => own[column]));
   }
   db.close();

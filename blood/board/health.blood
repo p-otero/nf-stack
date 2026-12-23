@@ -152,8 +152,9 @@ priv fn await_answer(fd: std.os.Fd, mut poller: std.sys.Poller, until: u64) -> H
     }
 }
 
+/// Asked in HTTP/1.0, so no server answers in chunks.
 priv fn ask_holder(fd: std.os.Fd, port: i64, until: u64) -> Holder needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
-    std.sys.Net.send(fd, "GET $HEALTH_API HTTP/1.1\r\nHost: $HOST:$port\r\nConnection: close\r\n\r\n")?
+    std.sys.Net.send(fd, "GET $HEALTH_API HTTP/1.0\r\nHost: $HOST:$port\r\nConnection: close\r\n\r\n")?
     let poller = std.sys.Poll.open()?
     let answer: Result<Holder, std.sys.IoError> = try await_answer(fd, mut poller, until)
     let _ = try std.sys.Poll.close(mut poller)

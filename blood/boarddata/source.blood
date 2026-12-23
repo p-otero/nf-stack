@@ -216,7 +216,10 @@ priv fn LiveBoard.run_outbox(board: LiveBoard, stopping: std.sync.Channel<bool>)
     }
 }
 
+/// The syncs have connections of their own, so the store is migrated here first: two that find a new
+/// home at once would both create it.
 priv fn LiveBoard.keep_current(board: LiveBoard, stopping: std.sync.Channel<bool>) needs { SharedStore, nf.work.T3Sender, nf.usage.SyncWork, std.tasks.Tasks } {
+    let _ = try board.open()
     scope {
         let outbox = fork { board.run_outbox(stopping) }
         let watcher = fork { board.scheduler.run_watcher(nf.usage.ATTEMPT_WATCH_INTERVAL_MS, stopping) }
@@ -243,7 +246,10 @@ pub layer BoardSource.Live(board: LiveBoard, locations: LocationCache): nf.board
     fn requeue_message(id: str) -> nf.contracts.CoordinatorMessage fails { nf.board.SourceError } { answered(try queue_message_again(board, id))? }
     fn send_message(message: nf.contracts.CoordinatorMessage) fails { nf.board.SourceError } { answered(try try_message(board, message))? }
     fn questions(query: nf.board.QuestionQuery) -> Vec<nf.contracts.QuestionView> fails { nf.board.SourceError } { answered(try read_questions(board, query))? }
-    fn sync() -> nf.board.SyncOutcome { synced(board.scheduler.request()) }
+    fn sync() -> nf.board.SyncOutcome {
+        let _ = try board.open()
+        synced(board.scheduler.request())
+    }
     fn git(read: nf.board.GitRead) -> nf.board.GitAnswer fails { nf.board.SourceError } { answered(try read_git(board, read))? }
     fn retry_messages() {
         let ready: Result<(), nf.contracts.NfError> = try board.open()

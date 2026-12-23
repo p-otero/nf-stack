@@ -109,6 +109,7 @@ pub layer Launcher.Processes(caller: Caller): Launcher needs { std.sys.Fs, std.s
         spawn_detached(caller.program, args, home, env, .Null)
     }
     fn start_command(home: str, port: i64) {
+        trim_log(home)
         let _ = spawn_detached(
             caller.program,
             ["serve", "--background", "--unless-stopped", "--port=$port"],

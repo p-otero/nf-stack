@@ -7,117 +7,20 @@
  * `--home` keeps the invented home of the board for the next run. The executable has to lie inside the
  * checkout. Every server has a temporary home and a port of its own.
  */
-import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { createServer } from "node:net";
-import { homedir, tmpdir } from "node:os";
+import { execFileSync, spawn } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { pageData } from "../../board/fixtures/page-data.mjs";
 import { copyHome, dataHome } from "../../board/fixtures/data-home.mjs";
-import { BIN, ROOT } from "../../board/fixtures/servers.mjs";
+import { ROOT } from "../../board/fixtures/servers.mjs";
+import { inCheckout, openTwins } from "./twins.mjs";
 
 const { values: flags, positionals } = parseArgs({ allowPositionals: true, options: { only: { type: "string" }, home: { type: "string" }, show: { type: "boolean" } } });
 const exe = resolve(positionals[0] ?? "");
-if (!existsSync(exe) || !exe.startsWith(ROOT)) throw new Error("usage: compare-commands.mjs <nf executable inside the checkout>");
-const dir = realpathSync.native(mkdtempSync(join(tmpdir(), "nf-cmd-")));
-const SIDES = { ts: [process.execPath, BIN], blood: [exe] };
+if (!inCheckout(exe)) throw new Error("usage: compare-commands.mjs <nf executable inside the checkout>");
+const { dir, twins, same, filesOf, results, close, report } = openTwins(exe);
 
-const freePort = () =>
-  new Promise((found) => {
-    const server = createServer().listen(0, "127.0.0.1", () => {
-      const { port } = server.address();
-      server.close(() => found(port));
-    });
-  });
-
-/** A twin folder: its own user folder, NF home, project and port, and nothing of this machine. */
-async function twin(name, side) {
-  const root = join(dir, `${name}-${side}`);
-  const at = { side, root, home: join(root, "nf"), user: join(root, "user"), cwd: join(root, "repo"), port: await freePort(), since: new Date().toISOString() };
-  for (const path of [at.user, at.cwd]) mkdirSync(path, { recursive: true });
-  const kept = Object.entries(process.env).filter(([key]) => !/^(?:NF_|T3CODE_|T3_|PI_|NODE_|HOME$)/i.test(key));
-  at.env = {
-    ...Object.fromEntries(kept),
-    HOME: at.user, USERPROFILE: at.user, NF_HOME: at.home, NF_OFFLINE: "1",
-    NF_T3_STATE: join(root, "absent.sqlite"), NF_PI_SESSIONS: join(root, "absent-pi"), NF_PRICES: join(root, "absent-prices.json"),
-    NF_T3_CLI: join(root, "absent-t3.cmd"), NF_TAILSCALE_CLI: join(root, "absent-tailscale"),
-  };
-  spawnSync("git", ["init", "-q", "-b", "main"], { cwd: at.cwd });
-  return at;
-}
-
-const recorded = (at) => {
-  const file = join(at.home, "serve/server.json");
-  return existsSync(file) ? JSON.parse(readFileSync(file, "utf8")).port : undefined;
-};
-const asksForItsPort = (args) => args.includes("--port") || args.includes("--private") || args.includes("--nope") || args[1] === "later";
-/** Refuses a line that could fall back to the default port, where a person's own board may run. */
-function keepOffTheDefaultPort(at, args) {
-  const config = join(at.home, "config.yaml");
-  const startsAlone = args[0] !== "serve" && existsSync(config) && readFileSync(config, "utf8").includes("autoStart: true");
-  const usesRecord = args[0] === "serve" && (["status", "stop"].includes(args[1]) || args.includes("--background"));
-  if (args[0] !== "serve" && !startsAlone) return;
-  if ((usesRecord || startsAlone) && recorded(at) !== at.port) throw new Error(`${args.join(" ")}: the home records no port of its own`);
-  if (!usesRecord && !startsAlone && !asksForItsPort(args)) throw new Error(`${args.join(" ")}: would take the default port`);
-}
-
-const nf = async (at, args, env = {}) => {
-  keepOffTheDefaultPort(at, args);
-  return new Promise((done) => {
-    const [command, ...before] = SIDES[at.side];
-    const child = spawn(command, [...before, ...args], { cwd: at.cwd, env: { ...at.env, ...env }, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
-    const out = { stdout: "", stderr: "" };
-    for (const stream of ["stdout", "stderr"]) child[stream].setEncoding("utf8").on("data", (chunk) => (out[stream] += chunk));
-    child.on("exit", (code) => setTimeout(() => done({ code, ...out }), 50));
-  });
-};
-
-/** What may differ between two runs of the same line. */
-function settled(text, at) {
-  const inJson = JSON.stringify(at.root).slice(1, -1);
-  return text
-    .replaceAll(JSON.stringify(inJson).slice(1, -1), "ROOT").replaceAll(inJson, "ROOT").replaceAll(at.root, "ROOT").replaceAll(at.root.replaceAll("\\", "/"), "ROOT")
-    .replaceAll(new RegExp(`\\b${at.port || "no port"}\\b`, "g"), "PORT")
-    .replaceAll(/data:image\/jpeg;base64,[A-Za-z0-9+/=]+/g, "a thumbnail")
-    .replaceAll(/\b20\d\d-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z/g, (moment) => (moment >= at.since ? "NOW" : moment))
-    .replaceAll(/\b20\d{6}T\d{6}Z/g, "STAMP")
-    .replaceAll(/(?<=ok on port )\d+/g, "FREE")
-    .replaceAll(/(?<="pid":)\d+|(?<=\bpid +)\d+/g, "PID")
-    .replaceAll(/(?<="bytes":)\d+/g, "BYTES")
-    // A Blood install has no Node, so its first section has one row less.
-    .replaceAll(/^ {2}node {8}.*\n/gm, "");
-}
-
-function filesOf(at, folder) {
-  const found = [];
-  const walk = (path, name) => {
-    const entry = lstatSync(path);
-    if (entry.isSymbolicLink()) found.push(`${name} -> ${readlinkSync(path)}`);
-    else if (entry.isDirectory()) for (const child of readdirSync(path)) walk(join(path, child), `${name}/${child}`);
-    else {
-      const text = settled(readFileSync(path, "utf8"), at);
-      found.push(`${settled(name, at)} ${text.length < 4_000 ? text : createHash("sha256").update(text).digest("hex")}`);
-    }
-  };
-  if (existsSync(folder)) walk(folder, "");
-  return found.toSorted().join("\n");
-}
-
-const results = [];
-/** The same line on both sides, which has to end with `code`; `look` adds what else it left. */
-async function same(name, twins, args, { code: expected = 0, env = () => ({}), look = () => "", loose = (text) => text } = {}) {
-  const [ts, blood] = await Promise.all(
-    twins.map(async (at) => {
-      const { code, stdout, stderr } = await nf(at, typeof args === "function" ? args(at) : args, env(at));
-      return loose(settled(`exit ${code}\n${stdout}\n--- err\n${stderr}\n--- left\n`, at) + settled(await look(at), at));
-    }),
-  );
-  const asked = ts.startsWith(`exit ${expected}\n`);
-  results.push({ name: asked ? name : `${name}, which should end with ${expected}`, same: ts === blood && asked, ts, blood });
-}
-
-const twins = (name) => Promise.all(["ts", "blood"].map((side) => twin(name, side)));
 const POLICY = readFileSync(join(ROOT, "skills/nf-meta/references/policy.example.yaml"), "utf8");
 const writePolicy = (at, text = POLICY) => {
   mkdirSync(at.home, { recursive: true });
@@ -172,6 +75,65 @@ const SETUPS = {
     }
     await same("setup: a store that is not one", both, ["setup"], { code: 1 });
   },
+};
+
+const CATALOG = join(ROOT, "packages/core/test/fixtures/t3-capabilities-local.json");
+const HAND_WRITTEN = `version: 1
+analysis_mode: review
+x-routes:
+  - &first { provider: pi, model: opencode-go/glm-5.3-flash, options: { thinking: no } }
+  - &second { provider: pi, model: 'gone/model', options: { effort: on } }
+profiles:
+  "10": [ *second, *first ]
+  "2": { candidates: [ *first ], max_input_per_m: 2 }
+  bounded:
+    - *first
+disabled: []
+context_transfer: { default: fresh, never_reuse_for: [ review ] }
+recovery: { pi_usage_limit_with_reset: schedule_task, max_repair_cycles: 2, reasoning_escalations: 1 }
+limits: { per_route: { "pi:gone/model": 2 } }
+own: |
+  a note of the user
+`;
+/** The YAML library of the TypeScript version moves comments to other lines; Blood leaves them where they were. */
+const settledYaml = (text) => text.replaceAll(/\s+/g, " ");
+const policyFiles = (at) =>
+  readdirSync(at.home).filter((name) => name.startsWith("policy")).map((name) => `${name}\n${settledYaml(readFileSync(join(at.home, name), "utf8"))}`).join("\n");
+/** Keeps a file open without letting anyone delete or replace it, as some editors and antivirus programs do. */
+async function holding(file, run) {
+  const script = "$f = [IO.File]::Open($env:NF_HELD, 'Open', 'Read', 'ReadWrite'); 'held'; [Console]::In.ReadLine() | Out-Null; $f.Close()";
+  const holder = spawn("powershell.exe", ["-NoProfile", "-Command", script], { env: { ...process.env, NF_HELD: file }, stdio: ["pipe", "pipe", "ignore"], windowsHide: true });
+  const gone = new Promise((done) => holder.on("exit", done));
+  await new Promise((held) => holder.stdout.once("data", held));
+  try {
+    return await run();
+  } finally {
+    holder.stdin.end("\n");
+    await gone;
+  }
+}
+const POLICIES = Object.fromEntries(
+  Object.entries({ "written by hand": HAND_WRITTEN, "with a byte order mark": `\uFEFF${HAND_WRITTEN}`, "with Windows line ends": HAND_WRITTEN.replaceAll("\n", "\r\n"), "with a byte that is not UTF-8": Buffer.from(HAND_WRITTEN.replace("a note", "un cami\u00f3n"), "latin1"), "with an unknown alias": HAND_WRITTEN.replace("*second", "*third") }).map(([name, text]) => [
+    name,
+    async (both) => {
+      const code = name.includes("alias") ? 1 : 0;
+      // The words are the YAML library's own.
+      const loose = (text) => text.replace(/yaml: (?=Unresolved|undefined).*/, "yaml: <no such alias>");
+      for (const at of both) writePolicy(at, text);
+      await same(`policy ${name}: show`, both, ["policy", "show", "--json"], { code, loose });
+      await same(`policy ${name}: check`, both, ["policy", "check", "--file", CATALOG], { code, loose });
+      await same(`policy ${name}: resolve`, both, ["policy", "resolve", "2", "--json"], { code: null, loose });
+      await same(`policy ${name}: propose`, both, ["policy", "propose", "--file", CATALOG], { code, loose });
+    },
+  ]),
+);
+POLICIES["held by another program"] = async (both) => {
+  for (const at of both) writePolicy(at);
+  await same("policy held: check", both, ["policy", "check", "--file", CATALOG]);
+  await same("policy held: propose", both, ["policy", "propose", "--file", CATALOG]);
+  const files = both.map((at) => join(at.home, "policy.yaml"));
+  await holding(files[0], () => holding(files[1], () => same("policy held: apply", both, ["policy", "apply"], { code: 1, look: policyFiles, loose: (text) => text.replace(/(?<=--- err\n)[^]*?(?=\n--- left)/, (said) => (/EPERM|EBUSY|EACCES|denied|used by/i.test(said) ? "<the system refuses>" : said)) })));
+  await same("policy held: apply once it is free", both, ["policy", "apply"], { look: policyFiles, loose: (text) => text.replaceAll(/STAMP-\d+/g, "STAMP") });
 };
 
 const health = (port) => fetch(`http://127.0.0.1:${port}/api/health`, { headers: { Connection: "close" } }).then((answer) => answer.json(), () => null);
@@ -311,7 +273,13 @@ async function compareBoards() {
     rmSync(join(at.home, "boards"), { recursive: true, force: true });
     return text;
   };
-  const inside = (name) => ({ look: (at) => (existsSync(join(at.home, name)) ? readFileSync(join(at.home, name), "utf8") : "nothing") });
+  const inside = (name) => ({
+    look: (at) => {
+      if (!existsSync(join(at.home, name))) return "nothing";
+      const text = readFileSync(join(at.home, name), "utf8");
+      return name.endsWith(".html") ? (pageData(text) ?? "a page with no data") : text;
+    },
+  });
   try {
     await Promise.all([
       same("board: the page of every kind of task", both, ["board", "--project", "box", "--out", "box.html"], inside("box.html")),
@@ -331,29 +299,14 @@ async function compareBoards() {
 
 const started = performance.now();
 const wanted = (name) => flags.only === undefined || name.includes(flags.only);
-const all = [];
 try {
-  const scenarios = [...Object.entries(SETUPS).map(([name, run]) => [`setup: ${name}`, run]), ...Object.entries(SERVES).map(([name, run]) => [`serve: ${name}`, run])].filter(([name]) => wanted(name));
+  const scenarios = [...Object.entries(SETUPS).map(([name, run]) => [`setup: ${name}`, run]), ...Object.entries(POLICIES).map(([name, run]) => [`policy: ${name}`, run]), ...Object.entries(SERVES).map(([name, run]) => [`serve: ${name}`, run])].filter(([name]) => wanted(name));
   const runs = scenarios.map(async ([name, run], index) => {
-    const both = await twins(`s${index}`);
-    all.push(...both);
-    await run(both).catch((error) => results.push({ name: `${name} ended early`, same: false, ts: String(error.stack), blood: "" }));
+    await run(await twins(`s${index}`)).catch((error) => results.push({ name: `${name} ended early`, same: false, ts: String(error.stack), blood: "" }));
   });
   if (wanted("board")) runs.push(compareBoards());
   await Promise.all(runs);
 } finally {
-  await Promise.all(all.filter((at) => recorded(at) === at.port).map((at) => nf({ ...at, side: "ts" }, ["serve", "stop"])));
-  rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  await close();
 }
-const realHome = join(homedir(), ".nf");
-const named = results.filter(({ ts, blood }) => [ts, blood].some((text) => text.includes(realHome) || text.includes(JSON.stringify(realHome).slice(1, -1))));
-if (named.length > 0) throw new Error(`the real home is named by: ${named.map(({ name, ts }) => `${name} (${ts.includes(realHome) ? "ts" : "blood"})`).join(", ")}`);
-const different = results.filter((one) => !one.same);
-for (const { name, ts, blood } of different) {
-  const other = [...blood];
-  const at = Math.max(0, [...ts].findIndex((char, index) => char !== other[index]));
-  console.log(`DIFFERENT ${name}\n--- ts\n${ts.slice(Math.max(0, at - 200), at + 400)}\n--- blood\n${blood.slice(Math.max(0, at - 200), at + 400)}\n`);
-}
-if (flags.show) for (const { name, blood } of results) console.log(`== ${name}\n${blood.slice(0, 700)}`);
-console.log(`${results.length - different.length} of ${results.length} lines equal in ${((performance.now() - started) / 1000).toFixed(0)} s`);
-process.exitCode = different.length === 0 && results.length > 0 ? 0 : 1;
+report(started, flags.show);

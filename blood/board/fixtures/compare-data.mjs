@@ -88,9 +88,9 @@ async function gitPaths(ask, project, repo, box) {
   const at = (path, more = {}) => query(`/api/git/${path}`, { project, repo, ...more });
   const paths = [at("worktrees"), at("branches"), at("log"), at("log", { all: 1 }), at("log", { all: "true", limit: 7 }), at("log", { limit: 5, cursor: 5 }), at("log", { limit: 0 }), at("log", { limit: "x" }), at("log", { limit: 999 }), at("log", { cursor: -1 }), at("log", { branch: "--all" }), at("log", { branch: "nope" }), at("commit"), at("commit", { sha: "HEAD" }), at("commit", { sha: "0".repeat(40) }), at("commit", { sha: "--stat" }), at("compare", { base: "main" }), at("compare", { base: "main", head: "nope" }), at("branches", { worktree: "C:\\Windows" }), at("worktree"), at("worktree", { worktree: "" })];
   const read = async (path) => JSON.parse((await ask(path)).body.toString("utf8"));
-  const trees = (await read(at("worktrees"))).worktrees ?? [];
+  const trees = await read(at("worktrees"));
   for (const { path } of trees) for (const kind of ["branches", "log", "worktree"]) paths.push(at(kind, { worktree: path }));
-  const branches = (await read(at("branches"))).branches ?? [];
+  const branches = await read(at("branches"));
   for (const { name } of branches) paths.push(at("log", { branch: name, limit: 9 }), at("compare", { base: "main", head: name }), at("compare", { base: name, head: "main" }));
   if (box !== undefined) for (const sha of [box.base, box.merged, box.open, box.ahead, box.squash.slice(0, 9), box.gone, box.treeHead]) paths.push(at("commit", { sha }), at("compare", { base: box.base, head: sha }));
   return paths;
@@ -108,10 +108,10 @@ async function readPaths(ask, data) {
   for (const before of [closed.at(-1).id, closed[3].id, closed.at(-1).askedAt, "nope", ""]) paths.push(query("/api/questions", { before }));
   for (const path of ["repos", "worktrees", "branches", "log", "commit", "compare", "worktree", "nope"]) paths.push(`/api/git/${path}`, `/api/git/${path}?project=BX`, `/api/git/${path}?project=NOPE&repo=x`, query(`/api/git/${path}`, { project: "BX", repo: "C:\\Windows" }));
   for (const project of prefixes) {
-    const repos = JSON.parse((await ask(query("/api/git/repos", { project }))).body.toString("utf8")).repos ?? [];
+    const repos = JSON.parse((await ask(query("/api/git/repos", { project }))).body.toString("utf8"));
     paths.push(query("/api/git/repos", { project }));
     if (project !== "BX" && project !== prefixes[0]) continue;
-    for (const [index, repo] of repos.entries()) paths.push(...(await gitPaths(ask, project, repo.path, project === "BX" && index === 0 ? data.box : undefined)));
+    for (const [index, repo] of repos.entries()) paths.push(...(await gitPaths(ask, project, repo.id, project === "BX" && index === 0 ? data.box : undefined)));
   }
   for (const task of board.tasks) paths.push(`/api/tasks/${task.id}/branch`, query("/api/git/worktree", { task: task.id }));
   paths.push("/api/tasks/BX-999/branch", "/api/tasks/bx-003/branch");

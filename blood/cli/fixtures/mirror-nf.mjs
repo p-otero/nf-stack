@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
+import { pageData } from "../../board/fixtures/page-data.mjs";
 import { copyStore, launcherFor, linesOf, record, rowsOf } from "../../work/fixtures/mirror.mjs";
 import { main as tsMain } from "../../../packages/cli/src/main.ts";
 
@@ -99,7 +100,8 @@ const filesIn = (dir) =>
           const bytes = readFileSync(path);
           // TypeScript writes the policy again with its YAML library; Blood edits the text in place.
           if (/policy\.yaml$/.test(name)) return `file ${name} ${policyIn(bytes.toString("utf8"))}`;
-          return `file ${name} ${name.endsWith(".html") || (bytes.length < 50_000 && !name.includes(".git")) ? bytes.toString("latin1") : createHash("sha256").update(bytes).digest("hex")}`;
+          if (name.endsWith(".html")) return `file ${name} ${pageData(bytes.toString("latin1")) ?? bytes.toString("latin1")}`;
+          return `file ${name} ${bytes.length < 50_000 && !name.includes(".git") ? bytes.toString("latin1") : createHash("sha256").update(bytes).digest("hex")}`;
         })
         .sort()
     : [];
