@@ -1,0 +1,72 @@
+namespace nf.work
+
+pub struct AttachArtifactInput {
+    /// `$NF_HOME`, where the artifact tree lives.
+    pub home: str,
+    pub file: str,
+    pub kind: Option<str> = .None,
+    pub theme: Option<str> = .None,
+    pub name: Option<str> = .None,
+    pub actor: nf.contracts.ActorRole = .Worker,
+}
+
+priv fn media_problem(kind: nf.contracts.AttachmentKind, file: str) -> Option<str> {
+    match kind {
+        .Screenshot => if nf.domain.is_screenshot_file(file) { .None } else { .Some("an image (${std.text.join(nf.contracts.screenshot_extensions(), ", ")})") },
+        .Recording => if nf.domain.is_recording_file(file) { .None } else { .Some("a video (${std.text.join(nf.contracts.recording_extensions(), ", ")})") },
+        .File => .None,
+    }
+}
+
+priv fn is_separator(c: u8) -> bool { c == '/' || (c == '\\' && std.os.target() is .Windows) }
+
+/// `path.basename(file, path.extname(file))`.
+priv fn bare_name(file: str) -> str {
+    let raw: [u8] = file
+    let end = raw.len
+    while end > 0 && is_separator(raw[end - 1]) { end -= 1 }
+    let start = end
+    while start > 0 && !is_separator(raw[start - 1]) { start -= 1 }
+    if start == 0 && end >= 2 && raw[1] == ':' && std.os.target() is .Windows { start = 2 }
+    let name = file[start..end].clone()
+    let extension = nf.domain.path_extension(name)
+    name[..name.len() - extension.len()].clone()
+}
+
+priv fn themes_text(themes: Vec<nf.contracts.AttachmentTheme>, glue: str) -> str {
+    let names: Vec<str> = []
+    for theme in themes { names.push(theme.text()) }
+    std.text.join(names, glue)
+}
+
+/// Copies a file into the artifact tree and records it on the attempt.
+pub fn attach_artifact(project_id: str, attempt_key: str, input: AttachArtifactInput) -> nf.contracts.AttemptAttachment needs { nf.store.Store, std.sys.Fs } fails { nf.contracts.NfError, std.sys.IoError } {
+    let attempt = nf.store.get_attempt(project_id, attempt_key)?
+    let project = nf.store.get_project(project_id)?
+    let config = nf.sources.load_project_config(input.home, project.prefix)?
+    let kind = nf.domain.one_of<nf.contracts.AttachmentKind>("attachment kind", .Some(input.kind.clone() ?? "file"))?
+    let theme: Option<nf.contracts.AttachmentTheme> = .None
+    if input.theme is .Some(_) { theme = .Some(nf.domain.one_of<nf.contracts.AttachmentTheme>("attachment theme", input.theme)?) }
+    if media_problem(kind, input.file) is .Some(needed) { fail nf_error("invalid_value", "--kind ${kind.text()} needs $needed; ${input.file} is not one") }
+    if kind is .Screenshot && theme is .None {
+        fail nf_error("invalid_value", "a screenshot needs --theme ${themes_text(config.themes, "|")} so each project theme captures the same screen")
+    }
+    if theme is .Some(asked) && !config.themes.contains(asked) {
+        fail nf_error("invalid_value", "--theme ${asked.text()} is not declared for this project (ui.themes: ${themes_text(config.themes, ", ")}); set it in ${nf.sources.project_config_file(input.home, project.prefix)}")
+    }
+    let name = nf.domain.text("attachment name", .Some(input.name.clone() ?? bare_name(input.file)))?
+    let source = nf.sources.read_artifact_source(input.file)?
+    let folder = nf.domain.artifact_directory(input.home, project.name, attempt.task_key, attempt.key)
+    let target = std.path.join_in(std.path.host_flavor(), folder, nf.domain.attachment_file_name(name, nf.domain.attachment_extension(input.file), source.sha256))
+    let nf.sources.ArtifactSource { bytes, size, sha256 } = source
+    nf.sources.write_artifact(target, move bytes)?
+    nf.store.add_attachment(project_id, attempt_key, nf.store.AddAttachmentInput {
+        kind: kind.text(),
+        theme: if theme is .Some(asked) { .Some(asked.text()) } else { .None },
+        name,
+        path: target,
+        bytes: size,
+        sha256,
+        actor: input.actor,
+    })?
+}

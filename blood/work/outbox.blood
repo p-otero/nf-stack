@@ -1,0 +1,75 @@
+namespace nf.work
+
+/// How often the outbox looks for something to send; a retry due sooner wakes it earlier.
+pub const OUTBOX_INTERVAL_MS: i64 = 30_000
+
+/// The board's messages to coordinators, retried on their own timer: it does not depend on the
+/// telemetry schedule, sends nothing while nothing is pending, and drains one pass at a time.
+pub struct Outbox {
+    pub t3_state: str,
+    /// Timer period, so a test does not wait for the production one.
+    pub interval_ms: i64 = OUTBOX_INTERVAL_MS,
+    /// Held during a pass, by the timer or by a person's request.
+    priv pass: std.sync.Shared<std.sync.Mutex<()>>,
+}
+
+pub fn Outbox.new(t3_state: str, interval_ms: i64) -> Outbox {
+    Outbox { t3_state: t3_state.clone(), interval_ms, pass: std.sync.Shared.new_mutex(()) }
+}
+
+pub fn Outbox.release(move outbox: Outbox) {
+    let Outbox { t3_state: _, interval_ms: _, pass } = move outbox
+    std.sync.Shared.release_mutex(move pass)
+}
+
+/// Milliseconds until the next row is due, 0 when one already is, none with nothing pending.
+pub fn outbox_wait() -> Option<i64> needs { nf.store.Store } fails { nf.contracts.NfError } {
+    let now = now_ms()
+    let at = nf.domain.iso_text(now)
+    let due: Vec<i64> = [notice_due_at(notice) for notice in nf.store.list_drainable_notices()?]
+    for notice in nf.store.list_stale_notices(at)? { due.push(notice_due_at(notice)) }
+    for message in nf.store.list_undelivered_messages(at, nf.store.Records.machine())? {
+        if message_due_at(message) is .Some(time) { due.push(time) }
+    }
+    if due.len() == 0 { return .None }
+    let next = due[0]
+    for time in due { next = std.num.min<i64>(next, time) }
+    .Some(std.num.max<i64>(next - now, 0))
+}
+
+/// Notices, then messages even when the notices could not be read.
+priv fn drain_both(t3_state: str, limits: DrainLimits) needs { Delivery } fails { nf.contracts.NfError } {
+    let notices: Result<(), nf.contracts.NfError> = try drain_coordinator_notices(t3_state, limits)
+    drain_coordinator_messages(t3_state, limits)?
+    if notices is .Err(e) { fail e.clone() }
+}
+
+priv fn Outbox.drain(outbox: Outbox, limits: DrainLimits) needs { Delivery } fails { nf.contracts.NfError } {
+    let done = std.sync.Shared.with_mutex(outbox.pass, |mut _held: ()| -> Result<(), nf.contracts.NfError> { try drain_both(outbox.t3_state, limits) })
+    if done is .Err(e) { fail e.clone() }
+}
+
+/// Sends everything undelivered now, on a person's request, without waiting out the backoff.
+pub fn Outbox.retry_now(outbox: Outbox) needs { Delivery } {
+    let _ = try outbox.drain(DrainLimits.now())
+}
+
+priv fn Outbox.due_step(outbox: Outbox) -> i64 needs { Delivery } fails { nf.contracts.NfError } {
+    let period = outbox.interval_ms
+    let .Some(wait) = outbox_wait()? else { return period }
+    if wait > 0 { return std.num.min<i64>(wait, period) }
+    outbox.drain(DrainLimits {})?
+    let next = outbox_wait()? ?? 0
+    if next == 0 { period } else { std.num.min<i64>(next, period) }
+}
+
+/// One look of the timer: sends what is due and answers how many milliseconds to sleep.
+pub fn Outbox.step(outbox: Outbox) -> i64 needs { Delivery } { outbox.due_step() ?? outbox.interval_ms }
+
+/// The timer, until `stopping` closes.
+pub fn Outbox.run(outbox: Outbox, stopping: std.sync.Channel<bool>) needs { Delivery } {
+    loop {
+        let sleep = outbox.step()
+        if stopping.recv_timeout(sleep.to_u64() * 1_000_000) is .Err(.Closed) { break }
+    }
+}

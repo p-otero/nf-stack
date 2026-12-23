@@ -1,0 +1,30 @@
+namespace nf.work
+
+/// When the drain next has work on an undelivered message; none when only a person can help.
+pub fn message_due_at(message: nf.contracts.CoordinatorMessage) -> Option<i64> {
+    let updated_at = ms_of(message.updated_at)
+    if message.state is .Sending { return .Some(updated_at + STALE_SENDING_MS) }
+    if needs_person(message.error_kind) { return .None }
+    .Some(if message.state is .Pending { updated_at } else { updated_at + retry_wait_ms(message.error_kind, message.tries) })
+}
+
+priv fn drain_message(t3_state: str, message: nf.contracts.CoordinatorMessage, limits: DrainLimits, stale_before: str, now: i64) needs { Delivery } fails { nf.contracts.NfError } {
+    if message.state is .Sending {
+        if nf.store.reclaim_stale_message(message.id, stale_before)? is .Some(reclaimed) { let _ = deliver_message(t3_state, reclaimed)? }
+        return
+    }
+    if needs_person(message.error_kind) { return }
+    if is_waiting(message.state is .Failed, message.updated_at, retry_wait_ms(message.error_kind, message.tries), limits, now) { return }
+    let _ = deliver_message(t3_state, message)?
+}
+
+/// Delivers every message of answers that is due. A message never expires and has no try limit: a
+/// machine that was off, or a T3 that was closed, still gets its answers once both are back, and
+/// only a missing thread or a refusal stops the drain.
+pub fn drain_coordinator_messages(t3_state: str, limits: DrainLimits) needs { Delivery } fails { nf.contracts.NfError } {
+    let now = now_ms()
+    let stale_before = nf.domain.iso_text(now - limits.stale_sending_ms)
+    for message in nf.store.list_undelivered_messages(stale_before, nf.store.Records.machine())? {
+        let _ = try drain_message(t3_state, message, limits, stale_before, now)
+    }
+}

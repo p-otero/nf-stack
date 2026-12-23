@@ -1,0 +1,102 @@
+namespace nf.work
+
+priv fn unknown_base(detail: str, which: str) -> nf.contracts.NfError {
+    nf_error("base_required", "cannot tell where the repair starts: $detail; pass --base-commit <sha>${if which.len() == 0 { "" } else { " $which" }}")
+}
+
+/// The commit the repaired attempt ended at, so the repair's range holds its own work and the review
+/// range walks back over the rest. Without such a record it is that attempt's own base, which covers
+/// both. The walk needs that base: from its commits alone the range would stop short of its work. An
+/// integration's branch is its target, which grows with every other task.
+priv fn repair_base(root: str, source: nf.contracts.Attempt, attempts: Vec<nf.contracts.Attempt>) -> str needs { nf.sources.Git } fails { nf.contracts.NfError } {
+    let key = source.key.clone()
+    let .Some(start) = starting_base(source, attempts) else {
+        fail unknown_base("$key has no base commit, so a review could not reach its work from where it ended", "with the commit that work started from")
+    }
+    let .Some(base) = resolve_commit(root, start) else { fail unknown_base("git cannot resolve $key's base $start in $root", "") }
+    let branch = if source.kind is .Integration { "" } else { source.branch.clone() ?? "" }
+    let tip: Option<str> = if source.kind is .Integration || source.branch is .None { .None } else { resolve_commit(root, branch) }
+    if last_text(source.commits) is .Some(last) {
+        let .Some(sha) = resolve_commit(root, last) else { fail unknown_base("git cannot resolve commit $last recorded by $key in $root", "") }
+        if tip is .Some(at) && !contains(root, sha, at) {
+            fail unknown_base("$key ended at $last, which its branch $branch no longer contains (it is at $at)", "")
+        }
+        return sha
+    }
+    if tip is .Some(at) { return at.clone() }
+    if source.worktree is .Some(worktree) { return resolve_commit(worktree, "HEAD") ?? base }
+    base
+}
+
+pub struct RepairStartInput {
+    pub task: nf.contracts.Task,
+    /// The attempt key `--repair-of` names.
+    pub repair_of: str,
+    pub root: str,
+    /// An explicit base, which skips looking for one.
+    pub base_commit: Option<str> = .None,
+    pub actor: nf.contracts.ActorRole = .Coordinator,
+}
+
+/// What a repair inherits from the attempt whose thread it continues; its mechanism is
+/// `thread_send_reuse` and its context mode `reuse`.
+@derive(Eq, Show)
+pub struct RepairStart {
+    pub source: str,
+    pub kind: nf.contracts.AttemptKind,
+    pub mechanism: nf.contracts.Mechanism,
+    pub context_mode: nf.contracts.ContextMode,
+    pub source_thread: str,
+    pub profile: Option<str>,
+    pub environment_id: Option<str>,
+    /// Only an integration starts with a branch: the target it holds.
+    pub branch: Option<str>,
+    pub base_commit: Option<str>,
+    /// What a refused reuse adds, unless the thread is busy and a new one would not help.
+    pub refusal_hint: Option<str>,
+}
+
+priv fn refuse_reuse(input: RepairStartInput, reason: str) -> nf.contracts.NfError needs { nf.store.Store } fails { nf.contracts.NfError } {
+    let _ = nf.store.event(input.task.id, "reuse_refused", input.actor, nf.store.EventExtra { note: .Some(reason.clone()) })?
+    nf_error("reuse_refused", reason)
+}
+
+/// What `nf attempt start --repair-of <attempt>` inherits to continue that attempt's thread. The start
+/// still runs every reuse check; this only refuses a repair it has nothing to continue from.
+pub fn repair_start(input: RepairStartInput) -> RepairStart needs { nf.store.Store, nf.sources.Git } fails { nf.contracts.NfError } {
+    let task = input.task.clone()
+    let source = try { nf.store.get_attempt(task.project_id, input.repair_of)? } catch {
+        e => fail if e.code == "not_found" {
+            nf_error("not_found", "repair-of ${input.repair_of} not found (expected an attempt key such as ${nf.domain.format_attempt_key(task.key, 1)})")
+        } else { e },
+    }
+    let key = source.key.clone()
+    if source.task_id != task.id { fail nf_error("invalid_value", "repair-of ${input.repair_of} belongs to another task") }
+    if source.status.is_live() {
+        fail refuse_reuse(input, "$key is still ${source.status.text()}; finish it first with 'nf attempt finish $key --status <status>'")?
+    }
+    if succeeded_integration(source) {
+        fail refuse_reuse(input, "$key already integrated its work, so its repair is a new change to review: pass --kind implementation, --mechanism and --base-commit")?
+    }
+    let new_thread = "to repair it in a new thread pass --kind ${source.kind.text()}, --mechanism delegate_task and --base-commit"
+    let .Some(thread) = source.thread_id.clone() else {
+        fail refuse_reuse(input, "$key records no thread to continue: record it with 'nf attempt update $key --thread-id <thread>', or $new_thread")?
+    }
+    let attempts = nf.store.list_attempts(task.project_id, task.key)?
+    let thread_is_live = false
+    for attempt in attempts { thread_is_live = thread_is_live || (attempt.thread_id == source.thread_id && attempt.status.is_live()) }
+    let base = input.base_commit.clone()
+    if base is .None { base = if source.kind.is_writing() { .Some(repair_base(input.root, source, attempts)?) } else { source.base_commit.clone() } }
+    RepairStart {
+        source: key,
+        kind: source.kind,
+        mechanism: .ThreadSendReuse,
+        context_mode: .Reuse,
+        source_thread: thread,
+        profile: source.profile.clone(),
+        environment_id: source.environment_id.clone(),
+        branch: if source.kind is .Integration { source.branch.clone() } else { .None },
+        base_commit: base,
+        refusal_hint: if thread_is_live { .None } else { .Some(new_thread) },
+    }
+}

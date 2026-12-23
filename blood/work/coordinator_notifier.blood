@@ -1,0 +1,180 @@
+namespace nf.work
+
+priv const DEFAULT_TIMEOUT_MS: i64 = 15_000
+/// What is kept of each output stream: far more than any answer of `t3 thread send`.
+priv const MAX_OUTPUT_BYTES: u64 = 65_536
+
+/// T3 Code's own command line.
+pub struct T3Cli {
+    pub path: str,
+    /// Runs a Windows batch launcher, which starts no other way.
+    pub shell: str = "cmd.exe",
+    pub timeout_ms: i64 = DEFAULT_TIMEOUT_MS,
+}
+
+priv fn set_text(name: str) -> Option<str> needs { std.sys.Env } {
+    let value = std.sys.Env.var(name) ?? ""
+    if value.len() == 0 { .None } else { .Some(value) }
+}
+
+/// `$NF_T3_CLI`, `$T3CODE_CLI_PATH` or the launcher T3 Code installs in the home folder.
+pub fn t3_cli() -> T3Cli needs { std.sys.Env } {
+    let shell = std.sys.Env.var("ComSpec") ?? "cmd.exe"
+    for name in ["NF_T3_CLI", "T3CODE_CLI_PATH"] {
+        if set_text(name) is .Some(path) { return T3Cli { path: path.clone(), shell } }
+    }
+    let flavor = std.path.host_flavor()
+    let path = std.sys.home_dir() ?? ""
+    for part in [".t3", "bin", if std.os.target() is .Windows { "t3.cmd" } else { "t3" }] { path = std.path.join_in(flavor, path, part) }
+    T3Cli { path: std.path.normalize_in(flavor, path), shell }
+}
+
+/// Puts a text into a T3 thread and says how it went.
+pub shareable service T3Sender {
+    fn send(thread: str, text: str) -> nf.store.NoticeResult
+}
+
+/// One `t3 thread send --json <thread> -` per text, with the text on stdin.
+pub layer T3Sender.Cli(cli: T3Cli): T3Sender needs { std.sys.Fs, std.sys.Process } {
+    fn send(thread: str, text: str) -> nf.store.NoticeResult { send_with(cli, thread, text) }
+}
+
+priv fn failed(kind: nf.contracts.NoticeErrorKind, reason: str) -> nf.store.NoticeResult {
+    .Failed { error_kind: kind.text(), reason: .Some(reason.clone()) }
+}
+
+priv fn not_found_cli(path: str) -> nf.store.NoticeResult { failed(.T3Missing, "$path was not found") }
+
+priv fn is_batch(path: str) -> bool {
+    let name = nf.domain.js_lower(path)
+    std.os.target() is .Windows && (name.ends_with(".cmd") || name.ends_with(".bat"))
+}
+
+priv fn invocation_of(cli: T3Cli, thread: str) -> std.sys.Command {
+    let args: Vec<str> = ["thread", "send", "--json", thread.clone(), "-"]
+    if is_batch(cli.path) { return std.sys.Command.win_shell(cli.shell, "\"${cli.path}\" ${std.text.join(args, " ")}") }
+    let command = std.sys.command(cli.path)
+    command.args = args
+    command
+}
+
+/// Runs `command` with `text` on its stdin. A child that ends without reading it all still answers.
+priv fn run_with_input(command: std.sys.Command, text: str) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
+    let child = std.sys.spawn_io(command, std.sys.SpawnOptions.piped())?
+    let _ = try child.write_all(text)
+    child.close_stdin()
+    std.sys.IoChild.close(move child)?
+}
+
+priv fn send_with(cli: T3Cli, thread: str, text: str) -> nf.store.NoticeResult needs { std.sys.Fs, std.sys.Process } {
+    if !nf.sources.path_exists(cli.path) { return not_found_cli(cli.path) }
+    let command = invocation_of(cli, thread)
+    command.timeout_ns = cli.timeout_ms.to_u64() * 1_000_000
+    let ran: Result<std.sys.Output, std.sys.IoError> = try run_with_input(command, text)
+    match ran {
+        .Ok(output) => result_of(output),
+        .Err(e) => if e.kind is .TimedOut { failed(.Unreachable, "t3 did not answer within ${cli.timeout_ms} ms") } else { not_found_cli(if is_batch(cli.path) { cli.shell } else { cli.path }) },
+    }
+}
+
+priv struct SendAnswer {
+    message_id: str,
+    run_id: Option<str>,
+    queued: bool,
+}
+
+/// Whether an optional field is absent, or holds a text.
+priv fn is_text_or_absent(fields: std.json.Value, name: str) -> bool {
+    if fields.get_view(name) is .Some(value) { value.as_str() is .Some(_) } else { true }
+}
+
+priv fn is_null_field(fields: std.json.Value, name: str) -> bool {
+    if fields.get_view(name) is .Some(value) { value.is_null() } else { false }
+}
+
+/// A well-formed answer of `t3 thread send --json`.
+priv fn decode_send(text: str) -> Option<SendAnswer> {
+    let .Some(fields) = nf.domain.parse_json_object(.Some(text.clone())) else { return .None }
+    let .Some(_) = nf.domain.text_field(fields, "threadId") else { return .None }
+    let .Some(message_id) = nf.domain.text_field(fields, "messageId") else { return .None }
+    if !is_text_or_absent(fields, "delivery") || !(is_text_or_absent(fields, "runId") || is_null_field(fields, "runId")) { return .None }
+    .Some(SendAnswer { message_id, run_id: nf.domain.text_field(fields, "runId"), queued: nf.domain.text_field(fields, "delivery") == .Some("queued") })
+}
+
+priv fn first_line(text: str) -> str { nf.domain.js_trim(nf.domain.js_trim(text).split("\n")[0]) }
+
+priv fn capped(text: str) -> str {
+    if text.len() <= MAX_OUTPUT_BYTES { return text.clone() }
+    let raw: [u8] = text
+    std.text.from_utf8_lossy(raw[0..MAX_OUTPUT_BYTES])
+}
+
+priv fn result_of(output: std.sys.Output) -> nf.store.NoticeResult {
+    let stdout = capped(output.stdout)
+    if output.status is .Code(0) {
+        let .Some(answer) = decode_send(nf.domain.js_trim(stdout)) else {
+            let said = first_line(stdout)
+            return failed(.Rejected, if said.len() > 0 { said } else { "t3 printed no JSON result" })
+        }
+        return .Sent { delivery: if answer.queued { "queued" } else { "started" }, message_id: answer.message_id.clone(), run_id: answer.run_id.clone() }
+    }
+    let stderr = capped(output.stderr)
+    let detail = first_line(stderr)
+    if detail.len() == 0 { detail = "t3 exited with ${if output.status is .Code { code } { "$code" } else { "no status" }}" }
+    failed(failure_kind(stderr), detail)
+}
+
+priv fn matches(pattern: str, text: str) -> bool {
+    (try { regex.compile_pcre(pattern)? } catch { _ => assert false }).is_match(text)
+}
+
+priv const REJECTED: str = r##"(?m)^(?:The message is empty\.|'[^']*' is not a thread id\.|Thread \S+ is archived\b|Thread \S+ is waiting on |The server refused the (?:arguments|request): |This T3 Code server has no \S+ tool\.)"##
+
+/// The kind a line `t3 thread send` prints on stderr decides, as its bundled CLI and server word them.
+/// Only a definite refusal of this message or thread is `rejected`: anything else, "Connection
+/// refused" included, may pass and is retried as `unreachable`.
+priv fn failure_kind(stderr: str) -> nf.contracts.NoticeErrorKind {
+    if matches(r##"(?m)^No running T3 Code server uses "##, stderr) { return .ServerNotRunning }
+    if matches(r##"(?m)^T3 Code has moved or been removed\."##, stderr) { return .T3Missing }
+    if matches(r##"(?m)^Could not reach the T3 Code server "##, stderr) { return .Unreachable }
+    if matches(r##"(?im)^Thread \S+ (?:was not found|is deleted)\b"##, stderr) { return .ThreadNotFound }
+    if matches(REJECTED, stderr) { .Rejected } else { .Unreachable }
+}
+
+/// An earlier try may have reached T3 even when the last failure says it never could: a try that
+/// timed out can land after a later one found T3 stopped. So every send first looks for its
+/// message; the check only reads.
+priv fn landed(t3_state: str, query: nf.sources.LandedQuery) -> Option<nf.store.NoticeResult> needs { T3State } {
+    let found: Result<Option<nf.sources.LandedMessage>, nf.contracts.NfError> = try nf.sources.find_landed_message(t3_state, query)
+    let .Ok(.Some(message)) = found else { return .None }
+    .Some(.Sent { delivery: "started", message_id: message.message_id.clone(), run_id: message.run_id.clone() })
+}
+
+/// Everything a delivery touches.
+pub bundle Delivery = { nf.store.Store, T3State, T3Sender }
+
+/// Confirms an earlier uncertain try did not land, claims the notice, sends it with `t3`, and records
+/// the outcome. None means another sender holds the row. `t3_state` is T3 Code's `statev2.sqlite`,
+/// read-only.
+pub fn deliver_notice(t3_state: str, notice: nf.contracts.CoordinatorNotice) -> Option<nf.contracts.CoordinatorNotice> needs { Delivery } fails { nf.contracts.NfError } {
+    let thread = notice.thread_id.clone() ?? ""
+    if notice.thread_id is .Some(_) && landed(t3_state, nf.sources.LandedQuery { thread_id: thread.clone(), text: notice.text.clone(), since: notice.created_at.clone() }) is .Some(result) {
+        return .Some(nf.store.mark_notice_result(notice.id, result)?)
+    }
+    if !nf.store.claim_notice(notice.id)? { return .None }
+    let registered = nf.domain.is_t3_thread_id(thread) && nf.store.list_coordinator_threads(notice.project_id)?.contains(thread)
+    let result = if registered { T3Sender.send(thread, notice.text) } else { failed(.ThreadNotFound, "'$thread' is not a coordinator thread of the project") }
+    .Some(nf.store.mark_notice_result(notice.id, result)?)
+}
+
+/// The same for a message of answers, to the thread that asked and no other. None means another sender
+/// holds the row, or the message belongs to another machine.
+pub fn deliver_message(t3_state: str, message: nf.contracts.CoordinatorMessage) -> Option<nf.contracts.CoordinatorMessage> needs { Delivery } fails { nf.contracts.NfError } {
+    if message.machine_id != nf.store.Records.machine() { return .None }
+    if landed(t3_state, nf.sources.LandedQuery { thread_id: message.thread_id.clone(), text: message.text.clone(), since: message.created_at.clone() }) is .Some(result) {
+        return .Some(nf.store.mark_message_result(message.id, result)?)
+    }
+    if !nf.store.claim_message(message.id)? { return .None }
+    let result = if nf.domain.is_t3_thread_id(message.thread_id) { T3Sender.send(message.thread_id, message.text) } else { failed(.ThreadNotFound, "'${message.thread_id}' is not a T3 thread id") }
+    .Some(nf.store.mark_message_result(message.id, result)?)
+}
