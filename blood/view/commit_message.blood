@@ -1,0 +1,112 @@
+namespace nf.view
+
+/// A piece of a commit's subject: plain text, a path or a branch in a chip, or code.
+@derive(std.Json, Eq, Show)
+pub enum MessagePiece {
+    Text(str),
+    File(str),
+    Branch(str),
+    Code(str),
+}
+
+/// Git's own subjects: `Merge branch 'a' into b`, `Merge a into b`.
+priv const MERGE_SUBJECT: str =
+    "^Merge (?:(?:remote-tracking )?branch(?:es)? )?'?([A-Za-z0-9_./@-]+)'?(?: of \\S+)? into '?([A-Za-z0-9_./@-]+)'?\\z"
+priv const PULL_SUBJECT: str = "^(Merge pull request #[0-9]+ from )([A-Za-z0-9_./@-]+)\\z"
+
+priv fn two_groups(source: str, text: str) -> Option<(str, str)> {
+    let matcher = try { regex.compile_pcre(source)? } catch { _ => assert false }
+    let .Some(groups) = matcher.captures_at(text, 0) else { return .None }
+    let .Some(a) = groups[1] else { return .None }
+    let .Some(b) = groups[2] else { return .None }
+    .Some(("${text[a.lo..a.hi]}", "${text[b.lo..b.hi]}"))
+}
+
+priv fn looks_like_path(text: str) -> bool {
+    if text.contains("/") || text.contains("\\") { return true }
+    let dot = text.rfind(".") ?? return false
+    let end = text[dot + 1..]
+    if end.len() == 0 || end.len() > 8 { return false }
+    for i in 0..end.len() { if !std.text.is_ascii_alnum(end.byte(i)) { return false } }
+    true
+}
+
+/// Where the backticks that open at `at` close, when they hold something on one line.
+priv fn ticks_end(text: str, at: u64) -> Option<u64> {
+    let end = at + 1
+    while end < text.len() && text.byte(end) != '`' && text.byte(end) != '\n' { end += 1 }
+    if end == text.len() || text.byte(end) == '\n' || end == at + 1 { .None } else { .Some(end) }
+}
+
+/// A subject in pieces: a path in backticks, `` `branch:name` ``, other code, and the two branches
+/// of git's merge subjects.
+pub fn message_pieces(message: str) -> Vec<MessagePiece> {
+    if message.starts_with("Merge ") {
+        if two_groups(MERGE_SUBJECT, message) is .Some((from, into)) {
+            return [.Text("Merge "), .Branch(from), .Text(" into "), .Branch(into)]
+        }
+        if two_groups(PULL_SUBJECT, message) is .Some((text, branch)) { return [.Text(text), .Branch(branch)] }
+    }
+    let out: Vec<MessagePiece> = []
+    let last: u64 = 0
+    let at: u64 = 0
+    while at < message.len() {
+        if message.byte(at) == '`' {
+            if ticks_end(message, at) is .Some(end) {
+                if at > last { out.push(.Text("${message[last..at]}")) }
+                let inside = "${message[at + 1..end]}"
+                if inside.starts_with("branch:") {
+                    out.push(.Branch("${inside[7..]}"))
+                } else if looks_like_path(inside) {
+                    out.push(.File(inside))
+                } else {
+                    out.push(.Code(inside))
+                }
+                at = end + 1
+                last = at
+                continue
+            }
+        }
+        at += 1
+    }
+    if last < message.len() { out.push(.Text("${message[last..]}")) }
+    out
+}
+
+/// The subject as plain text, with the names that chips show: what a search matches.
+pub fn commit_subject(message: str) -> str {
+    if !message.contains("`") { return message.clone() }
+    let out = ""
+    let last: u64 = 0
+    let at: u64 = 0
+    while at < message.len() {
+        if message.byte(at) == '`' {
+            if ticks_end(message, at) is .Some(end) {
+                out.push(message[last..at])
+                let inside = message[at + 1..end]
+                out.push(if inside.starts_with("branch:") && inside.len() > 7 { inside[7..] } else { inside })
+                at = end + 1
+                last = at
+                continue
+            }
+        }
+        at += 1
+    }
+    out.push(message[last..])
+    out
+}
+
+priv fn subject_key(text: str) -> str { nf.domain.js_lower(nf.domain.js_trim(text)) }
+
+/// The row of a commit by its id, by its exact subject in any case, or by four or more characters
+/// its hash starts with.
+pub fn find_commit(graph: CommitGraph, wanted: str) -> Option<u64> {
+    if graph.row_of(wanted) is .Some(row) { return .Some(row) }
+    let key = subject_key(wanted)
+    for row in 0..graph.commits.len() {
+        if subject_key(commit_subject(graph.commits[row].message)) == key { return .Some(row) }
+    }
+    if nf.domain.utf16_len(wanted) < 4 { return .None }
+    for row in 0..graph.commits.len() { if graph.commits[row].id.starts_with(wanted) { return .Some(row) } }
+    .None
+}

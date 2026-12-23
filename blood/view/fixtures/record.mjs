@@ -12,7 +12,9 @@ const cache = resolve("packages/board/node_modules/.nf-view");
 const fixtures = resolve("blood/view/fixtures");
 
 /** Functions the board keeps to one file, which the recorders need. */
-const PRIVATE = {};
+const PRIVATE = {
+  "components/ui/commit-graph-cell.tsx": ["runsOf"],
+};
 
 const expose = {
   name: "expose",

@@ -1,0 +1,179 @@
+namespace nf.view
+
+@derive(std.Json, Eq, Copy, Show)
+pub struct CommitStats {
+    pub files: i64,
+    pub additions: i64,
+    pub deletions: i64,
+}
+
+/// A commit as the history shows it. `pending` is one being written, and `unpushed` one that its
+/// upstream does not have.
+@derive(std.Json, Eq, Show)
+pub struct HistoryCommit {
+    pub id: str,
+    pub parents: Vec<str>,
+    pub message: str,
+    pub date: str,
+    pub author: Option<str> = .None,
+    pub body: Option<str> = .None,
+    pub tags: Vec<str> = [],
+    pub stats: Option<CommitStats> = .None,
+    pub pending: bool = false,
+    pub unpushed: bool = false,
+}
+
+/// The commits in the order they came, with each one's place in a list of one line per commit. What
+/// a merge brought in nests under it: the commits right after the merge that only it reaches, as
+/// `git log --graph --topo-order` prints them.
+pub struct CommitGraph {
+    pub commits: Vec<HistoryCommit>,
+    /// 0 on the main line, 1 for a merged branch's commits, 2 for a branch merged into that one.
+    pub depth: Vec<i64>,
+    /// The row of the merge that a row nests under, or -1.
+    pub owner: Vec<i64>,
+    /// One past the last row nested under a row, at any depth.
+    pub end: Vec<u64>,
+    /// How many rows nest right under a row.
+    pub children: Vec<u64>,
+    priv rows: Map<str, u64>,
+    priv claims: Map<str, Claim>,
+    priv stack: Vec<i64>,
+}
+
+/// Which row a commit not seen yet will nest under.
+@derive(Copy)
+priv struct Claim {
+    owner: i64,
+    depth: i64,
+    first: bool,
+}
+
+priv fn claim_wins(next: Claim, current: Option<Claim>) -> bool {
+    let .Some(other) = current else { return true }
+    if next.depth != other.depth { return next.depth < other.depth }
+    next.first && !other.first
+}
+
+/// Works out the whole graph in one pass, children before parents.
+pub fn CommitGraph.new(commits: Vec<HistoryCommit>) -> CommitGraph {
+    let graph = CommitGraph {
+        commits: [],
+        depth: [],
+        owner: [],
+        end: [],
+        children: [],
+        rows: Map.new(),
+        claims: Map.new(),
+        stack: [],
+    }
+    CommitGraph.append(mut graph, commits)
+    graph
+}
+
+/// Adds the commits of an older page: it costs what the new ones do.
+pub fn CommitGraph.append(mut graph: CommitGraph, commits: Vec<HistoryCommit>) {
+    for commit in commits { CommitGraph.push(mut graph, commit.clone()) }
+}
+
+/// The graph for `commits`: the same one when the history only grew at its end or changed what its
+/// commits say, and a new one otherwise.
+pub fn CommitGraph.update(mut graph: CommitGraph, commits: Vec<HistoryCommit>) {
+    let known = graph.commits.len()
+    let grown = commits.len() >= known
+    for i in 0..known {
+        if !grown { break }
+        grown = commits[i].id == graph.commits[i].id && commits[i].parents == graph.commits[i].parents
+    }
+    if !grown {
+        graph = CommitGraph.new(commits)
+        return
+    }
+    for i in 0..commits.len() {
+        if i < known { graph.commits[i] = commits[i].clone() } else { CommitGraph.push(mut graph, commits[i].clone()) }
+    }
+}
+
+priv fn CommitGraph.push(mut graph: CommitGraph, move commit: HistoryCommit) {
+    let row = graph.commits.len()
+    let at = row.to_i64()
+    graph.rows.insert(commit.id.clone(), row)
+    let parent: i64 = -1
+    if graph.claims.lookup(commit.id) is .Some(claim) {
+        if claim.owner >= 0 {
+            let depth = graph.stack.len()
+            while depth > 0 && graph.stack[depth - 1] != claim.owner { depth -= 1 }
+            graph.stack.truncate(depth)
+            if depth > 0 { parent = claim.owner }
+        } else {
+            graph.stack.clear()
+        }
+        let _ = graph.claims.remove(commit.id)
+    } else {
+        graph.stack.clear()
+    }
+    let own = if parent < 0 { 0 } else { graph.depth[parent.to_u64()] + 1 }
+    graph.owner.push(parent)
+    graph.depth.push(own)
+    graph.end.push(row + 1)
+    graph.children.push(0)
+    if parent >= 0 { graph.children[parent.to_u64()] += 1 }
+    let ancestor = parent
+    while ancestor >= 0 {
+        graph.end[ancestor.to_u64()] = row + 1
+        ancestor = graph.owner[ancestor.to_u64()]
+    }
+    for i in 0..commit.parents.len() {
+        let id = commit.parents[i]
+        if graph.row_of(id) is .Some(placed) { if placed < row { continue } }
+        let next = if i == 0 {
+            Claim { owner: parent, depth: own, first: true }
+        } else {
+            Claim { owner: at, depth: own + 1, first: false }
+        }
+        let current = graph.claims.lookup(id)
+        if claim_wins(next, current) { graph.claims.insert(id.clone(), next) }
+    }
+    if commit.parents.len() > 1 { graph.stack.push(at) }
+    graph.commits.push(commit)
+}
+
+/// The row of a commit.
+pub fn CommitGraph.row_of(graph: CommitGraph, id: str) -> Option<u64> {
+    graph.rows.lookup(id)
+}
+
+/// Whether a row is a merge with commits nested under it.
+pub fn CommitGraph.is_merge(graph: CommitGraph, row: u64) -> bool { graph.children[row] > 0 }
+
+/// Every merge with commits nested under it, for `expand all`.
+pub fn CommitGraph.merges(graph: CommitGraph) -> Vec<str> {
+    [graph.commits[row].id.clone() for row in 0..graph.commits.len() if graph.is_merge(row)]
+}
+
+/// The rows that show, in order, and where each row of the graph is among them, or -1.
+@derive(std.Json, Eq, Show)
+pub struct VisibleRows {
+    pub rows: Vec<u64>,
+    pub position: Vec<i64>,
+}
+
+/// The rows that show with the merges in `expanded` open. A closed merge hides all its block, and
+/// so does a row of another branch while one is alone: `owners` says which branch each row is of,
+/// and -1 in `only` shows them all.
+pub fn visible_rows(graph: CommitGraph, expanded: Set<str>, owners: Vec<i64> = [], only: i64 = -1) -> VisibleRows {
+    let size = graph.commits.len()
+    let rows: Vec<u64> = []
+    let position: Vec<i64> = [-1 for _ in 0..size]
+    let row: u64 = 0
+    while row < size {
+        if only >= 0 && row < owners.len() && owners[row] >= 0 && owners[row] != only {
+            row = graph.end[row]
+            continue
+        }
+        position[row] = rows.len().to_i64()
+        rows.push(row)
+        row = if graph.is_merge(row) && !expanded.contains(graph.commits[row].id) { graph.end[row] } else { row + 1 }
+    }
+    VisibleRows { rows, position }
+}
