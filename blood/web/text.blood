@@ -1,0 +1,265 @@
+/// The page's words for the HTML layer over the canvas: every text of the frame in reading order,
+/// also what is scrolled out of view, with ids that last as long as the node does. Positions are
+/// relative to the scroll area they are in, so scrolling changes a group and none of its items.
+namespace nf.web
+
+/// A scroll area or clipped box, or the window itself (`parent` 0). `off` is how far its content
+/// is scrolled and `size` how large that content is.
+@repr(C, nopad) @derive(Copy)
+struct TextGroup {
+    id: u64
+    x: f32
+    y: f32
+    w: f32
+    h: f32
+    off_x: f32
+    off_y: f32
+    size_w: f32
+    size_h: f32
+    /// Index of the group it sits in, plus one.
+    parent: u32
+    flags: u32
+}
+
+@repr(C, nopad) @derive(Copy)
+struct TextItem {
+    id: u64
+    group: u32
+    /// Tells the lines of one box from those of another; a picture's own id.
+    box: u32
+    x: f32
+    y: f32
+    w: f32
+    h: f32
+    /// Width of the box around it, for telling a wrapped line from a separate one.
+    room: f32
+    byte_off: u32
+    byte_len: u32
+    size: f32
+    face: u8
+    align: u8
+    kind: u8
+    flags: u8
+    pad: u32
+}
+
+priv const OVERLAY: u32 = 1u32
+
+priv const KIND_TEXT: u8 = 0u8
+priv const KIND_CONTROL: u8 = 1u8
+priv const KIND_SHIELD: u8 = 2u8
+priv const KIND_GROUP: u8 = 3u8
+priv const KIND_PICTURE: u8 = 4u8
+
+priv const SPOKEN: u8 = 1u8
+priv const GUTTER: u8 = 2u8
+priv const HEADING: u8 = 4u8
+priv const UNSEEN: u8 = 8u8
+
+priv const NONE: u32 = 0xFFFFFFFFu32
+priv const LEAD: f32 = 64.0
+priv const FAR: f32 = 1.0e9
+
+/// What a group's texts span while they are being gathered.
+@derive(Copy)
+priv struct Span {
+    node: u32
+    end: u32
+    least_x: f32 = 1.0e9
+    least_y: f32 = 1.0e9
+    most_x: f32 = -1.0e9
+    most_y: f32 = -1.0e9
+    low_x: f32 = 1.0e9
+    low_y: f32 = 1.0e9
+    /// A real scroll area knows its own offset; a clipped box is measured by its texts.
+    scrolls: bool = false
+    scroll: f32 = 0.0
+}
+
+struct TextFrame {
+    groups: Vec<TextGroup> = []
+    items: Vec<TextItem> = []
+    spans: Vec<Span> = []
+    hash: u64 = 0u64
+}
+
+priv fn step16(v: f32) -> f32 { (v * 16.0).round() / 16.0 }
+
+priv fn fold(seed: u64, word: u64) -> u64 {
+    let mixed = std.u64.wrapping_mul(seed ^ word, 0x9E3779B97F4A7C15u64)
+    mixed ^ (mixed >> 32)
+}
+
+priv fn pair(a: f32, b: f32) -> u64 { (a.to_bits().to_u64() << 32) | b.to_bits().to_u64() }
+
+priv fn seen(style: ui.Style) -> bool {
+    if style.color is .Some(c) { c.a > 0.0 } else { true }
+}
+
+priv fn align_of(style: ui.Style, font: ui.Font) -> u8 {
+    let align = match style.text_align { .Some(a) => a, .None => font.align }
+    match align { .Left => 0u8, .Center => 1u8, .Right => 2u8 }
+}
+
+priv fn TextFrame.open(mut f: TextFrame, id: u64, box: ui.Rect, span: Span, parent: u32, flags: u32) -> u32 {
+    f.groups.push(TextGroup {
+        id, x: box.x, y: box.y, w: box.w, h: box.h, off_x: 0.0, off_y: 0.0, size_w: box.w, size_h: box.h, parent, flags
+    })
+    f.spans.push(span)
+    (f.groups.len() - 1u64).to_u32()
+}
+
+priv fn TextFrame.item(mut f: TextFrame, item: TextItem) {
+    let at = item.group.to_u64()
+    f.items.push(item)
+    if item.kind == KIND_SHIELD || (item.flags & UNSEEN) != 0u8 { return }
+    f.spans[at].least_x = f.spans[at].least_x.min(item.x)
+    f.spans[at].least_y = f.spans[at].least_y.min(item.y)
+}
+
+/// Turns window positions into positions inside each group, and signs the result.
+priv fn TextFrame.settle(mut f: TextFrame, bytes: [u8]) {
+    for i in 0..f.groups.len() {
+        let g = f.groups[i]
+        let s = f.spans[i]
+        if g.parent == 0u32 { continue }
+        let wide = s.most_x > g.x + g.w + 1.0 || s.low_x < g.x - 1.0
+        let tall = s.most_y > g.y + g.h + 1.0 || s.low_y < g.y - 1.0
+        if s.scrolls {
+            g.off_y = s.scroll
+        } else if tall && s.least_y < FAR {
+            g.off_y = g.y - s.least_y + LEAD
+        }
+        if wide && s.least_x < FAR { g.off_x = g.x - s.least_x + LEAD }
+        if wide { g.size_w = (s.most_x - g.x + g.off_x).max(g.off_x + g.w) }
+        if tall || s.scrolls { g.size_h = (s.most_y - g.y + g.off_y).max(g.off_y + g.h) }
+        f.groups[i] = g
+    }
+    let hash: u64 = 0xCBF29CE484222325u64
+    for g in f.groups { hash = fold(fold(hash, g.id), (g.parent.to_u64() << 32) | g.flags.to_u64()) }
+    for it in mut f.items {
+        let g = f.groups[it.group.to_u64()]
+        it.x = step16(it.x - g.x + g.off_x)
+        it.y = step16(it.y - g.y + g.off_y)
+        hash = fold(fold(fold(hash, it.id), pair(it.x, it.y)), pair(it.w, it.h))
+        hash = fold(hash, (it.kind.to_u64() << 8) | it.flags.to_u64() | (it.byte_len.to_u64() << 16))
+        let from = it.byte_off.to_u64()
+        let end = from + it.byte_len.to_u64()
+        if end > from && end <= bytes.len() { hash = std.hash.fnv1a_from(hash, bytes[from..end]) }
+    }
+    f.hash = hash
+}
+
+fn TextFrame.gather<Msg>(mut f: TextFrame, scene: ui.Scene<Msg>, w: f32, h: f32) {
+    f.groups.clear()
+    f.items.clear()
+    f.spans.clear()
+    let decl = scene.slab.v.decl
+    let shown = scene.slab.shown
+    let bytes: [u8] = decl.bytes.view_of()
+    let window = ui.Rect.new(0.0, 0.0, w, h)
+    let count = std.num.min<u64>(decl.id.len(), shown.exiting_from.to_u64())
+    let everything = Span { node: NONE, end: 0xFFFFFFFFu32 }
+    let _ = f.open(1u64, window, everything, 0u32, 0u32)
+    let nest: Vec<(u32, u32, bool)> = [(0u32, 0xFFFFFFFFu32, false)]
+    let field: u64 = 0u64
+    let mark: u64 = 0u64
+    let shield_end: u64 = 0u64
+    let i: u64 = 0u64
+    while i < count {
+        while nest.len() > 1u64 && nest[nest.len() - 1u64].1.to_u64() <= i { nest.truncate(nest.len() - 1u64) }
+        while mark < decl.paint_texts.len() && decl.paint_texts[mark].node.to_u64() < i { mark += 1u64 }
+        if !(shown.alpha[i] > 0.0) {
+            i = std.num.max<u64>(decl.end[i].to_u64(), i + 1u64)
+            continue
+        }
+        let at = shown.presented[i]
+        let style = shown.style[i]
+        let id = decl.id[i]
+        let kind = decl.kind[i]
+        let end = decl.end[i]
+        let (group, _, above) = nest[nest.len() - 1u64]
+        if style.overlay && !above {
+            group = f.open(id.bits, window, Span { ..everything }, 0u32, OVERLAY)
+            nest.push((group, end, true))
+        }
+        let top = f.spans[group.to_u64()]
+        if top.node != NONE {
+            top.most_x = top.most_x.max(at.x + at.w)
+            top.most_y = top.most_y.max(at.y + at.h)
+            top.low_x = top.low_x.min(at.x)
+            top.low_y = top.low_y.min(at.y)
+            f.spans[group.to_u64()] = top
+        }
+        let parent = decl.parent[i].to_u64()
+        let blank = TextItem {
+            id: id.bits, group, box: (id.bits & 0xFFFFFFFFu64).to_u32(), x: at.x, y: at.y, w: at.w, h: at.h, room: at.w
+            byte_off: 0u32, byte_len: 0u32, size: 0.0, face: 0u8, align: 0u8, kind: KIND_TEXT, flags: 0u8, pad: 0u32
+        }
+        if parent < i {
+            blank.box = (decl.id[parent].bits & 0xFFFFFFFFu64).to_u32()
+            blank.room = shown.presented[parent].w
+        }
+        if style.overlay && i >= shield_end && (style.blocks_input || style.bg is .Some(_)) && at.w > 0.0 && at.h > 0.0 {
+            f.item(TextItem { kind: KIND_SHIELD, ..blank })
+            shield_end = end.to_u64()
+        }
+        let scrolls = kind is .Scroll || kind is .List { at: _ }
+        if scrolls || style.clip_children {
+            let scroll = if scrolls { scene.eph.scroll_of(id) } else { 0.0 }
+            f.item(TextItem { kind: KIND_GROUP, byte_off: f.groups.len().to_u32(), ..blank })
+            let inner = f.open(id.bits, at, Span { node: i.to_u32(), end, scrolls, scroll }, group + 1u32, f.groups[group.to_u64()].flags)
+            nest.push((inner, end, style.overlay || above))
+        }
+        let is_text = kind is .Text
+        let is_button = kind is .Button
+        if is_text || is_button {
+            while field < scene.slab.v.fields.len() && scene.slab.v.fields[field].node.to_u64() < i { field += 1u64 }
+            let is_field = field < scene.slab.v.fields.len() && scene.slab.v.fields[field].node.to_u64() == i
+            let sem = scene.a11y.node(id)
+            let base = TextItem { byte_off: decl.text_at[i], byte_len: decl.text_len[i], ..blank }
+            if is_button && sem is .Some(_) { f.item(TextItem { kind: KIND_CONTROL, ..base }) }
+            if is_text && parent < i && id == decl.id[parent].child(nf.page.drawing.SOURCE) {
+                let from = base.byte_off.to_u64()
+                let picture = nf.page.drawing.picture_id(bytes[from..from + base.byte_len.to_u64()])
+                f.item(TextItem { kind: KIND_PICTURE, flags: UNSEEN, box: picture.raw, ..base })
+                i += 1u64
+                continue
+            }
+            let font = decl.font[i]
+            let visible = seen(style)
+            let spoken = is_text && sem is .Some(_)
+            if !is_field && base.byte_len > 0u32 && font.face != nf.page.metrics.ICONS && (visible || spoken) {
+                let flags = 0u8
+                if spoken { flags |= SPOKEN }
+                if !visible { flags |= UNSEEN }
+                if parent < i && id == decl.id[parent].child("gutter") { flags |= GUTTER }
+                if parent < i && id == decl.id[parent].child("heading") { flags |= HEADING }
+                let left = ui.nonneg_f32(style.pad.left)
+                let top_pad = ui.nonneg_f32(style.pad.top)
+                f.item(TextItem {
+                    x: at.x + left, y: at.y + top_pad
+                    w: ui.nonneg_f32(at.w - left - ui.nonneg_f32(style.pad.right))
+                    h: ui.nonneg_f32(at.h - top_pad - ui.nonneg_f32(style.pad.bottom))
+                    size: font.effective_pt(), face: font.face, align: align_of(style, font), flags, ..base
+                })
+            }
+        }
+        let nth: u64 = 0u64
+        while mark < decl.paint_texts.len() && decl.paint_texts[mark].node.to_u64() == i {
+            let it = decl.paint_texts[mark]
+            mark += 1u64
+            nth += 1u64
+            if it.byte_len == 0u32 || it.face == nf.page.metrics.ICONS || !(it.color_a > 0.0) { continue }
+            let px: f32 = match it.flags & 3u8 { 1u8 => (at.w - it.w) / 2.0, 2u8 => at.w - it.w, _ => 0.0 }
+            let py: f32 = match (it.flags >> 2u8) & 3u8 { 1u8 => (at.h - it.h) / 2.0, 2u8 => at.h - it.h, _ => 0.0 }
+            f.item(TextItem {
+                id: fold(id.bits, nth), box: (id.bits & 0xFFFFFFFFu64).to_u32(), room: at.w
+                x: at.x + px + it.x + it.shift_x, y: at.y + py + it.y + it.shift_y, w: it.w, h: it.h
+                byte_off: it.byte_off, byte_len: it.byte_len, size: it.size_pt, face: it.face, align: it.align & 3u8, ..blank
+            })
+        }
+        i += 1u64
+    }
+    f.settle(bytes)
+}

@@ -3,6 +3,7 @@ namespace nf.web
 struct State {
     model: nf.page.State
     surface: ui.web.Surface<nf.page.Msg>
+    text: TextFrame
 }
 
 @export("open_surface")
@@ -10,6 +11,7 @@ pub fn open_surface(width: f32, height: f32, reduced: bool) -> u64 {
     std.hot.box_new<State>(State {
         model: nf.page.State.open(.Some("TDW"))
         surface: ui.web.Surface.open<nf.page.Msg>(width, height, reduced)
+        text: TextFrame {}
     })
 }
 
@@ -181,4 +183,82 @@ pub fn read_surface_surfaces(handle: u64, mut out: [ui.web.SurfaceWire]) -> u32 
     defer { std.hot.box_put<State>(handle, move s) }
     let len = out.len()
     s.surface.copy_surfaces(mut out[0u64..len])
+}
+
+/// Gathers the frame's words and says how many groups and items there are; the hash stays the same
+/// while only scroll positions change.
+@export("gather_text")
+pub fn gather_text(handle: u64, mut out: [u32]) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    if out.len() < 4u64 { return false }
+    let size = s.surface.win.slab.v.vp()
+    s.text.gather(s.surface.win, size.w, size.h)
+    out[0u64] = s.text.groups.len().to_u32()
+    out[1u64] = s.text.items.len().to_u32()
+    out[2u64] = (s.text.hash & 0xFFFFFFFFu64).to_u32()
+    out[3u64] = (s.text.hash >> 32).to_u32()
+    true
+}
+
+@export("read_text_groups")
+pub fn read_text_groups(handle: u64, mut out: [TextGroup]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    if out.len() < s.text.groups.len() { return 0u32 }
+    for i in 0..s.text.groups.len() { out[i] = s.text.groups[i] }
+    s.text.groups.len().to_u32()
+}
+
+@export("read_text_items")
+pub fn read_text_items(handle: u64, mut out: [TextItem]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    if out.len() < s.text.items.len() { return 0u32 }
+    for i in 0..s.text.items.len() { out[i] = s.text.items[i] }
+    s.text.items.len().to_u32()
+}
+
+/// Whether the pointer moves something of the page, as a slider or a splitter, so that dragging it
+/// must neither select text nor scroll.
+@export("owns_drag")
+pub fn owns_drag(handle: u64) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.surface.win.eph.drag is .Some(_)
+}
+
+@export("prefer_reduced")
+pub fn prefer_reduced(handle: u64, reduced: bool) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.surface.win.prefer(if reduced { .Reduced } else { .Full })
+    true
+}
+
+/// Whether some view wants this key, so that the browser keeps every other shortcut.
+@export("takes_key")
+pub fn takes_key(handle: u64, code: u32, mods: u32) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let wanted = ui.Mods { cmd: (mods & 1u32) != 0u32, shift: (mods & 2u32) != 0u32, opt: false, ctrl: false }
+    for bind in s.surface.win.slab.v.decl.keys {
+        if bind.mods == wanted && key_code(bind.key) == code { return true }
+    }
+    false
+}
+
+priv fn key_code(key: ui.KeyIn) -> u32 {
+    match key {
+        .Up => 63232u32,
+        .Down => 63233u32,
+        .Left => 63234u32,
+        .Right => 63235u32,
+        .Home => 63273u32,
+        .End => 63275u32,
+        .Enter => 13u32,
+        .Delete => 63272u32,
+        .Char { ch } => ch,
+        _ => 0u32,
+    }
 }

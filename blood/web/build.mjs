@@ -32,6 +32,40 @@ const BASELINE = `ink.textBaseline = 'alphabetic'
     const rise = Math.round(line.fontBoundingBoxAscent), drop = Math.round(line.fontBoundingBoxDescent)
     ink.fillText(text, x + (align & 3) * w / 2, Math.round((y + h / 2 + (rise - drop) / 2) * scale) / scale)`
 
+/** Every change to a file of Blood: why, the text it replaces and the new one. */
+const PATCHES = {
+  "host.js": [
+    ["a field shows its label as the hint while it is empty, and a control named by its value has a name",
+      "if (b.ariaLabel !== c.name) b.ariaLabel = c.name",
+      "if (b.ariaLabel !== (c.name || c.value)) b.ariaLabel = c.name || c.value\n        if (input && b.placeholder !== c.name) b.placeholder = c.name"],
+    ["a press on text may start a selection, which preventing it stops",
+      "e.preventDefault()\n      const pt = readPoint(e)",
+      "if (!e.target.closest?.('.words')) e.preventDefault()\n      const pt = readPoint(e)"],
+    ["and a captured pointer cannot extend one",
+      "if (typeof surface.setPointerCapture === 'function') {",
+      "if (!e.target.closest?.('.words') && typeof surface.setPointerCapture === 'function') {"],
+    ["the page needs to know when a frame is painted and its controls are placed",
+      "sync(frame, type === ev.down)",
+      "sync(frame, type === ev.down)\n      frame.placed?.()"],
+    ["a canvas of 1251.25 device pixels is stretched and blurs, so the page takes whole ones",
+      "const nextW = posFinite(surface.clientWidth)\n    const nextH = fixedHeight || posFinite(surface.clientHeight)\n    const rawDpr = typeof devicePixelRatio === 'number' ? posFinite(devicePixelRatio) : 0\n    const nextS = Math.min(rawDpr || 1, 3)",
+      "const rawDpr = typeof devicePixelRatio === 'number' ? posFinite(devicePixelRatio) : 0\n    const nextS = Math.min(rawDpr || 1, 3)\n    const whole = v => Math.floor(v * nextS + 1e-3) / nextS\n    const nextW = whole(posFinite(surface.clientWidth))\n    const nextH = whole(fixedHeight || posFinite(surface.clientHeight))"],
+    ["the same whole pixels on the screen",
+      "canvas.height = Math.round(height * scale)",
+      "canvas.height = Math.round(height * scale)\n      canvas.style.width = `${width}px`\n      canvas.style.height = `${height}px`"],
+  ],
+  "render.js": [
+    ["the app's fonts", "const FACES = {", FACES],
+    ["the baseline sits where the browser and the native window put it, and a line is never squeezed",
+      "ink.fillText(text, x + (align & 3) * w / 2, Math.round((y + h / 2) * scale) / scale, w)", BASELINE],
+    ["strokes, triangles and images, which reach the browser and nobody paints, are painted in the order of the texts",
+      "    ink.font = (FACES[face]", "    if (r.paint) return r.paint(ink)\n    ink.font = (FACES[face]"],
+  ],
+  "window.js": [
+    ["the page calls its own exports", "    get dead() { return dead },", "    exports: e,\n    handle,\n    get dead() { return dead },"],
+  ],
+}
+
 mkdirSync(join(out, "fonts"), { recursive: true })
 if (!process.argv.includes("--keep-wasm")) {
   const blood = process.env.BLOOD ?? "blood"
@@ -43,19 +77,10 @@ if (!process.argv.includes("--keep-wasm")) {
 
 const host = join(packageWith("js/host.js"), "js")
 for (const file of ["abi.js", "trap.js", "editor.js"]) copyFileSync(join(host, file), join(out, file))
-
-let access = readFileSync(join(host, "host.js"), "utf8")
-access = replaceOnce("host.js", access, "if (b.ariaLabel !== c.name) b.ariaLabel = c.name", "if (b.ariaLabel !== (c.name || c.value)) b.ariaLabel = c.name || c.value\n        if (input && b.placeholder !== c.name) b.placeholder = c.name")
-writeFileSync(join(out, "host.js"), access)
-
-let render = readFileSync(join(host, "render.js"), "utf8")
-render = replaceOnce("render.js", render, "const FACES = {", FACES)
-render = replaceOnce("render.js", render, "ink.fillText(text, x + (align & 3) * w / 2, Math.round((y + h / 2) * scale) / scale, w)", BASELINE)
-writeFileSync(join(out, "render.js"), render)
-
-let surface = readFileSync(join(host, "window.js"), "utf8")
-surface = replaceOnce("window.js", surface, "    get dead() { return dead },", "    exports: e,\n    handle,\n    get dead() { return dead },")
-writeFileSync(join(out, "surface.js"), surface)
+for (const [file, patches] of Object.entries(PATCHES)) {
+  const patched = patches.reduce((source, [, from, to]) => replaceOnce(file, source, from, to), readFileSync(join(host, file), "utf8"))
+  writeFileSync(join(out, file === "window.js" ? "surface.js" : file), patched)
+}
 
 copyFileSync(join(packageWith("linux/shaders.wgsl.inc"), "linux/shaders.wgsl.inc"), join(out, "ui.wgsl"))
 for (const file of readdirSync(join(here, "page"))) copyFileSync(join(here, "page", file), join(out, file))
