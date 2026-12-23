@@ -84,17 +84,17 @@ ejecutarlo aquí.
 | 13 | Un `Vec` local se libera tras su último uso, aunque C conserve su puntero ([#717](https://github.com/anomalyco/blood/issues/717)) | Ninguno: `nf.sqlite` ya pide a SQLite que copie el texto durante la llamada (`SQLITE_TRANSIENT`) | Mantener esa regla en cualquier FFI nuevo | Comprobado en el código |
 | 14 | `std` no convierte fechas a la zona local, aunque sí da su diferencia horaria (`std.sys.Clock.zone_offset`) | Fechas sin zona en `nf route block --reset-at` y en `tasks.json` importados | `nf.usage.instant_ms` lee la fecha y aplica esa diferencia. Las formas sueltas como `Jan 2 2026` no se aceptan, y antes de 1996 puede variar | Resuelto. 35.976 fechas iguales a Node |
 | 15 | `std` no tiene el orden de `Intl.Collator` por idioma | En este PC Node ordena con `es-ES`, que coloca la `ñ` de otra forma | Orden raíz fijo, igual en todas las máquinas | Probado |
-| 16 | No se puede incluir un fichero dentro del programa | Fuentes, `model-traits.yaml` y skills | La CLI lee `model-traits.yaml` y las skills de la carpeta del paquete: sube desde el ejecutable hasta la que contiene `skills/nf-meta`. Las fuentes, por decidir | Resuelto en la CLI |
-| 17 | `ld_flags` no deja crear un `.exe` sin consola ([#353](https://github.com/anomalyco/blood/issues/353)) | La ventana de NF abriría una consola | Cambiar el tipo de programa después de compilar, como hace Vein | Leído en Vein |
+| 16 | No se puede incluir un fichero dentro del programa | Fuentes, `model-traits.yaml` y skills | La CLI lee `model-traits.yaml` y las skills de la carpeta del paquete: sube desde el ejecutable hasta la que contiene `skills/nf-meta`. La ventana lleva sus fuentes al final del ejecutable | Resuelto |
+| 17 | `ld_flags` no deja crear un `.exe` sin consola ([#353](https://github.com/anomalyco/blood/issues/353)) | La ventana de NF abriría una consola | `blood/desktop/build.mjs` cambia el tipo de programa después de compilar | Resuelto |
 | 18 | `pkg/http` fija el máximo de cabeceras en 8 KiB y 32 líneas, sin ajuste | El servidor TS admite 16 KiB. Las cookies de `localhost` se comparten entre puertos: con muchas, el tablero respondería 431 | Por decidir: pedir el ajuste a Blood o cambiar el paquete | Probado |
 | 19 | `pkg/http` contesta en texto plano y sin las cabeceras del tablero a peticiones mal formadas | Rutas con `%2F` o `\\`, sin `Host` o con cuerpos troceados de más de 64 KiB. Se rechazan igual, con otro texto o código | Aceptar la diferencia | Probado |
 | 20 | Un fallo interno de Blood en un proceso sin consola no se escribe en ningún sitio | `serve.log` no guardaría la causa de una caída | Por buscar | Probado |
-| 21 | `ui.web` pinta el texto en un lienzo | En el navegador no se puede seleccionar, copiar ni buscar texto, y un lector de pantalla solo ve botones y campos | Por decidir antes del detalle y del diff | Probado |
-| 22 | `ui.web` solo pinta rectángulos y texto: ni líneas, ni triángulos, ni imágenes | Gráficas, grafo de commits y capturas adjuntas en el navegador | Por decidir | Leído |
+| 21 | `ui.web` pinta el texto en un lienzo | En el navegador no se puede seleccionar, copiar ni buscar texto, y un lector de pantalla solo ve botones y campos | Blood da a la página cada texto con su orden e identidad, y `blood/web/page/text.js` pone texto HTML transparente encima. En la ventana nativa sigue sin haber selección con el ratón: Ctrl+C copia el texto bajo el puntero y Ctrl+Mayús+C amplía | Resuelto en el navegador |
+| 22 | `ui.web` solo pinta rectángulos y texto: ni líneas, ni triángulos, ni imágenes | Gráficas, grafo de commits y capturas adjuntas en el navegador | `blood/web/page/shapes.js` pinta trazos, triángulos e imágenes. Las vistas usan `nf.page.drawing` | Resuelto |
 | 23 | El anfitrión de `ui.web` no pasa atajos con Ctrl, flechas, Inicio, Fin ni desplazamiento táctil | Teclado y móvil | `blood/web/window.js` los reenvía, y `build.mjs` corrige cuatro ficheros JavaScript de Blood. Se para con un error si cambian | Probado |
-| 24 | `ui.web` no atiende al alto contraste ni a la impresión | Accesibilidad e impresión en el navegador | Sin salida por ahora | Probado |
-| 25 | En Windows, `pkg/ui` no informa del tema claro u oscuro del sistema | «System» siempre sale claro en la ventana nativa | Leer el ajuste de Windows por FFI | Probado |
-| 26 | `pkg/ui` solo carga fuentes nativas desde un fichero | El ejecutable necesita sus fuentes al lado, o escribirlas en una carpeta al arrancar | Por decidir | Probado |
+| 24 | `ui.web` no atiende al alto contraste ni a la impresión | Accesibilidad e impresión en el navegador | Alto contraste y colores forzados, resueltos en `contrast.js`. La impresión sigue pendiente | Resuelto en parte |
+| 25 | En Windows, `pkg/ui` no informa del tema claro u oscuro del sistema | «System» siempre sale claro en la ventana nativa | La ventana lee el registro de Windows por FFI dos veces por segundo | Resuelto |
+| 26 | `pkg/ui` solo carga fuentes nativas desde un fichero | El ejecutable necesita sus fuentes al lado, o escribirlas en una carpeta al arrancar | El ejecutable lleva las fuentes y las escribe en `%LOCALAPPDATA%\nf-stack\fonts` | Resuelto |
 | 27 | El efecto de cristal solo existe en macOS | La opción «Liquid» de Appearance no está | Quitarla en Windows y en el navegador | Leído |
 | 28 | `Fs.symlink` no funciona en Windows (`std/os/fd/paths.blood:150`) | `nf skills link` | Crear las uniones con `cmd /c mklink /J` | Probado |
 | 29 | Una función que se llama a sí misma dentro de un bloque pasa `check`, pero puede fallar al compilar (`bad_callback`, `malformed`) | Ninguno | Usar un bucle o sacar la recursión del bloque. Compilar siempre, no solo `check` | Probado el primer error |
@@ -104,6 +104,8 @@ ejecutarlo aquí.
 | 33 | Una ventana de `pkg/ui` guarda hasta 4096 nodos | Un tablero con unas 170 tarjetas ya los llena | Dibujar solo las tarjetas visibles de cada columna | En curso |
 | 34 | `pkg/ui` no desplaza la vista hasta un control con el foco que queda fuera | Teclado: no se llega a las tarjetas de más abajo | Desplazar desde nuestras vistas | En curso |
 | 35 | `pkg/ui` no tiene papeles de accesibilidad para tablas, filas, pestañas ni orden ([#352](https://github.com/anomalyco/blood/issues/352)) | Un lector de pantalla no anuncia la tabla como tabla | En el navegador, por ver con la capa de texto | Probado |
+| 36 | `pkg/ui` ignora el botón derecho en Windows y no abre enlaces web en la ventana | Menús del botón derecho y enlaces a GitHub en la ventana | Enlaces: en curso. Botón derecho: por ver | Probado |
+| 37 | La ventana nativa mezcla los colores translúcidos en luz lineal | El fondo de los diálogos se ve más claro y las áreas de las gráficas más fuertes que en el navegador | Mezclar antes con `theme.over` donde deban coincidir | Probado |
 
 Dos puntos no son huecos de Blood, pero cambian con un binario nativo:
 
@@ -157,11 +159,13 @@ Hora local del 2026-12-23. La espera se cuenta aparte.
 | 3b. Front: marco y Tasks | 06:57 | 08:10 | 73 min | Un subagente Opus. Ventana nativa y navegador |
 | 3c. Datos del tablero y `nf serve` | 09:22 | | | Un subagente Opus |
 | 3d. Tokens, piezas compartidas, Table y Backlog | 11:42 | 12:48 | 66 min | Un subagente Opus |
-| 3e. Texto y dibujos en el navegador, y ventana nativa | 11:42 | | | Un subagente Opus |
+| 3e. Texto y dibujos en el navegador, y ventana nativa | 11:42 | 13:03 | 81 min | Un subagente Opus |
 | 3f. Inbox | 12:52 | | | Un subagente Opus |
 | 3g. Detalle de tarea | 12:52 | | | Un subagente Opus |
 | 3h. Tablero con muchas tarjetas y foco | 12:52 | | | El agente de 3d |
-| 3i. Git y Telemetry | | | | Después de 3e |
+| 3i. Git | 13:09 | | | Un subagente Opus |
+| 3j. Telemetry | 13:09 | | | Un subagente Opus |
+| 3k. Peticiones de la página al servidor y ajustes guardados | 13:09 | | | El agente de 3e |
 | 4. Tests y mediciones | | | | |
 
 ## Mediciones frente a la 0.7.1

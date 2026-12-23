@@ -153,6 +153,12 @@ Trampas de `pkg/ui` ya conocidas:
 - Un campo que recibe el foco antes de dibujarse no se entera.
 - Todo nodo que escucha el puntero se vuelve parada del tabulador, también sin nombre.
 - Los tests que leen ficheros necesitan `test_caps: [.Fs]`.
+- `v.canvas_static` admite 256 trazos y 128 triángulos por lienzo; `nf.page.drawing` lo usa. Líneas verticales con
+  ancho entero: con 1,5 quedan puntos en las uniones de la ventana.
+- Los números de línea llevan la clave `gutter` y los títulos `heading`: así la copia en el navegador los distingue.
+- `node blood/web/check/page.mjs CARPETA` prueba la página en un Chrome propio; `node blood/samples/run.mjs` compila
+  los ejemplos de dibujo y diff.
+- `blood check` no ve un fichero de tests roto; `lint` y `test` sí. `blood test PAQUETE` no pasa sus tests: da la ruta.
 - `provide { ui.WindowHost }` solo se admite en la función de entrada.
 - Un `Runner` sin ventana espera 2 s por vuelta si no llamas a `set_idle_wait_ms(0)`.
 - `blood/desktop --shots` saca las capturas de todos los estados. No pintan la fila de menú con el foco.
