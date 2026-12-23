@@ -1,0 +1,114 @@
+namespace nf.usage
+
+priv fn blocked(id: str, provider: str, model: str, from: str, to: Option<str>) needs { sql.Db } fails { sql.Error } {
+    run(sql"INSERT INTO route_blocks (id, machine_id, provider_instance_id, model, reason, source, ends_at, blocked_at, updated_at) VALUES ($id, 'm', $provider, $model, 'quota', 'manual', $to, $from, $from)")?
+}
+
+priv fn spans(attempt: str, from: str, to: str, fallbacks: str) needs { sql.Db } fails { sql.Error } {
+    run(sql"UPDATE attempts SET started_at = $from, ended_at = $to, fallbacks = $fallbacks WHERE id = $attempt")?
+}
+
+test "a cost without events is unknown, never zero" {
+    let none = CostTally {}.summary()
+    assert none.value is .None && none.quality is .Unknown
+    let free = CostTally {}
+    free.add(.Some(0.0), .Reported)
+    assert free.summary().value == .Some(0.0) && free.summary().quality is .Reported
+    free.add(.None, .Estimated)
+    assert free.summary().quality is .Estimated && free.summary().unknown_events == 1
+}
+
+test "one row per model joins route-prefixed spawns with bare token rows" {
+    provide { nf.sqlite.Sys, nf.sqlite.Open(":memory:", journal_wal: false), std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, nf.store.Notice.Silent, nf.store.Migrated(nf.store.Options { home: "" }), nf.store.Records.Live("m") } {
+        let id = demo()?
+        let task = new_task(id, "a", .None)?
+        let attempt = started(id, task.key, on_route("pi", "x"))?
+        for key in ["a", "b"] { stored(spent(key, attempt, "deepseek-v4.1-flash", .Some(0.01)))? }
+        spawned("route", "thread-a", .Some(attempt.id.clone()), "pi/opencode-go/deepseek-v4.1-flash")?
+        spawned("provider", "thread-a", .Some(attempt.id.clone()), "opencode-go/deepseek-v4.1-flash")?
+        spawned("single", "thread-a", .Some(attempt.id.clone()), "zai/glm-5.3")?
+        let stats = usage_stats("model", only(id))?
+        assert ["${row.key} ${row.usage.events} ${row.spawns}" for row in stats.rows] == ["deepseek-v4.1-flash 2 2", "zai/glm-5.3 0 1"]
+        assert stats.spawns == 3 && stats.totals.events == 2
+        assert refused(try usage_stats("week", only(id))) == "invalid_value: invalid group 'week' (one of task|attempt|model|profile|month)"
+        assert refused(try usage_stats("task", StatsOptions {})) == "no_project: stats need a project or --all-projects"
+    }
+}
+
+test "wall time, and the part spent on blocked routes, in the stats and in the task" {
+    provide { nf.sqlite.Sys, nf.sqlite.Open(":memory:", journal_wal: false), std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, nf.store.Notice.Silent, nf.store.Migrated(nf.store.Options { home: "" }), nf.store.Records.Live("m") } {
+        let id = demo()?
+        let task = new_task(id, "a", .None)?
+        let research = nf.store.StartAttemptInput { kind: "research", ..on_route("pi", "zai/glm-5.3") }
+        let first = started(id, task.key, research)?
+        finished(id, first.key, "succeeded")?
+        let second = started(id, task.key, nf.store.StartAttemptInput { model: .Some("opencode-go/deepseek-v4.1-flash"), ..research })?
+        spans(first.id, "2026-03-01T10:00:00.000Z", "2026-03-01T10:30:00.000Z", "[]")?
+        spans(second.id, "2026-03-01T10:40:00.000Z", "2026-03-01T11:10:00.000Z", "[{\"agent\":{\"provider\":\"pi\",\"model\":\"openai-codex/gpt-6.1-terra\"},\"reason\":\"quota\"}]")?
+        stored(spent("first", first, "zai/glm-5.3", .Some(0.01)))?
+        stored(spent("second", second, "deepseek-v4.1-flash", .Some(0.01)))?
+        run(sql"INSERT INTO task_events (id, machine_id, task_id, kind, actor_role, from_status, to_status, created_at) VALUES ('done', 'm', ${task.id}, 'accept', 'coordinator', 'review', 'done', '2026-03-01T11:20:00.000Z')")?
+        run(sql"UPDATE tasks SET status = 'done' WHERE id = ${task.id}")?
+        blocked("1", "pi", "zai/glm-5.3", "2026-03-01T10:10:00.000Z", .Some("2026-03-01T10:20:00.000Z"))?
+        blocked("2", "pi", "deepseek-v4.1-flash", "2026-03-01T10:15:00.000Z", .Some("2026-03-01T10:25:00.000Z"))?
+        blocked("3", "pi", "gpt-6.1-terra", "2026-03-01T10:50:00.000Z", .Some("2026-03-01T11:00:00.000Z"))?
+        blocked("4", "pi", "opencode-go/deepseek-v4.1-flash", "2026-03-01T11:15:00.000Z", .None)?
+        blocked("5", "codex", "gpt-6.1-terra", "2026-03-01T10:00:00.000Z", .Some("2026-03-01T11:20:00.000Z"))?
+        blocked("6", "pi", "zai/glm-5.3", "2026-03-01T12:00:00.000Z", .Some("2026-03-01T13:00:00.000Z"))?
+        let rows = usage_stats("task", only(id))?.rows
+        assert rows.len() == 1 && rows[0].key == "T-001"
+        assert rows[0].wall_ms == .Some(.Some(4_800_000)) && rows[0].blocked_on_route_ms == .Some(.Some(1_800_000)) && rows[0].wall_ms_excluding_blocks == .Some(.Some(3_000_000))
+        let usage = task_usage(id, task.key)?
+        assert usage.done && usage.wall_ms == .Some(4_800_000) && usage.blocked_on_route_ms == .Some(1_800_000) && usage.wall_ms_excluding_blocks == .Some(3_000_000)
+        let _ = sql.exec("DELETE FROM route_blocks", [])?
+        assert task_usage(id, task.key)?.blocked_on_route_ms == .Some(0)
+        let _ = sql.exec("UPDATE attempts SET model = NULL, executed_model = NULL, fallbacks = '[]'", [])?
+        assert task_usage(id, task.key)?.blocked_on_route_ms is .None && task_usage(id, task.key)?.wall_ms == .Some(4_800_000)
+    }
+}
+
+priv fn decided(task: nf.contracts.Task, review: bool, rule: str) needs { nf.store.Store } fails { nf.contracts.NfError } {
+    let note = "{\"review\":$review,\"rule\":\"$rule\",\"reason\":\"r\",\"diff_lines\":12,\"touched_note_paths\":[]}"
+    let _ = nf.store.event(task.id, "review_decision", .Coordinator, nf.store.EventExtra { note: .Some(note) })?
+}
+
+priv fn rule_line(row: nf.contracts.ReviewStatsRow) -> str {
+    let rate = if row.reviewed_outcome.first_pass_rate is .Some(it) { "$it" } else { "-" }
+    let skip = if row.skipped_outcome.first_pass_rate is .Some(it) { "$it" } else { "-" }
+    "${row.rule} ${row.decisions} reviewed ${row.reviewed}/${row.reviewed_outcome.repairs}/${row.reviewed_outcome.n}/$rate skipped ${row.skipped}/${row.skipped_outcome.repairs}/${row.skipped_outcome.n}/$skip"
+}
+
+test "each task's latest decision counts once under its rule, with what became of its branch" {
+    provide { nf.sqlite.Sys, nf.sqlite.Open(":memory:", journal_wal: false), std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, nf.store.Notice.Silent, nf.store.Migrated(nf.store.Options { home: "" }), nf.store.Records.Live("m") } {
+        let id = demo()?
+        assert review_stats(only(id))?.rows.len() == 0
+        let first = new_task(id, "first attempt", .None)?
+        finished(id, started(id, first.key, on_route("pi", "x"))?.key, "succeeded")?
+        accepted(id, first.key)?
+        decided(first, false, "always_when.paths")?
+        decided(first, true, "always_when.kinds")?
+        let repaired = new_task(id, "after a repair", .None)?
+        let broken = started(id, repaired.key, on_route("pi", "x"))?
+        finished(id, broken.key, "failed")?
+        finished(id, started(id, repaired.key, nf.store.StartAttemptInput { repair_of: .Some(broken.key.clone()), ..on_route("pi", "x") })?.key, "succeeded")?
+        accepted(id, repaired.key)?
+        decided(repaired, true, "always_when.kinds")?
+        let skipped = new_task(id, "skipped", .None)?
+        finished(id, started(id, skipped.key, on_route("pi", "x"))?.key, "succeeded")?
+        accepted(id, skipped.key)?
+        decided(skipped, false, "never_when.diff_lines_under")?
+        let unread = new_task(id, "broken record", .None)?
+        let _ = nf.store.event(unread.id, "review_decision", .Coordinator, nf.store.EventExtra { note: .Some("not json") })?
+        let stats = review_stats(only(id))?
+        assert stats.project is .Some(project) && project.name == "demo"
+        assert std.text.join([rule_line(row) for row in stats.rows], "\n") == std.text.join([
+            "always_when.kinds 2 reviewed 2/1/2/0.5 skipped 0/0/0/-",
+            "never_when.diff_lines_under 1 reviewed 0/0/0/- skipped 1/0/1/1.0",
+            "no_decision 1 reviewed 0/0/0/- skipped 0/0/0/-",
+        ], "\n")
+        let other = nf.store.register_project(nf.store.RegisterProjectInput { name: .Some("otra"), prefix: .Some("O"), root_path: "C:/work/otra" })?.project.id
+        decided(new_task(other, "there", .None)?, false, "always_when.kinds")?
+        let all = review_stats(StatsOptions { all_projects: true })?
+        assert all.project is .None && rule_line(all.rows[0]) == "always_when.kinds 3 reviewed 2/1/2/0.5 skipped 1/0/0/-"
+    }
+}

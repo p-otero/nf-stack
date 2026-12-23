@@ -1,0 +1,184 @@
+namespace nf.usage
+
+pub struct SyncOptions {
+    /// T3 Code state database (`~/.t3/userdata/statev2.sqlite`).
+    pub t3_state: str,
+    /// Root of Pi session JSONL files (`~/.pi/agent/sessions`).
+    pub pi_sessions: str,
+    /// The machine's price chain, already built.
+    pub prices: nf.sources.PriceBook,
+    /// One source, or none for both.
+    pub source: Option<nf.contracts.UsageSource> = .None,
+    pub dry_run: bool = false,
+    /// Threads to treat as coordination in addition to each project's coordinator thread.
+    pub coordinator_threads: Vec<str> = [],
+}
+
+/// What a source reported, or why it could not be read.
+struct Planned {
+    priv source: nf.contracts.UsageSource,
+    priv events: Vec<nf.contracts.UsageEventInput>,
+    priv spawns: Vec<nf.contracts.SubagentSpawnInput>,
+    priv duplicates: i64,
+    priv warnings: Vec<str>,
+    priv error: Option<str>,
+}
+
+fn Planned.unread(source: nf.contracts.UsageSource, error: Option<str>) -> Planned {
+    Planned { source, events: [], spawns: [], duplicates: 0, warnings: [], error: error.clone() }
+}
+
+priv fn newest(events: Vec<nf.contracts.UsageEventInput>) -> Option<str> {
+    if events.len() == 0 { return .None }
+    let last: u64 = 0
+    for at in 1..events.len() { if nf.domain.compare_units(events[at].ts, events[last].ts) is .Greater { last = at } }
+    .Some(events[last].ts.clone())
+}
+
+/// Writes what one source reported; a source that could not be read contributes its error.
+priv fn persist_source(planned: Planned, pass: nf.store.SyncPass, mut events: Map<str, nf.store.ExistingEvent>, mut spawns: Map<str, nf.store.ExistingSpawn>) -> nf.contracts.SourceSyncResult needs { sql.Db, nf.sqlite.Info, nf.store.Records } fails { nf.contracts.NfError } {
+    let result = nf.contracts.SourceSyncResult {
+        source: planned.source,
+        status: if planned.error is .Some(_) {
+            .Failed
+        } else if planned.warnings.len() > 0 {
+            .Partial
+        } else {
+            .Ok
+        },
+        seen: 0,
+        duplicates: 0,
+        inserted: 0,
+        updated: 0,
+        skipped: 0,
+        attributed: 0,
+        coordination: 0,
+        unattributed: 0,
+        spawns: 0,
+        cursor: .None,
+        error: planned.error.clone(),
+        warnings: planned.warnings.clone(),
+    }
+    if planned.error is .Some(_) { return result }
+    if planned.spawns.len() > 0 {
+        result.spawns = nf.store.persist_spawns(planned.spawns, mut spawns, pass.index, pass.created_at, pass.dry_run)?.seen
+    }
+    let written = nf.store.persist_events(planned.events, mut events, pass)?
+    result.seen = planned.events.len().to_i64()
+    result.duplicates = planned.duplicates
+    result.inserted = written.inserted
+    result.updated = written.updated
+    result.skipped = written.skipped
+    result.cursor = newest(planned.events)
+    for own in written.results {
+        match own.bucket {
+            .Attempt => result.attributed += 1,
+            .Coordination => result.coordination += 1,
+            .Unattributed => result.unattributed += 1,
+        }
+    }
+    result
+}
+
+/// Writes every source and attributes again all that is stored: attempt windows, coordinators and
+/// spawns may have changed since the last pass.
+priv fn write_pass(planned: Vec<Planned>, pass: nf.store.SyncPass, mut events: Map<str, nf.store.ExistingEvent>, mut spawns: Map<str, nf.store.ExistingSpawn>) -> Vec<nf.contracts.SourceSyncResult> needs { sql.Db, nf.sqlite.Info, nf.store.Records } fails { nf.contracts.NfError } {
+    let results: Vec<nf.contracts.SourceSyncResult> = []
+    for source in planned { results.push(persist_source(source, pass, mut events, mut spawns)?) }
+    nf.store.reattribute_spawns(pass.index, pass.dry_run)?
+    nf.store.reattribute_events(pass.index, pass.child_attempts, pass.dry_run)?
+    if pass.dry_run { return results }
+    nf.store.attribute_attempt_coordinators()?
+    nf.store.backfill_attempt_environments()?
+    for result in results { nf.store.write_sync_state(result, pass.created_at)? }
+    results
+}
+
+priv fn unavailable(message: str) -> nf.contracts.NfError {
+    nf.contracts.NfError { code: "source_unavailable", message: message.clone() }
+}
+
+/// Ingest per-turn usage from T3 Code and Pi, attribute it to attempts, and estimate cost.
+pub fn sync_usage(options: SyncOptions) -> nf.contracts.SyncResult needs { nf.store.Store, std.sys.Fs, nf.sqlite.Sys } fails { nf.contracts.NfError } {
+    let with_t3 = !(options.source is .Some(.Pi))
+    let with_pi = !(options.source is .Some(.T3))
+    let at = nf.domain.iso_text(wall_ms())
+    let warnings = options.prices.warnings.clone()
+    let planned: Vec<Planned> = []
+    let t3_error: Option<str> = .None
+    let pi_error: Option<str> = .None
+
+    // T3 is read even for a Pi-only sync: it maps Pi session files to T3 threads.
+    let pi_files: Map<str, nf.sources.PiThread> = Map.new()
+    let spawns: Vec<nf.contracts.SubagentSpawnInput> = []
+    let t3: Result<nf.sources.T3Read, nf.contracts.NfError> = try nf.sources.read_t3(options.t3_state, with_t3, options.prices)
+    match move t3 {
+        .Ok(read) => {
+            pi_files = read.pi_files.clone()
+            spawns = read.spawns.clone()
+            if with_t3 {
+                planned.push(Planned { source: .T3, events: read.events, spawns: read.spawns, duplicates: 0, warnings: read.warnings, error: .None })
+            }
+        }
+        .Err(e) => {
+            t3_error = .Some(e.message.clone())
+            if with_t3 { planned.push(Planned.unread(.T3, t3_error)) } else { warnings.push("T3 thread mapping unavailable: ${e.message}") }
+        }
+    }
+    if with_pi {
+        let pi: Result<nf.sources.PiRead, nf.contracts.NfError> = try nf.sources.read_pi(options.pi_sessions, options.prices, pi_files)
+        match move pi {
+            .Ok(read) => planned.push(Planned { source: .Pi, events: read.events, spawns: [], duplicates: read.duplicates, warnings: read.warnings, error: .None }),
+            .Err(e) => {
+                pi_error = .Some(e.message.clone())
+                planned.push(Planned.unread(.Pi, pi_error))
+            }
+        }
+    }
+
+    let index = nf.store.load_attribution_index(options.coordinator_threads)?
+    let events = nf.store.load_existing_events()?
+    let stored_spawns = nf.store.load_existing_spawns()?
+    // Planned from the source, not from the store, so a dry run sees the same child attribution.
+    let children = nf.store.load_child_attempts()?
+    for (thread, attempt) in nf.store.child_attempt_map(index, spawns).entries() { children.insert(thread.clone(), attempt.clone()) }
+    let pass = nf.store.SyncPass { index, child_attempts: children, created_at: at, dry_run: options.dry_run }
+    let results = if options.dry_run {
+        write_pass(planned, pass, mut events, mut stored_spawns)?
+    } else {
+        nf.store.transaction { tx => provide { sql.InTx(tx) } { write_pass(planned, pass, mut events, mut stored_spawns)? } }?
+    }
+
+    let unread = results.all { result => result.status is .Failed }
+    if unread { fail unavailable((if with_t3 { t3_error } else { pi_error }) ?? "no usage source available") }
+    sync_result(options, results, warnings)
+}
+
+priv fn sync_result(options: SyncOptions, results: Vec<nf.contracts.SourceSyncResult>, warnings: Vec<str>) -> nf.contracts.SyncResult {
+    let all = nf.contracts.SyncResult {
+        dry_run: options.dry_run,
+        price_date: options.prices.date.clone(),
+        price_sources: options.prices.sources.clone(),
+        sources: results.clone(),
+        seen: 0,
+        inserted: 0,
+        updated: 0,
+        skipped: 0,
+        attributed: 0,
+        coordination: 0,
+        unattributed: 0,
+        spawns: 0,
+        warnings: warnings.clone(),
+    }
+    for result in results {
+        all.seen += result.seen
+        all.inserted += result.inserted
+        all.updated += result.updated
+        all.skipped += result.skipped
+        all.attributed += result.attributed
+        all.coordination += result.coordination
+        all.unattributed += result.unattributed
+        all.spawns += result.spawns
+    }
+    all
+}

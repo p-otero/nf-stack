@@ -1,0 +1,421 @@
+namespace nf.usage
+
+priv const SYNCED_AT: i64 = 1_767_312_000_000
+
+priv const STATE_TABLES: [str; 4] = [
+    "CREATE TABLE orchestration_v2_projection_provider_threads (provider_thread_id TEXT PRIMARY KEY, thread_id TEXT, provider TEXT NOT NULL, payload_json TEXT NOT NULL)",
+    "CREATE TABLE orchestration_v2_projection_provider_turns (provider_turn_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, provider_thread_id TEXT NOT NULL, run_attempt_id TEXT, started_at TEXT, completed_at TEXT, payload_json TEXT NOT NULL)",
+    "CREATE TABLE orchestration_v2_projection_subagents (subagent_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, run_id TEXT, provider TEXT NOT NULL, provider_thread_id TEXT, child_thread_id TEXT, origin TEXT NOT NULL, started_at TEXT, completed_at TEXT, payload_json TEXT NOT NULL)",
+    "CREATE TABLE orchestration_v2_projection_run_attempts (attempt_id TEXT PRIMARY KEY, run_id TEXT)",
+]
+
+priv const RATES: str = r#"{"fetchedAtMs":1767225600000,"document":{
+  "claude-test":{"input_cost_per_token":0.000001,"output_cost_per_token":0.000002,"cache_read_input_token_cost":0.0000001,"cache_creation_input_token_cost":0.0000005},
+  "provider/claude-test":{"input_cost_per_token":0.5,"output_cost_per_token":0.5},
+  "claude-sonnet-5-5":{"input_cost_per_token":0.000002,"output_cost_per_token":0.00001,"cache_read_input_token_cost":0.0000001,"cache_creation_input_token_cost":0.0000025}}}"#
+
+priv fn counters(model: str, usage: str) -> str { "{\"model\":\"$model\",\"turnTokenUsage\":{$usage,\"models\":[\"$model\"]}}" }
+
+priv const PLAIN: str = "\"inputTokens\":1000,\"outputTokens\":100,\"cachedInputTokens\":200,\"cacheCreationTokens\":50,\"reasoningTokens\":10,\"usageStatus\":\"complete\",\"otherUsage\":{\"inputTokens\":0,\"outputTokens\":0}"
+
+priv const SHARED: str = "\"inputTokens\":1000,\"outputTokens\":100,\"cachedInputTokens\":200,\"cacheCreationTokens\":50,\"reasoningTokens\":10,\"usageStatus\":\"complete\",\"otherUsage\":{\"inputTokens\":500,\"outputTokens\":20}"
+
+/// The invented T3 state and Pi folder every case reads.
+@derive(Eq, Show)
+priv struct Sources {
+    priv t3: str,
+    priv pi: str,
+    priv parent: str,
+}
+
+priv fn t3_thread(id: str, thread: str, driver: str, native: str) needs { sql.Db } fails { sql.Error } {
+    let payload = "{\"nativeThreadRef\":{\"driver\":\"$driver\",\"nativeId\":${nf.contracts.encode(native)},\"strength\":\"strong\"}}"
+    run(sql"INSERT INTO orchestration_v2_projection_provider_threads VALUES ($id, $thread, $driver, $payload)")?
+}
+
+priv fn t3_turn(id: str, thread: str, from: str, to: str, payload: str) needs { sql.Db } fails { sql.Error } {
+    let provider_thread = "pt-$thread"
+    let run_attempt: Option<str> = if id == "turn-a1" { .Some("ra-1") } else { .None }
+    run(sql"INSERT INTO orchestration_v2_projection_provider_turns VALUES ($id, $thread, $provider_thread, $run_attempt, $from, $to, $payload)")?
+}
+
+priv fn t3_spawn(id: str, thread: str, child: str, origin: str, model: str, from: str, to: str) needs { sql.Db } fails { sql.Error } {
+    let payload = "{\"model\":\"$model\",\"title\":\"child work\"}"
+    run(sql"INSERT INTO orchestration_v2_projection_subagents VALUES ($id, $thread, 'run-1', 'claudeAgent', NULL, $child, $origin, $from, $to, $payload)")?
+}
+
+priv fn pi_turn(id: str, at: str, model: str, input: i64, output: i64, cost: str) -> str {
+    "{\"type\":\"message\",\"id\":\"$id\",\"parentId\":null,\"timestamp\":\"$at\",\"message\":{\"role\":\"assistant\",\"provider\":\"pi-provider\",\"model\":\"$model\",\"responseId\":\"$id\",\"usage\":{\"input\":$input,\"output\":$output,\"cacheRead\":0,\"cacheWrite\":0,\"reasoning\":0,\"totalTokens\":${input + output},\"cost\":{\"total\":$cost}}}}"
+}
+
+priv fn session(file: str, lines: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } { put(file, std.text.join(lines, "\n"))? }
+
+priv fn sources_in(dir: str) -> Sources needs { std.sys.Fs, nf.sqlite.Sys } fails { std.sys.IoError, sql.Error } {
+    let made = Sources { t3: beside(dir, "statev2.sqlite"), pi: beside(dir, "sessions"), parent: beside(dir, "sessions/demo/a.jsonl") }
+    std.sys.Fs.make_dir_all(beside(dir, "sessions/demo"))?
+    provide { nf.sqlite.Open(made.t3, nf.sqlite.Options {}) } {
+        for statement in STATE_TABLES { let _ = sql.exec(statement, [])? }
+        t3_thread("pt-thread-coord", "thread-coord", "claudeAgent", "uuid-main")?
+        t3_thread("pt-thread-a", "thread-a", "claudeAgent", "uuid-a")?
+        t3_thread("pt-thread-child", "thread-child", "claudeAgent", "uuid-c")?
+        t3_thread("pt-thread-pi", "thread-pi", "pi", made.parent)?
+        t3_spawn("sub-1", "thread-a", "thread-child", "app_owned", "claude-test", "2026-01-01T10:40:00Z", "2026-01-01T10:50:00Z")?
+        t3_spawn("sub-2", "thread-coord", "thread:subagent:native1", "provider_native", "claude-opus-x", "2026-01-01T10:12:00Z", "2026-01-01T10:14:00Z")?
+        run(sql"INSERT INTO orchestration_v2_projection_run_attempts VALUES ('ra-1', 'run-1')")?
+        t3_turn("turn-a1", "thread-a", "2026-01-01T10:20:00Z", "2026-01-01T10:30:00Z", counters("claude-test", SHARED))?
+        t3_turn("turn-a2", "thread-a", "2026-01-01T11:20:00Z", "2026-01-01T11:30:00Z", counters("mystery-model", "\"inputTokens\":100,\"outputTokens\":10,\"usageStatus\":\"complete\""))?
+        t3_turn("turn-a3", "thread-a", "2026-01-01T12:20:00Z", "2026-01-01T12:30:00Z", counters("claude-test", PLAIN))?
+        t3_turn("turn-c1", "thread-coord", "2026-01-01T10:10:00Z", "2026-01-01T10:15:00Z", counters("claude-test", PLAIN))?
+        t3_turn("turn-child", "thread-child", "2026-01-01T10:40:00Z", "2026-01-01T10:45:00Z", counters("claude-test", PLAIN))?
+        t3_turn("turn-pi", "thread-pi", "2026-01-01T10:45:00Z", "2026-01-01T10:50:00Z", counters("pi-model", "\"inputTokens\":9999,\"outputTokens\":999,\"usageStatus\":\"complete\""))?
+        t3_turn("turn-unavail", "thread-a", "2026-01-01T10:50:00Z", "2026-01-01T10:55:00Z", "{\"model\":\"claude-test\"}")?
+    }
+    let first = pi_turn("resp-1", "2026-01-01T10:05:00Z", "pi-model", 1000, 100, "0.002")
+    session(made.parent, [
+        "{\"type\":\"session\",\"version\":3,\"id\":\"pi-a\",\"timestamp\":\"2026-01-01T10:00:00Z\"}",
+        first.clone(),
+        pi_turn("resp-2", "2026-01-01T11:05:00Z", "pi-unpriced", 200, 20, "0"),
+        pi_turn("resp-3", "2026-01-01T12:05:00Z", "pi-model", 300, 30, "0.001"),
+    ])?
+    session(beside(dir, "sessions/demo/b.jsonl"), [
+        "{\"type\":\"session\",\"version\":3,\"id\":\"pi-b\",\"timestamp\":\"2026-01-01T10:30:00Z\",\"parentSession\":${nf.contracts.encode(made.parent)}}",
+        first,
+        pi_turn("resp-4", "2026-01-01T11:10:00Z", "pi-model", 400, 40, "0.003"),
+    ])?
+    put(beside(dir, "rates.json"), RATES)?
+    made
+}
+
+priv fn payload_of(made: Sources, turn: str, payload: str) needs { nf.sqlite.Sys } fails { sql.Error } {
+    provide { nf.sqlite.Open(made.t3, nf.sqlite.Options {}) } { run(sql"UPDATE orchestration_v2_projection_provider_turns SET payload_json = $payload WHERE provider_turn_id = $turn")? }
+}
+
+priv fn imported(id: str, more: str) needs { nf.store.Store, std.sys.Fs } fails { nf.contracts.NfError } {
+    let plan = r#"{"schema_version":2,"coordinator":{"thread_id":"thread-coord"},"tasks":[{"id":"T-001","title":"Usage attribution","goal":"attribute tokens","status":"done","acceptance":[{"text":"works","result":"pass"}],"attempts":[
+      {"id":"T-001-A1","kind":"implementation","status":"succeeded","mechanism":"delegate_task","thread_id":"thread-a","started_at":"2026-01-01T10:00:00Z","ended_at":"2026-01-01T11:00:00Z"},
+      {"id":"T-001-A2","kind":"review","status":"failed","mechanism":"delegate_task","thread_id":"thread-a","started_at":"2026-01-01T11:00:00Z","ended_at":"2026-01-01T12:00:00Z"},
+      {"id":"T-001-A3","kind":"review","status":"succeeded","mechanism":"delegate_task","thread_id":"thread-pi","started_at":"2026-01-01T10:00:00Z","ended_at":"2026-01-01T11:00:00Z"}"#
+    let _ = nf.store.import_tasks_json(id, nf.contracts.parse_json("$plan$more]}]}") ?? std.json.Value.Null)?
+}
+
+priv fn options_of(dir: str, made: Sources) -> SyncOptions needs { std.sys.Fs } fails { nf.contracts.NfError } {
+    let traits = nf.sources.ModelTraits { version: 1, profiles: [], limit: 6, models: [] }
+    let input = nf.sources.PricesInput { home: dir.clone(), litellm_file: beside(dir, "rates.json"), manual: Map.new(), traits, now_ms: SYNCED_AT, offline: true }
+    let prices = provide { nf.sources.OpenRouter.Unreachable("offline") } { nf.sources.load_prices(input)? }
+    SyncOptions { t3_state: made.t3.clone(), pi_sessions: made.pi.clone(), prices }
+}
+
+@derive(sql.Row, Eq, Show)
+priv struct Cell { priv cell: Option<str> }
+
+/// One text per row of the query's `cell` column.
+priv fn column(q: sql.Query) -> str needs { sql.Db } fails { sql.Error } {
+    let found: Vec<Cell> = q.query_as<Cell>()?
+    std.text.join([row.cell.clone() ?? "null" for row in found], "; ")
+}
+
+/// Where an event went: its bucket, its attempt and the attempt that spawned it.
+priv fn place(key: str) -> str needs { sql.Db } fails { sql.Error } {
+    column(sql"SELECT u.bucket || ' ' || COALESCE(a.key, '-') || ' ' || COALESCE(p.key, '-') AS cell FROM usage_events u LEFT JOIN attempts a ON a.id = u.attempt_id LEFT JOIN attempts p ON p.id = u.parent_attempt_id WHERE u.source_key = $key")?
+}
+
+priv fn amounts(key: str) -> str needs { sql.Db } fails { sql.Error } {
+    column(sql"SELECT COALESCE(input_tokens, '-') || ' ' || COALESCE(output_tokens, '-') || ' ' || COALESCE(cache_read_tokens, '-') || ' ' || COALESCE(cache_write_tokens, '-') || ' ' || usage_status || ' ' || cost_quality || ' ' || COALESCE(price_source, '-') || ' ' || COALESCE(price_date, '-') || ' ' || is_subagent AS cell FROM usage_events WHERE source_key = $key")?
+}
+
+priv fn cost_of(key: str) -> Option<f64> needs { sql.Db } fails { sql.Error } {
+    let found: Option<f64> = sql"SELECT cost_usd FROM usage_events WHERE source_key = $key".scalar<Option<f64>>()?
+    found
+}
+
+priv fn count_of(q: sql.Query) -> i64 needs { sql.Db } fails { sql.Error } { q.scalar<i64>()? }
+
+priv fn events_stored() -> i64 needs { sql.Db } fails { sql.Error } { count_of(sql"SELECT COUNT(*) FROM usage_events")? }
+
+priv fn told(result: nf.contracts.SourceSyncResult) -> str {
+    "${result.source.text()} ${result.status.text()}: seen ${result.seen}, inserted ${result.inserted}, updated ${result.updated}, skipped ${result.skipped}, attributed ${result.attributed}, coordination ${result.coordination}, unattributed ${result.unattributed}, duplicates ${result.duplicates}, spawns ${result.spawns}"
+}
+
+test "both sources are read once, and a turn copied into a fork counts once" {
+    provide { nf.sqlite.Sys, nf.sqlite.Open(":memory:", journal_wal: false), std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, nf.store.Notice.Silent, nf.store.Migrated(nf.store.Options { home: "" }), nf.store.Records.Live("m") } {
+        let dir = std.r#test.TempDir.with_prefix("nf-sync")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let made = sources_in(dir.path())?
+        let id = demo()?
+        imported(id, "")?
+        let options = options_of(dir.path(), made)?
+        provide { At(SYNCED_AT) } {
+            let before = std.sys.Fs.read(made.t3)?
+            let first = sync_usage(options)?
+            assert !first.dry_run && first.price_date == .Some("2026-01-01") && first.seen == 11
+            assert told(first.sources[0]) == "t3 ok: seen 7, inserted 7, updated 0, skipped 0, attributed 4, coordination 1, unattributed 2, duplicates 0, spawns 2"
+            assert told(first.sources[1]) == "pi ok: seen 4, inserted 4, updated 0, skipped 0, attributed 1, coordination 0, unattributed 3, duplicates 1, spawns 0"
+            assert events_stored()? == 11
+            assert column(sql"SELECT source || ' ' || last_status || ' ' || inserted || ' ' || skipped AS cell FROM sync_state ORDER BY source")? == "pi ok 4 0; t3 ok 7 0"
+            // The turns of a Pi thread are counted from its session file only.
+            assert place("t3:turn:turn-pi")? == "" && count_of(sql"SELECT COUNT(*) FROM usage_events WHERE input_tokens = 9999")? == 0
+            assert amounts("pi:r:resp-1")? == "1000 100 0 0 complete reported pi - 0"
+            assert std.sys.Fs.read(made.t3)? == before
+            let second = sync_usage(options)?
+            assert (second.inserted, second.updated, second.skipped) == (0, 0, 11)
+            assert events_stored()? == 11
+        }
+    }
+}
+
+test "the window of an attempt decides whose usage it is, even in a thread used twice" {
+    provide { nf.sqlite.Sys, nf.sqlite.Open(":memory:", journal_wal: false), std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, nf.store.Notice.Silent, nf.store.Migrated(nf.store.Options { home: "" }), nf.store.Records.Live("m") } {
+        let dir = std.r#test.TempDir.with_prefix("nf-sync")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let made = sources_in(dir.path())?
+        let id = demo()?
+        imported(id, "")?
+        let options = options_of(dir.path(), made)?
+        provide { At(SYNCED_AT) } {
+            let _ = sync_usage(options)?
+            assert place("t3:turn:turn-a1")? == "attempt T-001-A1 -"
+            assert place("t3:sub:turn-a1")? == "attempt T-001-A1 -"
+            assert place("t3:turn:turn-unavail")? == "attempt T-001-A1 -"
+            assert place("t3:turn:turn-a2")? == "attempt T-001-A2 -"
+            assert place("t3:turn:turn-a3")? == "unattributed - -"
+            assert place("t3:turn:turn-c1")? == "coordination - -"
+            assert place("pi:r:resp-1")? == "attempt T-001-A3 -"
+            assert place("pi:r:resp-2")? == "unattributed - -"
+        }
+    }
+}
+
+test "a thread recorded after the attempt ended takes its usage on the next sync" {
+    provide { nf.sqlite.Sys, nf.sqlite.Open(":memory:", journal_wal: false), std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, nf.store.Notice.Silent, nf.store.Migrated(nf.store.Options { home: "" }), nf.store.Records.Live("m") } {
+        let dir = std.r#test.TempDir.with_prefix("nf-sync")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let made = sources_in(dir.path())?
+        let id = demo()?
+        imported(id, ",{\"id\":\"T-001-A4\",\"kind\":\"research\",\"status\":\"succeeded\",\"mechanism\":\"fork\",\"started_at\":\"2026-01-01T10:40:00Z\",\"ended_at\":\"2026-01-01T10:50:00Z\"}")?
+        let options = options_of(dir.path(), made)?
+        provide { At(SYNCED_AT) } {
+            let _ = sync_usage(options)?
+            assert place("t3:turn:turn-child")? == "unattributed - T-001-A1"
+            let _ = nf.store.update_attempt(id, "T-001-A4", nf.store.AttemptPatch { thread_id: .Some(.Some("thread-child")) })?
+            let _ = sync_usage(options)?
+            assert place("t3:turn:turn-child")? == "attempt T-001-A4 -"
+        }
+    }
+}
+
+test "costs are estimated, and what has no price or no count stays unknown" {
+    provide { nf.sqlite.Sys, nf.sqlite.Open(":memory:", journal_wal: false), std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, nf.store.Notice.Silent, nf.store.Migrated(nf.store.Options { home: "" }), nf.store.Records.Live("m") } {
+        let dir = std.r#test.TempDir.with_prefix("nf-sync")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let made = sources_in(dir.path())?
+        let id = demo()?
+        imported(id, "")?
+        let options = options_of(dir.path(), made)?
+        provide { At(SYNCED_AT) } {
+            let _ = sync_usage(options)?
+            assert amounts("t3:turn:turn-a1")? == "750 100 200 50 complete estimated litellm 2026-01-01 0"
+            assert close(cost_of("t3:turn:turn-a1")?, 0.000995)
+            // The shared usage of a turn's subagents has no model of its own, so it has no price.
+            assert amounts("t3:sub:turn-a1")? == "500 20 - - complete unknown - - 1" && cost_of("t3:sub:turn-a1")? is .None
+            assert amounts("t3:turn:turn-a2")? == "100 10 0 0 complete unknown - - 0"
+            assert amounts("t3:turn:turn-unavail")? == "- - - - unavailable unknown - - 0" && cost_of("t3:turn:turn-unavail")? is .None
+            assert cost_of("pi:r:resp-2")? is .None && cost_of("pi:r:resp-4")? == .Some(0.003)
+            assert count_of(sql"SELECT is_subagent FROM usage_events WHERE source_key = 't3:turn:turn-child'")? == 1
+        }
+    }
+}
+
+test "input is counted without its cache, and reasoning is never priced twice" {
+    provide { nf.sqlite.Sys, nf.sqlite.Open(":memory:", journal_wal: false), std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, nf.store.Notice.Silent, nf.store.Migrated(nf.store.Options { home: "" }), nf.store.Records.Live("m") } {
+        let dir = std.r#test.TempDir.with_prefix("nf-sync")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let made = sources_in(dir.path())?
+        let id = demo()?
+        imported(id, "")?
+        let options = options_of(dir.path(), made)?
+        provide { At(SYNCED_AT) } {
+            payload_of(made, "turn-a1", counters("claude-sonnet-5-5", "\"inputTokens\":8604273,\"cachedInputTokens\":8416866,\"cacheCreationTokens\":187293,\"outputTokens\":132771,\"reasoningTokens\":37155,\"usageStatus\":\"complete\",\"otherUsage\":{\"inputTokens\":0,\"outputTokens\":0}"))?
+            payload_of(made, "turn-a2", counters("claude-test", "\"inputTokens\":100,\"cachedInputTokens\":80,\"cacheCreationTokens\":50,\"outputTokens\":10,\"reasoningTokens\":5,\"usageStatus\":\"complete\""))?
+            payload_of(made, "turn-a3", counters("claude-test", "\"localCommand\":true,$SHARED"))?
+            session(beside(dir.path(), "sessions/demo/c.jsonl"), [
+                "{\"type\":\"session\",\"version\":3,\"id\":\"pi-c\",\"timestamp\":\"2026-01-01T10:00:00Z\"}",
+                "{\"type\":\"message\",\"id\":\"n\",\"timestamp\":\"2026-01-01T10:06:00Z\",\"message\":{\"role\":\"assistant\",\"provider\":\"pi-provider\",\"model\":\"claude-test\",\"responseId\":\"norm\",\"usage\":{\"input\":2129,\"output\":230,\"cacheRead\":25088,\"cacheWrite\":100,\"reasoning\":7,\"totalTokens\":27547,\"cost\":{\"total\":0}}}}",
+                "{\"type\":\"message\",\"id\":\"r\",\"timestamp\":\"2026-01-01T10:07:00Z\",\"message\":{\"role\":\"assistant\",\"provider\":\"pi-provider\",\"model\":\"claude-test\",\"responseId\":\"no-reasoning\",\"usage\":{\"input\":10,\"output\":5,\"cacheRead\":0,\"cacheWrite\":0,\"totalTokens\":15,\"cost\":{\"total\":0}}}}",
+            ])?
+            let result = sync_usage(options)?
+            assert amounts("t3:turn:turn-a1")? == "114 132771 8416866 187293 complete estimated litellm 2026-01-01 0"
+            assert close(cost_of("t3:turn:turn-a1")?, 2.6378571)
+            // More cache than input: nothing below zero, and the turn is only partly known.
+            assert amounts("t3:turn:turn-a2")? == "0 10 80 50 partial estimated litellm 2026-01-01 0" && close(cost_of("t3:turn:turn-a2")?, 0.000053)
+            assert place("t3:turn:turn-a3")? == "" && place("t3:sub:turn-a3")? == "" && result.sources[0].seen == 5
+            assert amounts("pi:r:norm")? == "2129 230 25088 100 complete estimated litellm 2026-01-01 0" && close(cost_of("pi:r:norm")?, 0.0051478)
+            assert amounts("pi:r:no-reasoning")? == "10 5 0 0 complete estimated litellm 2026-01-01 0"
+        }
+    }
+}
+
+test "one source can be asked for, and any thread can count as coordination" {
+    provide { nf.sqlite.Sys, nf.sqlite.Open(":memory:", journal_wal: false), std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, nf.store.Notice.Silent, nf.store.Migrated(nf.store.Options { home: "" }), nf.store.Records.Live("m") } {
+        let dir = std.r#test.TempDir.with_prefix("nf-sync")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let made = sources_in(dir.path())?
+        let id = demo()?
+        imported(id, "")?
+        let options = options_of(dir.path(), made)?
+        provide { At(SYNCED_AT) } {
+            let pi = sync_usage(SyncOptions { source: .Some(.Pi), ..options.clone() })?
+            assert pi.sources.len() == 1 && pi.sources[0].source is .Pi && place("t3:turn:turn-a1")? == "" && !(place("pi:r:resp-1")? == "")
+            let t3 = sync_usage(SyncOptions { source: .Some(.T3), ..options.clone() })?
+            assert t3.sources.len() == 1 && t3.sources[0].source is .T3 && place("t3:turn:turn-a1")? == "attempt T-001-A1 -"
+            let coordination = sync_usage(SyncOptions { source: .Some(.T3), coordinator_threads: ["thread-a"], ..options.clone() })?
+            assert place("t3:turn:turn-a1")? == "coordination - -"
+            assert (coordination.sources[0].attributed, coordination.sources[0].coordination) == (0, 6)
+        }
+    }
+}
+
+test "a stored row is corrected in place" {
+    provide { nf.sqlite.Sys, nf.sqlite.Open(":memory:", journal_wal: false), std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, nf.store.Notice.Silent, nf.store.Migrated(nf.store.Options { home: "" }), nf.store.Records.Live("m") } {
+        let dir = std.r#test.TempDir.with_prefix("nf-sync")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let made = sources_in(dir.path())?
+        let id = demo()?
+        imported(id, "")?
+        let options = options_of(dir.path(), made)?
+        provide { At(SYNCED_AT) } {
+            run(sql"INSERT INTO usage_events (id, source, source_key, machine_id, t3_thread_id, native_session_id, run_id, turn_id, provider, model, ts, input_tokens, output_tokens, usage_status, is_subagent, cost_usd, cost_quality, price_source, price_date, bucket, created_at) VALUES ('old', 't3', 't3:sub:turn-a1', 'm', 'thread-a', 'uuid-a', 'run-1', 'native-a1', 'claudeAgent', 'claude-test', '2026-01-01T10:30:00.000Z', 500, 20, 'complete', 1, 0.00054, 'estimated', 'litellm', '2026-01-01', 'unattributed', '2026-01-01T00:00:00.000Z')")?
+            let result = sync_usage(options)?
+            assert column(sql"SELECT id AS cell FROM usage_events WHERE source_key = 't3:sub:turn-a1'")? == "old"
+            assert amounts("t3:sub:turn-a1")? == "500 20 - - complete unknown - - 1" && cost_of("t3:sub:turn-a1")? is .None
+            assert (result.sources[0].updated, result.sources[0].inserted) == (1, 6)
+        }
+    }
+}
+
+test "a dry run counts and writes nothing" {
+    provide { nf.sqlite.Sys, nf.sqlite.Open(":memory:", journal_wal: false), std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, nf.store.Notice.Silent, nf.store.Migrated(nf.store.Options { home: "" }), nf.store.Records.Live("m") } {
+        let dir = std.r#test.TempDir.with_prefix("nf-sync")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let made = sources_in(dir.path())?
+        let id = demo()?
+        imported(id, "")?
+        let options = options_of(dir.path(), made)?
+        provide { At(SYNCED_AT) } {
+            let dry = SyncOptions { dry_run: true, ..options.clone() }
+            let plan = sync_usage(dry)?
+            assert plan.dry_run && plan.inserted == 11 && events_stored()? == 0
+            assert count_of(sql"SELECT COUNT(*) FROM sync_state")? == 0 && count_of(sql"SELECT COUNT(*) FROM subagent_spawns")? == 0
+            let _ = sync_usage(options)?
+            let again = sync_usage(dry)?
+            assert (again.inserted, again.skipped, again.attributed) == (0, 11, 5)
+        }
+    }
+}
+
+test "what a source has broken is skipped and counted, never turned into a number" {
+    provide { nf.sqlite.Sys, nf.sqlite.Open(":memory:", journal_wal: false), std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, nf.store.Notice.Silent, nf.store.Migrated(nf.store.Options { home: "" }), nf.store.Records.Live("m") } {
+        let dir = std.r#test.TempDir.with_prefix("nf-sync")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let made = sources_in(dir.path())?
+        let id = demo()?
+        imported(id, "")?
+        let options = options_of(dir.path(), made)?
+        provide { At(SYNCED_AT) } {
+            payload_of(made, "turn-a2", "{not json")?
+            payload_of(made, "turn-a3", counters("claude-test", "\"inputTokens\":\"1000\",\"outputTokens\":-5,\"cachedInputTokens\":200,\"cacheCreationTokens\":50,\"usageStatus\":\"bogus\",\"otherUsage\":[1,2]"))?
+            session(made.parent, [std.bytes.to_str(std.sys.Fs.read(made.parent)?)?, "{broken", "{\"type\":\"message\",\"message\":\"x\"}"])?
+            let result = sync_usage(options)?
+            assert result.sources[0].status is .Partial && result.sources[0].warnings == ["T3: 1 unparseable turn payloads"]
+            assert amounts("t3:turn:turn-a2")? == "- - - - unavailable unknown - - 0"
+            assert amounts("t3:turn:turn-a3")? == "- - 200 50 partial unknown - - 0" && place("t3:sub:turn-a3")? == ""
+            assert result.sources[1].status is .Partial && result.sources[1].warnings == ["Pi: 1 malformed entries were skipped"] && result.sources[1].seen == 4
+        }
+    }
+}
+
+test "a missing source fails alone, and refuses the sync when it is the only one" {
+    provide { nf.sqlite.Sys, nf.sqlite.Open(":memory:", journal_wal: false), std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, nf.store.Notice.Silent, nf.store.Migrated(nf.store.Options { home: "" }), nf.store.Records.Live("m") } {
+        let dir = std.r#test.TempDir.with_prefix("nf-sync")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let made = sources_in(dir.path())?
+        let id = demo()?
+        imported(id, "")?
+        let options = options_of(dir.path(), made)?
+        provide { At(SYNCED_AT) } {
+            let both = sync_usage(SyncOptions { pi_sessions: "${made.pi}-missing", ..options.clone() })?
+            assert both.sources[0].status is .Ok && both.sources[1].status is .Failed
+            assert both.sources[1].error == .Some("Pi sessions directory not found: ${made.pi}-missing")
+            assert refused(try sync_usage(SyncOptions { source: .Some(.T3), t3_state: "${made.t3}.missing", ..options.clone() })) == "source_unavailable: source database not found: ${made.t3}.missing"
+        }
+    }
+}
+
+test "a spawn is recorded once, on the attempt whose window it started in" {
+    provide { nf.sqlite.Sys, nf.sqlite.Open(":memory:", journal_wal: false), std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, nf.store.Notice.Silent, nf.store.Migrated(nf.store.Options { home: "" }), nf.store.Records.Live("m") } {
+        let dir = std.r#test.TempDir.with_prefix("nf-sync")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let made = sources_in(dir.path())?
+        let id = demo()?
+        imported(id, "")?
+        let options = options_of(dir.path(), made)?
+        provide { At(SYNCED_AT) } {
+            provide { nf.sqlite.Open(made.t3, nf.sqlite.Options {}) } { t3_spawn("sub-3", "thread-a", "thread-child2", "app_owned", "claude-test", "2026-01-01T11:40:00Z", "2026-01-01T11:50:00Z")? }
+            assert sync_usage(options)?.sources[0].spawns == 3
+            let rows = sql"SELECT s.source_key || ' ' || s.parent_t3_thread_id || ' ' || COALESCE(s.child_t3_thread_id, '-') || ' ' || s.kind || ' ' || s.model || ' ' || s.started_at || ' ' || COALESCE(a.key, '-') AS cell FROM subagent_spawns s LEFT JOIN attempts a ON a.id = s.attempt_id ORDER BY s.source_key"
+            // A subagent of the provider itself has no thread of its own.
+            let expected = "t3:subagent:sub-1 thread-a thread-child app_owned claude-test 2026-01-01T10:40:00.000Z T-001-A1; t3:subagent:sub-2 thread-coord - native claude-opus-x 2026-01-01T10:12:00.000Z -; t3:subagent:sub-3 thread-a thread-child2 app_owned claude-test 2026-01-01T11:40:00.000Z T-001-A2"
+            assert column(rows)? == expected
+            let ids = column(sql"SELECT id AS cell FROM subagent_spawns ORDER BY source_key")?
+            assert sync_usage(options)?.sources[0].spawns == 3
+            assert column(sql"SELECT id AS cell FROM subagent_spawns ORDER BY source_key")? == ids
+        }
+    }
+}
+
+test "an attempt that owns a child thread keeps its usage" {
+    provide { nf.sqlite.Sys, nf.sqlite.Open(":memory:", journal_wal: false), std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, nf.store.Notice.Silent, nf.store.Migrated(nf.store.Options { home: "" }), nf.store.Records.Live("m") } {
+        let dir = std.r#test.TempDir.with_prefix("nf-sync")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let made = sources_in(dir.path())?
+        let id = demo()?
+        imported(id, ",{\"id\":\"T-001-A4\",\"kind\":\"review\",\"status\":\"succeeded\",\"mechanism\":\"delegate_task\",\"thread_id\":\"thread-child\",\"started_at\":\"2026-01-01T10:40:00Z\",\"ended_at\":\"2026-01-01T10:50:00Z\"}")?
+        let options = options_of(dir.path(), made)?
+        provide { At(SYNCED_AT) } {
+            let _ = sync_usage(options)?
+            assert place("t3:turn:turn-child")? == "attempt T-001-A4 -"
+            let report = task_usage(id, "T-001")?
+            assert report.attempts[0].subagents.count == 1 && report.attempts[0].subagents.groups[0].usage.events == 0
+            assert report.attempts[3].key == "T-001-A4" && report.attempts[3].usage.events == 1 && report.totals.events == 6
+        }
+    }
+}
+
+test "the stats of what was synced" {
+    provide { nf.sqlite.Sys, nf.sqlite.Open(":memory:", journal_wal: false), std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, nf.store.Notice.Silent, nf.store.Migrated(nf.store.Options { home: "" }), nf.store.Records.Live("m") } {
+        let dir = std.r#test.TempDir.with_prefix("nf-sync")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let made = sources_in(dir.path())?
+        let id = demo()?
+        imported(id, "")?
+        let options = options_of(dir.path(), made)?
+        provide { At(SYNCED_AT) } {
+            let _ = nf.store.update_task(id, "T-001", nf.store.TaskPatch { strategy: .Some(.Some("direct")) }, .Coordinator)?
+            let _ = sync_usage(options)?
+            let models = usage_stats("model", only(id))?
+            assert std.text.join(["${row.key} ${row.usage.events} ${row.spawns}" for row in models.rows], "; ") == "claude-opus-x 0 1; claude-test 5 1; mystery-model 1 0; pi-model 1 0"
+            assert models.spawns == 2 && usage_stats("attempt", only(id))?.spawns == 1 && strategy_stats(only(id))?.rows[0].spawns == 1
+            let tasks = usage_stats("task", only(id))?
+            assert std.text.join(["${row.key} ${row.usage.events} ${row.usage.tokens.input_tokens ?? -1} ${row.usage.tokens.output_tokens ?? -1} ${row.usage.aggregate.events}" for row in tasks.rows], "; ") == "T-001 6 2600 310 1; coordination 1 750 100 0"
+            assert tasks.rows[0].usage.cost.quality is .Estimated && tasks.rows[0].usage.cost.unknown_events == 3 && close(tasks.rows[0].usage.cost.value, 0.00399)
+            let all = usage_stats("task", StatsOptions { all_projects: true })?
+            assert [row.key.clone() for row in all.rows] == ["T-001", "coordination", "unattributed"] && all.rows[2].usage.events == 4 && all.totals.events == 11
+            assert [row.key.clone() for row in usage_stats("profile", only(id))?.rows] == ["(no profile)", "coordination"]
+            assert [row.key.clone() for row in usage_stats("month", only(id))?.rows] == ["2026-01"]
+            assert [row.key.clone() for row in usage_stats("attempt", only(id))?.rows] == ["T-001-A1", "T-001-A2", "T-001-A3", "coordination"]
+            let task = task_usage(id, "T-001")?
+            assert task.done && [attempt.usage.events for attempt in task.attempts] == [3, 1, 1]
+            assert task.attempts[0].subagents.groups[0].kind is .AppOwned && task.attempts[0].subagents.groups[0].usage.tokens.input_tokens == .Some(750)
+            assert task.cost_to_acceptance.unknown_events == 3 && close(task.cost_to_acceptance.value, 0.00399)
+        }
+    }
+}

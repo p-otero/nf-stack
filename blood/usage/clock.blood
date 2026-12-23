@@ -1,0 +1,35 @@
+namespace nf.usage
+
+priv const DAY_MS: i64 = 86_400_000
+
+priv fn wall_ms() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000 }
+
+priv fn now_iso() -> str needs { std.sys.Clock } { nf.domain.iso_text(wall_ms()) }
+
+/// The farthest milliseconds from the epoch that a `Timestamp` of nanoseconds holds.
+priv const MAX_CLOCK_MS: i64 = 9_223_372_036_854
+
+/// Milliseconds the zone of this machine is ahead of UTC at `ms`; 0 when it cannot be read.
+priv fn zone_ms(ms: i64) -> i64 needs { std.sys.Clock } {
+    let near = earlier(later(ms, 0 - MAX_CLOCK_MS), MAX_CLOCK_MS)
+    let seconds = try { std.sys.Clock.zone_offset(std.time.Timestamp { ns: near * 1_000_000 })? } catch { std.sys.IoError => return 0 }
+    seconds * 1000
+}
+
+/// The instant of a wall time of this machine, given as if its zone were UTC. As JavaScript does,
+/// a time that happens twice is the first one, and one the clocks skip keeps the offset before it.
+priv fn local_instant(wall: i64) -> i64 needs { std.sys.Clock } {
+    let before = zone_ms(wall - DAY_MS)
+    let after = zone_ms(wall + DAY_MS)
+    if before == after || zone_ms(wall - before) == before { return wall - before }
+    if zone_ms(wall - after) == after { wall - after } else { wall - before }
+}
+
+/// `Date.parse(text)`: a text without a zone is wall time of this machine.
+pub fn instant_ms(text: str) -> Option<i64> needs { std.sys.Clock } {
+    match nf.domain.parse_date(text) {
+        .Some(.Utc(ms)) => .Some(ms),
+        .Some(.Local(wall)) => .Some(local_instant(wall)),
+        .None => .None,
+    }
+}

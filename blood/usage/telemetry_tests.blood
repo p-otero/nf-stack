@@ -1,0 +1,188 @@
+namespace nf.usage
+
+priv const AT: str = "2026-02-01T00:00:00.000Z"
+
+priv fn work(project: str, title: str, strategy: Option<str>, model: str, cost: Option<f64>, quality: str) needs { nf.store.Store } fails { nf.contracts.NfError, sql.Error } {
+    let task = new_task(project, title, strategy)?
+    let attempt = started(project, task.key, on_route("pi", model))?
+    let source: Option<str> = .Some(if quality == "reported" { "pi" } else { "litellm" })
+    stored(Turn { quality: quality.clone(), source, ..spent(title, attempt, model, cost) })?
+    finished(project, attempt.key, "succeeded")?
+    accepted(project, task.key)?
+}
+
+/// Every task accepted: what the project spent is then what reaching acceptance cost.
+priv fn accepted_project(id: str) needs { nf.store.Store } fails { nf.contracts.NfError, sql.Error } {
+    work(id, "cheap first", .Some("cheap"), "model-a", .Some(0.5), "reported")?
+    let direct = new_task(id, "direct repair", .Some("direct"))?
+    let broken = started(id, direct.key, on_route("pi", "model-b"))?
+    stored(spent("d1", broken, "model-b", .Some(0.002)))?
+    finished(id, broken.key, "failed")?
+    let repair = started(id, direct.key, nf.store.StartAttemptInput { repair_of: .Some(broken.key.clone()), ..on_route("pi", "model-b") })?
+    stored(spent("d2", repair, "model-b", .Some(0.003)))?
+    finished(id, repair.key, "succeeded")?
+    accepted(id, direct.key)?
+    work(id, "no strategy", .None, "model-c", .None, "estimated")?
+}
+
+priv fn coordinated(cost: f64, input: i64, output: i64) -> Turn {
+    Turn { key: "coord", thread: "thread-coord", model: "model-z", at: "2026-01-01T09:00:00Z", input, output, cost: .Some(cost), quality: "reported", source: .Some("pi") }
+}
+
+priv fn number_of(quantity: nf.contracts.Quantity) -> f64 { quantity.value ?? -1.0 }
+
+test "the totals are the ones of the stats by strategy and by model" {
+    provide { nf.sqlite.Sys, nf.sqlite.Open(":memory:", journal_wal: false), std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, nf.store.Notice.Silent, nf.store.Migrated(nf.store.Options { home: "" }), nf.store.Records.Live("m") } {
+        let id = demo()?
+        accepted_project(id)?
+        let view = telemetry_view(.Some(id.clone()), .Strategy, AT, .None)?
+        let strategies = strategy_stats(only(id))?
+        let models = usage_stats("model", only(id))?
+        assert ["${row.entity.id} ${row.entity.color ?? 0}" for row in view.rows] == ["direct 2", "cheap 1", "none 3"]
+        assert strategies.rows[0].strategy == .Some(.Direct) && strategies.rows[1].strategy == .Some(.Cheap) && strategies.rows[2].strategy is .None
+        for at in 0..strategies.rows.len() {
+            let row = strategies.rows[at]
+            let entity = view.rows[at].metrics
+            assert entity.tasks == row.tasks && entity.n == row.n && entity.spawns == row.spawns
+            assert entity.firstPass == nf.contracts.TelemetryFirstPass { accepted: row.first_pass, total: row.n }
+            assert entity.costToAcceptance.cost.value == row.cost_to_acceptance.value
+        }
+        // `direct` was accepted only after a repair: the two halves stack to its total.
+        let direct = view.rows[0].metrics
+        assert direct.repairs == 1 && direct.firstPass == nf.contracts.TelemetryFirstPass { accepted: 0, total: 1 }
+        assert direct.costToAcceptance.base == nf.contracts.Quantity { value: .Some(0.002), quality: .Estimated, source: .Some("litellm") }
+        assert direct.costToAcceptance.repair.value == .Some(0.003) && direct.costToAcceptance.cost.value == .Some(0.005)
+        assert direct.costToAcceptance.median == nf.contracts.Quantity { value: .Some(0.005), quality: .Derived }
+        let cheap = view.rows[1]
+        assert cheap.metrics.costToAcceptance.repair.value is .None && cheap.metrics.costToAcceptance.repair.quality is .Unknown
+        assert cheap.metrics.tokens == nf.contracts.Quantity { value: .Some(110.0), quality: .Measured }
+        assert close(cheap.share.cost, 0.5 / 0.505) && cheap.share.tokens == .Some(0.25)
+        let totals = view.totals.metrics
+        assert close(totals.costToAcceptance.cost.value, models.totals.cost.value ?? 0.0) && close(totals.costToAcceptance.cost.value, 0.505)
+        assert totals.tasks == 3 && totals.n == 3 && totals.tokens.value == .Some(440.0) && totals.firstPass.accepted == 2
+        assert view.unpriced.events == 1 && view.unpriced.tokens == .Some(110.0)
+        assert view.range.from == "2026-01-01T10:00:00.000Z" && view.range.to == view.range.from
+        assert view.price_sources == ["litellm", "pi"] && view.price_sources == strategies.price_sources
+        let by_model = telemetry_view(.Some(id.clone()), .Model, AT, .None)?
+        assert [row.entity.id.clone() for row in by_model.rows] == ["model-a", "model-b", "model-c"]
+        assert by_model.price_sources == models.price_sources
+        for row in models.rows {
+            let .Some(found) = by_model.rows.find { it => it.entity.id == row.key } else { fail nf.contracts.NfError { code: "missing", message: row.key.clone() } }
+            assert found.metrics.costToAcceptance.cost.value == row.usage.cost.value
+        }
+    }
+}
+
+test "the coordinator is its own entity and stays out of the tasks' totals" {
+    provide { nf.sqlite.Sys, nf.sqlite.Open(":memory:", journal_wal: false), std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, nf.store.Notice.Silent, nf.store.Migrated(nf.store.Options { home: "" }), nf.store.Records.Live("m") } {
+        let id = demo()?
+        accepted_project(id)?
+        spawned("task", "thread-a", .Some(nf.store.get_attempt(id, "T-001-A1")?.id.clone()), "model-a")?
+        spawned("coord", "thread-coord", .None, "model-z")?
+        stored(coordinated(0.75, 40, 4))?
+        let view = telemetry_view(.Some(id.clone()), .Strategy, AT, .None)?
+        let last = view.rows[view.rows.len() - 1]
+        assert last.entity.id == "coordination" && last.entity.kind is .Coordination && last.entity.color is .None
+        assert last.metrics.tasks == 0 && last.metrics.n == 0 && last.metrics.spawns == 1 && last.metrics.tokens.value == .Some(44.0)
+        assert last.metrics.costToAcceptance.cost == nf.contracts.Quantity { value: .Some(0.75), quality: .Measured, source: .Some("pi") }
+        assert last.share.cost is .None && last.share.tokens is .None
+        assert close(view.totals.metrics.costToAcceptance.cost.value, 0.505) && view.totals.metrics.tasks == 3 && view.totals.metrics.spawns == 1
+        assert view.totals.coordination.cost.value == .Some(0.75) && view.totals.coordination.tokens.value == .Some(44.0) && view.totals.coordination.spawns == 1
+        assert view.range.from == "2026-01-01T09:00:00.000Z" && view.unpriced.events == 1
+        let rows = strategy_stats(only(id))?.rows
+        let own = rows[rows.len() - 1]
+        assert own.coordination == .Some(true) && own.tasks == 0 && own.spawns == 1 && own.first_pass_rate is .None && own.cost_to_acceptance.value == .Some(0.75)
+    }
+}
+
+test "a project without usage is unknown, and tasks and profiles carry their names" {
+    provide { nf.sqlite.Sys, nf.sqlite.Open(":memory:", journal_wal: false), std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, nf.store.Notice.Silent, nf.store.Migrated(nf.store.Options { home: "" }), nf.store.Records.Live("m") } {
+        let id = demo()?
+        let empty = telemetry_view(.Some(id.clone()), .Task, AT, .None)?
+        assert empty.rows.len() == 0 && empty.totals.metrics.tasks == 0 && empty.range.from == AT && empty.range.to == AT
+        assert empty.totals.metrics.costToAcceptance.cost.value is .None && empty.totals.metrics.tokens.value is .None
+        let task = nf.store.add_task(id, nf.store.AddTaskInput { title: "profiled", goal: "Something observable", acceptance: ["it works"], profile: .Some("bounded") })?
+        let attempt = started(id, task.key, on_route("pi", "model-a"))?
+        stored(Turn { source: .Some("openrouter"), cache_read: .Some(100), ..spent("p1", attempt, "model-a", .Some(0.25)) })?
+        // An open task is no part of what acceptance cost, but the day and the cache count it.
+        let open = telemetry_view(.Some(id.clone()), .Profile, AT, .None)?
+        assert open.price_sources == ["openrouter"] && strategy_stats(only(id))?.price_sources.len() == 0
+        assert open.totals.metrics.costToAcceptance.cost.value is .None && open.daily.len() == 1 && open.daily[0].workers.value == .Some(0.25)
+        assert open.cache.totals.cacheRead.value == .Some(100.0)
+        finished(id, attempt.key, "succeeded")?
+        accepted(id, task.key)?
+        let profile = telemetry_view(.Some(id.clone()), .Profile, AT, .None)?.rows[0]
+        assert profile.entity.id == "bounded" && profile.entity.kind is .Profile && profile.share.cost == .Some(1.0)
+        let own = telemetry_view(.Some(id.clone()), .Task, AT, .None)?.rows[0].entity
+        assert own.id == "T-001" && own.label == "T-001 · profiled" && own.color == .Some(1)
+        assert refused(try telemetry_view(.Some("gone"), .Task, AT, .None)).starts_with("not_found: ") || refused(try telemetry_view(.Some("gone"), .Task, AT, .None)).starts_with("no_project")
+    }
+}
+
+priv fn reused(project: str, title: str, model: str) -> str needs { nf.store.Store } fails { nf.contracts.NfError } {
+    let task = new_task(project, title, .Some("cheap"))?
+    let source = started(project, task.key, nf.store.StartAttemptInput { kind: "research", ..on_route("pi", model) })?
+    let _ = nf.store.update_attempt(project, source.key, nf.store.AttemptPatch { thread_id: .Some(.Some("thread-$title")) })?
+    finished(project, source.key, "succeeded")?
+    task.key.clone()
+}
+
+priv fn again(title: str, model: str) -> nf.store.StartAttemptInput {
+    nf.store.StartAttemptInput { mechanism: "thread_send_reuse", context_mode: .Some("reuse"), source_thread: .Some("thread-$title"), ..on_route("pi", model) }
+}
+
+test "contexts and models carry the cache totals of the stats, and the days add up" {
+    provide { nf.sqlite.Sys, nf.sqlite.Open(":memory:", journal_wal: false), std.sys.Host, nf.store.Notice.Silent, nf.store.Migrated(nf.store.Options { home: "" }), nf.store.Records.Live("m") } {
+        let dir = std.r#test.TempDir.with_prefix("nf-cache")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let id = demo()?
+        let fresh = new_task(id, "fresh", .Some("cheap"))?
+        let first = started(id, fresh.key, on_route("pi", "model-a"))?
+        stored(Turn { quality: "reported", source: .Some("pi"), input: 1000, cache_read: .Some(0), ..spent("f1", first, "model-a", .Some(0.5)) })?
+        finished(id, first.key, "succeeded")?
+        accepted(id, fresh.key)?
+        let kept = reused(id, "reused", "model-a")?
+        let more = started(id, kept, again("reused", "model-a"))?
+        stored(Turn { input: 200, cache_read: .Some(8000), cache_write: .Some(100), ..spent("r1", more, "model-a", .Some(0.25)) })?
+        finished(id, more.key, "succeeded")?
+        accepted(id, kept)?
+        let mended = reused(id, "repaired", "model-b")?
+        let broken = started(id, mended, again("repaired", "model-b"))?
+        stored(Turn { input: 50, ..spent("b1", broken, "model-b", .Some(0.02)) })?
+        finished(id, broken.key, "failed")?
+        let repair = started(id, mended, nf.store.StartAttemptInput { repair_of: .Some(broken.key.clone()), ..again("repaired", "model-b") })?
+        stored(Turn { input: 50, cache_read: .Some(450), ..spent("b2", repair, "model-b", .Some(0.03)) })?
+        finished(id, repair.key, "succeeded")?
+        accepted(id, mended)?
+        let forked = new_task(id, "forked", .Some("cheap"))?
+        let fork = started(id, forked.key, nf.store.StartAttemptInput { context_mode: .Some("fork"), ..on_route("pi", "model-c") })?
+        stored(Turn { cache_read: .Some(900), ..spent("k1", fork, "model-c", .None) })?
+        finished(id, fork.key, "succeeded")?
+        accepted(id, forked.key)?
+        stored(Turn { model: "model-a", ..coordinated(0.75, 100, 10) })?
+
+        let rates = beside(dir.path(), "rates.json")
+        put(rates, "{\"fetchedAtMs\":1767225600000,\"document\":{\"model-a\":{\"input_cost_per_token\":2,\"output_cost_per_token\":4,\"cache_read_input_token_cost\":0.5},\"model-b\":{\"input_cost_per_token\":1,\"output_cost_per_token\":2}}}")?
+        put(beside(dir.path(), "traits.yaml"), "version: 1\nprofiles: []\nlimit: 4\nmodels: []\n")?
+        let prices = provide { nf.sources.OpenRouter.Unreachable("offline") } { load_price_chain(PriceFiles { home: dir.path(), litellm_file: rates, traits_file: beside(dir.path(), "traits.yaml"), offline: true })? }
+        let view = telemetry_view(.Some(id.clone()), .Strategy, AT, .Some(prices.clone()))?
+        let stats = usage_stats("model", only(id))?
+        assert stats.totals.tokens.cache_read_tokens == .Some(9350) && view.totals.metrics.cacheRead.value == .Some(9350.0) && view.cache.totals.cacheRead.value == .Some(9350.0)
+        // The coordinator's 100 input tokens are in the stats, never in the tasks' cache share.
+        assert close(view.cache.totals.cacheShare, 9350.0 / 10850.0)
+        // model-a prices both rates, 8000 x (2 - 0.5); the others price no cached input.
+        assert view.cache.totals.savings == nf.contracts.Quantity { value: .Some(12000.0), quality: .Derived } && view.cache.totals.unpriced == .Some(1350)
+        assert [context.mode.text() for context in view.cache.contexts] == ["fresh", "reuse", "fork"]
+        let reuse = view.cache.contexts[1]
+        assert reuse.tasks == 2 && reuse.firstPass.accepted == 1 && reuse.firstPass.total == 2
+        assert reuse.attempts == nf.contracts.TelemetryContextAttempts { newWork: 2, repair: 1 }
+        assert close(reuse.costToAcceptance.cost.value, 0.3) && close(reuse.costToAcceptance.base.value, 0.27) && close(reuse.costToAcceptance.repair.value, 0.03)
+        assert close(reuse.costPerAcceptedTask.value, 0.15) && number_of(reuse.cacheRead) == 8450.0 && close(reuse.cacheShare, 8450.0 / 8850.0)
+        assert view.cache.contexts[0].attempts.newWork == 3 && close(view.cache.contexts[0].costPerAcceptedTask.value, 0.5 / 3.0)
+        assert ["${model.id} ${number_of(model.cacheRead)} ${model.unpriced}" for model in view.cache.models] == ["model-a 8000.0 0", "model-c 900.0 1", "model-b 450.0 1"]
+        assert view.daily.len() == 1 && view.daily[0].date == "2026-01-01"
+        assert close(view.daily[0].workers.value, 0.8) && close(view.daily[0].coordination.value, 0.75) && close(stats.totals.cost.value, 1.55)
+        let all = telemetry_view(.None, .Strategy, AT, .Some(prices))?
+        assert close(all.totals.coordination.cost.value, 0.75) && close(all.daily[0].coordination.value, 0.75)
+    }
+}

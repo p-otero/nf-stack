@@ -1,0 +1,174 @@
+namespace nf.usage
+
+/// How often the watcher compares the newest attempt end with the one it last synced at.
+pub const ATTEMPT_WATCH_INTERVAL_MS: i64 = 10_000
+
+priv const NO_SOURCE: str = "no T3 or Pi usage source is readable"
+
+/// What the schedule runs and watches.
+pub shareable service SyncWork {
+    /// Whether a pass has anything to read; without a source it is skipped quietly.
+    fn source_available() -> bool
+    /// One full `nf sync --source all` pass.
+    fn sync() -> nf.contracts.SyncResult fails { nf.contracts.NfError }
+    /// When the newest finished attempt ended; none when nothing has, or it cannot be read.
+    fn finished_attempt() -> Option<str>
+}
+
+@derive(Eq, Show)
+struct SchedulerState {
+    priv running: bool = false,
+    priv last: Option<SyncOutcome> = .None,
+}
+
+/// Single-flight telemetry syncs: the schedule, an explicit refresh and a finished attempt all go
+/// through `request`, so two passes never run at once and a joiner sees the same outcome.
+pub struct SyncScheduler {
+    priv state: std.sync.Shared<std.sync.Mutex<SchedulerState>>,
+    /// Requests that wait for the running pass. Touched only while `state` is held.
+    priv joined: std.sync.Channel<std.sync.Sink<SyncOutcome>>,
+}
+
+pub fn SyncScheduler.new() -> SyncScheduler {
+    SyncScheduler { state: std.sync.Shared.new_mutex<SchedulerState>(SchedulerState {}), joined: std.sync.Channel.new(0) }
+}
+
+pub fn SyncScheduler.release(move scheduler: SyncScheduler) {
+    let SyncScheduler { state, joined } = move scheduler
+    std.sync.Shared.release_mutex(move state)
+    std.sync.Channel.close_drain(move joined) { move sink => std.sync.Sink.release(move sink) }
+}
+
+/// Whether a pass is running right now, for the board's progress.
+pub fn SyncScheduler.running(scheduler: SyncScheduler) -> bool {
+    scheduler.state.with_mutex(|mut state: SchedulerState| -> bool { state.running })
+}
+
+/// The pass this server ran last: a failure or a skip stays visible until the next one.
+pub fn SyncScheduler.last(scheduler: SyncScheduler) -> Option<SyncOutcome> {
+    scheduler.state.with_mutex(|mut state: SchedulerState| -> Option<SyncOutcome> { state.last.clone() })
+}
+
+pub fn SyncScheduler.report(scheduler: SyncScheduler) -> SyncReport { sync_report_of(scheduler.running(), scheduler.last()) }
+
+/// One pass, never failing: a failed sync is an outcome the caller shows.
+priv fn run_pass() -> SyncOutcome needs { SyncWork, std.sys.Clock } {
+    let done: Result<nf.contracts.SyncResult, nf.contracts.NfError> = try SyncWork.sync()
+    match done {
+        .Ok(result) => .Ok { at: now_iso(), result },
+        .Err(e) => .Failed { at: now_iso(), message: e.message.clone() },
+    }
+}
+
+/// Runs a pass now; a request while one runs joins it instead of starting a second.
+pub fn SyncScheduler.request(scheduler: SyncScheduler) -> SyncOutcome needs { SyncWork, std.sys.Clock } {
+    if !SyncWork.source_available() {
+        let outcome = SyncOutcome.Skipped { at: now_iso(), reason: NO_SOURCE }
+        scheduler.state.with_mutex(|mut state: SchedulerState| -> () { state.last = .Some(outcome.clone()) })
+        return outcome
+    }
+    let answer: std.sync.Channel<SyncOutcome> = std.sync.Channel.new(1)
+    let joins = scheduler.state.with_mutex(|mut state: SchedulerState| -> bool {
+        if !state.running {
+            state.running = true
+            return false
+        }
+        match scheduler.joined.try_send(answer.sink()) {
+            .Ok(_) => true,
+            .Err(.Full { item }) => { std.sync.Sink.release(move item); false }
+            .Err(.Closed { item }) => { std.sync.Sink.release(move item); false }
+        }
+    })
+    if joins {
+        let joined: Option<SyncOutcome> = try answer.recv()
+        std.sync.Channel.release(move answer)
+        return joined ?? scheduler.last() ?? SyncOutcome.Skipped { at: now_iso(), reason: NO_SOURCE }
+    }
+    std.sync.Channel.release(move answer)
+    let outcome = run_pass()
+    let waiting: Vec<std.sync.Sink<SyncOutcome>> = []
+    scheduler.state.with_mutex(|mut state: SchedulerState| -> () {
+        state.running = false
+        state.last = .Some(outcome.clone())
+        let _ = scheduler.joined.drain(mut waiting)
+    })
+    for sink in move waiting {
+        let _ = sink.try_send(outcome.clone())
+        std.sync.Sink.release(move sink)
+    }
+    outcome
+}
+
+/// Waits `ms`; false when `stopping` closed.
+priv fn waited(stopping: std.sync.Channel<bool>, ms: i64) -> bool {
+    stopping.recv_timeout(ms.to_u64() * 1_000_000) is .Err(.Timeout)
+}
+
+/// A pass now, and another `interval_ms` after each one ends, until `stopping` closes.
+pub fn SyncScheduler.run_interval(scheduler: SyncScheduler, interval_ms: i64, stopping: std.sync.Channel<bool>) needs { SyncWork, std.sys.Clock } {
+    loop {
+        let _ = scheduler.request()
+        if !waited(stopping, interval_ms) { return }
+    }
+}
+
+/// A pass after each attempt that ends from now on, until `stopping` closes.
+pub fn SyncScheduler.run_watcher(scheduler: SyncScheduler, watch_interval_ms: i64, stopping: std.sync.Channel<bool>) needs { SyncWork, std.sys.Clock } {
+    let seen = SyncWork.finished_attempt()
+    while waited(stopping, watch_interval_ms) {
+        let end = SyncWork.finished_attempt()
+        if end is .None || end == seen { continue }
+        seen = end
+        let _ = scheduler.request()
+    }
+}
+
+/// What a server syncs: every pass opens the store again and reprices what it holds, from the
+/// prices on disk.
+@derive(Eq, Show)
+pub struct SyncTarget {
+    pub store: nf.store.Options,
+    pub machine: str,
+    pub prices: PriceFiles,
+    pub t3_state: str,
+    pub pi_sessions: str,
+}
+
+pub layer SyncWork.OfStore(target: SyncTarget): SyncWork needs { std.sys.Fs, std.sys.Clock, std.sys.Random, nf.sqlite.Sys } {
+    fn source_available() -> bool { nf.sources.path_exists(target.t3_state) || nf.sources.path_exists(target.pi_sessions) }
+    fn sync() -> nf.contracts.SyncResult fails { nf.contracts.NfError } { sync_target(target)? }
+    fn finished_attempt() -> Option<str> {
+        let read: Result<Option<str>, nf.contracts.NfError> = try newest_end(target)
+        read.ok() ?? .None
+    }
+}
+
+priv fn store_failure(e: sql.Error) -> nf.contracts.NfError { nf.contracts.NfError { code: "store_failed", message: "$e" } }
+
+priv fn sync_target(target: SyncTarget) -> nf.contracts.SyncResult needs { std.sys.Fs, std.sys.Clock, std.sys.Random, nf.sqlite.Sys } fails { nf.contracts.NfError } {
+    let file = nf.store.database(target.store)?
+    let prices = provide { nf.sources.OpenRouter.Unreachable("offline") } { load_price_chain(PriceFiles { offline: true, ..target.prices.clone() })? }
+    try {
+        provide {
+            nf.sqlite.Open(file, nf.store.connection())
+            nf.store.Notice.Silent
+            nf.store.Migrated(target.store)
+            nf.store.Records.Live(target.machine)
+        } {
+            sync_usage(SyncOptions { t3_state: target.t3_state.clone(), pi_sessions: target.pi_sessions.clone(), prices })?
+        }
+    } catch {
+        nf.contracts.NfError { code, message } => fail nf.contracts.NfError { code, message },
+        e => fail store_failure(e),
+    }
+}
+
+priv fn newest_end(target: SyncTarget) -> Option<str> needs { std.sys.Fs, std.sys.Clock, nf.sqlite.Sys } fails { nf.contracts.NfError } {
+    let file = nf.store.database(target.store)?
+    try {
+        provide { nf.sqlite.Open(file, nf.store.connection()), nf.store.Notice.Silent, nf.store.Migrated(target.store) } { nf.store.latest_attempt_end()? }
+    } catch {
+        nf.contracts.NfError { code, message } => fail nf.contracts.NfError { code, message },
+        e => fail store_failure(e),
+    }
+}

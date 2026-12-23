@@ -1,0 +1,156 @@
+namespace nf.usage
+
+pub const DEFAULT_QUOTA_BLOCK_MINUTES: i64 = 60
+pub const DEFAULT_QUOTA_PROBE_MINUTES: i64 = 45
+
+@derive(Eq, Copy, Show)
+struct RecoveryMinutes {
+    priv block: i64 = DEFAULT_QUOTA_BLOCK_MINUTES,
+    priv probe: i64 = DEFAULT_QUOTA_PROBE_MINUTES,
+}
+
+/// A policy that cannot be read must not stop the route from being blocked: use the defaults.
+priv fn recovery_minutes(home: str) -> RecoveryMinutes needs { std.sys.Fs } {
+    let read: Result<nf.contracts.Policy, nf.contracts.NfError> = try nf.sources.load_policy(home)
+    let .Ok(policy) = read else { return RecoveryMinutes {} }
+    RecoveryMinutes {
+        block: policy.recovery.quota_block_minutes ?? DEFAULT_QUOTA_BLOCK_MINUTES,
+        probe: policy.recovery.quota_probe_minutes ?? DEFAULT_QUOTA_PROBE_MINUTES,
+    }
+}
+
+/// The first probe window: the policy interval, but never before a provider reset that is later.
+priv fn probe_window(earliest_ms: i64, reset_at: Option<str>) -> str needs { std.sys.Clock } {
+    if reset_at is .Some(text) && instant_ms(text) is .Some(reset) && reset > earliest_ms { return nf.domain.iso_text(reset) }
+    nf.domain.iso_text(earliest_ms)
+}
+
+/// When a quota block's first probe window opens; another reason is never probed.
+pub fn quota_probe_after(home: str, reason: nf.contracts.RouteBlockReason, blocked_ms: i64, reset_at: Option<str>) -> Option<str> needs { std.sys.Fs, std.sys.Clock } {
+    if !(reason is .Quota) { return .None }
+    .Some(probe_window(blocked_ms + recovery_minutes(home).probe * 60_000, reset_at))
+}
+
+/// Block the route an attempt ran on when it failed on quota. A readable provider reset becomes the
+/// block's end; one that is past or beyond the parsing limit reads as no reset, so the policy
+/// fallback (`recovery.quota_block_minutes`, default 60) ends the block.
+pub fn auto_block_quota_route(home: str, attempt: nf.contracts.Attempt, failure_class: Option<str>, failure_detail: Option<str>) -> Option<nf.contracts.RouteBlock> needs { nf.store.Store, std.sys.Fs } fails { nf.contracts.NfError } {
+    let .Some(provider) = attempt.provider_instance_id else { return .None }
+    let .Some(model) = attempt.model else { return .None }
+    if !(attempt.status is .Failed) || !nf.domain.is_quota_failure(failure_class, failure_detail) { return .None }
+    let now_ms = wall_ms()
+    let at = nf.domain.iso_text(now_ms)
+    let minutes = recovery_minutes(home)
+    let parsed = nf.domain.parse_quota_reset(provider, model, failure_detail, now_ms)
+    let reset_at: Option<str> = if parsed is .Some(reset) { .Some(reset.reset_at.clone()) } else { .None }
+    let block = nf.contracts.RouteBlock {
+        provider_instance_id: provider.clone(),
+        model: model.clone(),
+        reason: .Quota,
+        source: .Auto,
+        attempt: .Some(attempt.key.clone()),
+        reset_at: reset_at.clone(),
+        ends_at: .Some(reset_at.clone() ?? nf.domain.iso_text(now_ms + minutes.block * 60_000)),
+        probe_after: .Some(probe_window(now_ms + minutes.probe * 60_000, reset_at)),
+        evidence: failure_detail.clone(),
+        blocked_at: at.clone(),
+    }
+    nf.store.block_route(nf.store.BlockRouteInput { id: nf.store.Records.fresh_id()?, block, attempt_id: .Some(attempt.id.clone()), at })?
+}
+
+/// The blocks whose end has not passed; an end that names no zone is a time of this machine.
+priv fn unexpired(blocks: Vec<nf.contracts.RouteBlock>, now_ms: i64) -> Vec<nf.contracts.RouteBlock> needs { std.sys.Clock } {
+    let open: Vec<nf.contracts.RouteBlock> = []
+    for block in blocks {
+        if block.ends_at is .Some(text) && instant_ms(text) is .Some(end) && now_ms >= end { continue }
+        open.push(block.clone())
+    }
+    open
+}
+
+/// What `nf route block` is told.
+@derive(Eq, Show)
+pub struct ManualBlock {
+    pub route: nf.contracts.RouteRef,
+    pub reason: nf.contracts.RouteBlockReason,
+    /// A date `instant_ms` reads; the block ends then.
+    pub reset_at: Option<str> = .None,
+    pub evidence: Option<str> = .None,
+}
+
+/// Block a route by hand, until its reset or until it is unblocked.
+pub fn block_route(home: str, input: ManualBlock) -> nf.contracts.RouteBlock needs { nf.store.Store, std.sys.Fs } fails { nf.contracts.NfError } {
+    let now_ms = wall_ms()
+    let at = nf.domain.iso_text(now_ms)
+    let block = nf.contracts.RouteBlock {
+        provider_instance_id: input.route.provider.clone(),
+        model: input.route.model.clone(),
+        reason: input.reason,
+        source: .Manual,
+        attempt: .None,
+        reset_at: input.reset_at.clone(),
+        ends_at: input.reset_at.clone(),
+        probe_after: quota_probe_after(home, input.reason, now_ms, input.reset_at),
+        evidence: input.evidence.clone(),
+        blocked_at: at.clone(),
+    }
+    let _ = nf.store.block_route(nf.store.BlockRouteInput { id: nf.store.Records.fresh_id()?, block: block.clone(), at })?
+    block
+}
+
+/// End the open blocks of one route, or of every route.
+pub fn unblock_route(route: Option<nf.contracts.RouteRef>) -> Vec<nf.contracts.RouteBlock> needs { sql.Db, nf.sqlite.Info, std.sys.Clock } fails { nf.contracts.NfError } {
+    let at = now_iso()
+    if route is .Some(it) { nf.store.remove_route_block(.Some(it.provider.clone()), .Some(it.model.clone()), at)? } else { nf.store.remove_route_block(.None, .None, at)? }
+}
+
+/// A block that applies now, and whether its probe window is open.
+@derive(std.Json, Eq, Show)
+pub struct ActiveRouteBlock {
+    @std.Json(flatten: true) pub block: nf.contracts.RouteBlock,
+    pub probe_due: bool,
+}
+
+/// What `nf route list` shows.
+pub fn active_route_blocks() -> Vec<ActiveRouteBlock> needs { sql.Db, nf.sqlite.Info, std.sys.Clock } fails { nf.contracts.NfError } {
+    let now_ms = wall_ms()
+    [ActiveRouteBlock { block: block.clone(), probe_due: nf.domain.probe_due(block, now_ms) } for block in nf.store.list_active_route_blocks(nf.domain.iso_text(now_ms))?]
+}
+
+@derive(std.Json, Eq, Show)
+pub struct RouteProbeReport {
+    @std.Json(flatten: true) pub probe: nf.contracts.RouteProbe,
+    pub unblocked: bool,
+    /// The block's next window; none once the probe ended it.
+    pub probe_after: Option<str>,
+}
+
+/// Record a probe of a quota-blocked route without starting an attempt. `ok` ends the block; `fail`
+/// opens the next window one probe interval later (`recovery.quota_probe_minutes`, default 45).
+pub fn probe_route(home: str, route: nf.contracts.RouteRef, result: nf.contracts.RouteProbeResult, text: Option<str>) -> RouteProbeReport needs { nf.store.Store, std.sys.Fs } fails { nf.contracts.NfError } {
+    let now_ms = wall_ms()
+    let at = nf.domain.iso_text(now_ms)
+    let key = nf.contracts.route_key(route.provider, route.model)
+    let .Some(block) = nf.domain.active_block(unexpired(nf.store.list_active_route_blocks(at)?, now_ms), route.provider, route.model, now_ms) else {
+        fail refusal("no_route_block", "no active block on $key; only a blocked route can be probed")
+    }
+    if !(block.reason is .Quota) {
+        fail refusal("not_quota_block", "$key is blocked as ${block.reason.text()}, not quota; only a quota block can be probed")
+    }
+    let unblocked = result is .Ok
+    let probe_after: Option<str> = if unblocked { .None } else { quota_probe_after(home, block.reason, now_ms, block.reset_at) }
+    let probe = nf.contracts.RouteProbe {
+        provider_instance_id: route.provider.clone(),
+        model: route.model.clone(),
+        result,
+        note: text.clone(),
+        probed_at: at.clone(),
+    }
+    let _ = nf.store.insert_route_probe(nf.store.Records.fresh_id()?, probe)?
+    if unblocked {
+        let _ = nf.store.remove_route_block(.Some(route.provider.clone()), .Some(route.model.clone()), at)?
+    } else {
+        nf.store.set_route_block_probe_after(route.provider, route.model, probe_after, at)?
+    }
+    RouteProbeReport { probe, unblocked, probe_after }
+}

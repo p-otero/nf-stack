@@ -1,0 +1,208 @@
+namespace nf.usage
+
+priv fn unknown_quantity() -> nf.contracts.Quantity { nf.contracts.Quantity { value: .None, quality: .Unknown } }
+
+priv fn measured(count: Option<i64>) -> nf.contracts.Quantity {
+    if count is .Some(n) { nf.contracts.Quantity { value: .Some(n.to_f64()), quality: .Measured } } else { unknown_quantity() }
+}
+
+priv fn derived(value: f64) -> nf.contracts.Quantity {
+    nf.contracts.Quantity { value: .Some(nf.domain.round_to(value, 12)), quality: .Derived }
+}
+
+/// A cost in board terms: Pi's own charges are measured, LiteLLM prices estimated.
+priv fn cost_quantity(tally: CostTally) -> nf.contracts.Quantity {
+    let summary = tally.summary()
+    if summary.value is .None { return unknown_quantity() }
+    if summary.quality is .Reported {
+        nf.contracts.Quantity { value: summary.value, quality: .Measured, source: .Some("pi") }
+    } else {
+        nf.contracts.Quantity { value: summary.value, quality: .Estimated, source: .Some("litellm") }
+    }
+}
+
+/// Middle cost to acceptance of the accepted tasks: derived from prices, so `derived`.
+priv fn median_quantity(values: Vec<f64>) -> nf.contracts.Quantity {
+    if values.len() == 0 { return unknown_quantity() }
+    let sorted = values.clone()
+    sorted.sort_by { a, b => if a < b { Ordering.Less } else if a > b { Ordering.Greater } else { Ordering.Equal } }
+    let middle = sorted.len() / 2
+    derived(if sorted.len() % 2 == 1 { sorted[middle] } else { (sorted[middle - 1] + sorted[middle]) / 2.0 })
+}
+
+/// Cost to acceptance per accepted task; unknown without a price or an accepted task.
+priv fn per_accepted(cost: nf.contracts.Quantity, accepted: i64) -> nf.contracts.Quantity {
+    let .Some(value) = cost.value else { return unknown_quantity() }
+    if accepted <= 0 { unknown_quantity() } else { derived(value / accepted.to_f64()) }
+}
+
+priv fn share_of(part: Option<f64>, whole: Option<f64>) -> Option<f64> {
+    let .Some(some) = part else { return .None }
+    let .Some(all) = whole else { return .None }
+    if all <= 0.0 { .None } else { .Some(nf.domain.round_to(some / all, 12)) }
+}
+
+/// Input, output, cache read and cache write of some events; subagent aggregates are unknown
+/// prices and carry no cache split, so they stay out as they do in `nf stats` token columns.
+@derive(Eq, Copy, Show)
+struct TokenTally {
+    priv all: Option<i64> = .None,
+    priv cached: Option<i64> = .None,
+    /// The input side: what the cache read saved is read against it.
+    priv input: Option<i64> = .None,
+}
+
+fn TokenTally.add(mut tally: TokenTally, row: nf.store.StatsEventRow) {
+    if nf.domain.is_aggregate_source_key(row.source_key) { return }
+    let input = plus(plus(row.input_tokens, row.cache_read_tokens), row.cache_write_tokens)
+    tally.all = plus(plus(tally.all, input), row.output_tokens)
+    tally.cached = plus(tally.cached, row.cache_read_tokens)
+    tally.input = plus(tally.input, input)
+}
+
+/// Cache read over the input side: 0..1, unknown when no event reported input tokens.
+fn TokenTally.cache_share(tally: TokenTally) -> Option<f64> { share_of(measured(tally.cached).value, measured(tally.input).value) }
+
+/// What accepting the tasks of one entity cost.
+struct AcceptedTally {
+    priv cost: CostTally = CostTally {},
+    priv base: CostTally = CostTally {},
+    priv repair: CostTally = CostTally {},
+    /// By the place of the task's key.
+    priv per_task: Map<u64, f64>,
+}
+
+fn AcceptedTally.new() -> AcceptedTally { AcceptedTally { per_task: Map.new() } }
+
+fn AcceptedTally.add(mut tally: AcceptedTally, row: nf.store.StatsEventRow, key: Option<u64>) {
+    let quality = row.cost_quality.value
+    tally.cost.add(row.cost_usd, quality)
+    if row.attempt_repair_of is .None { tally.base.add(row.cost_usd, quality) } else { tally.repair.add(row.cost_usd, quality) }
+    let .Some(amount) = row.cost_usd else { return }
+    let .Some(task) = key else { return }
+    let total = (tally.per_task.lookup(task) ?? 0.0) + amount
+    tally.per_task.insert(task, total)
+}
+
+fn AcceptedTally.figures(tally: AcceptedTally) -> nf.contracts.TelemetryCost {
+    nf.contracts.TelemetryCost {
+        cost: cost_quantity(tally.cost),
+        base: cost_quantity(tally.base),
+        repair: cost_quantity(tally.repair),
+        median: median_quantity([amount for (_, amount) in tally.per_task.entries()]),
+    }
+}
+
+/// How many tasks an entity has, and what became of them.
+@derive(Eq, Copy, Show)
+struct TaskCount {
+    priv tasks: i64 = 0,
+    priv verdicts: i64 = 0,
+    priv first_pass: i64 = 0,
+    priv done: i64 = 0,
+}
+
+fn TaskCount.add(mut count: TaskCount, task: nf.store.TelemetryTaskRow) {
+    count.tasks += 1
+    if task.status.value is .Done { count.done += 1 }
+    let .Some(verdict) = task.accepted_first_pass else { return }
+    count.verdicts += 1
+    if verdict == 1 { count.first_pass += 1 }
+}
+
+fn TaskCount.first_pass(count: TaskCount) -> nf.contracts.TelemetryFirstPass {
+    nf.contracts.TelemetryFirstPass { accepted: count.first_pass, total: count.verdicts }
+}
+
+/// The metrics of one entity: its tasks count every open one, its cost only the accepted path and
+/// its tokens every event the entity reported, because a token spent on an open task was still spent.
+struct EntityTally {
+    priv accepted: AcceptedTally,
+    priv tokens: TokenTally = TokenTally {},
+    priv repaired: Set<str>,
+}
+
+fn EntityTally.new() -> EntityTally { EntityTally { accepted: AcceptedTally.new(), repaired: Set.new() } }
+
+fn EntityTally.add(mut tally: EntityTally, row: nf.store.StatsEventRow, key: Option<u64>, accepted: bool) {
+    if accepted { tally.accepted.add(row, key) }
+    tally.tokens.add(row)
+    if row.attempt_repair_of is .None { return }
+    if row.attempt_id is .Some(id) {
+        note(mut tally.repaired, id)
+    } else if row.parent_attempt_id is .Some(id) {
+        note(mut tally.repaired, id)
+    }
+}
+
+fn EntityTally.metrics(tally: EntityTally, count: TaskCount, spawns: i64) -> nf.contracts.TelemetryMetrics {
+    let cost = tally.accepted.figures()
+    nf.contracts.TelemetryMetrics {
+        tasks: count.tasks,
+        n: count.verdicts,
+        firstPass: count.first_pass(),
+        costPerAcceptedTask: per_accepted(cost.cost, count.done),
+        costToAcceptance: cost,
+        tokens: measured(tally.tokens.all),
+        cacheRead: measured(tally.tokens.cached),
+        cacheShare: tally.tokens.cache_share(),
+        repairs: tally.repaired.len().to_i64(),
+        spawns,
+    }
+}
+
+/// What a cached input token of a model saves.
+@derive(Eq, Copy, Show)
+struct CacheRates {
+    priv input: f64,
+    priv cache_read: f64,
+}
+
+/// The cache rates of the models of one view, each looked up once.
+struct RateMemo {
+    priv known: Map<str, Option<CacheRates>>,
+}
+
+fn RateMemo.new() -> RateMemo { RateMemo { known: Map.new() } }
+
+fn RateMemo.rates(mut memo: RateMemo, prices: Option<nf.sources.PriceBook>, model: Option<str>) -> Option<CacheRates> {
+    let .Some(id) = model else { return .None }
+    let .Some(book) = prices else { return .None }
+    if memo.known.lookup(id) is .Some(found) { return found }
+    let rates = cache_rates(book.rates(id))
+    memo.known.insert(id.clone(), rates)
+    rates
+}
+
+priv fn cache_rates(rates: Option<nf.domain.PricedRates>) -> Option<CacheRates> {
+    let .Some(found) = rates else { return .None }
+    let .Some(input) = found.input else { return .None }
+    let .Some(cache_read) = found.cache_read else { return .None }
+    .Some(CacheRates { input, cache_read })
+}
+
+/// What the cached input of some events saved at the rates that priced them.
+@derive(Eq, Copy, Show)
+struct CacheSavings {
+    priv total: f64 = 0.0,
+    priv priced: bool = false,
+    priv unpriced_events: i64 = 0,
+    priv unpriced_tokens: i64 = 0,
+}
+
+fn CacheSavings.add(mut savings: CacheSavings, row: nf.store.StatsEventRow, rates: Option<CacheRates>) {
+    if nf.domain.is_aggregate_source_key(row.source_key) { return }
+    let tokens = row.cache_read_tokens ?? 0
+    if tokens <= 0 { return }
+    let .Some(known) = rates else {
+        savings.unpriced_events += 1
+        savings.unpriced_tokens += tokens
+        return
+    }
+    savings.total += (known.input - known.cache_read) * tokens.to_f64()
+    savings.priced = true
+}
+
+fn CacheSavings.quantity(savings: CacheSavings) -> nf.contracts.Quantity {
+    if savings.priced { derived(savings.total) } else { unknown_quantity() }
+}

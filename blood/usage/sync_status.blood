@@ -1,0 +1,36 @@
+namespace nf.usage
+
+/// What one pass of the telemetry sync did, as the schedule, the server and the board report it.
+@derive(Eq, Show)
+pub enum SyncOutcome {
+    Ok { at: str, result: nf.contracts.SyncResult },
+    Failed { at: str, message: str },
+    Skipped { at: str, reason: str },
+}
+
+/// The live half of the board's sync view: this server's schedule, not the store.
+@derive(Eq, Show)
+pub struct SyncReport {
+    pub running: bool,
+    pub error: Option<str>,
+    pub skipped: Option<str>,
+}
+
+pub fn sync_report_of(running: bool, outcome: Option<SyncOutcome>) -> SyncReport {
+    let report = SyncReport { running, error: .None, skipped: .None }
+    if outcome is .Some(.Failed { message, .. }) { report.error = .Some(message.clone()) }
+    if outcome is .Some(.Skipped { reason, .. }) { report.skipped = .Some(reason.clone()) }
+    report
+}
+
+/// The Telemetry tab's sync state: when the last pass wrote the store, and what the current
+/// server's last pass did. A stored row keeps the time across restarts; failures and skips are
+/// this process's, so a missing source from an earlier run is not shown as a failure.
+pub fn sync_view(report: SyncReport) -> nf.contracts.SyncView needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let latest: Option<str> = .None
+    for row in nf.store.read_sync_state()? {
+        if latest is .Some(at) && !(nf.domain.compare_units(row.last_run_at, at) is .Greater) { continue }
+        latest = .Some(row.last_run_at.clone())
+    }
+    nf.contracts.SyncView { lastRunAt: latest, running: report.running, error: report.error.clone(), skipped: report.skipped.clone() }
+}

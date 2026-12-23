@@ -1,0 +1,172 @@
+namespace nf.usage
+
+@derive(Eq, Copy, Show)
+struct CoordinatorNumbers {
+    priv tasks: i64 = 0,
+    priv accepted: i64 = 0,
+    priv n: i64 = 0,
+    priv first_pass: i64 = 0,
+    priv repairs: i64 = 0,
+    priv human_interventions: i64 = 0,
+}
+
+fn CoordinatorNumbers.add(mut total: CoordinatorNumbers, more: CoordinatorNumbers) {
+    total.tasks += more.tasks
+    total.accepted += more.accepted
+    total.n += more.n
+    total.first_pass += more.first_pass
+    total.repairs += more.repairs
+    total.human_interventions += more.human_interventions
+}
+
+@derive(Eq, Copy, Show)
+struct EventCost {
+    priv amount: Option<f64>,
+    priv quality: nf.contracts.CostQuality,
+}
+
+struct CoordinatorProfile {
+    priv profile: Option<str>,
+    priv numbers: CoordinatorNumbers = CoordinatorNumbers {},
+    /// The costs apart, not added: a coordinator adds them in the order of its profiles.
+    priv worker: Vec<EventCost>,
+}
+
+struct CoordinatorGroup {
+    priv coordinator: Option<str>,
+    priv coordination: CostTally = CostTally {},
+    priv profiles: Vec<CoordinatorProfile>,
+}
+
+struct CoordinatorGroups {
+    priv list: Vec<CoordinatorGroup>,
+    priv places: Map<Option<str>, u64>,
+    priv profile_places: Map<(Option<str>, Option<str>), u64>,
+}
+
+fn CoordinatorGroups.new() -> CoordinatorGroups { CoordinatorGroups { list: [], places: Map.new(), profile_places: Map.new() } }
+
+fn CoordinatorGroups.place(mut groups: CoordinatorGroups, coordinator: Option<str>) -> u64 {
+    if groups.places.lookup(coordinator) is .Some(at) { return at }
+    let at = groups.list.len()
+    groups.places.insert(coordinator.clone(), at)
+    groups.list.push(CoordinatorGroup { coordinator: coordinator.clone(), profiles: [] })
+    at
+}
+
+/// The places of a coordinator and of one of its profiles, both added when they are new.
+fn CoordinatorGroups.profile_place(mut groups: CoordinatorGroups, coordinator: Option<str>, profile: Option<str>) -> (u64, u64) {
+    let at = groups.place(coordinator)
+    let key = (coordinator.clone(), profile.clone())
+    if groups.profile_places.lookup(key) is .Some(inner) { return (at, inner) }
+    let inner = groups.list[at].profiles.len()
+    groups.profile_places.insert(key, inner)
+    groups.list[at].profiles.push(CoordinatorProfile { profile: profile.clone(), worker: [] })
+    (at, inner)
+}
+
+fn CoordinatorGroups.count(mut groups: CoordinatorGroups, coordinator: Option<str>, profile: Option<str>, numbers: CoordinatorNumbers) {
+    let (at, inner) = groups.profile_place(coordinator, profile)
+    groups.list[at].profiles[inner].numbers.add(numbers)
+}
+
+/// Unknown coordinators and profiles sort last; the rest alphabetically.
+priv fn compare_optional(a: Option<str>, b: Option<str>) -> Ordering {
+    match (a, b) {
+        (.Some(first), .Some(second)) => nf.domain.locale_compare(first, second),
+        (.Some(_), .None) => .Less,
+        (.None, .Some(_)) => .Greater,
+        (.None, .None) => .Equal,
+    }
+}
+
+/// Known coordination plus worker cost per accepted task; unknown parts are skipped.
+priv fn cost_per_accepted(coordination: nf.contracts.CostSummary, worker: nf.contracts.CostSummary, accepted: i64) -> Option<f64> {
+    if accepted == 0 || (coordination.value is .None && worker.value is .None) { return .None }
+    let known = (coordination.value ?? 0.0) + (worker.value ?? 0.0)
+    .Some(nf.domain.round_to(known / accepted.to_f64(), 12))
+}
+
+priv fn coordinator_row(coordinator: Option<str>, profile: Option<Option<str>>, numbers: CoordinatorNumbers, coordination: CostTally, worker: CostTally) -> nf.contracts.CoordinatorStatsRow {
+    let coordination_cost = coordination.summary()
+    let worker_cost = worker.summary()
+    nf.contracts.CoordinatorStatsRow {
+        coordinator: coordinator.clone(),
+        profile: profile.clone(),
+        tasks: numbers.tasks,
+        accepted: numbers.accepted,
+        n: numbers.n,
+        first_pass: numbers.first_pass,
+        first_pass_rate: pass_rate(numbers.first_pass, numbers.n),
+        repairs: numbers.repairs,
+        human_interventions: numbers.human_interventions,
+        coordination_cost,
+        worker_cost,
+        cost_per_accepted_task: cost_per_accepted(coordination_cost, worker_cost, numbers.accepted),
+    }
+}
+
+/// The row of a coordinator, then one per profile when the breakdown is asked for.
+priv fn group_rows(mut group: CoordinatorGroup, breakdown: bool) -> Vec<nf.contracts.CoordinatorStatsRow> {
+    group.profiles.sort_by { a, b => compare_optional(a.profile, b.profile) }
+    let numbers = CoordinatorNumbers {}
+    let worker = CostTally {}
+    let own: Vec<nf.contracts.CoordinatorStatsRow> = []
+    for profile in group.profiles {
+        numbers.add(profile.numbers)
+        let costs = CostTally {}
+        for cost in profile.worker {
+            worker.add(cost.amount, cost.quality)
+            costs.add(cost.amount, cost.quality)
+        }
+        if breakdown { own.push(coordinator_row(group.coordinator, .Some(profile.profile.clone()), profile.numbers, CostTally {}, costs)) }
+    }
+    let rows = [coordinator_row(group.coordinator, .None, numbers, group.coordination, worker)]
+    for row in own { rows.push(row.clone()) }
+    rows
+}
+
+/// Compare coordinating models: the tasks each dispatched, how effective they were (accepted,
+/// first-pass rate, repairs, human interventions) and what reaching acceptance cost: the
+/// coordinator's own turns priced by the model that ran each one, plus the workers' attempts.
+/// A task counts under every coordinator that started one of its attempts.
+pub fn coordinator_stats(options: StatsOptions, profile_breakdown: bool) -> nf.contracts.CoordinatorStats needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let project = stats_project(options)?
+    let scope = scope_of(project)
+    let groups = CoordinatorGroups.new()
+    let layers = PriceLayers.new()
+    for row in nf.store.select_coordinator_tasks(scope)? {
+        groups.count(row.coordinator, row.profile, CoordinatorNumbers {
+            tasks: row.tasks,
+            accepted: row.accepted,
+            n: row.n,
+            first_pass: row.first_pass,
+            human_interventions: row.human_interventions,
+        })
+    }
+    for row in nf.store.select_coordinator_repairs(scope)? {
+        groups.count(row.coordinator, row.profile, CoordinatorNumbers { repairs: row.repairs })
+    }
+    for row in nf.store.select_coordinator_worker_costs(scope)? {
+        let (at, inner) = groups.profile_place(row.coordinator, row.profile)
+        groups.list[at].profiles[inner].worker.push(EventCost { amount: row.cost_usd, quality: row.cost_quality.value })
+        layers.add(row.cost_usd, row.price_source)
+    }
+    let turns = if project is .None { nf.store.CoordinationScope.All } else { nf.store.CoordinationScope.Project { threads: coordinators_of(project)? } }
+    for row in nf.store.select_coordination_model_costs(turns)? {
+        let at = groups.place(row.model)
+        groups.list[at].coordination.add(row.cost_usd, row.cost_quality.value)
+        layers.add(row.cost_usd, row.price_source)
+    }
+    groups.list.sort_by { a, b => compare_optional(a.coordinator, b.coordinator) }
+    let rows: Vec<nf.contracts.CoordinatorStatsRow> = []
+    for group in mut groups.list { for row in group_rows(mut group, profile_breakdown) { rows.push(row.clone()) } }
+    nf.contracts.CoordinatorStats {
+        by: nf.contracts.COORDINATOR_GROUP,
+        all_projects: options.all_projects,
+        project,
+        profile_breakdown,
+        rows,
+        price_sources: layers.list(),
+    }
+}
