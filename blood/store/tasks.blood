@@ -1,0 +1,379 @@
+namespace nf.store
+
+pub struct AddTaskInput {
+    pub title: str,
+    pub goal: str,
+    pub acceptance: Vec<str>,
+    pub depends_on: Vec<str> = [],
+    pub parent: Option<str> = .None,
+    pub status: Option<str> = .None,
+    pub profile: Option<str> = .None,
+    pub analysis_mode: Option<str> = .None,
+    pub strategy: Option<str> = .None,
+    pub kind: Option<str> = .None,
+    pub ui: bool = false,
+    pub authorization: Option<str> = .None,
+    pub source: Option<str> = .None,
+    pub design_ref: Option<str> = .None,
+    pub decision_needed: Option<str> = .None,
+    pub actor: nf.contracts.ActorRole = .Coordinator,
+}
+
+/// What an update changes: an absent field stays, and `.Some(.None)` clears one.
+pub struct TaskPatch {
+    pub profile: Option<Option<str>> = .None,
+    pub analysis_mode: Option<Option<str>> = .None,
+    pub strategy: Option<Option<str>> = .None,
+    pub kind: Option<Option<str>> = .None,
+    pub ui: Option<bool> = .None,
+    pub authorization: Option<Option<str>> = .None,
+    pub decision_needed: Option<Option<str>> = .None,
+    pub blocker: Option<std.json.Value> = .None,
+    pub evidence: Option<Option<str>> = .None,
+    pub source: Option<Option<str>> = .None,
+    pub design_ref: Option<Option<str>> = .None,
+    pub superseded_by: Option<Option<str>> = .None,
+}
+
+pub struct EventExtra {
+    pub attempt_id: Option<str> = .None,
+    pub from: Option<str> = .None,
+    pub to: Option<str> = .None,
+    pub note: Option<str> = .None,
+}
+
+@derive(sql.Row)
+priv struct TaskRow {
+    priv id: str,
+    priv project_id: str,
+    priv key: str,
+    priv title: str,
+    priv goal: str,
+    priv status: Word<nf.contracts.TaskStatus>,
+    priv kind: Word<nf.contracts.TaskKind>,
+    priv profile: Option<str>,
+    priv analysis_mode: Option<Word<nf.contracts.AnalysisMode>>,
+    priv strategy: Option<Word<nf.contracts.Strategy>>,
+    priv ui: Option<i64>,
+    priv authorization: Option<str>,
+    priv decision_needed: Option<str>,
+    priv blocker: Option<str>,
+    priv evidence: Option<str>,
+    priv accepted_first_pass: Option<i64>,
+    priv human_interventions: i64,
+    priv source: Option<str>,
+    priv design_ref: Option<str>,
+    priv superseded_by: Option<str>,
+    priv created_at: str,
+    priv updated_at: str,
+}
+
+@derive(sql.Row)
+priv struct EventRow {
+    priv id: str,
+    priv task_id: str,
+    priv attempt_id: Option<str>,
+    priv kind: str,
+    priv actor_role: Word<nf.contracts.ActorRole>,
+    priv from_status: Option<str>,
+    priv to_status: Option<str>,
+    priv note: Option<str>,
+    priv created_at: str,
+}
+
+@derive(sql.Row)
+priv struct StatusCountRow {
+    priv status: Word<nf.contracts.TaskStatus>,
+    priv n: i64,
+}
+
+@derive(sql.Row)
+priv struct LiveAttemptRow {
+    priv key: str,
+    priv task: str,
+    priv kind: Word<nf.contracts.AttemptKind>,
+    priv status: Word<nf.contracts.AttemptStatus>,
+    priv thread_id: Option<str>,
+    priv started_at: str,
+}
+
+@derive(sql.Row)
+priv struct TaskRefRow {
+    priv key: str,
+    priv title: str,
+}
+
+priv fn is_ui(row: TaskRow) -> bool { row.ui == .Some(1) }
+
+priv fn task_node(row: TaskRow) -> TaskNode { TaskNode { id: row.id.clone(), key: row.key.clone() } }
+
+/// Todo tasks `t` of the project with no decision pending, no unfinished need and no live attempt.
+priv fn ready_task(project_id: str) -> sql.Query {
+    sql"t.project_id = $project_id AND t.status = 'todo'
+        AND (t.decision_needed IS NULL OR t.decision_needed = '')
+        AND t.id NOT IN (SELECT d.task_id FROM task_deps d JOIN tasks dt ON dt.id = d.depends_on_task_id
+            WHERE d.kind = 'needs' AND dt.status <> 'done')
+        AND t.id NOT IN (SELECT a.task_id FROM attempts a WHERE a.status IN ('dispatching','active','unknown'))"
+}
+
+/// A task from its row and the rows it owns: acceptance and dependencies in order, its successor.
+priv fn task_of(row: TaskRow, acceptance: Vec<nf.contracts.AcceptanceItem>, dependencies: Vec<nf.contracts.TaskDependency>, superseded_by: Option<str>) -> nf.contracts.Task {
+    nf.contracts.Task {
+        id: row.id.clone(),
+        project_id: row.project_id.clone(),
+        key: row.key.clone(),
+        title: row.title.clone(),
+        goal: row.goal.clone(),
+        status: row.status.value,
+        kind: row.kind.value,
+        profile: row.profile.clone(),
+        analysis_mode: known(row.analysis_mode),
+        strategy: known(row.strategy),
+        ui: is_ui(row),
+        authorization: row.authorization.clone(),
+        decision_needed: row.decision_needed.clone(),
+        blocker: nf.domain.from_json(row.blocker),
+        evidence: row.evidence.clone(),
+        accepted_first_pass: if row.accepted_first_pass is .Some(flag) { .Some(flag == 1) } else { .None },
+        human_interventions: row.human_interventions,
+        source: row.source.clone(),
+        design_ref: row.design_ref.clone(),
+        superseded_by: superseded_by.clone(),
+        created_at: row.created_at.clone(),
+        updated_at: row.updated_at.clone(),
+        acceptance: acceptance.clone(),
+        depends_on: [dependency.key.clone() for dependency in dependencies],
+        dependencies: dependencies.clone(),
+    }
+}
+
+priv fn find_task_row(project_id: str, ref_text: str) -> TaskRow needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let project = get_project(project_id)?
+    let key = nf.domain.normalize_task_key(project.prefix, ref_text)?
+    let .Some(row) = one<TaskRow>(sql"SELECT * FROM tasks WHERE project_id = $project_id AND key = $key")? else {
+        fail rejection("not_found", "task $key not found")
+    }
+    row
+}
+
+priv fn load_task(row: TaskRow) -> nf.contracts.Task needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let acceptance = task_acceptance(row.id)?
+    let dependencies = task_dependencies(row.id)?
+    let successor: Option<str> = if row.superseded_by is .Some(id) { one_cell(sql"SELECT key AS cell FROM tasks WHERE id = $id")? } else { .None }
+    task_of(row, acceptance, dependencies, successor)
+}
+
+priv fn load_tasks(found: Vec<TaskRow>) -> Vec<nf.contracts.Task> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let out: Vec<nf.contracts.Task> = []
+    for row in found { out.push(load_task(row)?) }
+    out
+}
+
+pub fn get_task(project_id: str, ref_text: str) -> nf.contracts.Task needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    load_task(find_task_row(project_id, ref_text)?)?
+}
+
+/// One task of any project by its canonical key.
+pub fn find_task_by_key(key: str) -> Option<nf.contracts.Task> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let plain = nf.domain.js_upper(nf.domain.js_trim(key))
+    let .Some(row) = one<TaskRow>(sql"SELECT * FROM tasks WHERE key = $plain")? else { return .None }
+    .Some(load_task(row)?)
+}
+
+pub fn list_tasks(project_id: Option<str>, status: Option<nf.contracts.TaskStatus>) -> Vec<nf.contracts.Task> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let parts: Vec<sql.Query> = []
+    if given(project_id) is .Some(id) { parts.push(sql"project_id = $id") }
+    if status is .Some(wanted) { parts.push(sql"status = ${wanted.text()}") }
+    load_tasks(rows<TaskRow>(sql"SELECT * FROM tasks ${sql.where_all(parts)} ORDER BY project_id, seq")?)?
+}
+
+priv fn touch(task_id: str) needs { sql.Db, nf.sqlite.Info, std.sys.Clock } fails { nf.contracts.NfError } {
+    exec(sql"UPDATE tasks SET updated_at = ${now_text()} WHERE id = $task_id")?
+}
+
+/// Append one audit event; returns its `task_events` id.
+pub fn event(task_id: str, kind: str, actor: nf.contracts.ActorRole, extra: EventExtra) -> str needs { Store } fails { nf.contracts.NfError } {
+    let id = Records.fresh_id()?
+    exec(sql"INSERT INTO task_events (id, machine_id, task_id, attempt_id, kind, actor_role, from_status, to_status, note, created_at)
+        VALUES ($id, ${Records.machine()}, $task_id, ${extra.attempt_id}, $kind, ${actor.text()}, ${extra.from}, ${extra.to}, ${extra.note}, ${now_text()})")?
+    id
+}
+
+priv fn starting_status(given: Option<str>) -> str fails { nf.contracts.NfError } {
+    let status = given.clone() ?? "todo"
+    if status != "proposed" && status != "todo" {
+        fail rejection("invalid_value", "invalid status '$status' (one of proposed|todo)")
+    }
+    status
+}
+
+priv fn word_of<T: nf.contracts.Literal + Copy>(what: str, value: Option<str>) -> Option<str> fails { nf.contracts.NfError } {
+    if given(value) is .None { return .None }
+    let known: T = nf.domain.one_of(what, value)?
+    .Some(nf.contracts.Literal.text(known))
+}
+
+pub fn add_task(project_id: str, input: AddTaskInput) -> nf.contracts.Task needs { Store } fails { nf.contracts.NfError } {
+    transaction { tx => provide { sql.InTx(tx) } { insert_task(project_id, input)? } }?
+}
+
+priv fn insert_task(project_id: str, input: AddTaskInput) -> nf.contracts.Task needs { Store } fails { nf.contracts.NfError } {
+    let project = get_project(project_id)?
+    let title = nf.domain.text("title", .Some(input.title.clone()))?
+    let goal = nf.domain.text("goal", .Some(input.goal.clone()))?
+    let acceptance: Vec<str> = []
+    for item in input.acceptance {
+        let plain = nf.domain.js_trim(item)
+        if !plain.is_empty() { acceptance.push(plain) }
+    }
+    if acceptance.len() == 0 { fail rejection("invalid_value", "at least one acceptance item is required") }
+    let status = starting_status(input.status)?
+    let mode = word_of<nf.contracts.AnalysisMode>("analysis mode", input.analysis_mode)?
+    let strategy = word_of<nf.contracts.Strategy>("strategy", input.strategy)?
+    let kind = nf.domain.task_kind(input.kind)?
+    let needed: Vec<str> = []
+    for ref_text in input.depends_on {
+        let key = nf.domain.normalize_task_key(project.prefix, ref_text)?
+        if !needed.contains(key) { needed.push(key) }
+    }
+    let parent_key: Option<str> = if input.parent is .Some(ref_text) { .Some(nf.domain.normalize_task_key(project.prefix, ref_text)?) } else { .None }
+    let parent: Option<TaskNode> = if parent_key is .Some(key) { .Some(task_node(find_task_row(project_id, key)?)) } else { .None }
+    let needs_nodes: Vec<TaskNode> = []
+    for key in needed {
+        if parent_key == .Some(key.clone()) { continue }
+        needs_nodes.push(task_node(find_task_row(project_id, key)?))
+    }
+    let seq = number(sql"SELECT COALESCE(MAX(seq), 0) + 1 FROM tasks WHERE project_id = $project_id")?
+    let task = TaskNode { id: Records.fresh_id()?, key: nf.domain.format_task_key(project.prefix, seq) }
+    let at = now_text()
+    let ui: i64 = if input.ui { 1 } else { 0 }
+    exec(sql"INSERT INTO tasks (id, machine_id, project_id, seq, key, title, goal, status, kind, profile, analysis_mode,
+            strategy, ui, authorization, decision_needed, source, design_ref, created_at, updated_at)
+        VALUES (${task.id}, ${Records.machine()}, $project_id, $seq, ${task.key}, $title, $goal, $status, ${kind.text()},
+            ${nf.domain.opt_text(input.profile)}, $mode, $strategy, $ui, ${nf.domain.opt_text(input.authorization)},
+            ${nf.domain.opt_text(input.decision_needed)}, ${nf.domain.opt_text(input.source)}, ${nf.domain.opt_text(input.design_ref)}, $at, $at)")?
+    for i in 0..acceptance.len() {
+        exec(sql"INSERT INTO task_acceptance (task_id, position, text) VALUES (${task.id}, ${i.to_i64() + 1}, ${acceptance[i]})")?
+    }
+    if parent is .Some(node) { insert_dependency(task, node, .Parent)? }
+    for node in needs_nodes { insert_dependency(task, node, .Needs)? }
+    let _ = event(task.id, "created", input.actor, EventExtra { to: .Some(status) })?
+    get_task(project_id, task.key)?
+}
+
+pub fn ready_tasks(project_id: str) -> Vec<nf.contracts.Task> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    load_tasks(rows<TaskRow>(sql"SELECT * FROM tasks t WHERE ${ready_task(project_id)} ORDER BY t.seq")?)?
+}
+
+pub fn update_task(project_id: str, ref_text: str, patch: TaskPatch, actor: nf.contracts.ActorRole) -> nf.contracts.Task needs { Store } fails { nf.contracts.NfError } {
+    transaction { tx => provide { sql.InTx(tx) } { patch_task(project_id, ref_text, patch, actor)? } }?
+}
+
+priv fn patch_task(project_id: str, ref_text: str, patch: TaskPatch, actor: nf.contracts.ActorRole) -> nf.contracts.Task needs { Store } fails { nf.contracts.NfError } {
+    let row = find_task_row(project_id, ref_text)?
+    let sets: Vec<sql.Query> = []
+    let changed: Vec<str> = []
+    if patch.profile is .Some(value) { sets.push(sql"profile = ${nf.domain.opt_text(value)}"); changed.push("profile") }
+    if patch.authorization is .Some(value) { sets.push(sql"authorization = ${nf.domain.opt_text(value)}"); changed.push("authorization") }
+    if patch.decision_needed is .Some(value) { sets.push(sql"decision_needed = ${nf.domain.opt_text(value)}"); changed.push("decision_needed") }
+    if patch.evidence is .Some(value) { sets.push(sql"evidence = ${nf.domain.opt_text(value)}"); changed.push("evidence") }
+    if patch.source is .Some(value) { sets.push(sql"source = ${nf.domain.opt_text(value)}"); changed.push("source") }
+    if patch.design_ref is .Some(value) { sets.push(sql"design_ref = ${nf.domain.opt_text(value)}"); changed.push("design_ref") }
+    if patch.analysis_mode is .Some(value) {
+        sets.push(sql"analysis_mode = ${word_of<nf.contracts.AnalysisMode>("analysis mode", value)?}")
+        changed.push("analysis_mode")
+    }
+    if patch.strategy is .Some(value) {
+        sets.push(sql"strategy = ${word_of<nf.contracts.Strategy>("strategy", value)?}")
+        changed.push("strategy")
+    }
+    if patch.kind is .Some(value) {
+        sets.push(sql"kind = ${nf.domain.task_kind(value)?.text()}")
+        changed.push("kind")
+    }
+    if patch.ui is .Some(value) {
+        let ui: i64 = if value { 1 } else { 0 }
+        sets.push(sql"ui = $ui")
+        changed.push("ui")
+    }
+    if patch.blocker is .Some(value) { sets.push(sql"blocker = ${nf.domain.to_json(value)}"); changed.push("blocker") }
+    if patch.superseded_by is .Some(value) {
+        let successor: Option<str> = if given(value) is .Some(other) { .Some(find_task_row(project_id, other)?.id.clone()) } else { .None }
+        if successor == .Some(row.id.clone()) { fail rejection("invalid_value", "a task cannot supersede itself") }
+        sets.push(sql"superseded_by = $successor")
+        changed.push("superseded_by")
+    }
+    if changed.len() == 0 { return load_task(row)? }
+    sets.push(sql"updated_at = ${now_text()}")
+    exec(sql"UPDATE tasks ${sql.set_all(sets)} WHERE id = ${row.id}")?
+    let _ = event(row.id, "update", actor, EventExtra { note: .Some(std.text.join(changed, ", ")) })?
+    get_task(project_id, ref_text)?
+}
+
+pub fn list_events(project_id: str, ref_text: str) -> Vec<nf.contracts.TaskEvent> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let task = find_task_row(project_id, ref_text)?
+    let found = rows<EventRow>(sql"SELECT e.id, e.task_id, e.attempt_id, e.kind, e.actor_role, e.from_status, e.to_status, e.note, e.created_at
+        FROM task_events e WHERE e.task_id = ${task.id} ORDER BY e.id")?
+    [task_event(row) for row in found]
+}
+
+priv fn task_event(row: EventRow) -> nf.contracts.TaskEvent {
+    nf.contracts.TaskEvent {
+        id: row.id.clone(),
+        task_id: row.task_id.clone(),
+        attempt_id: row.attempt_id.clone(),
+        kind: row.kind.clone(),
+        actor_role: row.actor_role.value,
+        from_status: row.from_status.clone(),
+        to_status: row.to_status.clone(),
+        note: row.note.clone(),
+        created_at: row.created_at.clone(),
+    }
+}
+
+priv fn status_counts(found: Vec<StatusCountRow>) -> nf.contracts.StatusCounts {
+    let counts = nf.contracts.StatusCounts { proposed: 0, todo: 0, working: 0, review: 0, blocked: 0, done: 0, cancelled: 0 }
+    for row in found {
+        match row.status.value {
+            .Proposed => { counts.proposed = row.n }
+            .Todo => { counts.todo = row.n }
+            .Working => { counts.working = row.n }
+            .Review => { counts.review = row.n }
+            .Blocked => { counts.blocked = row.n }
+            .Done => { counts.done = row.n }
+            .Cancelled => { counts.cancelled = row.n }
+        }
+    }
+    counts
+}
+
+pub fn summary(project_id: str) -> nf.contracts.StatusSummary needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let counts = status_counts(rows<StatusCountRow>(sql"SELECT status, COUNT(*) AS n FROM tasks WHERE project_id = $project_id GROUP BY status")?)
+    let live = rows<LiveAttemptRow>(sql"SELECT a.key, t.key AS task, a.kind, a.status, a.thread_id, a.started_at
+        FROM attempts a JOIN tasks t ON t.id = a.task_id
+        WHERE t.project_id = $project_id AND a.status IN ('dispatching','active','unknown')
+        ORDER BY a.started_at, a.key")?
+    let proposals = rows<TaskRefRow>(sql"SELECT key, title FROM tasks WHERE project_id = $project_id AND status = 'proposed' ORDER BY seq")?
+    let ready = rows<TaskRefRow>(sql"SELECT t.key, t.title FROM tasks t WHERE ${ready_task(project_id)} ORDER BY t.seq")?
+    let total: i64 = 0
+    let statuses: Vec<nf.contracts.TaskStatus> = nf.contracts.Literal.all()
+    for status in statuses { total += counts.get(status) }
+    nf.contracts.StatusSummary {
+        counts,
+        total,
+        live_attempts: [live_attempt(row) for row in live],
+        ready: [nf.contracts.TaskRef { key: row.key.clone(), title: row.title.clone() } for row in ready],
+        proposals: [nf.contracts.TaskRef { key: row.key.clone(), title: row.title.clone() } for row in proposals],
+    }
+}
+
+priv fn live_attempt(row: LiveAttemptRow) -> nf.contracts.LiveAttempt {
+    nf.contracts.LiveAttempt {
+        key: row.key.clone(),
+        task: row.task.clone(),
+        kind: row.kind.value,
+        status: row.status.value,
+        thread_id: row.thread_id.clone(),
+        started_at: row.started_at.clone(),
+    }
+}

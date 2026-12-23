@@ -1,0 +1,119 @@
+namespace nf.store
+
+priv fn new_task(project_id: str, title: str) -> str needs { Store } fails { nf.contracts.NfError } {
+    add_task(project_id, AddTaskInput { title: title.clone(), goal: "Something observable", acceptance: ["it works"] })?.key.clone()
+}
+
+priv fn child_task(project_id: str, title: str, parent: str) -> str needs { Store } fails { nf.contracts.NfError } {
+    add_task(project_id, AddTaskInput { title: title.clone(), goal: "g", acceptance: ["it works"], parent: .Some(parent.clone()) })?.key.clone()
+}
+
+priv fn refused<T>(outcome: Result<T, nf.contracts.NfError>) -> str {
+    match outcome { .Ok(_) => "accepted", .Err(e) => said(e) }
+}
+
+priv fn ready_keys(project_id: str) -> str needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    std.text.join([task.key.clone() for task in ready_tasks(project_id)?], " ")
+}
+
+priv fn depend(project_id: str, task: str, on: str, kind: Option<nf.contracts.DependencyKind>) -> nf.contracts.Task needs { Store } fails { nf.contracts.NfError } {
+    add_dependency(project_id, task, on, .Coordinator, kind)?
+}
+
+test "keys are sequential per project and acceptance keeps its order" {
+    provide { nf.sqlite.Sys, nf.sqlite.Open(":memory:", journal_wal: false), std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, Records.Live("m") } {
+        let id = demo()?
+        let other = register_project(RegisterProjectInput { name: .Some("other"), root_path: "C:/other" })?.project.id
+        let first = add_task(id, AddTaskInput { title: " one ", goal: "g", acceptance: ["one", " ", " two"], profile: .Some(" "), strategy: .Some("plan"), ui: true })?
+        assert first.key == "T-001" && first.title == "one" && first.status is .Todo && first.ui
+        assert first.profile is .None && first.strategy is .Some(.Plan)
+        assert ["${item.position}${item.text}${item.result.text()}" for item in first.acceptance] == ["1oneunverified", "2twounverified"]
+        assert new_task(id, "b")? == "T-002" && new_task(other, "c")? == "OT-001"
+        assert get_task(id, "t-1")? == first
+        assert find_task_by_key(" ot-001 ")? is .Some(found) && found.title == "c"
+        assert find_task_by_key("ZZ-1")? is .None
+        assert list_tasks(.Some(id.clone()), .None)?.len() == 2 && list_tasks(.None, .Some(.Todo))?.len() == 3
+        let created = list_events(id, "T-001")?
+        assert created.len() == 1 && created[0].kind == "created" && created[0].to_status == .Some("todo")
+    }
+}
+
+test "the input of a task is checked and a refused one writes nothing" {
+    provide { nf.sqlite.Sys, nf.sqlite.Open(":memory:", journal_wal: false), std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, Records.Live("m") } {
+        let id = demo()?
+        let input = AddTaskInput { title: "t", goal: "g", acceptance: ["a"] }
+        assert refused(try add_task(id, AddTaskInput { title: "  ", ..input.clone() })) == "invalid_value: title must not be empty"
+        assert refused(try add_task(id, AddTaskInput { acceptance: [" "], ..input.clone() })) == "invalid_value: at least one acceptance item is required"
+        assert refused(try add_task(id, AddTaskInput { status: .Some("done"), ..input.clone() })) == "invalid_value: invalid status 'done' (one of proposed|todo)"
+        assert refused(try add_task(id, AddTaskInput { analysis_mode: .Some("bogus"), ..input.clone() })) == "invalid_value: invalid analysis mode 'bogus' (one of review|autonomous)"
+        assert refused(try add_task(id, AddTaskInput { depends_on: ["T-009"], ..input.clone() })) == "not_found: task T-009 not found"
+        assert refused(try get_task(id, "nonsense")).starts_with("bad_key: ")
+        assert number(sql"SELECT COUNT(*) FROM tasks")? == 0
+    }
+}
+
+test "an update names what it changed and clears what it is told to" {
+    provide { nf.sqlite.Sys, nf.sqlite.Open(":memory:", journal_wal: false), std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, Records.Live("m") } {
+        let id = demo()?
+        let key = new_task(id, "a")?
+        let next = new_task(id, "b")?
+        let blocker = nf.contracts.parse_json("{\"identity\":\"x\",\"cycles\":2}") ?? std.json.Value.Null
+        let patched = update_task(id, key, TaskPatch { decision_needed: .Some(.Some(" pick ")), superseded_by: .Some(.Some(next.clone())), blocker: .Some(blocker.clone()), ui: .Some(true) }, .Worker)?
+        assert patched.decision_needed == .Some("pick") && patched.superseded_by == .Some(next) && patched.blocker == blocker && patched.ui
+        assert refused(try update_task(id, key, TaskPatch { superseded_by: .Some(.Some(key.clone())) }, .Coordinator)) == "invalid_value: a task cannot supersede itself"
+        let cleared = update_task(id, key, TaskPatch { blocker: .Some(.Null), decision_needed: .Some(.None) }, .Coordinator)?
+        assert cleared.blocker.is_null() && cleared.decision_needed is .None
+        assert [e.note.clone() ?? "" for e in list_events(id, key)?] == ["", "decision_needed, ui, blocker, superseded_by", "decision_needed, blocker"]
+        assert update_task(id, key, TaskPatch {}, .Coordinator)? == cleared
+    }
+}
+
+test "ready is derived from needs, decisions and live attempts" {
+    provide { nf.sqlite.Sys, nf.sqlite.Open(":memory:", journal_wal: false), std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, Records.Live("m") } {
+        let id = demo()?
+        let first = new_task(id, "a")?
+        let _ = add_task(id, AddTaskInput { title: "b", goal: "g", acceptance: ["a"], depends_on: ["t-1", "T-001"] })?
+        let _ = child_task(id, "c", first)?
+        assert ready_keys(id)? == "T-001 T-003"
+        exec(sql"UPDATE tasks SET status = 'done' WHERE key = 'T-001'")?
+        assert ready_keys(id)? == "T-002 T-003"
+        let _ = update_task(id, "T-002", TaskPatch { decision_needed: .Some(.Some("x")) }, .Coordinator)?
+        exec(sql"INSERT INTO attempts (id, machine_id, task_id, seq, key, kind, status, mechanism, started_at, updated_at)
+            SELECT 'a1', 'm', id, 1, 'T-003-A1', 'research', 'unknown', 'fork', '1', '1' FROM tasks WHERE key = 'T-003'")?
+        assert ready_keys(id)? == ""
+        let now = summary(id)?
+        assert now.total == 3 && now.counts.todo == 2 && now.counts.done == 1 && now.ready.len() == 0
+        assert now.live_attempts.len() == 1 && now.live_attempts[0].task == "T-003"
+    }
+}
+
+test "a link records its kind and changes it only when told" {
+    provide { nf.sqlite.Sys, nf.sqlite.Open(":memory:", journal_wal: false), std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, Records.Live("m") } {
+        let id = demo()?
+        let a = new_task(id, "a")?
+        let b = new_task(id, "b")?
+        assert depend(id, b, a, .None)?.dependencies[0].kind is .Needs
+        assert depend(id, b, a, .Some(.Parent))?.dependencies[0].kind is .Parent
+        assert depend(id, b, a, .None)?.dependencies[0].kind is .Parent
+        assert [e.note.clone() ?? "" for e in list_events(id, b)? if e.kind == "dependency"] == ["depends on T-001", "T-001 needs -> parent"]
+        assert refused(try depend(id, a, a, .None)) == "cycle: T-001 cannot depend on itself"
+        assert refused(try depend(id, a, b, .None)) == "cycle: dependency T-001 -> T-002 would create a cycle"
+    }
+}
+
+test "a loop of parent and needs links is refused and named" {
+    provide { nf.sqlite.Sys, nf.sqlite.Open(":memory:", journal_wal: false), std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, Records.Live("m") } {
+        let id = demo()?
+        let app = new_task(id, "App")?
+        let child = child_task(id, "Child", app)?
+        let dependency = new_task(id, "Dependency")?
+        let _ = depend(id, child, dependency, .None)?
+        assert refused(try depend(id, dependency, app, .None)) == "cycle: needs link T-003 -> T-001 would close a loop where no task can finish: T-003 needs T-001, T-001 waits on its child T-002, T-002 needs T-003"
+        assert get_task(id, dependency)?.dependencies.len() == 0 && list_events(id, dependency)?.len() == 1
+        let _ = depend(id, dependency, app, .Some(.Parent))?
+        assert refused(try depend(id, dependency, app, .Some(.Needs))).ends_with("T-003 needs T-001, T-001 waits on its child T-002, T-002 needs T-003")
+        assert get_task(id, dependency)?.dependencies[0].kind is .Parent
+        exec(sql"UPDATE tasks SET status = 'cancelled' WHERE key = 'T-002'")?
+        assert depend(id, dependency, app, .Some(.Needs))?.depends_on == ["T-001"]
+    }
+}

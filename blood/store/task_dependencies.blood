@@ -1,0 +1,77 @@
+namespace nf.store
+
+@derive(sql.Row)
+priv struct DependencyRow {
+    priv key: str,
+    priv kind: Word<nf.contracts.DependencyKind>,
+}
+
+@derive(sql.Row)
+priv struct DependencyKindRow {
+    priv kind: Word<nf.contracts.DependencyKind>,
+}
+
+priv fn task_dependencies(task_id: str) -> Vec<nf.contracts.TaskDependency> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let found = rows<DependencyRow>(sql"SELECT t.key, d.kind FROM task_deps d
+        JOIN tasks t ON t.id = d.depends_on_task_id WHERE d.task_id = $task_id ORDER BY t.seq")?
+    [nf.contracts.TaskDependency { key: row.key.clone(), kind: row.kind.value } for row in found]
+}
+
+priv fn reaches(from: str, target: str) -> bool needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let seen: Set<str> = Set.new()
+    let queue: Vec<str> = [from.clone()]
+    while (try queue.pop()).ok() is .Some(current) {
+        if current == target { return true }
+        if !seen.insert(current.clone()) { continue }
+        for next in cells(sql"SELECT depends_on_task_id AS cell FROM task_deps WHERE task_id = $current")? { queue.push(next.clone()) }
+    }
+    false
+}
+
+priv fn dependency_kind(task_id: str, on_id: str) -> Option<nf.contracts.DependencyKind> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let found = one<DependencyKindRow>(sql"SELECT kind FROM task_deps
+        WHERE task_id = $task_id AND depends_on_task_id = $on_id")?
+    if found is .Some(row) { .Some(row.kind.value) } else { .None }
+}
+
+/// A parent waits for its children and a task for what it needs, so a loop that mixes both stops
+/// every task in it. Run after the write: the caller's transaction takes the edge back.
+priv fn refuse_wait_loop(task: TaskNode, on: TaskNode, kind: nf.contracts.DependencyKind) needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    if loop_closed_by(task, on, kind)? is .Some(waits) {
+        fail rejection("cycle", "${kind.text()} link ${task.key} -> ${on.key} would close a loop where no task can finish: ${nf.domain.wait_loop_text(waits)}")
+    }
+}
+
+priv fn insert_dependency(task: TaskNode, on: TaskNode, kind: nf.contracts.DependencyKind) needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    if task.id == on.id { fail rejection("cycle", "${task.key} cannot depend on itself") }
+    if dependency_kind(task.id, on.id)? is .Some(_) { return }
+    if reaches(on.id, task.id)? {
+        fail rejection("cycle", "dependency ${task.key} -> ${on.key} would create a cycle")
+    }
+    exec(sql"INSERT INTO task_deps (task_id, depends_on_task_id, kind) VALUES (${task.id}, ${on.id}, ${kind.text()})")?
+    refuse_wait_loop(task, on, kind)?
+}
+
+/// The `task depend` write: a new edge records its kind (needs unless one is given), and an existing
+/// edge keeps its kind unless the caller names one to change.
+pub fn add_dependency(project_id: str, ref_text: str, on_ref: str, actor: nf.contracts.ActorRole, kind: Option<nf.contracts.DependencyKind>) -> nf.contracts.Task needs { Store } fails { nf.contracts.NfError } {
+    transaction { tx => provide { sql.InTx(tx) } { link(project_id, ref_text, on_ref, actor, kind)? } }?
+}
+
+priv fn link(project_id: str, ref_text: str, on_ref: str, actor: nf.contracts.ActorRole, kind: Option<nf.contracts.DependencyKind>) -> nf.contracts.Task needs { Store } fails { nf.contracts.NfError } {
+    let task = task_node(find_task_row(project_id, ref_text)?)
+    let on = task_node(find_task_row(project_id, on_ref)?)
+    let current = dependency_kind(task.id, on.id)?
+    if current is .Some(known) && (kind is .None || kind == current) { return get_task(project_id, task.key)? }
+    let target = kind ?? .Needs
+    if current is .Some(known) {
+        exec(sql"UPDATE task_deps SET kind = ${target.text()} WHERE task_id = ${task.id} AND depends_on_task_id = ${on.id}")?
+        refuse_wait_loop(task, on, target)?
+        let _ = event(task.id, "dependency", actor, EventExtra { note: .Some("${on.key} ${known.text()} -> ${target.text()}") })?
+    } else {
+        insert_dependency(task, on, target)?
+        let _ = event(task.id, "dependency", actor, EventExtra { note: .Some("depends on ${on.key}") })?
+    }
+    touch(task.id)?
+    get_task(project_id, task.key)?
+}
