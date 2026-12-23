@@ -35,9 +35,9 @@ priv fn list_member(record: std.json.Value, key: str) -> Option<Vec<std.json.Val
 priv fn js_string(value: std.json.Value) -> str {
     match value {
         .Null => "null",
-        .Bool { value } => if value { "true" } else { "false" },
+        .Bool { value: yes } => if yes { "true" } else { "false" },
         .Number { .. } => nf.contracts.encode(value),
-        .Str { value } => value.clone(),
+        .Str { value: words } => words.clone(),
         .List { items } => std.text.join([if items[i].is_null() { "" } else { js_string(items[i]) } for i in 0..items.len()], ","),
         .Object { .. } => "[object Object]",
     }
@@ -46,7 +46,7 @@ priv fn js_string(value: std.json.Value) -> str {
 /// A plain value as text; a blank one, a list and an object are absent.
 priv fn plain(value: std.json.Value) -> Option<str> {
     match value {
-        .Str { value } => if nf.domain.js_trim(value).is_empty() { .None } else { .Some(value.clone()) },
+        .Str { value: words } => if nf.domain.js_trim(words).is_empty() { .None } else { .Some(words.clone()) },
         .Bool { .. } | .Number { .. } => .Some(js_string(value)),
         _ => .None,
     }

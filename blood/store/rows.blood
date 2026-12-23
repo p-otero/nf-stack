@@ -26,7 +26,7 @@ priv fn one_cell(q: sql.Query) -> Option<str> needs { sql.Db, nf.sqlite.Info } f
     if one<OptCell>(q)? is .Some(row) { row.cell.clone() } else { .None }
 }
 
-@derive(sql.Row)
+@derive(sql.Row, Copy)
 priv struct Found {
     priv found: i64,
 }

@@ -8,7 +8,7 @@ pub struct ExistingSpawn {
     pub attempt_id: Option<str>,
 }
 
-@derive(std.Json, Eq, Show)
+@derive(std.Json, Eq, Copy, Show)
 pub struct PersistedSpawns {
     pub inserted: i64,
     pub updated: i64,

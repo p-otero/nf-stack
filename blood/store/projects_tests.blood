@@ -1,7 +1,7 @@
 namespace nf.store
 
 /// A migrated store in memory with one project, `demo`, whose keys start with `T`.
-priv fn memory_schema() needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError, sql.Error } {
+priv fn memory_schema() needs { sql.Db } fails { sql.Error } {
     for version in MIGRATIONS { for statement in migration_statements(version) { let _ = sql.exec(statement, [])? } }
     sql.exec_script("CREATE UNIQUE INDEX projects_prefix ON projects (prefix)")?
 }
