@@ -1,0 +1,126 @@
+namespace nf
+
+priv struct Group {
+    name: str,
+    subcommands: Vec<str>,
+}
+
+priv fn group(name: str, subcommands: Vec<str>) -> Group {
+    Group { name: name.clone(), subcommands: subcommands.clone() }
+}
+
+/// The commands in the order the CLI lists them, with the subcommands of each.
+priv fn commands() -> Vec<Group> {
+    [
+        group("init", []),
+        group("project", ["set"]),
+        group("coordinator", ["register"]),
+        group("question", ["ask", "list", "withdraw", "answered"]),
+        group("status", []),
+        group("task", ["add", "list", "show", "next", "set", "approve", "accept", "reject", "intervene", "check", "depend", "deliver"]),
+        group("attempt", ["start", "update", "finish", "report", "reconcile", "attach", "detach", "show"]),
+        group("brief", ["lint"]),
+        group("import", []),
+        group("sync", []),
+        group("stats", []),
+        group("board", []),
+        group("serve", ["status", "stop"]),
+        group("t3", ["init"]),
+        group("policy", ["show", "check", "propose", "apply", "status", "resolve"]),
+        group("review", ["decide"]),
+        group("route", ["block", "unblock", "list", "probe-result"]),
+        group("backup", []),
+        group("clean", []),
+        group("skills", ["link"]),
+        group("setup", []),
+    ]
+}
+
+/// `nf serve` runs the board by itself; every other command with subcommands needs one.
+priv fn runs_alone(found: Group) -> bool { found.subcommands.len() == 0 || found.name == "serve" }
+
+priv fn dispatched_paths() -> Vec<str> {
+    let out: Vec<str> = []
+    for command in commands() {
+        out.push(command.name.clone())
+        for sub in command.subcommands { out.push("${command.name} $sub") }
+    }
+    out
+}
+
+/// A command found in the table, and the words after its path.
+priv struct Dispatched {
+    path: str,
+    argv: Vec<str>,
+}
+
+priv fn dispatch(command: str, rest: Vec<str>) -> Dispatched fails { UsageError } {
+    for found in commands() {
+        if found.name != command { continue }
+        let sub = if rest.len() > 0 { rest[0].clone() } else { "" }
+        if found.subcommands.contains(sub) {
+            return Dispatched { path: "$command $sub", argv: rest[1..].to_vec() }
+        }
+        if runs_alone(found) { return Dispatched { path: command.clone(), argv: rest.clone() } }
+        fail UsageError { message: "unknown $command command '$sub' (${std.text.join(found.subcommands, "|")})" }
+    }
+    fail UsageError { message: "unknown command '$command'" }
+}
+
+priv fn run_command(cli: Cli, path: str, argv: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, nf.sqlite.Sys } fails { UsageError, ExitStatus, nf.contracts.NfError } {
+    match path {
+        "init" => init(argv)?,
+        "project set" => project_set(argv)?,
+        "coordinator register" => coordinator_register(argv)?,
+        "question ask" => question_ask(argv)?,
+        "question list" => question_list(argv)?,
+        "question withdraw" => question_withdraw(argv)?,
+        "question answered" => question_answered(argv)?,
+        "status" => status(argv)?,
+        "task add" => task_add(argv)?,
+        "task list" => task_list(argv)?,
+        "task show" => task_show(argv)?,
+        "task next" => task_next(argv)?,
+        "task set" => task_set(argv)?,
+        "task approve" => task_approve(argv)?,
+        "task accept" => task_accept(argv)?,
+        "task reject" => task_reject(argv)?,
+        "task intervene" => task_intervene(argv)?,
+        "task check" => task_check(argv)?,
+        "task depend" => task_depend(argv)?,
+        "task deliver" => task_deliver(argv)?,
+        "attempt start" => attempt_start(argv)?,
+        "attempt update" => attempt_update(argv)?,
+        "attempt finish" => attempt_finish(argv)?,
+        "attempt report" => attempt_report(argv)?,
+        "attempt reconcile" => attempt_reconcile(argv)?,
+        "attempt attach" => attempt_attach(argv)?,
+        "attempt detach" => attempt_detach(argv)?,
+        "attempt show" => attempt_show(argv)?,
+        "brief lint" => brief_lint(cli, argv)?,
+        "import" => import_tasks(argv)?,
+        "sync" => sync(argv)?,
+        "stats" => stats(argv)?,
+        "board" => board(argv)?,
+        "serve" => serve(argv)?,
+        "serve status" => serve_status(argv)?,
+        "serve stop" => serve_stop(argv)?,
+        "t3 init" => t3_init(argv)?,
+        "policy show" => policy_show(argv)?,
+        "policy check" => policy_check(argv)?,
+        "policy propose" => policy_propose(argv)?,
+        "policy apply" => policy_apply(cli, argv)?,
+        "policy status" => policy_status(argv)?,
+        "policy resolve" => policy_resolve(argv)?,
+        "review decide" => review_decide(argv)?,
+        "route block" => route_block(argv)?,
+        "route unblock" => route_unblock(argv)?,
+        "route list" => route_list(argv)?,
+        "route probe-result" => route_probe_result(argv)?,
+        "backup" => backup(cli, argv)?,
+        "clean" => clean(argv)?,
+        "skills link" => skills_link(argv)?,
+        "setup" => setup(argv)?,
+        _ => fail UsageError { message: "unknown command '$path'" },
+    }
+}

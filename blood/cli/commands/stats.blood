@@ -1,0 +1,23 @@
+namespace nf
+
+priv fn check_task_stats(a: Args) fails { UsageError } {
+    let kind = a.positionals[0].clone()
+    if kind != "task" { fail UsageError { message: "unknown stats view '$kind' (task)" } }
+    let _ = a.pos(1, "task")?
+    if a.has("by") { fail UsageError { message: "nf stats task does not take --by" } }
+    if a.flag("profile-breakdown") { fail UsageError { message: "nf stats task does not take --profile-breakdown" } }
+    if a.flag("all-projects") { fail UsageError { message: "nf stats task needs a single project" } }
+}
+
+priv fn stats(argv: Vec<str>) fails { UsageError, nf.contracts.NfError } {
+    let a = parse(without_bare_project(argv), "stats", 2)?
+    let by = a.text("by") ?? "task"
+    if a.positionals.len() > 0 {
+        check_task_stats(a)?
+    } else if a.flag("profile-breakdown") && by != "coordinator" {
+        fail UsageError { message: "--profile-breakdown needs --by coordinator" }
+    } else if !nf.contracts.stats_groups().contains(by) {
+        fail UsageError { message: "invalid --by '$by' (${std.text.join(nf.contracts.stats_groups(), "|")})" }
+    }
+    fail not_ported("stats")
+}

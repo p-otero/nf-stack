@@ -1,0 +1,157 @@
+namespace nf
+
+@derive(Eq, Show)
+priv struct HelpEntry {
+    path: str,
+    summary: str,
+    usage: str,
+    /// The command whose options this page documents, when it is not its own path.
+    spec: Option<str> = .None,
+    flags: Vec<(str, str)> = [],
+    notes: Vec<str> = [],
+}
+
+priv const WIDTH: u64 = 100
+priv const FLAG_COLUMN: u64 = 32
+
+/// The store accepts only these two when a task is created.
+priv fn new_task_statuses() -> str {
+    "${nf.contracts.Literal.text(nf.contracts.TaskStatus.Proposed)}|${nf.contracts.Literal.text(nf.contracts.TaskStatus.Todo)}"
+}
+
+priv fn attempt_statuses(live: bool) -> str {
+    let all: Vec<nf.contracts.AttemptStatus> = nf.contracts.Literal.all()
+    std.text.join([nf.contracts.Literal.text(status) for status in all if status.is_live() == live], "|")
+}
+
+priv fn sync_sources() -> str { "${allowed<nf.contracts.UsageSource>()}|all" }
+
+priv fn global_options() -> str {
+    "global options: --json  --project <name|id|path>  --actor ${allowed<nf.contracts.ActorRole>()}  --help"
+}
+
+/// `text` in lines of at most `room` characters; a longer word stands alone.
+priv fn wrapped(text: str, room: u64) -> Vec<str> {
+    let lines: Vec<str> = []
+    let line = ""
+    for word in words_of(text) {
+        if line.is_empty() {
+            line = word.clone()
+        } else if nf.domain.utf16_len(line) + 1 + nf.domain.utf16_len(word) <= room {
+            line.push(" ")
+            line.push(word)
+        } else {
+            lines.push(line)
+            line = word.clone()
+        }
+    }
+    if !line.is_empty() { lines.push(line) }
+    lines
+}
+
+priv fn paragraph(text: str) -> str {
+    std.text.join(["  $line" for line in wrapped(text, WIDTH - 2)], "\n")
+}
+
+priv fn row(label: str, text: str, column: u64) -> str {
+    let lead = if nf.domain.utf16_len(label) >= column { "  $label " } else { "  ${pad_end(label, column)}" }
+    let taken = nf.domain.utf16_len(lead)
+    let room = if taken + 20 > WIDTH { 20 } else { WIDTH - taken }
+    let lines = wrapped(text, room)
+    if lines.len() == 0 { return "" }
+    lead.push(std.text.join(lines, "\n${spaces(taken)}"))
+    lead
+}
+
+priv fn column_of(labels: Vec<str>) -> u64 {
+    let widest = 0u64
+    for label in labels {
+        let width = nf.domain.utf16_len(label)
+        if width > widest { widest = width }
+    }
+    if widest + 2 < FLAG_COLUMN { widest + 2 } else { FLAG_COLUMN }
+}
+
+/// The word of `path` after its last space.
+priv fn last_name(path: str) -> str {
+    let at = path.rfind(" ") ?? return path.clone()
+    path[at + 1..].clone()
+}
+
+/// The words of `path` before its last space.
+priv fn parent_path(path: str) -> str {
+    let at = path.rfind(" ") ?? return ""
+    path[..at].clone()
+}
+
+priv fn title(entry: HelpEntry) -> str { "nf ${entry.path} - ${entry.summary}" }
+
+priv fn flag_lines(entry: HelpEntry) -> Vec<str> {
+    if entry.flags.len() == 0 { return [] }
+    let column = column_of([name.clone() for (name, _) in entry.flags])
+    let lines: Vec<str> = ["flags:"]
+    for (name, text) in entry.flags { lines.push(row(name, text, column)) }
+    lines
+}
+
+priv fn note_lines(entry: HelpEntry) -> Vec<str> {
+    if entry.notes.len() == 0 { return [] }
+    ["notes:", std.text.join([paragraph(note) for note in entry.notes], "\n\n")]
+}
+
+priv fn more(entry: HelpEntry, children: Vec<HelpEntry>) -> str {
+    let up = if children.len() > 0 { "nf help ${entry.path} <subcommand>" } else { "nf help ${parent_path(entry.path)}" }
+    "more: ${up.trim_end()}   nf help --all"
+}
+
+priv fn append(mut lines: Vec<str>, more: Vec<str>) {
+    for line in more { lines.push(line.clone()) }
+}
+
+priv fn render_page(entry: HelpEntry, children: Vec<HelpEntry>) -> str {
+    let lines: Vec<str> = [title(entry), "", "usage: ${entry.usage}", ""]
+    if children.len() > 0 {
+        lines.push("subcommands:")
+        let column = column_of([last_name(child.path) for child in children])
+        for child in children { lines.push(row(last_name(child.path), child.summary, column)) }
+        lines.push("")
+    }
+    for section in [flag_lines(entry), note_lines(entry)] {
+        if section.len() == 0 { continue }
+        append(mut lines, section)
+        lines.push("")
+    }
+    lines.push(global_options())
+    lines.push(more(entry, children))
+    std.text.join(lines, "\n")
+}
+
+priv fn render_index(top_level: Vec<HelpEntry>) -> str {
+    let column = column_of([entry.path.clone() for entry in top_level])
+    let lines: Vec<str> = [
+        r"nf - task and attempt state for NF-Stack (SQLite store in $NF_HOME, default ~/.nf)",
+        "",
+        "usage: nf <command> [options]      add --json for machine output",
+        "",
+    ]
+    for entry in top_level { lines.push(row(entry.path, entry.summary, column)) }
+    lines.push("")
+    lines.push(global_options())
+    lines.push("more: nf help <command> [subcommand] explains one command   nf help --all prints everything")
+    std.text.join(lines, "\n")
+}
+
+priv fn render_all(entries: Vec<HelpEntry>) -> str {
+    let lines: Vec<str> = []
+    for entry in entries {
+        append(mut lines, [title(entry), "", "usage: ${entry.usage}"])
+        for section in [flag_lines(entry), note_lines(entry)] {
+            if section.len() == 0 { continue }
+            lines.push("")
+            append(mut lines, section)
+        }
+        lines.push("")
+    }
+    lines.push(global_options())
+    std.text.join(lines, "\n")
+}

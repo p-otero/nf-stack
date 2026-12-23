@@ -1,0 +1,41 @@
+namespace nf
+
+/// A bare `--project` means the current project.
+priv fn without_bare_project(argv: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..argv.len() {
+        let bare = argv[i] == "--project" && (i + 1 == argv.len() || argv[i + 1].starts_with("--"))
+        if !bare { out.push(argv[i].clone()) }
+    }
+    out
+}
+
+priv fn init(argv: Vec<str>) fails { UsageError, nf.contracts.NfError } {
+    let _ = parse(argv, "init", 0)?
+    fail not_ported("init")
+}
+
+priv fn project_set(argv: Vec<str>) fails { UsageError, nf.contracts.NfError } {
+    let a = parse(argv, "project set", 0)?
+    project_here()
+    let _ = a.need("prefix")?
+    fail not_ported("project set")
+}
+
+priv fn status(argv: Vec<str>) fails { UsageError, nf.contracts.NfError } {
+    let _ = parse(argv, "status", 0)?
+    fail not_ported("status")
+}
+
+priv fn coordinator_register(argv: Vec<str>) fails { UsageError, nf.contracts.NfError } {
+    let _ = parse(without_bare_project(argv), "coordinator register", 0)?
+    fail not_ported("coordinator register")
+}
+
+priv fn review_decide(argv: Vec<str>) fails { UsageError, nf.contracts.NfError } {
+    let a = parse(argv, "review decide", 1)?
+    project_here()
+    let _ = a.pos(0, "task")?
+    let _ = a.actor(.Coordinator)?
+    fail not_ported("review decide")
+}

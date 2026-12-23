@@ -1,0 +1,20 @@
+namespace nf
+
+/// `path.normalize` of Node: one kind of separator, without `.` or `..`.
+priv fn normal_path(path: str) -> str { std.path.normalize_in(std.path.host_flavor(), path) }
+
+/// `path.join(dir, name)` of Node.
+priv fn child_path(dir: str, name: str) -> str { normal_path(std.path.join_in(std.path.host_flavor(), dir, name)) }
+
+/// `$NF_HOME`, default `~/.nf`.
+priv fn nf_home() -> str needs { std.sys.Env } {
+    let given = std.sys.Env.var("NF_HOME") ?? ""
+    if given.is_empty() { child_path(std.sys.home_dir() ?? "", ".nf") } else { given }
+}
+
+/// `$NF_BACKUP_KEEP`; a value that is not a positive integer keeps the default.
+priv fn backup_keep() -> u64 needs { std.sys.Env } {
+    let .Some(given) = std.sys.Env.var("NF_BACKUP_KEEP") else { return nf.store.BACKUP_KEEP_DEFAULT }
+    let .Some(keep) = js_integer(given, 1, MAX_INTEGER) else { return nf.store.BACKUP_KEEP_DEFAULT }
+    keep.to_u64()
+}

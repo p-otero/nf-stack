@@ -1,0 +1,160 @@
+namespace nf
+
+priv fn options_text(options: Option<Map<str, nf.contracts.OptionScalar>>) -> str {
+    let .Some(found) = options else { return "" }
+    let parts: Vec<str> = []
+    for (id, value) in found.entries() {
+        parts.push("$id=${if value is .Text(text) { text.clone() } else { nf.contracts.encode(value) }}")
+    }
+    std.text.join(parts, ",")
+}
+
+priv fn route_text(provider: str, model: str, options: Option<Map<str, nf.contracts.OptionScalar>>) -> str {
+    let chosen = options_text(options)
+    if chosen.is_empty() { "$provider $model" } else { "$provider $model ($chosen)" }
+}
+
+priv fn candidate_text(candidate: nf.contracts.PolicyCandidate) -> str {
+    route_text(candidate.provider, candidate.model, candidate.options)
+}
+
+/// The caps on live attempts, for the head of `nf policy show`.
+priv fn limits_text(limits: Option<nf.contracts.PolicyLimits>) -> str {
+    let .Some(found) = limits else { return "" }
+    let caps: Vec<str> = []
+    if found.max_writers is .Some(cap) { caps.push("writers $cap") }
+    if found.max_reviews is .Some(cap) { caps.push("reviews $cap") }
+    if found.per_route is .Some(routes) {
+        caps.push("per route ${std.text.join(["$route $cap" for (route, cap) in routes.entries()], ", ")}")
+    }
+    if caps.len() == 0 { "" } else { " · limits ${std.text.join(caps, ", ")}" }
+}
+
+/// The rules after a profile's candidates, e.g. ` · max output $$15/M · needs approval`.
+priv fn profile_rules_text(profile: nf.contracts.ProfilePolicy) -> str {
+    let rules: Vec<str> = []
+    if profile.max_input_per_m is .Some(price) { rules.push("max input $$${nf.contracts.number_text(price)}/M") }
+    if profile.max_output_per_m is .Some(price) { rules.push("max output $$${nf.contracts.number_text(price)}/M") }
+    if profile.models is .Some(models) { rules.push("models: ${std.text.join(models, ", ")}") }
+    if profile.requires_approval == .Some(true) { rules.push("needs approval") }
+    if rules.len() == 0 { "" } else { " · ${std.text.join(rules, " · ")}" }
+}
+
+priv fn profile_text(name: str, profile: nf.contracts.ProfilePolicy) -> str {
+    let candidates: Vec<str> = [candidate_text(candidate) for candidate in profile.candidates]
+    "$name: ${std.text.join(candidates, " → ")}${profile_rules_text(profile)}"
+}
+
+priv fn policy_text(policy: nf.contracts.Policy) -> str {
+    let lines: Vec<str> = [
+        "policy v${policy.version} · analysis ${policy.analysis_mode.text()} · ${policy.profiles.len()} profiles · ${policy.disabled.len()} disabled${limits_text(policy.limits)}",
+    ]
+    for (name, profile) in policy.profiles.entries() { lines.push(profile_text(name, profile)) }
+    std.text.join(lines, "\n")
+}
+
+priv fn policy_check_text(result: PolicyCheck) -> str {
+    let lines: Vec<str> = []
+    for route in result.drift.missing {
+        lines.push("${nf.contracts.route_key(route.provider, route.model)}  missing everywhere")
+    }
+    for found in result.drift.elsewhere {
+        lines.push("${nf.contracts.route_key(found.route.provider, found.route.model)}  only in ${std.text.join(found.environments, ", ")}")
+    }
+    let environments = if result.environments.len() > 0 { std.text.join(result.environments, ", ") } else { "none" }
+    lines.push("catalog: $environments · ${result.drift.missing.len()} missing · ${result.drift.elsewhere.len()} only elsewhere")
+    std.text.join(lines, "\n")
+}
+
+priv fn policy_status_text(status: PolicyStatus) -> str {
+    if status.state is .Ok && status.age_ms is .Some(_) {
+        return "policy ok · catalog checked ${nf.domain.relative_age(status.age_ms)} (${status.environment}) · ${status.drift.missing.len()} missing"
+    }
+    if status.state is .Stale {
+        return "catalog stale (>24h) — run orchestrator_capabilities and pipe it to nf policy check"
+    }
+    "catalog never checked — run orchestrator_capabilities and pipe it to nf policy check"
+}
+
+priv fn action_mark(action: ProposalAction) -> str {
+    match action {
+        .Add => "+",
+        .Keep => "=",
+        .Reorder => "~",
+        .Remove => "-",
+        .Unavailable => "!",
+        .OverCap => "x",
+    }
+}
+
+priv fn proposal_summary_text(summary: ProposalSummary) -> str {
+    "${summary.changed_profiles} profiles · ${summary.add} add · ${summary.reorder} reorder · ${summary.remove} remove · ${summary.unavailable} unavailable · ${summary.over_cap} over cap · ${summary.disabled} disabled"
+}
+
+/// `file` is where the proposal was saved.
+priv fn policy_proposal_text(proposal: PolicyProposal, file: str) -> str {
+    let out: Vec<str> = ["policy proposal · ${proposal.policy_file} · catalog ${proposal.environment}"]
+    for profile in proposal.profiles {
+        out.push("${profile.name} · ${profile.action}")
+        for candidate in profile.candidates {
+            out.push("  ${action_mark(candidate.action)} ${route_text(candidate.provider, candidate.model, candidate.options)}  ${candidate.reason}")
+        }
+    }
+    if proposal.over_cap.len() > 0 { out.push("over cap · never added to that profile") }
+    for entry in proposal.over_cap {
+        out.push("  ${entry.profile} ${entry.provider} ${entry.model}  ${entry.price}  ${entry.reason}")
+    }
+    if proposal.unclassified.len() > 0 {
+        out.push("unclassified · never added automatically; add a model traits entry to rank them")
+    }
+    for entry in proposal.unclassified { out.push("  ${entry.provider} ${entry.model}") }
+    if proposal.disabled_add.len() > 0 { out.push("disabled add: ${std.text.join(proposal.disabled_add, ", ")}") }
+    if proposal.summary.changed_profiles == 0 && proposal.summary.disabled == 0 {
+        append(mut out, ["no changes", "saved $file · nothing to apply"])
+    } else {
+        out.push(proposal_summary_text(proposal.summary))
+        out.push("saved $file · review the diff, then run nf policy apply")
+    }
+    std.text.join(out, "\n")
+}
+
+priv fn policy_apply_text(result: ApplyResult) -> str {
+    let backup = if result.backup is .Some(file) { "backup $file" } else { "created" }
+    let changes = if result.profiles.len() == 0 && result.disabled.len() == 0 {
+        "no changes"
+    } else {
+        "${result.profiles.len()} profiles · ${result.disabled.len()} disabled"
+    }
+    "applied ${result.file} · $changes · $backup"
+}
+
+/// `{"effort":"high"}`: the options to delegate with, as JavaScript writes an object with those keys.
+priv fn target_json(options: Vec<TargetOption>) -> str {
+    let chosen: Map<str, nf.contracts.OptionScalar> = Map.new()
+    for option in options { chosen.insert(option.id.clone(), option.value.clone()) }
+    let text = nf.contracts.encode(chosen)
+    if nf.contracts.parse_json(text) is .Some(ordered) { nf.contracts.encode(ordered) } else { text }
+}
+
+priv fn verdict_line(verdict: nf.domain.CandidateVerdict) -> str {
+    let route = nf.contracts.route_key(verdict.candidate.provider, verdict.candidate.model)
+    let due = if verdict.probe_due { "  probe due" } else { "" }
+    "  $route  ${verdict.reason ?? "eligible"}$due"
+}
+
+priv fn policy_resolve_text(result: PolicyResolution) -> str {
+    let due: Vec<str> = []
+    for verdict in result.verdicts {
+        if verdict.probe_due { due.push(nf.contracts.route_key(verdict.candidate.provider, verdict.candidate.model)) }
+    }
+    let out: Vec<str> = []
+    if result.eligible is .Some(chosen) && result.target is .Some(options) {
+        let price = if result.price is .Some(text) { " · $text" } else { "" }
+        out.push("${result.profile} · ${chosen.provider} ${chosen.model} · options ${target_json(options)}$price")
+    } else {
+        out.push("no eligible candidate for profile '${result.profile}' in ${result.environment}")
+        for verdict in result.verdicts { out.push(verdict_line(verdict)) }
+    }
+    if due.len() > 0 { out.push("probe due: ${std.text.join(due, ", ")}") }
+    std.text.join(out, "\n")
+}

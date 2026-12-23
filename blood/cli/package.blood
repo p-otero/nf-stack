@@ -1,0 +1,19 @@
+/// The `nf` command: arguments, help, the text and JSON of every command, and `main`.
+Package {
+    name: "nf"
+    src: "."
+    entry: "nf.main"
+    caps: [.Clock, .Env, .Fs, .Process, .Random, .Stdio]
+    ffi: Ffi { symbols: [] }
+    deps: [
+        Dep { name: "sql", source: .Blood, caps: [.Clock] }
+        Dep { name: "nf.contracts", source: .Path { path: "../contracts" }, caps: [] }
+        Dep { name: "nf.domain", source: .Path { path: "../domain" }, caps: [] }
+        Dep { name: "nf.sqlite", source: .Path { path: "../sqlite" }, allow_ffi: true, caps: [.Clock] }
+        Dep { name: "nf.store", source: .Path { path: "../store" }, allow_ffi: true, caps: [.Clock, .Fs, .Random, .Stdio] }
+    ]
+    batches: [
+        Batch { name: "tests", marks: [.Test, .Leaf], include: ["blood/cli/*_tests.blood"] }
+        Batch { name: "nf", include: ["blood/cli/*.blood", "blood/cli/commands/*.blood", "blood/cli/help/*.blood"] }
+    ]
+}

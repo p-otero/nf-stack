@@ -1,0 +1,21 @@
+namespace nf
+
+priv fn plural(count: u64, noun: str) -> str { if count == 1 { "$count $noun" } else { "$count ${noun}s" } }
+
+priv fn brief_lint_text(lint: nf.domain.BriefLintResult, source: str, worker: str) -> str {
+    if lint.added.len() == 0 {
+        let prohibitions = plural(lint.checked.to_u64(), "prohibition line")
+        return "$worker: no added constraints ($prohibitions, all quoted from $source)"
+    }
+    let lines: Vec<str> = ["$worker: ${plural(lint.added.len(), "added constraint")} not in $source:"]
+    for item in lint.added { lines.push("  line ${item.line}: ${item.text}") }
+    std.text.join(lines, "\n")
+}
+
+/// What the event of `nf brief lint --attempt` records.
+priv fn brief_lint_note(lint: nf.domain.BriefLintResult, worker: str) -> str {
+    if lint.added.len() == 0 { return "no added constraints in $worker" }
+    let findings: Vec<str> = []
+    for item in lint.added { findings.push("line ${item.line}: ${one_line(item.text)}") }
+    "${plural(lint.added.len(), "added constraint")} in $worker: ${std.text.join(findings, "; ")}"
+}

@@ -1,0 +1,94 @@
+namespace nf
+
+/// The part of nf a command waits for.
+@derive(Eq, Show, Copy)
+priv enum Missing { Store, Sources, Board }
+
+priv fn Missing.text(missing: Missing) -> str {
+    match missing {
+        .Store => "store queries",
+        .Sources => "git, T3 and policy sources",
+        .Board => "board server",
+    }
+}
+
+/// A command, or one option of it, that checks its arguments and then stops.
+priv struct Pending {
+    path: str,
+    missing: Vec<Missing>,
+}
+
+priv fn waits(path: str, missing: Vec<Missing>) -> Pending { Pending { path: path.clone(), missing: missing.clone() } }
+
+/// Every command this build cannot answer yet. Nothing else may stop with `not_ported`.
+priv fn pending_commands() -> Vec<Pending> {
+    [
+        waits("init", [.Store, .Sources]),
+        waits("project set", [.Store, .Sources]),
+        waits("coordinator register", [.Store, .Sources]),
+        waits("question ask", [.Store, .Sources]),
+        waits("question list", [.Store, .Sources]),
+        waits("question withdraw", [.Store, .Sources]),
+        waits("question answered", [.Store, .Sources]),
+        waits("status", [.Store, .Sources]),
+        waits("task add", [.Store, .Sources]),
+        waits("task list", [.Store, .Sources]),
+        waits("task show", [.Store, .Sources]),
+        waits("task next", [.Store, .Sources]),
+        waits("task set", [.Store, .Sources]),
+        waits("task approve", [.Store, .Sources]),
+        waits("task accept", [.Store, .Sources]),
+        waits("task reject", [.Store, .Sources]),
+        waits("task intervene", [.Store, .Sources]),
+        waits("task check", [.Store, .Sources]),
+        waits("task depend", [.Store, .Sources]),
+        waits("task deliver", [.Store, .Sources]),
+        waits("attempt start", [.Store, .Sources]),
+        waits("attempt update", [.Store, .Sources]),
+        waits("attempt finish", [.Store, .Sources]),
+        waits("attempt report", [.Store, .Sources]),
+        waits("attempt reconcile", [.Store, .Sources]),
+        waits("attempt attach", [.Store, .Sources]),
+        waits("attempt detach", [.Store, .Sources]),
+        waits("attempt show", [.Store, .Sources]),
+        waits("brief lint --attempt", [.Store, .Sources]),
+        waits("import", [.Store, .Sources]),
+        waits("sync", [.Store, .Sources]),
+        waits("stats", [.Store, .Sources]),
+        waits("board", [.Store, .Sources, .Board]),
+        waits("serve", [.Store, .Sources, .Board]),
+        waits("serve status", [.Board]),
+        waits("serve stop", [.Board]),
+        waits("t3 init", [.Store, .Sources]),
+        waits("policy show", [.Sources]),
+        waits("policy check", [.Store, .Sources]),
+        waits("policy propose", [.Store, .Sources]),
+        waits("policy apply", [.Sources]),
+        waits("policy status", [.Store, .Sources]),
+        waits("policy resolve", [.Store, .Sources]),
+        waits("review decide", [.Store, .Sources]),
+        waits("route block", [.Store, .Sources]),
+        waits("route unblock", [.Store]),
+        waits("route list", [.Store]),
+        waits("route probe-result", [.Store, .Sources]),
+        waits("clean", [.Store, .Sources]),
+        waits("skills link", [.Sources]),
+        waits("setup", [.Sources, .Board]),
+    ]
+}
+
+/// The one line a pending command ends with.
+priv fn not_ported(path: str) -> nf.contracts.NfError {
+    let parts: Vec<str> = []
+    for pending in pending_commands() {
+        if pending.path == path { parts = [missing.text() for missing in pending.missing] }
+    }
+    nf.contracts.NfError {
+        code: "not_ported",
+        message: "'nf $path' does not work in this build yet: it waits for the ${std.text.join(parts, ", ")}",
+    }
+}
+
+/// Where the project of the command line is resolved: a command run outside one stops here, before the
+/// checks that follow it. It has no effect until the store queries and git are wired in.
+priv fn project_here() { () }

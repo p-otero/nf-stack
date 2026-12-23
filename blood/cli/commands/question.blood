@@ -1,0 +1,52 @@
+namespace nf
+
+/// The text of `--context`, or standard input with `--context -`.
+priv fn context_text(a: Args) -> Option<str> needs { std.sys.Stdio } fails { UsageError } {
+    let given = a.text("context")
+    if given != .Some("-") { return given }
+    let .Some(input) = read_stdin() else {
+        fail UsageError { message: "--context - reads the context from stdin; pipe it" }
+    }
+    .Some(input)
+}
+
+priv fn question_ask(argv: Vec<str>) needs { std.sys.Env, std.sys.Stdio } fails { UsageError, nf.contracts.NfError } {
+    let a = parse(argv, "question ask", 0)?
+    project_here()
+    let thread = a.text("thread") ?? std.sys.Env.var("T3CODE_THREAD_ID") ?? ""
+    if thread.is_empty() {
+        fail UsageError {
+            message: "nf question ask needs --thread <id> (the asking T3 thread; $$T3CODE_THREAD_ID is unset)",
+        }
+    }
+    let _ = a.need("title")?
+    let _ = context_text(a)?
+    fail not_ported("question ask")
+}
+
+priv fn question_list(argv: Vec<str>) fails { UsageError, nf.contracts.NfError } {
+    let a = parse(argv, "question list", 0)?
+    if !a.flag("all-projects") { project_here() }
+    if a.text("state") is .Some(state) {
+        if a.flag("all") { fail UsageError { message: "--all lists every state; drop --state or --all" } }
+        let _: nf.contracts.QuestionState = nf.domain.one_of("state", .Some(state))?
+    }
+    fail not_ported("question list")
+}
+
+priv fn question_withdraw(argv: Vec<str>) fails { UsageError, nf.contracts.NfError } {
+    let a = parse(argv, "question withdraw", 1)?
+    project_here()
+    let _ = a.pos(0, "question")?
+    let _ = a.need("reason")?
+    let _ = a.actor(.Coordinator)?
+    fail not_ported("question withdraw")
+}
+
+priv fn question_answered(argv: Vec<str>) fails { UsageError, nf.contracts.NfError } {
+    let a = parse(argv, "question answered", 1)?
+    project_here()
+    let _ = a.pos(0, "question")?
+    let _ = a.actor(.Coordinator)?
+    fail not_ported("question answered")
+}

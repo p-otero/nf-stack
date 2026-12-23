@@ -1,0 +1,4 @@
+namespace nf
+
+/// The version in `packages/cli/package.json`.
+priv const VERSION: str = "0.7.1"

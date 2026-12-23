@@ -1,0 +1,35 @@
+namespace nf
+
+priv fn route_block_text(block: nf.contracts.RouteBlock) -> str {
+    let until = if block.ends_at is .Some(at) { "until $at" } else { "no reset" }
+    let evidence = if block.evidence is .Some(text) { " · $text" } else { "" }
+    "blocked ${nf.contracts.route_key(block.provider_instance_id, block.model)} · ${block.reason.text()} · $until$evidence"
+}
+
+priv fn is_past(at: Option<str>, now_ms: i64) -> bool {
+    let .Some(text) = at else { return false }
+    let .Some(ms) = nf.domain.date_ms(text) else { return false }
+    ms <= now_ms
+}
+
+/// One row of `nf route list`; `probe_due` is `nf.domain.probe_due` of the block at `now_ms`.
+priv fn route_block_line(block: nf.contracts.RouteBlock, probe_due: bool, now_ms: i64) -> str {
+    let route = nf.contracts.route_key(block.provider_instance_id, block.model)
+    let until = if block.ends_at is .Some(at) { "until $at" } else { "until unblocked" }
+    let age = nf.domain.relative_age(nf.domain.age_of(block.blocked_at, now_ms))
+    let origin = if block.source is .Auto && block.attempt is .Some(attempt) {
+        "auto $attempt"
+    } else {
+        block.source.text()
+    }
+    let expired = if is_past(block.ends_at, now_ms) { "  (expired)" } else { "" }
+    let probe = if probe_due { "  probe due" } else { "" }
+    "$route  ${block.reason.text()}  $origin  blocked $age  $until$expired$probe"
+}
+
+/// What the probe found and where the block stands.
+priv fn route_probe_text(probe: RouteProbeReport) -> str {
+    let next = if probe.probe_after is .Some(at) { "next probe after $at" } else { "unblocked" }
+    let note = if probe.note is .Some(text) { " · $text" } else { "" }
+    "probe ${probe.result.text()} ${nf.contracts.route_key(probe.provider_instance_id, probe.model)} · $next$note"
+}

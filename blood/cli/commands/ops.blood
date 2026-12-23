@@ -1,0 +1,75 @@
+namespace nf
+
+@derive(std.Json)
+priv struct BackupOutput { file: str }
+
+priv fn backup(cli: Cli, argv: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, nf.sqlite.Sys } fails { UsageError, nf.contracts.NfError } {
+    let _ = parse(argv, "backup", 0)?
+    let keep = backup_keep()
+    let program: Result<str, std.sys.IoError> = try std.sys.Process.self_path()
+    let home = normal_path(cli.home)
+    let options = nf.store.Options { home: home.clone(), keep, program: program.ok() ?? "" }
+    let database = nf.store.database(options)?
+    let file: str = try {
+        provide { nf.store.Notice.Stderr } {
+            provide { nf.sqlite.Open(database, nf.store.connection()), nf.store.Migrated(options) } {
+                nf.store.backup_store(home, keep, std.sys.Clock.wall())?
+            }
+        }
+    } catch {
+        nf.contracts.NfError { code, message } => fail nf.contracts.NfError { code, message },
+        e => fail nf.store.sql_error(e),
+    }
+    emit(cli, BackupOutput { file: file.clone() }, file)
+}
+
+priv fn import_tasks(argv: Vec<str>) fails { UsageError, nf.contracts.NfError } {
+    let _ = parse(argv, "import", 1)?
+    fail not_ported("import")
+}
+
+priv fn sync(argv: Vec<str>) fails { UsageError, nf.contracts.NfError } {
+    let a = parse(argv, "sync", 0)?
+    let source = a.text("source") ?? "all"
+    let known: Option<nf.contracts.UsageSource> = nf.contracts.parse(source)
+    if source != "all" && known is .None {
+        fail UsageError { message: "invalid --source '$source' (${sync_sources()})" }
+    }
+    fail not_ported("sync")
+}
+
+priv fn board(argv: Vec<str>) fails { UsageError, nf.contracts.NfError } {
+    let _ = parse(argv, "board", 1)?
+    fail not_ported("board")
+}
+
+priv fn t3_init(argv: Vec<str>) fails { UsageError, nf.contracts.NfError } {
+    let a = parse(argv, "t3 init", 0)?
+    let _ = port_value(a.text("port"), DEFAULT_BOARD_PORT, 1)?
+    fail not_ported("t3 init")
+}
+
+priv fn skills_link(argv: Vec<str>) fails { UsageError, nf.contracts.NfError } {
+    let _ = parse(argv, "skills link", 0)?
+    fail not_ported("skills link")
+}
+
+priv fn setup(argv: Vec<str>) fails { UsageError, nf.contracts.NfError } {
+    let _ = parse(argv, "setup", 0)?
+    fail not_ported("setup")
+}
+
+/// `--older-than`, `--keep-backups` or `--keep-boards`.
+priv fn at_least(a: Args, name: str, fallback: i64, least: i64) -> i64 fails { UsageError } {
+    let value = a.int(name)? ?? return fallback
+    if value < least { fail UsageError { message: "--$name must be at least $least" } }
+    value
+}
+
+priv fn clean(argv: Vec<str>) fails { UsageError, nf.contracts.NfError } {
+    let a = parse(argv, "clean", 0)?
+    let _ = at_least(a, "older-than", 30, 0)?
+    let _ = at_least(a, "keep-backups", 5, 1)?
+    let _ = at_least(a, "keep-boards", 10, 0)?
+    fail not_ported("clean")
+}

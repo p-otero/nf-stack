@@ -1,0 +1,32 @@
+namespace nf
+
+priv const DEFAULT_BOARD_PORT: i64 = 4646
+
+priv fn private_modes() -> Vec<str> { ["on", "off", "status"] }
+
+priv fn serve(argv: Vec<str>) fails { UsageError, nf.contracts.NfError } {
+    let a = parse(argv, "serve", 0)?
+    if a.text("private") is .Some(mode) {
+        if a.has("port") || a.flag("background") {
+            fail UsageError {
+                message: "--private takes no --port or --background: it follows the board's port",
+            }
+        }
+        if !private_modes().contains(mode) {
+            fail UsageError { message: "--private takes ${std.text.join(private_modes(), "|")}, not '$mode'" }
+        }
+    } else {
+        let _ = port_value(a.text("port"), DEFAULT_BOARD_PORT, 0)?
+    }
+    fail not_ported("serve")
+}
+
+priv fn serve_status(argv: Vec<str>) fails { UsageError, nf.contracts.NfError } {
+    let _ = parse(argv, "serve status", 0)?
+    fail not_ported("serve status")
+}
+
+priv fn serve_stop(argv: Vec<str>) fails { UsageError, nf.contracts.NfError } {
+    let _ = parse(argv, "serve stop", 0)?
+    fail not_ported("serve stop")
+}

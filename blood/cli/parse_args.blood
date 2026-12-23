@@ -1,0 +1,137 @@
+namespace nf
+
+@derive(Eq, Copy, Show)
+pub enum OptionType {
+    Text,
+    Texts,
+    Flag,
+}
+
+@derive(Eq, Show)
+pub struct OptionSpec {
+    pub name: str,
+    pub kind: OptionType,
+}
+
+/// One option as it was given: `value` is none for a flag.
+@derive(Eq, Show)
+priv struct Given {
+    name: str,
+    value: Option<str>,
+}
+
+/// A word of the command line, as Node's `parseArgs` reads it.
+priv enum Token {
+    Option { raw: str, name: str, value: Option<str>, inline: bool },
+    Positional(str),
+    Refused { message: str },
+}
+
+priv struct Parsed {
+    given: Vec<Given>,
+    positionals: Vec<str>,
+}
+
+priv fn option_named(spec: [OptionSpec], name: str) -> Option<OptionType> {
+    for option in spec {
+        if option.name == name { return .Some(option.kind) }
+    }
+    .None
+}
+
+priv fn takes_text(spec: [OptionSpec], name: str) -> bool { option_named(spec, name) is .Some(.Text | .Texts) }
+
+/// `--name=value` split at its `=`. Node looks for the `=` from the fourth character on, so `--=x`
+/// is an option named `=x`.
+priv fn inline_value(word: str) -> Option<(str, str)> {
+    if word.len() < 4 { return .None }
+    let at = word[2..].find("=") ?? return .None
+    if at == 0 {
+        if !word[3..].contains("=") { return .None }
+        return .Some(("", word[3..].clone()))
+    }
+    .Some((word[2..2 + at].clone(), word[3 + at..].clone()))
+}
+
+priv fn hex_unit(unit: u32) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_hex(unit.to_u64(), 4, .Lower)
+    out.to_str() ?? ""
+}
+
+/// No nf option has a short form, so Node refuses a word like `-abc` at its first letter, which is one
+/// UTF-16 unit.
+priv fn refused_short(word: str) -> str {
+    let first = std.text.scalar_at(word, 1)
+    let short = "-${nf.domain.utf16_slice(word, 1, 2)}"
+    let quoted = if first > 0xffff { "\"-\\u${hex_unit(0xd800 + ((first - 0x10000) >> 10))}\"" } else { nf.contracts.encode(short) }
+    unknown_option(short, quoted)
+}
+
+priv fn tokens(words: Vec<str>, spec: [OptionSpec]) -> Vec<Token> {
+    let out: Vec<Token> = []
+    let at = 0u64
+    while at < words.len() {
+        let word = words[at].clone()
+        at += 1
+        if word == "--" {
+            while at < words.len() {
+                out.push(.Positional(words[at].clone()))
+                at += 1
+            }
+            break
+        }
+        if word.len() < 2 || !word.starts_with("-") {
+            out.push(.Positional(word))
+        } else if !word.starts_with("--") {
+            out.push(.Refused { message: refused_short(word) })
+        } else if inline_value(word) is .Some((name, value)) {
+            out.push(.Option { raw: "--$name", name: name.clone(), value: .Some(value.clone()), inline: true })
+        } else {
+            let name: str = word[2..].clone()
+            let value: Option<str> = .None
+            if takes_text(spec, name) && at < words.len() {
+                value = .Some(words[at].clone())
+                at += 1
+            }
+            out.push(.Option { raw: word, name, value, inline: false })
+        }
+    }
+    out
+}
+
+priv fn unknown_option(raw: str, quoted: str) -> str {
+    "Unknown option '$raw'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- $quoted"
+}
+
+/// Why Node refuses this option, in its words.
+priv fn refusal(spec: [OptionSpec], raw: str, name: str, value: Option<str>, inline: bool) -> Option<str> {
+    let .Some(kind) = option_named(spec, name) else { return .Some(unknown_option(raw, nf.contracts.encode(raw))) }
+    if kind is .Flag { return if value is .Some(_) { .Some("Option '--$name' does not take an argument") } else { .None } }
+    let .Some(text) = value else { return .Some("Option '--$name <value>' argument missing") }
+    if !inline && text.len() > 1 && text.starts_with("-") { return .Some("Option '$raw' argument is ambiguous.") }
+    .None
+}
+
+priv fn first_line(text: str) -> str {
+    let end = text.find("\n") ?? text.len()
+    text[..end].clone()
+}
+
+/// Node's `parseArgs` in strict mode with positionals, and the first line of its errors.
+priv fn parse_args(words: Vec<str>, spec: [OptionSpec]) -> Parsed fails { UsageError } {
+    let out = Parsed { given: [], positionals: [] }
+    for token in move tokens(words, spec) {
+        match move token {
+            .Positional(text) => out.positionals.push(text),
+            .Refused { message } => fail UsageError { message: first_line(message) },
+            .Option { raw, name, value, inline } => {
+                if refusal(spec, raw, name, value, inline) is .Some(message) {
+                    fail UsageError { message: first_line(message) }
+                }
+                out.given.push(Given { name, value })
+            }
+        }
+    }
+    out
+}

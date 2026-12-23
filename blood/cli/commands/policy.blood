@@ -1,0 +1,66 @@
+namespace nf
+
+priv struct Catalog {
+    text: str,
+    source: str,
+}
+
+priv fn read_catalog(file: Option<str>) -> Catalog needs { std.sys.Fs, std.sys.Stdio } fails { UsageError, nf.contracts.NfError } {
+    let .Some(path) = file else {
+        let .Some(text) = read_stdin() else {
+            fail UsageError {
+                message: "no catalog to check: pipe the orchestrator_capabilities JSON on stdin or pass --file",
+            }
+        }
+        return Catalog { text, source: "stdin" }
+    }
+    let .Some(text) = read_file(path) else {
+        fail nf.contracts.NfError { code: "bad_catalog", message: "$path cannot be read" }
+    }
+    Catalog { text, source: path.clone() }
+}
+
+priv fn policy_show(argv: Vec<str>) fails { UsageError, nf.contracts.NfError } {
+    let _ = parse(argv, "policy show", 1)?
+    fail not_ported("policy show")
+}
+
+priv fn policy_check(argv: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { UsageError, nf.contracts.NfError } {
+    let a = parse(argv, "policy check", 0)?
+    let _ = read_catalog(a.text("file"))?
+    fail not_ported("policy check")
+}
+
+priv fn policy_propose(argv: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { UsageError, nf.contracts.NfError } {
+    let a = parse(argv, "policy propose", 0)?
+    let _ = read_catalog(a.text("file"))?
+    fail not_ported("policy propose")
+}
+
+priv fn policy_apply(cli: Cli, argv: Vec<str>) needs { std.sys.Fs } fails { UsageError, nf.contracts.NfError } {
+    let a = parse(argv, "policy apply", 0)?
+    let file = a.text("file") ?? child_path(cli.home, "policy.proposal.json")
+    if read_file(file) is .None {
+        fail nf.contracts.NfError {
+            code: "no_proposal",
+            message: "$file not found; run 'nf policy propose' first (or pass --file)",
+        }
+    }
+    fail not_ported("policy apply")
+}
+
+priv fn policy_status(argv: Vec<str>) fails { UsageError, nf.contracts.NfError } {
+    let _ = parse(argv, "policy status", 0)?
+    fail not_ported("policy status")
+}
+
+priv fn policy_resolve(argv: Vec<str>) fails { UsageError, nf.contracts.NfError } {
+    let a = parse(argv, "policy resolve", 1)?
+    let _ = a.pos(0, "profile")?
+    for ref in a.texts("exclude") {
+        if nf.contracts.parse_route_ref(ref) is .None {
+            fail UsageError { message: "--exclude takes provider:model, got '$ref'" }
+        }
+    }
+    fail not_ported("policy resolve")
+}

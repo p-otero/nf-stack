@@ -1,0 +1,80 @@
+namespace nf
+
+/// One `nf skills link` or `nf setup` row: the action, its target and where that points.
+priv fn link_result_text(result: LinkResult) -> str {
+    let detail = if result.note is .Some(note) { "  ($note)" } else { " -> ${result.source}" }
+    "${pad_end(result.action, 12)} ${result.target}$detail"
+}
+
+priv fn source_line(source: nf.contracts.SourceSyncResult, verb: str) -> str {
+    let name = source.source.text()
+    if source.status is .Failed { return "$name: failed: ${source.error ?? "unknown error"}" }
+    let parts: Vec<str> = [
+        "${source.seen} seen",
+        "${source.inserted} $verb",
+        "${source.updated} updated",
+        "${source.skipped} skipped",
+        "${source.attributed} attributed",
+        "${source.coordination} coordination",
+        "${source.unattributed} unattributed",
+    ]
+    if source.duplicates > 0 { parts.push("${source.duplicates} replayed") }
+    if source.spawns > 0 { parts.push("${source.spawns} spawns") }
+    "$name: ${std.text.join(parts, ", ")}"
+}
+
+priv fn sync_text(result: nf.contracts.SyncResult) -> str {
+    let verb = if result.dry_run { "would insert" } else { "inserted" }
+    let lines: Vec<str> = [source_line(source, verb) for source in result.sources]
+    lines.push("total: ${result.seen} seen, ${result.inserted} $verb, ${result.updated} updated, ${result.skipped} skipped, ${result.attributed} attributed")
+    if result.price_sources.len() > 0 { lines.push("prices: ${nf.domain.price_source_text(result.price_sources)}") }
+    for source in result.sources {
+        for warning in source.warnings { lines.push("warning (${source.source.text()}): $warning") }
+    }
+    for warning in result.warnings { lines.push("warning: $warning") }
+    std.text.join(lines, "\n")
+}
+
+priv fn state_words(state: nf.contracts.QuestionState) -> str {
+    match state {
+        .Waiting => "waiting",
+        .Answered => "answered on the board",
+        .AnsweredInChat => "answered in chat",
+        .Withdrawn => "withdrawn",
+    }
+}
+
+priv fn answer_of(question: nf.contracts.Question) -> Option<str> {
+    if question.answer_option is .Some(chosen) {
+        for option in question.options {
+            if option.id != chosen { continue }
+            let .Some(text) = question.answer_text else { return .Some(option.label.clone()) }
+            return .Some("${option.label} ($text)")
+        }
+    }
+    question.answer_text.clone()
+}
+
+priv fn question_line(question: nf.contracts.Question) -> str {
+    let blocks = if question.blocks.len() == 0 { "" } else { "  blocks ${std.text.join(question.blocks, ",")}" }
+    let head = "${question.key}  ${state_words(question.state)}  ${question.title}$blocks"
+    if answer_of(question) is .Some(answer) { return "$head\n  answer: $answer" }
+    if question.close_reason is .Some(reason) { return "$head\n  reason: $reason" }
+    head
+}
+
+/// A `nf review decide` line, with the range, collisions and note paths it found underneath.
+priv fn review_decision_text(key: str, decision: nf.contracts.ReviewDecision) -> str {
+    let verb = if decision.review { "review" } else { "skip" }
+    let out: Vec<str> = ["$key  $verb  ${decision.rule}  ${decision.diff_lines} diff lines  ${decision.reason}"]
+    let base: Option<str> = decision.base.clone() ?? .None
+    let head: Option<str> = decision.head.clone() ?? .None
+    if base is .Some(from) && head is .Some(to) { out.push("base $from head $to") }
+    for collision in decision.module_collisions.clone() ?? [] {
+        out.push("module collision ${collision.module}: ${std.text.join(collision.paths, ", ")}")
+    }
+    if decision.touched_note_paths.len() > 0 {
+        out.push("note paths: ${std.text.join(decision.touched_note_paths, ", ")}")
+    }
+    std.text.join(out, "\n")
+}

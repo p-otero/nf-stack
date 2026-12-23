@@ -1,0 +1,12 @@
+namespace nf
+
+/// Nothing when both agree, or a block that says what was found.
+priv fn differs(what: str, found: str, wanted: str) -> str {
+    if found == wanted { "" } else { "\n[$what]\n  found  $found\n  wanted $wanted" }
+}
+
+priv fn read<T: std.Json>(json: str) -> T {
+    try { std.json.decode<T>(json)? } catch { _ => assert false }
+}
+
+priv fn read_all<T: std.Json>(rows: Vec<str>) -> Vec<T> { [read<T>(row) for row in rows] }

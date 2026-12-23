@@ -1,0 +1,7 @@
+namespace nf
+
+test "a coordinator row without tasks of a profile and one of tasks without any read differently" {
+    assert profile_cell(.None) == UNKNOWN
+    assert profile_cell(.Some(.None)) == "(no profile)"
+    assert profile_cell(.Some(.Some("deep"))) == "deep"
+}

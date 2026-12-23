@@ -1,0 +1,40 @@
+namespace nf
+
+priv fn route_block(argv: Vec<str>) fails { UsageError, nf.contracts.NfError } {
+    let a = parse(argv, "route block", 0)?
+    let _ = a.need("provider")?
+    let _ = a.need("model")?
+    let _: nf.contracts.RouteBlockReason = nf.domain.one_of("block reason", a.text("reason"))?
+    if a.text("reset-at") is .Some(reset_at) {
+        if nf.domain.parse_date(reset_at) is .None {
+            fail UsageError { message: "--reset-at must be an ISO 8601 date, got '$reset_at'" }
+        }
+    }
+    fail not_ported("route block")
+}
+
+priv fn route_unblock(argv: Vec<str>) fails { UsageError, nf.contracts.NfError } {
+    let a = parse(argv, "route unblock", 0)?
+    if a.flag("all") {
+        if a.has("provider") || a.has("model") {
+            fail UsageError { message: "use --all alone, or --provider with --model" }
+        }
+    } else if !a.has("provider") || !a.has("model") {
+        fail UsageError { message: "missing --provider/--model, or --all" }
+    }
+    fail not_ported("route unblock")
+}
+
+priv fn route_list(argv: Vec<str>) fails { UsageError, nf.contracts.NfError } {
+    let _ = parse(argv, "route list", 0)?
+    fail not_ported("route list")
+}
+
+priv fn route_probe_result(argv: Vec<str>) fails { UsageError, nf.contracts.NfError } {
+    let a = parse(argv, "route probe-result", 1)?
+    let _ = a.need("provider")?
+    let _ = a.need("model")?
+    let answer = a.pos(0, "ok|fail")?
+    let _: nf.contracts.RouteProbeResult = nf.domain.one_of("probe result", .Some(answer))?
+    fail not_ported("route probe-result")
+}
