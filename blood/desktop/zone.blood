@@ -1,0 +1,61 @@
+/// The machine's time zone as its changes of offset, from the ICU that ships with Windows: the names and
+/// dates are the ones a browser gives.
+namespace nf.desktop
+
+pub shareable extern service Zones {
+    priv fn own_name(@ptr mut name: [u16], capacity: i32, @ptr mut status: [i32]) -> i32 = "ucal_getDefaultTimeZone";
+    priv fn open(@ptr zone: [u16], len: i32, @ptr locale: [u8], kind: i32, @ptr mut status: [i32]) -> u64 = "ucal_open";
+    priv fn close(calendar: u64) = "ucal_close";
+    priv fn go(calendar: u64, ms: f64, @ptr mut status: [i32]) = "ucal_setMillis";
+    priv fn get(calendar: u64, field: i32, @ptr mut status: [i32]) -> i32 = "ucal_get";
+    priv fn change(calendar: u64, way: i32, @ptr mut ms: [f64], @ptr mut status: [i32]) -> i8 = "ucal_getTimeZoneTransitionDate";
+    priv fn label(calendar: u64, kind: i32, @ptr locale: [u8], @ptr mut name: [u16], capacity: i32, @ptr mut status: [i32]) -> i32 = "ucal_getTimeZoneDisplayName";
+}
+
+priv const NAME_UNITS: u64 = 128u64
+priv const GREGORIAN: i32 = 1i32
+priv const ZONE_OFFSET: i32 = 15i32
+priv const DST_OFFSET: i32 = 16i32
+priv const NEXT_CHANGE: i32 = 0i32
+priv const SHORT_STANDARD: i32 = 1i32
+priv const SHORT_DST: i32 = 3i32
+/// 2020-01-01, before any board.
+priv const ZONE_FROM_MS: i64 = 1_577_836_800_000
+priv const ZONE_AHEAD_MS: i64 = 63_244_800_000
+
+priv fn units_text(units: Vec<u16>, len: i32) -> str {
+    if len <= 0i32 || len.to_u64() >= NAME_UNITS { return "" }
+    std.utf16.utf16_to_utf8_lossy(units.slice(0u64, len.to_u64()))
+}
+
+/// The offset and the short name at `ms`.
+priv fn span_at(calendar: u64, ms: i64) -> nf.view.ZoneSpan needs { Zones } {
+    let locale: [u8; 3] = [101u8, 110u8, 0u8]
+    let status: [i32; 1] = [0i32]
+    Zones.go(calendar, ms.to_f64(), mut status)
+    let summer = Zones.get(calendar, DST_OFFSET, mut status)
+    let offset = Zones.get(calendar, ZONE_OFFSET, mut status) + summer
+    let name: Vec<u16> = Vec.filled(NAME_UNITS, 0u16)
+    let len = Zones.label(calendar, if summer == 0i32 { SHORT_STANDARD } else { SHORT_DST }, locale, mut name.slice_mut(0u64, NAME_UNITS), NAME_UNITS.to_i32(), mut status)
+    let label = units_text(name, len)
+    nf.view.ZoneSpan { from_ms: ms, offset_minutes: offset.to_i64() / 60_000, label: if label == "" || label.starts_with("GMT") { .None } else { .Some(move label) } }
+}
+
+/// UTC when Windows does not say.
+fn machine_zone(now_ms: i64) -> nf.view.Zone needs { Zones } {
+    let locale: [u8; 3] = [101u8, 110u8, 0u8]
+    let status: [i32; 1] = [0i32]
+    let units: Vec<u16> = Vec.filled(NAME_UNITS, 0u16)
+    let len = Zones.own_name(mut units.slice_mut(0u64, NAME_UNITS), NAME_UNITS.to_i32(), mut status)
+    let name = units_text(units, len)
+    if status[0] > 0i32 || name == "" { return nf.view.Zone.utc() }
+    let calendar = Zones.open(units.view_of(), len, locale, GREGORIAN, mut status)
+    if status[0] > 0i32 || calendar == 0u64 { return nf.view.Zone.utc() }
+    defer { Zones.close(calendar) }
+    let spans: Vec<nf.view.ZoneSpan> = [span_at(calendar, ZONE_FROM_MS)]
+    let at: [f64; 1] = [ZONE_FROM_MS.to_f64()]
+    while Zones.change(calendar, NEXT_CHANGE, mut at, mut status) != 0i8 && status[0] <= 0i32 && at[0].to_i64() < now_ms + ZONE_AHEAD_MS {
+        spans.push(span_at(calendar, at[0].to_i64()))
+    }
+    nf.view.Zone { name: if name == "Etc/UTC" { "UTC" } else { move name }, spans }
+}

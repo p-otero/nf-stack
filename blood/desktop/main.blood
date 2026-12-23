@@ -1,5 +1,5 @@
 /// NF's board in a native window. It shows the board of `--server ADDRESS`, or of the server of `$NF_HOME`,
-/// or the picture of a board in `--board FILE`; `--project`, `--fonts`, `--settings` and `--scheme light|dark` replace the defaults.
+/// or the picture of a board in `--board FILE`; `--project`, `--fonts`, `--settings` `--browser` and `--scheme light|dark` replace the defaults.
 namespace nf.desktop
 
 @derive(Copy, Eq, Show)
@@ -75,7 +75,7 @@ priv fn copy(mut r: ui.app.Runner<Win, nf.page.Msg>, text: str) needs { ui.Windo
 }
 
 /// Ctrl+C belongs to a field while it has the keyboard, and a copy is shown for a moment.
-priv fn follow_copying(mut r: ui.app.Runner<Win, nf.page.Msg>, mut c: Copying) needs { ui.WindowHost } {
+priv fn follow_copying(mut r: ui.app.Runner<Win, nf.page.Msg>, s: nf.page.State, mut c: Copying) needs { ui.WindowHost } {
     let .Some(at) = r.find_slot(Win {}) else { return }
     let slot = r.take_slot(at)
     let .Some(own) = move slot else { return }
@@ -88,10 +88,60 @@ priv fn follow_copying(mut r: ui.app.Runner<Win, nf.page.Msg>, mut c: Copying) n
     r.restore_slot(at, move own)
     let over = c.marks.len() > 0u64 && r.now_ns() > c.until_ns
     if over { c.marks.clear() }
-    if over || typing != c.typing {
+    let area = area_of(s)
+    if over || typing != c.typing || area != c.area {
         c.typing = typing
+        c.area = move area
         r.invalidate(Win {})
     }
+}
+
+/// The text area with the keyboard, by the name of its draft.
+priv fn area_of(s: nf.page.State) -> str {
+    for (name, draft) in s.pieces.drafts { if draft.focused { return "$name" } }
+    ""
+}
+
+/// Where the selection of the field with the keyboard starts and ends.
+priv fn selection(mut r: ui.app.Runner<Win, nf.page.Msg>) -> Option<ui.FieldSelection> {
+    let .Some(at) = r.find_slot(Win {}) else { return .None }
+    let slot = r.take_slot(at)
+    let .Some(own) = move slot else { return .None }
+    let focused = own.session.scene.focused()
+    let found: Option<ui.FieldSelection> = .None
+    for i in 0u64..own.session.scene.slab.v.fields.len() {
+        let field = own.session.scene.slab.v.fields[i]
+        if field.id == focused { found = .Some(field.selection) }
+    }
+    r.restore_slot(at, move own)
+    found
+}
+
+/// The clipboard's keys in a text area.
+priv fn on_lines(mut r: ui.app.Runner<Win, nf.page.Msg>, mut s: nf.page.State, act: str) needs { ui.WindowHost } {
+    let name = area_of(s)
+    let .Some(from) = selection(mut r) else { return }
+    let change = nf.page.area.Change { operation: .Cut, anchor: from.anchor, caret: from.caret, text: "", time_ns: r.now_ns(), basis: .None }
+    if act == PASTE {
+        let text = ""
+        let _ = r.with_window(Win {}) { mut own => if own.clipboard_read() is .Some(found) { text = "$found" } }
+        change.operation = .Paste
+        change.text = text.replace("\r\n", "\n").replace("\r", "\n")
+    } else {
+        let selected = ""
+        for (own, draft) in s.pieces.drafts { if own == name { selected = draft.selected() } }
+        if selected == "" { return }
+        copy(mut r, selected.replace("\n", "\r\n"))
+        if act == COPY { return }
+    }
+    let _ = r.send(mut s, Win {}, .Piece(.Write(name, .Edit(change.clone()))), nf.page.on)
+}
+
+/// A link of the page, or one of the window's own keys.
+priv fn follow_link(mut r: ui.app.Runner<Win, nf.page.Msg>, mut s: nf.page.State, mut f: Frame, href: str, browser: Option<str>) needs { Links, ui.WindowHost } {
+    if href == HERE || href == UP_TO { copy_pointed(mut r, mut f, href == UP_TO) }
+    if href == COPY || href == CUT || href == PASTE { on_lines(mut r, mut s, href) }
+    let _ = open_link(href, browser)
 }
 
 /// Gives the page what came from the server.
@@ -107,11 +157,13 @@ priv fn idle_ms(feed: nf.words.feed.Feed, choices: Choices, now_ms: i64) -> u64 
     std.num.max<i64>(std.num.min<i64>(rest, most), 1).to_u64()
 }
 
+priv fn wall_ms() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000 }
+
 priv const ANSWER_WAIT_MS: u64 = 16u64
 /// A decision on its way when the window closes has this long to reach the server.
 priv const LAST_WAIT_NS: u64 = 2_000_000_000u64
 
-priv fn run(place: Place) needs { Online, Registry, Windows, std.sys.Env, std.sys.Process, std.tasks.Tasks, ui.WindowHost } {
+priv fn run(place: Place) needs { Links, Online, Registry, Windows, Zones, std.sys.Env, std.sys.Process, std.tasks.Tasks, ui.WindowHost } {
     let line = Line.open()
     scope {
         let first = fork { line.carry(place) }
@@ -129,15 +181,20 @@ priv fn run(place: Place) needs { Online, Registry, Windows, std.sys.Env, std.sy
     line.release()
 }
 
-priv fn show(place: Place, line: Line) needs { Registry, Windows, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, ui.WindowHost } {
+priv fn show(place: Place, line: Line) needs { Links, Registry, Windows, Zones, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, ui.WindowHost } {
     let theme_key = option("--theme-key") ?? PERSONALIZE
     let pictures = option("--pictures") ?? "."
+    let browser = option("--browser")
     let state = nf.page.State.open(option("--project"))
     let choices = Choices.open(settings_file())
     choices.give(mut state)
     if option("--scheme") is .Some(name) { state.scheme = scheme_named(name) }
     state.system_dark = windows_dark(theme_key)
-    let feed = nf.words.feed.Feed.open(!(place is .Picture(_)))
+    let live = !(place is .Picture(_))
+    state.inbox.live = live
+    state.telemetry.live = live
+    state.zone = machine_zone(wall_ms())
+    let feed = nf.words.feed.Feed.open(live)
     let look_at: u64 = 0u64
     let own_handle: u64 = 0u64
     let process = std.sys.Process.pid()
@@ -159,8 +216,8 @@ priv fn show(place: Place, line: Line) needs { Registry, Windows, std.sys.Clock,
             feed.see(!minimized(own_handle))
         }
         load_pictures(mut r, mut f, pictures)
-        follow_copying(mut r, mut f.copying)
-        let now_ms = (std.sys.Clock.now() / 1_000_000u64).to_i64()
+        follow_copying(mut r, state, mut f.copying)
+        let now_ms = wall_ms()
         while line.told.try_recv() is .Ok(own) { feed.answer(own.id, own.status, own.body, now_ms) }
         hear(mut r, mut state, mut feed)
         for errand in feed.turn(mut state, now_ms) {
@@ -168,7 +225,7 @@ priv fn show(place: Place, line: Line) needs { Registry, Windows, std.sys.Clock,
                 .Send { request } => { let _ = line.asks.try_send(request.clone()) }
                 .Copy { text } => copy(mut r, text),
                 .Keep { key, value } => choices.keep(key, value, now_ms),
-                .Link { href } => if href == HERE || href == UP_TO { copy_pointed(mut r, mut f, href == UP_TO) },
+                .Link { href } => follow_link(mut r, mut state, mut f, href, browser),
                 _ => {},
             }
         }
@@ -192,6 +249,6 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Proc
         return if good { 0u8 } else { 1u8 }
     }
     let place = place_named(option("--board"), option("--server"), nf_home())
-    provide { std.tasks.PoolTasks, std.sys.Net.Live, std.sys.Poll.Live, std.sys.TlsRoots.Live, std.sys.Dns.Live, http.DnsLookup, ui.WindowHost, Registry, Windows } { run(place) }
+    provide { std.tasks.PoolTasks, std.sys.Net.Live, std.sys.Poll.Live, std.sys.TlsRoots.Live, std.sys.Dns.Live, http.DnsLookup, ui.WindowHost, Links, Registry, Windows, Zones } { run(place) }
     0u8
 }

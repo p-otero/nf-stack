@@ -1,9 +1,13 @@
 /// Copying in the window, where `pkg/ui` has no text selection outside a field: Ctrl+C copies the
-/// text or line of code under the pointer, Ctrl+Shift+C goes on from there to the pointer.
+/// text or line of code under the pointer, Ctrl+Shift+C goes on from there to the pointer. In a text
+/// area the window has the clipboard's keys too, as `pkg/ui` makes a line break of a field a space.
 namespace nf.desktop
 
 priv const HERE: str = "copy-here"
 priv const UP_TO: str = "copy-up-to"
+priv const COPY: str = "copy-lines"
+priv const CUT: str = "cut-lines"
+priv const PASTE: str = "paste-lines"
 priv const SHOWN_NS: u64 = 700_000_000u64
 
 struct Copying {
@@ -14,14 +18,24 @@ struct Copying {
     until_ns: u64 = 0u64
     /// A field has the keyboard and keeps its own Ctrl+C.
     typing: bool = false
+    /// The text area that has the keyboard, by the name of its draft.
+    area: str = ""
 }
 
 fn Copying.empty() -> Copying { Copying { text: nf.words.TextFrame.empty() } }
 
+/// The keys hang from a layer of their own over the page: a dialog keeps those of what is under it.
 fn Copying.keys(c: Copying, mut v: ui.View<nf.page.Msg>) {
-    if c.typing { return }
-    v.key(.Char { ch: 'c' }, ui.Mods { cmd: true }, .Link(HERE))
-    v.key(.Char { ch: 'c' }, ui.Mods { cmd: true, shift: true }, .Link(UP_TO))
+    v.stack("copying", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: false }) }) { mut v =>
+        if c.area != "" {
+            v.key(.Char { ch: 'c' }, ui.Mods { cmd: true }, .Link(COPY))
+            v.key(.Char { ch: 'x' }, ui.Mods { cmd: true }, .Link(CUT))
+            v.key(.Char { ch: 'v' }, ui.Mods { cmd: true }, .Link(PASTE))
+        } else if !c.typing {
+            v.key(.Char { ch: 'c' }, ui.Mods { cmd: true }, .Link(HERE))
+            v.key(.Char { ch: 'c' }, ui.Mods { cmd: true, shift: true }, .Link(UP_TO))
+        }
+    }
 }
 
 /// Shows for a moment what was copied.
