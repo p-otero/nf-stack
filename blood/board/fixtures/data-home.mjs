@@ -85,6 +85,7 @@ function boxRepository(dir) {
   put(tree, "logo.bin", Buffer.from([9, 0, 9]));
   git(tree, "mv", "src/merged.ts", "src/moved.ts");
   rmSync(join(tree, "src/components/card.tsx"));
+  for (const tag of ["v1.9.0", "v1.10.0"]) git(root, "tag", tag, "v1.0.0^{commit}");
   git(root, "worktree", "add", "-q", "--detach", join(dir, "box-loose"), "v1.0.0");
   const inner = join(root, "tools", "inner");
   mkdirSync(inner, { recursive: true });
@@ -114,7 +115,7 @@ function ghAnswers(dir) {
   mkdirSync(dir);
   const answer = (name, value) => writeFileSync(join(dir, `${name}.json`), typeof value === "string" ? value : JSON.stringify(value));
   const pull = (number, state, head, base = "main", isDraft = false) => ({ number, url: `https://github.com/example/box/pull/${number}`, state, isDraft, baseRefName: base, headRefName: head, mergedAt: state === "MERGED" ? "2026-11-25T10:00:00Z" : null });
-  answer("pr-list-repo-example-box", [pull(9, "OPEN", "feat/tree", "main", true), pull(7, "MERGED", "feat/squash", "develop"), pull(5, "OPEN", "feat/open"), pull(4, "CLOSED", "feat/open"), pull(3, "MERGED", "feat/merged")]);
+  answer("pr-list-repo-example-box", [pull(9, "OPEN", "feat/tree", "main", true), pull(8, "CLOSED", "feat/tree"), pull(7, "MERGED", "feat/squash", "develop"), pull(5, "OPEN", "feat/open"), pull(4, "CLOSED", "feat/open"), pull(3, "MERGED", "feat/merged")]);
   answer("pr-view-https-github-com-example-box-pull-2-json", { state: "CLOSED", isDraft: false, baseRefName: "main" });
   answer("pr-list-repo-example-amber-app", "not JSON");
   answer("auth-token-user-example", "gho_invented\n");
@@ -180,11 +181,12 @@ export async function dataHome(dir) {
   await nfIn(box.root, "coord-1")("init", "--prefix", "BX");
   const nf = nfIn(home, "coord-1");
   await nf("coordinator", "register", "--thread", "coord-1");
-  writeFileSync(join(home, "projects", "BX.yaml"), "stages:\n  dev: { branch: develop, label: Dev, tone: info }\n  release: { tag: 'v*' }\nui:\n  themes: [light, dark]\n  review:\n    paths: ['src/components/**']\n    maxChangedLines: 20\n");
+  const config = (themes) => writeFileSync(join(home, "projects", "BX.yaml"), `stages:\n  dev: { branch: develop, label: Dev, tone: info }\n  release: { tag: 'v*' }\nui:\n  themes: [${themes}]\n  review:\n    paths: ['src/components/**']\n    maxChangedLines: 20\n`);
+  config("light, dark");
 
   let made = 0;
   /** A task with one finished attempt on `branch`, left in `status`. */
-  const work = async (title, { branch, commits = [], pr, ui = false, worktree, status = "review", thread, verdict } = {}) => {
+  const work = async (title, { branch, commits = [], pr, ui = false, worktree, status = "review", thread, verdict, reviewBranch, themes = ["light", "dark"] } = {}) => {
     made += 1;
     const key = `BX-${String(made).padStart(3, "0")}`;
     await nf("task", "add", "--title", title, "--goal", `Goal of ${title}`, "--acceptance", "it works", "--acceptance", "it's \"quoted\" & <safe>", ...(ui ? ["--ui"] : []));
@@ -195,7 +197,7 @@ export async function dataHome(dir) {
     writeFileSync(join(dir, "report.md"), `RESULT: ${title}\n\n- item ñ\n\`\`\`ts\nconst x = 1;\n\`\`\`\n`);
     await nf("attempt", "report", attempt, "--kind", "result", "--file", join(dir, "report.md"), "--check", "1=cmd: bun test");
     if (ui) {
-      for (const theme of ["light", "dark"]) {
+      for (const theme of themes) {
         for (const name of ["card", "menu ñ"]) {
           writeFileSync(join(dir, "shot.png"), Buffer.concat([PNG, Buffer.from(theme + name + key)]));
           await nf("attempt", "attach", attempt, "--file", join(dir, "shot.png"), "--kind", "screenshot", "--theme", theme, "--name", name);
@@ -208,6 +210,7 @@ export async function dataHome(dir) {
     await nf("attempt", "finish", attempt, "--status", "succeeded", "--outcome", `${title} is done`);
     if (verdict !== undefined) {
       const review = (await nf("attempt", "start", key, "--kind", "review", "--mechanism", "delegate_task", "--provider", "codex", "--model", "gpt-x", "--reason", "fixture")).split(/\s+/)[0];
+      if (reviewBranch !== undefined) await nf("attempt", "update", review, "--branch", reviewBranch);
       await nf("attempt", "finish", review, "--status", "succeeded", "--verdict", verdict, "--reviewed-head", commits.at(-1), "--outcome", "Reviewed");
     }
     if (status !== "review") await nf("task", "set", key, "--status", status, "--reason", "fixture", "--override");
@@ -218,13 +221,13 @@ export async function dataHome(dir) {
   await work("Open pull request with a large UI change", { branch: "feat/open", commits: [box.open, box.ahead], pr: "https://github.com/example/box/pull/5", ui: true, thread: "thread-open" });
   await work("Squashed", { branch: "feat/squash", commits: [box.squash.slice(0, 10)], status: "done" });
   await work("Branch that is gone", { branch: "feat/gone", commits: [box.gone] });
-  await work("In its worktree", { branch: "feat/tree", commits: [box.treeHead], worktree: box.tree, verdict: "accept" });
+  await work("In its worktree", { branch: "feat/tree", commits: [box.treeHead], worktree: box.tree, verdict: "accept", reviewBranch: "feat/open" });
   await work("An old pull request", { branch: "feat/old", commits: [box.base], pr: "https://github.com/example/box/pull/2" });
   await work("Review asks for changes", { branch: "feat/merged", commits: [box.merged], verdict: "changes" });
   await work("To accept", { branch: "feat/merged", commits: [box.merged] });
   await work("To accept with a comment", { branch: "feat/merged", commits: [box.merged] });
   await work("To reject", { branch: "feat/merged", commits: [box.merged] });
-  await work("UI to accept", { branch: "feat/merged", commits: [box.merged], ui: true });
+  await work("UI to accept", { branch: "feat/merged", commits: [box.merged], ui: true, themes: ["dark"] });
   const blocked = await work("Blocked");
   await nf("task", "set", blocked, "--status", "working");
   await nf("task", "set", blocked, "--status", "blocked", "--reason", "fixture", "--blocker", '{"kind":"external","detail":"waits for a key"}');
@@ -246,6 +249,8 @@ export async function dataHome(dir) {
   t3.run(state.db, { id: "run-open", thread: "thread-open", ordinal: 1, status: "completed", requestedAt: "2026-11-25T10:00:00.000Z", completedAt: "2026-11-25T11:00:00.000Z" });
   tokens(state.db);
   state.db.close();
+  // The screens were taken in both themes; from here on only the dark one is asked for.
+  config("dark");
   // Without a schedule neither server writes on its own, so both boards keep the same tag.
   writeFileSync(join(home, "config.yaml"), "sync:\n  intervalMinutes: 0\n");
   const policy = readFileSync(join(ROOT, "skills/nf-meta/references/policy.example.yaml"), "utf8");

@@ -258,7 +258,7 @@ export async function compareData(exe, dir, only) {
     different.push({ group: "run", name: "ended early", left: String(error?.stack ?? error), right: "" });
   }
   const cleanup = () => {
-    for (const name of names) rmSync(join(dir, name), { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    for (const name of names) rmSync(join(dir, name), { recursive: true, force: true, maxRetries: 30, retryDelay: 200 });
     for (const server of servers) for (const log of Object.values(server.logs)) rmSync(log, { force: true });
   };
   return { counts, statuses, different, cleanup };
