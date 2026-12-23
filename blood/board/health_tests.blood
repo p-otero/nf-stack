@@ -1,0 +1,90 @@
+namespace nf.board
+
+bundle Network = { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Poll.Live, std.tasks.PoolTasks }
+
+priv fn answer_once(listener: std.os.Fd, answer: str, linger_ms: i64) needs { std.sys.Net, std.sys.Clock } {
+    let accepted: Result<std.os.Fd, std.sys.IoError> = try std.sys.Net.accept(listener)
+    match move accepted {
+        .Err(_) => (),
+        .Ok(fd) => {
+            let seen = std.bytes.Bytes.new()
+            let _ = try std.sys.Net.recv_upto(fd, mut seen, 4096)
+            let _ = try std.sys.Net.send(fd, answer)
+            std.sys.Clock.sleep(std.time.millis(linger_ms))
+            std.sys.Net.close_quiet(move fd)
+        }
+    }
+}
+
+/// Who holds a port whose one connection gets `answer` and then stays open for `linger_ms`.
+priv fn holder_answering(answer: str, linger_ms: i64, timeout_ms: i64) -> Holder needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError } {
+    let listener = std.sys.Net.listen(loopback(0), std.sys.ListenOptions {})?
+    let port: Result<u16, std.sys.IoError> = try std.sys.Net.local_port(listener)
+    let found = Holder.Other
+    if port is .Ok(p) {
+        scope {
+            let served = fork { answer_once(listener, answer, linger_ms) }
+            found = port_holder(p.to_i64(), timeout_ms)
+            let _ = std.tasks.Task.join(move served)
+        }
+    }
+    std.sys.Net.close_quiet(move listener)
+    let _ = port?
+    found
+}
+
+priv fn free_port() -> i64 needs { std.sys.Net } fails { std.sys.IoError } {
+    let listener = std.sys.Net.listen(loopback(0), std.sys.ListenOptions {})?
+    let port: Result<u16, std.sys.IoError> = try std.sys.Net.local_port(listener)
+    std.sys.Net.close_quiet(move listener)
+    port?.to_i64()
+}
+
+priv fn sized(status: str, body: str) -> str { "HTTP/1.1 $status\r\nContent-Length: ${body.len()}\r\n\r\n$body" }
+
+test "a port says who holds it" {
+    provide { Network } {
+        let current = r##"{"app":"nf","version":"0.8.0","nfHome":"C:\\home","background":true,"pid":42}"##
+        let health = Health { app: "nf", version: "0.8.0", nfHome: "C:\\home", background: .Some(true), pid: .Some(42) }
+        assert holder_answering(sized("200 OK", current), 0, 2000)? == .Nf { health: health.clone() }
+        assert holder_answering("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n$current", 0, 2000)? == .Nf { health }
+        let old = Health { app: "nf", version: "0.5.0", nfHome: "/home/x" }
+        assert holder_answering(sized("200 OK", r##"{"app":"nf","version":"0.5.0","nfHome":"/home/x"}"##), 0, 2000)? == .Nf { health: old }
+        assert holder_answering(sized("403 Forbidden", current), 0, 2000)? == .Other
+        assert holder_answering(sized("200 OK", r##"{"app":"another"}"##), 0, 2000)? == .Other
+        assert holder_answering("HTTP/1.1 200 OK\r\nContent-Length: 90\r\n\r\n{", 0, 2000)? == .Other
+        assert holder_answering("SSH-2.0-example\r\n", 0, 2000)? == .Other
+        assert holder_answering("", 0, 2000)? == .Other
+        assert holder_answering("", 600, 200)? == .Silent
+    }
+}
+
+test "a free port is known at once, before a short probe gives up" {
+    provide { Network } {
+        let port = free_port()?
+        let started = std.sys.Clock.now()
+        let free = port_is_free(port, 250)
+        let took = (std.sys.Clock.now() - started) / 1_000_000
+        std.test.assert_eq("free", free, true)
+        assert took < 200
+        assert port_holder(port, 1500) is .Free
+    }
+}
+
+test "own health keeps the key order a TypeScript server answers with" {
+    provide { std.sys.SystemProcess } {
+        let health = own_health("0.8.0", "/home/x", true)
+        assert nf.contracts.encode(health) == "{\"app\":\"nf\",\"version\":\"0.8.0\",\"nfHome\":\"/home/x\",\"background\":true,\"pid\":${own_pid()}}"
+    }
+}
+
+test "homes are the same when they are the same folder" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.r#test.TempDir.with_prefix("nf-home-")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let home = dir.path()
+        assert same_home(home, child_path(home, "."))
+        assert same_home(child_path(home, "missing"), child_path(child_path(home, "x"), "../missing"))
+        assert !same_home(home, child_path(home, "missing"))
+    }
+}

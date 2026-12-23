@@ -1,0 +1,197 @@
+namespace nf.board
+
+pub const HEALTH_API: str = "/api/health"
+priv const SERVER_APP: str = "nf"
+priv const MAX_HEALTH_BYTES: u64 = 16 * 1024
+priv const MAX_HEAD_BYTES: u64 = 16 * 1024
+priv const QUICK_CONNECT_MS: i64 = 60
+priv const LOOPBACK: u32 = 0x7f00_0001
+
+/// `pid` and `background` are absent from servers older than 0.6.0, which only terminals ran.
+@derive(std.Json, Eq, Show)
+pub struct Health {
+    pub app: str,
+    pub version: str,
+    pub nfHome: str,
+    @std.Json(omit_empty: true) pub background: Option<bool> = .None,
+    @std.Json(omit_empty: true) pub pid: Option<i64> = .None,
+}
+
+priv fn read_health(text: str) -> Option<Health> {
+    decode_text<Health>(.Fields([
+        nf.contracts.required("app", .Literal(SERVER_APP)),
+        nf.contracts.required("version", .Text),
+        nf.contracts.required("nfHome", .Text),
+        nf.contracts.optional("pid", .Int),
+        nf.contracts.optional("background", .Flag),
+    ]), text)
+}
+
+/// What holds a port: nothing, an `nf serve`, something else, or a process too slow to answer.
+@derive(Eq, Show)
+pub enum Holder {
+    Free,
+    Nf { health: Health },
+    Other,
+    Silent,
+}
+
+pub fn own_health(version: str, home: str, background: bool) -> Health needs { std.sys.Process } {
+    Health { app: SERVER_APP, version: version.clone(), nfHome: home.clone(), background: .Some(background), pid: .Some(own_pid()) }
+}
+
+pub fn board_url(port: i64) -> str { "http://localhost:$port/" }
+
+@derive(Copy)
+priv enum Dialled { Refused, Late, Failed }
+
+priv fn loopback(port: i64) -> std.sys.SocketAddr {
+    std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(LOOPBACK), (port & 65535).to_u16())
+}
+
+priv fn connect(port: i64, timeout_ms: i64) -> std.os.Fd needs { std.sys.Net } fails { Dialled } {
+    let limit = std.os.Timespec { sec: timeout_ms / 1000, nsec: timeout_ms % 1000 * 1_000_000 }
+    try { std.sys.Net.connect(loopback(port), .Some(limit))? } catch {
+        e => {
+            if e.kind is .TimedOut { fail .Late }
+            if e.kind == (std.sys.io_of(std.os.ECONNREFUSED, "")).kind { fail .Refused }
+            fail .Failed
+        }
+    }
+}
+
+/// Whether this process can take the port, which on every system means nobody listens on it.
+priv fn can_listen(port: i64) -> bool needs { std.sys.Net } {
+    let taken: Result<std.os.Fd, std.sys.IoError> = try std.sys.Net.listen(loopback(port), std.sys.ListenOptions {})
+    match move taken {
+        .Ok(fd) => {
+            std.sys.Net.close_quiet(move fd)
+            true
+        }
+        .Err(_) => false,
+    }
+}
+
+/// Windows repeats a refused connection for two seconds before it says so. A listener on this
+/// machine accepts at once, so a port that did not is asked directly whether it is free.
+priv fn dial(port: i64, timeout_ms: i64) -> std.os.Fd needs { std.sys.Net } fails { Dialled } {
+    if timeout_ms <= QUICK_CONNECT_MS { return connect(port, timeout_ms)? }
+    let quick: Result<std.os.Fd, Dialled> = try connect(port, QUICK_CONNECT_MS)
+    match move quick {
+        .Ok(fd) => fd,
+        .Err(e) => {
+            if !(e is .Late) { fail e }
+            if can_listen(port) { fail .Refused }
+            connect(port, timeout_ms - QUICK_CONNECT_MS)?
+        }
+    }
+}
+
+/// Whether nothing listens on the port, without waiting for a busy server to answer.
+pub fn port_is_free(port: i64, timeout_ms: i64) -> bool needs { std.sys.Net } {
+    let dialled: Result<std.os.Fd, Dialled> = try dial(port, timeout_ms)
+    match move dialled {
+        .Ok(fd) => {
+            std.sys.Net.close_quiet(move fd)
+            false
+        }
+        .Err(e) => e is .Refused,
+    }
+}
+
+/// The body of a complete 200 answer, none while more has to arrive.
+priv fn whole_body(received: std.bytes.Bytes, closed: bool) -> Option<Option<str>> {
+    let raw: [u8] = received.view_of()
+    let scan: u64 = 0
+    let end: Option<u64> = try http.scan_head(raw, mut scan)
+    let .Some(head_end) = end else { return if closed || raw.len > MAX_HEAD_BYTES { .Some(.None) } else { .None } }
+    let parsed: Option<http.ReplyHead> = try http.parse_reply_head(raw[0..head_end], false)
+    let .Some(head) = parsed else { return .Some(.None) }
+    let from = head.body_start
+    let to: u64 = match head.framing {
+        .Sized { len } => {
+            if len > MAX_HEALTH_BYTES { return .Some(.None) }
+            if raw.len < from + len { return if closed { .Some(.None) } else { .None } }
+            from + len
+        }
+        .UntilClose => {
+            if raw.len > from + MAX_HEALTH_BYTES { return .Some(.None) }
+            if !closed { return .None }
+            raw.len
+        }
+        _ => return .Some(.None),
+    }
+    if head.status != 200 { return .Some(.None) }
+    .Some(.Some(std.text.from_utf8_lossy(raw[from..to])))
+}
+
+priv fn holder_of(body: Option<str>) -> Holder {
+    let .Some(text) = body else { return .Other }
+    match read_health(text) { .Some(health) => .Nf { health: health.clone() }, .None => .Other }
+}
+
+/// Reads until the answer is whole, the peer leaves or `until` passes.
+priv fn await_answer(fd: std.os.Fd, mut poller: std.sys.Poller, until: u64) -> Holder needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    std.sys.Net.set_nonblocking(fd, true)?
+    std.sys.Poll.register_fd(mut poller, fd.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+    let received = std.bytes.Bytes.new()
+    let events: Vec<std.sys.PollEvent> = []
+    loop {
+        let now = std.sys.Clock.now()
+        if now >= until { return .Silent }
+        let _ = std.sys.Poll.wait(mut poller, mut events, .Some(until - now))?
+        if events.is_empty() { continue }
+        let read: Result<u64, std.sys.IoError> = try std.sys.Net.recv_upto(fd, mut received, 16 * 1024)
+        if read is .Err(e) {
+            if e.kind is .WouldBlock { continue }
+            return .Other
+        }
+        let closed = read is .Ok(0)
+        if whole_body(received, closed) is .Some(body) { return holder_of(body) }
+        if closed { return .Other }
+    }
+}
+
+priv fn ask_holder(fd: std.os.Fd, port: i64, until: u64) -> Holder needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    std.sys.Net.send(fd, "GET $HEALTH_API HTTP/1.1\r\nHost: $HOST:$port\r\nConnection: close\r\n\r\n")?
+    let poller = std.sys.Poll.open()?
+    let answer: Result<Holder, std.sys.IoError> = try await_answer(fd, mut poller, until)
+    let _ = try std.sys.Poll.close(mut poller)
+    answer?
+}
+
+pub fn port_holder(port: i64, timeout_ms: i64) -> Holder needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let until = std.sys.Clock.now() + timeout_ms.to_u64() * 1_000_000
+    let dialled: Result<std.os.Fd, Dialled> = try dial(port, timeout_ms)
+    match move dialled {
+        .Err(e) => match e { .Refused => .Free, .Late => .Silent, .Failed => .Other },
+        .Ok(fd) => {
+            let answer = ask_holder(fd, port, until) ?? Holder.Other
+            std.sys.Net.close_quiet(move fd)
+            answer
+        }
+    }
+}
+
+pub fn same_home(left: str, right: str) -> bool needs { std.sys.Fs } {
+    let a: Option<str> = try std.sys.Fs.resolve(left)
+    let b: Option<str> = try std.sys.Fs.resolve(right)
+    if a is .Some(x) && b is .Some(y) { return x == y }
+    normal_path(left) == normal_path(right)
+}
+
+priv fn normal_path(path: str) -> str { std.path.OsPath.from_str(path).normalize().to_str_lossy() }
+
+pub fn port_in_use(port: i64) -> nf.contracts.NfError {
+    nf.contracts.NfError {
+        code: "port_in_use",
+        message: "port $port is already in use by another process; pass --port <n> (nf serve defaults to $DEFAULT_PORT)",
+    }
+}
+
+pub fn home_mismatch(port: i64, home: str) -> nf.contracts.NfError {
+    nf.contracts.NfError {
+        code: "nf_home_mismatch",
+        message: "nf serve is already running on port $port with NF_HOME $home; one server serves one store, so use that one or pass another --port",
+    }
+}
