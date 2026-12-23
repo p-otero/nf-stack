@@ -48,10 +48,20 @@ priv fn window(title: str, w: f32, h: f32, dark: bool, mut sh: ui.app.Shell<Win,
     })
 }
 
-/// Loads the pictures the last frame asked for.
-priv fn load_pictures(mut r: ui.app.Runner<Win, nf.page.Msg>, mut f: Frame, folder: str) needs { ui.WindowHost, std.sys.Fs } {
-    if !f.pictures.waiting { return }
-    let _ = r.with_window(Win {}) { mut own => f.pictures.load(folder, mut own) }
+/// Loads the pictures the last frame asked for, and says how large they are.
+priv fn load_pictures(mut r: ui.app.Runner<Win, nf.page.Msg>, mut f: Frame, folder: str, online: bool) -> Vec<nf.page.Msg> needs { ui.WindowHost, std.sys.Fs } {
+    let out: Vec<nf.page.Msg> = []
+    if !f.pictures.waiting { return out }
+    let _ = r.with_window(Win {}) { mut own => for size in f.pictures.load(folder, online, mut own) { out.push(.Detail(.Picture(size.clone()))) } }
+    r.invalidate(Win {})
+    move out
+}
+
+/// Paints a picture that came from the server, and says how large it is.
+priv fn hear_picture(mut r: ui.app.Runner<Win, nf.page.Msg>, mut s: nf.page.State, mut f: Frame, id: i64, file: [u8]) needs { ui.WindowHost } {
+    let found: Option<nf.page.detail_files.Size> = .None
+    let _ = r.with_window(Win {}) { mut own => found = f.pictures.hear(id, file, mut own) }
+    if found is .Some(size) { let _ = r.send(mut s, Win {}, .Detail(.Picture(size.clone())), nf.page.on) }
     r.invalidate(Win {})
 }
 
@@ -193,10 +203,12 @@ priv fn show(place: Place, line: Line) needs { Links, Registry, Windows, Zones, 
     let live = !(place is .Picture(_))
     state.inbox.live = live
     state.telemetry.live = live
+    if !live { state.detail.channel = .None }
     state.zone = machine_zone(wall_ms())
     let feed = nf.words.feed.Feed.open(live)
     let look_at: u64 = 0u64
     let own_handle: u64 = 0u64
+    let pictures_out: u64 = 0u64
     let process = std.sys.Process.pid()
     let f = Frame.open()
     let r = ui.app.Runner.open<Win, nf.page.Msg>()
@@ -215,10 +227,20 @@ priv fn show(place: Place, line: Line) needs { Links, Registry, Windows, Zones, 
             if own_handle == 0u64 { own_handle = own_window(process) }
             feed.see(!minimized(own_handle))
         }
-        load_pictures(mut r, mut f, pictures)
+        for msg in load_pictures(mut r, mut f, pictures, live) { let _ = r.send(mut state, Win {}, msg.clone(), nf.page.on) }
+        for request in f.pictures.wanted {
+            let _ = line.asks.try_send(request.clone())
+            pictures_out += 1u64
+        }
+        f.pictures.wanted.clear()
         follow_copying(mut r, state, mut f.copying)
         let now_ms = wall_ms()
-        while line.told.try_recv() is .Ok(own) { feed.answer(own.id, own.status, own.body, now_ms) }
+        while line.told.try_recv() is .Ok(own) {
+            if own.id < 0 {
+                pictures_out -= 1u64
+                hear_picture(mut r, mut state, mut f, own.id, own.file.view_of())
+            } else { feed.answer(own.id, own.status, own.body, now_ms) }
+        }
         hear(mut r, mut state, mut feed)
         for errand in feed.turn(mut state, now_ms) {
             match errand {
@@ -232,7 +254,7 @@ priv fn show(place: Place, line: Line) needs { Links, Registry, Windows, Zones, 
         hear(mut r, mut state, mut feed)
         if feed.stirs() { r.invalidate(Win {}) }
         if choices.rest_ms(now_ms) is .Some(0) { let _ = choices.write() }
-        r.set_idle_wait_ms(idle_ms(feed, choices, now_ms))
+        r.set_idle_wait_ms(if pictures_out > 0u64 { ANSWER_WAIT_MS } else { idle_ms(feed, choices, now_ms) })
     }
     let _ = choices.write()
     let until = std.sys.Clock.now() + LAST_WAIT_NS

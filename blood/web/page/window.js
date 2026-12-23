@@ -9,7 +9,7 @@ import { localZone } from './zone.js'
 
 const RELAY = '\uE800'
 const COMMAND = 1, SHIFT = 2
-const KEYS = { ArrowUp: 63232, ArrowDown: 63233, ArrowLeft: 63234, ArrowRight: 63235, Home: 63273, End: 63275, Delete: 63272, Enter: 13 }
+const KEYS = { ArrowUp: 63232, ArrowDown: 63233, ArrowLeft: 63234, ArrowRight: 63235, Home: 63273, End: 63275, Delete: 63272, Enter: 13, Tab: 9 }
 /** What stays with the browser and the fields even if a view asks for it. */
 const BROWSER = new Set([...'acfjlnoprtuvwxz0123456789+-='])
 const LINE = 40
@@ -33,6 +33,7 @@ const relayed = (e, takes) => {
   const code = KEYS[e.key]
   if (!code) return null
   if (e.key === 'Enter') return !e.repeat && (command ? takes(code, mods) : isTyping(e.target)) ? { mods, code } : null
+  if (e.key === 'Tab') return !command && takes(code, mods) ? { mods, code } : null
   return { mods, code }
 }
 
@@ -120,7 +121,10 @@ export async function openWindow(bytes, width, height, reduced) {
     try {
       const response = await fetch(source)
       if (!response.ok) throw Error(`HTTP ${response.status}`)
-      pictures.set(id, await createImageBitmap(await response.blob()))
+      const picture = await createImageBitmap(await response.blob())
+      if (ui.dead) return
+      pictures.set(id, picture)
+      withText(source, (ptr, len) => blood.size_page(handle, picture.width, picture.height, ptr, len))
       relay()
     } catch (error) {
       console.warn(`Picture ${source}:`, error)

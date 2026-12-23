@@ -10,7 +10,7 @@ priv const STILL: str = "This window shows the picture of a board: it has no ser
 @derive(Eq, Show)
 enum Place { Picture(str), Address(str), Home(str) }
 
-struct Told { id: i64, status: i64, body: str }
+struct Told { id: i64, status: i64, body: str, file: Vec<u8> = [] }
 
 struct Line { asks: std.sync.Channel<nf.words.feed.Request>, told: std.sync.Channel<Told> }
 
@@ -39,7 +39,7 @@ fn place_named(board: Option<str>, address: Option<str>, home: str) -> Place {
 /// What a thread knows of the server it called last: only a page the server serves says its token.
 priv struct Known { base: str = "", token: str = "" }
 
-priv struct Answer { status: i64, body: str }
+priv struct Answer { status: i64, body: str, file: Vec<u8> = [] }
 
 priv fn silent(why: str) -> Answer { Answer { status: 0, body: "$why" } }
 
@@ -80,6 +80,15 @@ priv fn call(method: str, url: str, headers: Vec<(str, str)>, body: str) -> Answ
     }
 }
 
+/// A file the server gives as it is, or nothing.
+priv fn fetch(url: str) -> Answer needs { http.Client } {
+    let request = http.ClientRequest.new(.Get, url).with_max_response_bytes(MOST_BYTES)
+    let reply: Result<http.ClientResponse, http.ClientError> = try http.Client.execute(request)
+    let .Ok(own) = move reply else { return silent(NO_SERVER) }
+    if !own.is_ok() { return Answer { status: own.status.to_i64(), body: "" } }
+    Answer { status: 200, body: "", file: own.body.clone() }
+}
+
 @derive(std.Json)
 priv struct Source { token: str }
 
@@ -117,6 +126,7 @@ priv fn Known.ask(mut k: Known, place: Place, r: nf.words.feed.Request) -> Answe
     }
     let reached = reach(place, mut k)
     let base: str = match reached { .Ok(own) => "$own", .Err(why) => return silent(why) }
+    if !r.path.starts_with("/api/") { return fetch("$base${r.path}") }
     let answer = if r.method == "GET" { call("GET", "$base${r.path}", [("Accept", "application/json")], "") } else {
         if k.token == "" { let _ = k.renew(base) }
         let first = k.write(base, r)
@@ -137,7 +147,7 @@ fn Line.carry(line: Line, place: Place) needs { Online } {
             let next: Result<nf.words.feed.Request, std.sync.ChannelClosed> = try line.asks.recv()
             let .Ok(request) = move next else { return }
             let answer = known.ask(place, request)
-            let _ = line.told.try_send(Told { id: request.id, status: answer.status, body: answer.body.clone() })
+            let _ = line.told.try_send(Told { id: request.id, status: answer.status, body: answer.body.clone(), file: answer.file.clone() })
         }
     }
 }

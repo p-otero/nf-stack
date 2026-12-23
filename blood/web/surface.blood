@@ -93,6 +93,16 @@ pub fn still_page(handle: u64) -> bool {
     s.feed = nf.words.feed.Feed.open(false)
     s.model.inbox.live = false
     s.model.telemetry.live = false
+    s.model.detail.channel = .None
+    true
+}
+
+/// How large the picture of a file is, once the browser has it.
+@export("size_page")
+pub fn size_page(handle: u64, w: f32, h: f32, source: [u8]) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.tell(.Detail(.Picture(nf.page.detail_files.Size { source: std.text.from_utf8_lossy(source), w, h })))
     true
 }
 
@@ -338,13 +348,15 @@ pub fn prefer_reduced(handle: u64, reduced: bool) -> bool {
     true
 }
 
-/// Whether some view wants this key, so that the browser keeps every other shortcut.
+/// Whether some view wants this key, so that the browser keeps every other shortcut. Tab is the
+/// browser's too, but for the control with the keyboard that says where to go from it.
 @export("takes_key")
 pub fn takes_key(handle: u64, code: u32, mods: u32) -> bool {
     let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
     defer { std.hot.box_put<State>(handle, move s) }
     let wanted = ui.Mods { cmd: (mods & 1u32) != 0u32, shift: (mods & 2u32) != 0u32, opt: false, ctrl: false }
     for bind in s.surface.win.slab.v.decl.keys {
+        if bind.key is .Tab && bind.owner != s.surface.win.eph.focus { continue }
         if bind.mods == wanted && key_code(bind.key) == code { return true }
     }
     false
@@ -359,6 +371,7 @@ priv fn key_code(key: ui.KeyIn) -> u32 {
         .Home => 63273u32,
         .End => 63275u32,
         .Enter => 13u32,
+        .Tab => 9u32,
         .Delete => 63272u32,
         .Char { ch } => ch,
         _ => 0u32,

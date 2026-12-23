@@ -1,11 +1,17 @@
-/// The files behind `nf.page.drawing.picture`: loaded once, the first time each is drawn.
+/// The files behind `nf.page.drawing.picture`: loaded once, the first time each is drawn, from the
+/// board's server when they are its own and from a folder otherwise.
 namespace nf.desktop
 
 priv const NAMED: u32 = 0x40000000u32
 
-priv struct Picture { named: u32, source: str, image: Option<ui.ImageId> }
+priv struct Picture { named: u32, source: str, image: Option<ui.ImageId>, asked: bool = false }
 
-struct Pictures { known: Vec<Picture> = [], waiting: bool = false }
+struct Pictures {
+    known: Vec<Picture> = []
+    waiting: bool = false
+    /// Those to ask the server for. Their numbers are negative, apart from the feed's.
+    wanted: Vec<nf.words.feed.Request> = []
+}
 
 /// Puts the window's own image in place of each name, and notes the ones to load.
 fn Pictures.resolve<Msg>(mut p: Pictures, mut v: ui.View<Msg>) {
@@ -46,17 +52,36 @@ priv fn decoded(file: [u8]) -> Option<image.Image> {
     }
 }
 
-/// Loads what the last frame asked for. A file that is missing or is no picture stays unpainted.
-fn Pictures.load(mut p: Pictures, folder: str, mut own: ui.Window) needs { ui.WindowHost, std.sys.Fs } {
+/// Loads what the last frame asked for, and returns how large each one is.
+fn Pictures.load(mut p: Pictures, folder: str, online: bool, mut own: ui.Window) -> Vec<nf.page.detail_files.Size> needs { ui.WindowHost, std.sys.Fs } {
     p.waiting = false
+    let sizes: Vec<nf.page.detail_files.Size> = []
     for at in 0u64..p.known.len() {
-        if !(p.known[at].image is .None) { continue }
-        let bytes: Option<Vec<u8>> = (try std.sys.Fs.read("$folder/${p.known[at].source}")).ok()
-        let .Some(file) = move bytes else { p.known[at].image = .Some(ui.ImageId.none()); continue }
-        let decoded = decoded(file)
-        p.known[at].image = .Some(match decoded {
-            .Some(it) => own.upload_image(it.pixels.view_of(), it.w.to_u64(), it.h.to_u64()),
-            .None => ui.ImageId.none(),
-        })
+        if p.known[at].asked { continue }
+        p.known[at].asked = true
+        let source = "${p.known[at].source}"
+        if online && source.starts_with("/") {
+            p.wanted.push(nf.words.feed.Request { id: -1 - at.to_i64(), method: "GET", path: move source, body: "" })
+            continue
+        }
+        let bytes: Option<Vec<u8>> = (try std.sys.Fs.read("$folder/$source")).ok()
+        let .Some(file) = move bytes else { continue }
+        if p.put(at, file, mut own) is .Some(size) { sizes.push(size.clone()) }
     }
+    move sizes
+}
+
+/// Paints a picture from now on. A file that is no picture stays unpainted.
+priv fn Pictures.put(mut p: Pictures, at: u64, file: [u8], mut own: ui.Window) -> Option<nf.page.detail_files.Size> needs { ui.WindowHost } {
+    let ready = decoded(file)
+    let .Some(it) = move ready else { return .None }
+    p.known[at].image = .Some(own.upload_image(it.pixels.view_of(), it.w.to_u64(), it.h.to_u64()))
+    .Some(nf.page.detail_files.Size { source: "${p.known[at].source}", w: it.w.to_f32(), h: it.h.to_f32() })
+}
+
+/// The server's answer to one of `wanted`.
+fn Pictures.hear(mut p: Pictures, id: i64, file: [u8], mut own: ui.Window) -> Option<nf.page.detail_files.Size> needs { ui.WindowHost } {
+    let at = (-1 - id).to_u64()
+    if at >= p.known.len() { return .None }
+    p.put(at, file, mut own)
 }
