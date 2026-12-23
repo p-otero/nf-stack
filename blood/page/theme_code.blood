@@ -1,0 +1,64 @@
+/// The theme's colours for code and for changes, and the sizes that go with them.
+namespace nf.page.theme
+
+priv const CODE_LIGHT: [u32; 9] = [0x6F2FB7u32, 0x0F6A31u32, 0x97400Du32, 0x595E66u32, 0x1F53B8u32, 0x00666Cu32, 0xA52836u32, 0x9A1B71u32, 0x4A4D53u32]
+priv const CODE_DARK: [u32; 9] = [0xCAACFFu32, 0x83DC97u32, 0xF9B379u32, 0xACB1BBu32, 0x92C1FDu32, 0x7BDAD9u32, 0xF8A4A3u32, 0xF1A1CEu32, 0xBABEC4u32]
+
+pub fn Theme.code(t: Theme, tone: nf.view.CodeTone) -> ui.Color {
+    let at: u64 = match tone {
+        .Keyword => 0u64,
+        .String => 1u64,
+        .Number => 2u64,
+        .Comment => 3u64,
+        .Function => 4u64,
+        .Type => 5u64,
+        .Property => 6u64,
+        .Tag => 7u64,
+        .Punctuation => 8u64,
+    }
+    hex(if t.dark { CODE_DARK[at] } else { CODE_LIGHT[at] })
+}
+
+/// A line added or removed: its background, the words that changed in it, the cell of its sign and
+/// the ink of its counts.
+@derive(Copy)
+pub struct Change {
+    pub line: ui.Color
+    pub strong: ui.Color
+    pub gutter: ui.Color
+    pub ink: ui.Color
+}
+
+priv fn change(line: u32, strong: u32, gutter: u32, ink: u32) -> Change {
+    Change { line: hex(line), strong: hex(strong), gutter: hex(gutter), ink: hex(ink) }
+}
+
+pub fn Theme.added(t: Theme) -> Change {
+    if t.dark { change(0x111F18u32, 0x143829u32, 0x132B20u32, 0x91ECB2u32) } else { change(0xEAF1EBu32, 0xD0DFD3u32, 0xDEE9E0u32, 0x02642Bu32) }
+}
+
+pub fn Theme.removed(t: Theme) -> Change {
+    if t.dark { change(0x271616u32, 0x4A2423u32, 0x381D1Cu32, 0xF9C1BCu32) } else { change(0xFDEEECu32, 0xFAD9D4u32, 0xFCE3E0u32, 0xB31319u32) }
+}
+
+pub fn Theme.link(t: Theme) -> ui.Color { hex(if t.dark { 0x5AA7FFu32 } else { 0x0559D2u32 }) }
+
+/// The type of dense lists: code, files, commits.
+pub fn Space.dense(s: Space) -> Type { if s.control < ROOMY.control { Type { size: 12.0, line: 16.0 } } else { Type { size: 13.0, line: 18.0 } } }
+
+/// A mark so small that its corners do not follow the page's: the squares of a count, a changed word.
+pub const TINY_ROUND: f32 = 2.0
+
+/// The tint of a badge that `nf.view` names.
+pub fn Theme.badge(t: Theme, tone: nf.view.BadgeTone, base: ui.Color) -> Tint {
+    match tone {
+        .Neutral => t.tint(.Neutral),
+        .Info => t.tint(.Info),
+        .Success => t.tint(.Success),
+        .Warning => t.tint(.Warning),
+        .Destructive => t.tint(.Destructive),
+        .Violet => if t.dark { inks(0xD9C6FEu32, 0x34234Fu32, 0xD9C6FEu32, 0x68449Cu32) } else { inks(0x6F2FB7u32, 0xF1EBFFu32, 0x6F2FB7u32, 0xD2BFF8u32) },
+        .Outline => Tint { solid: t.ink, soft: base, ink: t.ink, edge: t.edge_on(base) },
+        .Secondary | .Muted => Tint { solid: t.ink, soft: t.muted, ink: if t.dark { t.ink } else { t.primary }, edge: t.muted },
+    }
+}

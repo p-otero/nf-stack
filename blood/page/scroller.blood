@@ -139,12 +139,24 @@ priv const SPARE: u64 = 4u64
 /// As [[draw]] for a list, with only the rows in sight declared: ten thousand cost what thirty do.
 /// `row` declares row `i` as one node as tall as `rows` says.
 pub fn list(mut v: ui.View<nf.page.Msg>, s: nf.page.State, a: Area, t: nf.page.theme.Theme, rows: Rows, row: |mut ui.View<nf.page.Msg>, u64| -> ()) {
+    silent_list(mut v, s, a, t, rows, row)
+    let from = a.at(s)
+    if a.moves() { v.on_input { move event => answer(a, from, event) } }
+}
+
+/// The rows in sight, and a few past each edge.
+pub fn Area.sight(a: Area, from: Offset, rows: Rows) -> (u64, u64) {
+    let anchor = rows.at(from.y)
+    (if anchor > SPARE { anchor - SPARE } else { 0u64 }, std.num.min(rows.at(from.y + a.h) + 1u64 + SPARE, rows.count()))
+}
+
+/// A [[list]] that hears nothing: whoever draws it follows with its own `v.on_input`, wheel included.
+pub fn silent_list(mut v: ui.View<nf.page.Msg>, s: nf.page.State, a: Area, t: nf.page.theme.Theme, rows: Rows, row: |mut ui.View<nf.page.Msg>, u64| -> ()) {
     let from = a.at(s)
     let last = a.last()
     let count = rows.count()
     let anchor = rows.at(from.y)
-    let first = if anchor > SPARE { anchor - SPARE } else { 0u64 }
-    let end = std.num.min(rows.at(from.y + a.h) + 1u64 + SPARE, count)
+    let (first, end) = a.sight(from, rows)
     let clip = v.style(ui.Style { clip_children: true })
     v.stack(a.name, ui.Box { w: .Fixed(a.w), h: .Fixed(a.h), style: clip }) { mut v =>
         v.row("across", ui.Box { w: .Fixed(if last.x > 0.0 { a.inner_w - from.x } else { a.w }), h: .Fill, justify: if last.x > 0.0 { .End } else { .Start } }) { mut v =>
@@ -156,7 +168,6 @@ pub fn list(mut v: ui.View<nf.page.Msg>, s: nf.page.State, a: Area, t: nf.page.t
         }
         bars(mut v, s, a, t, from)
     }
-    if a.moves() { v.on_input { move event => answer(a, from, event) } }
 }
 
 @derive(Copy)
