@@ -1,0 +1,229 @@
+/// A table: a header that sorts, rows that are pressed whole and walked with the arrows, and words
+/// for when there is nothing. It moves sideways when it is wider than its room.
+namespace nf.page.table
+
+@derive(Eq, Show)
+pub struct Sort {
+    pub column: str
+    pub direction: nf.view.SortDirection
+}
+
+/// `natural` is the width of its widest cell. Without `sorts` its title is plain text.
+@derive(Eq, Show)
+pub struct Column {
+    pub id: str
+    pub title: str
+    pub natural: f32
+    pub end: bool = false
+    pub sorts: bool = false
+}
+
+/// `name` is what pressing it does, as "Open TDW-005 Harbour map".
+@derive(Eq, Show)
+pub struct Row {
+    pub id: str
+    pub name: str
+    pub msg: nf.page.Msg
+}
+
+/// `name` is where `pieces` keeps its order and its place, so it is one per table of the page.
+@derive(Eq, Show)
+pub struct Table {
+    pub name: str
+    pub label: str
+    pub columns: Vec<Column>
+    pub rows: Vec<Row>
+    pub row: f32
+    pub empty: str
+    /// The order it opens with.
+    pub sort: Sort
+}
+
+priv const MARK: f32 = 14.0
+priv const HEAD: nf.page.theme.Type = nf.page.theme.TEXT
+
+/// The rows a long table shows however small the window is.
+priv const LEAST: f32 = 8.0
+
+/// Past this many rows only the ones in sight are drawn, in an area of their own.
+pub const LONG: u64 = 100u64
+
+/// The width a column needs for its title.
+pub fn head_width(title: str, sorts: bool, sp: nf.page.theme.Space) -> f32 {
+    nf.page.metrics.width(title, HEAD.size, nf.page.metrics.MEDIUM) + (if sorts { sp.inline + MARK } else { 0.0 })
+}
+
+pub fn row_height(sp: nf.page.theme.Space, content: f32) -> f32 { content + 2.0 * sp.item_pad_y + 1.0 }
+
+/// The order in use: the one chosen, or the one the table opens with.
+pub fn sort_of(s: nf.page.State, name: str, first: Sort) -> Sort { s.pieces.sort(name) ?? first.clone() }
+
+/// Each column's width: what it needs, and its share of the room that is left, as a browser does.
+pub fn widths(columns: Vec<Column>, room: f32, sp: nf.page.theme.Space) -> Vec<f32> {
+    let out: Vec<f32> = []
+    let total: f32 = 0.0
+    for column in columns {
+        let w = column.natural.max(head_width(column.title, column.sorts, sp)) + 2.0 * sp.item_pad_x
+        out.push(w)
+        total += w
+    }
+    if total < room { for i in 0..out.len() { out[i] = out[i] * room / total } }
+    move out
+}
+
+/// The scope that holds one node per row id, whose press target is `hit`.
+pub fn rows_id(scope: ui.Id, name: str) -> ui.Id { scope.child(name).child("down").child("across").child("content").child("all").child("rows") }
+
+pub fn long_rows_id(scope: ui.Id, name: str) -> ui.Id { scope.child(name).child("rows").child(name).child("across").child("rows") }
+
+/// The button that sorts by the column at `column`.
+pub fn head_id(scope: ui.Id, name: str, column: u64) -> ui.Id {
+    scope.child(name).child("down").child("across").child("content").child("all").child("head").child("cell$column").child("sort").child("hit")
+}
+
+/// Draws the table in `room`. `cell` fills the cell of a row and a column in the width it gets.
+pub fn draw(
+    mut v: ui.View<nf.page.Msg>, s: nf.page.State, own: Table, t: nf.page.theme.Theme, sp: nf.page.theme.Space, room: f32, tall: f32
+    cell: |mut ui.View<nf.page.Msg>, u64, u64, f32| -> (),
+) {
+    let widths = widths(own.columns, room, sp)
+    let total: f32 = 0.0
+    for w in widths { total += w }
+    let rows = nf.page.scroller.Rows.same(own.rows.len(), own.row)
+    let sort = sort_of(s, own.name, own.sort)
+    if own.rows.len() > LONG {
+        long(mut v, s, own, t, sp, room, tall, widths, total, rows, sort, cell)
+        return
+    }
+    let body = if own.rows.is_empty() { empty_height(sp) } else { rows.height() }
+    let bar = if total > room + 0.5 { 12.0 } else { 0.0 }
+    let h = sp.control + 1.0 + body + bar
+    let area = nf.page.scroller.Area { name: "${own.name}", label: "${own.label}", w: room, h, inner_w: if bar > 0.0 { total } else { room }, inner_h: h }
+    let from = area.at(s)
+    nf.page.scroller.draw(mut v, s, area, t) { mut v => all(mut v, own, t, sp, room, widths, sort, area, from, cell) }
+}
+
+priv fn all(
+    mut v: ui.View<nf.page.Msg>, own: Table, t: nf.page.theme.Theme, sp: nf.page.theme.Space, room: f32, widths: Vec<f32>, sort: Sort
+    area: nf.page.scroller.Area, from: nf.page.scroller.Offset, cell: |mut ui.View<nf.page.Msg>, u64, u64, f32| -> (),
+) {
+    let names: Vec<str> = [row.id.clone() for row in own.rows]
+    let page = nf.page.rows.page(v.height(), own.row)
+    v.col("all", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        head(mut v, own, widths, sort, t, sp)
+        if own.rows.is_empty() { nothing(mut v, own, t, sp, room) }
+        v.col("rows", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+            let rows = nf.page.scroller.Rows.same(own.rows.len(), own.row)
+            let walk = nf.page.rows.Walk { scope: v.scope_id(), names: names.clone(), area: .Some(area.clone()), rows: move rows, from, page, band: nf.page.band(mut v, sp) }
+            for i in 0..own.rows.len() { line(mut v, own, i, widths, walk, t, sp, cell) }
+        }
+    }
+}
+
+/// The header stays while the rows move under it.
+priv fn long(
+    mut v: ui.View<nf.page.Msg>, s: nf.page.State, own: Table, t: nf.page.theme.Theme, sp: nf.page.theme.Space, room: f32, tall: f32
+    widths: Vec<f32>, total: f32, rows: nf.page.scroller.Rows, sort: Sort, cell: |mut ui.View<nf.page.Msg>, u64, u64, f32| -> (),
+) {
+    let view = (tall - sp.control - 1.0).max(LEAST * own.row)
+    let area = nf.page.scroller.Area { name: "${own.name}", label: "${own.label}", w: room, h: view, inner_w: total.max(room), inner_h: rows.height() }
+    let from = area.at(s)
+    let names: Vec<str> = [row.id.clone() for row in own.rows]
+    let page = nf.page.rows.page(view, own.row)
+    v.col(own.name, ui.Box { w: .Fixed(room), h: .Fixed(sp.control + 1.0 + view) }) { mut v =>
+        let clip = v.style(ui.Style { clip_children: true })
+        v.stack("top", ui.Box { w: .Fixed(room), h: .Fixed(sp.control + 1.0), style: clip }) { mut v =>
+            let inner = area.inner_w
+            v.row("across", ui.Box { w: .Fixed(if inner > room { inner - from.x } else { room }), h: .Fill, justify: if inner > room { .End } else { .Start } }) { mut v =>
+                v.col("all", ui.Box { w: .Fixed(inner), h: .Fill }) { mut v => head(mut v, own, widths, sort, t, sp) }
+            }
+        }
+        v.col("rows", ui.Box { w: .Fixed(room), h: .Fixed(view) }) { mut v =>
+            let scope = v.scope_id().child(own.name).child("across").child("rows")
+            let walk = nf.page.rows.Walk { scope, names: names.clone(), area: .Some(area.clone()), rows: nf.page.scroller.Rows.same(own.rows.len(), own.row), from, page, band: nf.page.band(mut v, sp) }
+            nf.page.scroller.list(mut v, s, area, t, rows) { mut v, i => line(mut v, own, i, widths, walk, t, sp, cell) }
+        }
+    }
+}
+
+priv fn empty_height(sp: nf.page.theme.Space) -> f32 { HEAD.line + 2.0 * sp.surface_pad }
+
+priv fn nothing(mut v: ui.View<nf.page.Msg>, own: Table, t: nf.page.theme.Theme, sp: nf.page.theme.Space, room: f32) {
+    v.row("empty", ui.Box { w: .Fixed(room), h: .Fixed(empty_height(sp)), align: .Center, justify: .Center }) { mut v =>
+        nf.page.controls.line(mut v, "text", own.empty, HEAD.size, nf.page.metrics.REGULAR, t.quiet, HEAD.line)
+    }
+}
+
+priv fn head(mut v: ui.View<nf.page.Msg>, own: Table, widths: Vec<f32>, sort: Sort, t: nf.page.theme.Theme, sp: nf.page.theme.Space) {
+    v.row("head", ui.Box { w: .Fill, h: .Fixed(sp.control) }) { mut v =>
+        for i in 0..own.columns.len() { title(mut v, own, i, widths[i], sort, t, sp) }
+    }
+    edge(mut v, "under", t)
+}
+
+priv fn edge(mut v: ui.View<nf.page.Msg>, key: str, t: nf.page.theme.Theme) {
+    v.rect(key, ui.Box { w: .Fill, h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(t.edge) }) })
+    v.decorative()
+}
+
+priv fn title(mut v: ui.View<nf.page.Msg>, own: Table, i: u64, w: f32, sort: Sort, t: nf.page.theme.Theme, sp: nf.page.theme.Space) {
+    let column = own.columns[i].clone()
+    let sorted = sort.column == column.id
+    let rising = sort.direction is .Ascending
+    v.row("cell$i", ui.Box { w: .Fixed(w), h: .Fill, align: .Center, justify: if column.end { .End } else { .Start } }) { mut v =>
+        if !column.end { nf.page.controls.gap_w(mut v, "lead", if column.sorts { sp.item_pad_x - sp.chip_pad } else { sp.item_pad_x }) }
+        if column.sorts {
+            let next: nf.view.SortDirection = if sorted && rising { .Descending } else { .Ascending }
+            let msg = nf.page.Msg.Piece(.Sort("${own.name}", Sort { column: "${column.id}", direction: next }))
+            sorter(mut v, column, sorted, rising, move msg, t, sp)
+        } else {
+            nf.page.controls.line(mut v, "text", column.title, HEAD.size, nf.page.metrics.MEDIUM, t.quiet, HEAD.line)
+        }
+        if column.end { nf.page.controls.gap_w(mut v, "trail", if column.sorts { sp.item_pad_x - sp.chip_pad } else { sp.item_pad_x }) }
+    }
+}
+
+priv fn sorter(mut v: ui.View<nf.page.Msg>, column: Column, sorted: bool, rising: bool, move msg: nf.page.Msg, t: nf.page.theme.Theme, sp: nf.page.theme.Space) {
+    let h = HEAD.line + 4.0
+    let w = head_width(column.title, true, sp) + 2.0 * sp.chip_pad
+    let skin = nf.page.controls.Skin { fill: ui.Color.clear(), hover: ui.Color.clear(), radius: t.shape.control_at(h) }
+    let flags = if sorted { ui.SELECTED | ui.SELECTABLE } else { 0u8 }
+    let lit = sorted || v.hover_within(v.scope_id().child("sort"))
+    let ink = if lit { t.ink } else { t.quiet }
+    let mark = if !sorted { nf.page.icon.CHEVRONS_UP_DOWN } else if rising { nf.page.icon.CHEVRON_UP } else { nf.page.icon.CHEVRON_DOWN }
+    let name = if !sorted { "Sort by ${column.title}" } else if rising { "Sort by ${column.title}, ascending" } else { "Sort by ${column.title}, descending" }
+    nf.page.controls.pressable(mut v, "sort", name, w, h, skin, move msg, flags) { mut v =>
+        nf.page.controls.gap_w(mut v, "lead", sp.chip_pad)
+        nf.page.controls.line(mut v, "text", column.title, HEAD.size, nf.page.metrics.MEDIUM, ink, HEAD.line)
+        nf.page.controls.gap_w(mut v, "gap", sp.inline)
+        nf.page.controls.glyph(mut v, "icon", mark, MARK, ink)
+    }
+}
+
+priv fn line(
+    mut v: ui.View<nf.page.Msg>, own: Table, i: u64, widths: Vec<f32>, walk: nf.page.rows.Walk, t: nf.page.theme.Theme, sp: nf.page.theme.Space
+    cell: |mut ui.View<nf.page.Msg>, u64, u64, f32| -> (),
+) {
+    let row = own.rows[i].clone()
+    v.stack(row.id, ui.Box { w: .Fill, h: .Fixed(own.row) }) { mut v =>
+        let skin = nf.page.controls.Skin { fill: t.page, hover: nf.page.theme.over(t.page, t.muted, 0.5) }
+        v.button_box("hit", row.name, .Fill, .Fill, v.style(skin.style()), row.msg.clone())
+        v.on_input { move event => nf.page.rows.answer(walk, i, event) }
+        v.col("face", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.row("cells", ui.Box { w: .Fill, h: .Fixed(own.row - 1.0) }) { mut v => cells(mut v, own, i, widths, sp, cell) }
+            if i + 1u64 < own.rows.len() { edge(mut v, "under", t) }
+        }
+    }
+}
+
+priv fn cells(
+    mut v: ui.View<nf.page.Msg>, own: Table, i: u64, widths: Vec<f32>, sp: nf.page.theme.Space
+    cell: |mut ui.View<nf.page.Msg>, u64, u64, f32| -> (),
+) {
+    for j in 0..own.columns.len() {
+        let pad = v.style(ui.Style { pad: ui.Insets { left: sp.item_pad_x, right: sp.item_pad_x, top: 0.0, bottom: 0.0 } })
+        v.row_at("cell", j, ui.Box { w: .Fixed(widths[j]), h: .Fill, align: .Center, justify: if own.columns[j].end { .End } else { .Start }, style: pad }) { mut v =>
+            cell(mut v, i, j, widths[j] - 2.0 * sp.item_pad_x)
+        }
+    }
+}

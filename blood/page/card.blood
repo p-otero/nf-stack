@@ -120,7 +120,7 @@ priv fn chips_of(s: nf.page.State, task: nf.contracts.TaskView, stages: Vec<nf.c
         })
         if task.dependsOn.len() > 1u64 { out.push(.More(task.dependsOn.len() - 1u64)) }
     }
-    if nf.page.model.needs_decision(task) { out.push(.Decision) }
+    if nf.view.needs_decision(task) { out.push(.Decision) }
     if active is .Some(at) {
         if task.attempts[at].blocker is .Some(blocker) {
             out.push(blocker_chip(blocker, s.now_ms, room - 2.0 * sp.chip_pad - 2.0 - 12.0 - sp.inline))
@@ -215,10 +215,10 @@ priv fn note_of(task: nf.contracts.TaskView, sp: nf.page.theme.Space, room: f32)
 /// Measures the task at `at` for a card `w` wide.
 pub fn plan(s: nf.page.State, board: nf.page.model.BoardData, at: u64, w: f32, sp: nf.page.theme.Space) -> Plan {
     let task = board.tasks[at].clone()
-    let room = w - 2.0 * sp.card_pad_x - 2.0
+    let room = w - 2.0 * sp.item_pad_x - 2.0
     let title = nf.page.metrics.wrap(task.title, 14.0, MEDIUM, room - 14.0 - sp.inline, 2u64)
     let chips = chip_lines(chips_of(s, task, board.stages, sp, room), sp, room)
-    let h = 2.0 + 2.0 * sp.card_pad_y + 20.0 + sp.inline + (TITLE_LINE * title.len().to_f32()).max(20.0) + sp.inline + 16.0
+    let h = 2.0 + 2.0 * sp.item_pad_y + 20.0 + sp.inline + (TITLE_LINE * title.len().to_f32()).max(20.0) + sp.inline + 16.0
     if !chips.is_empty() {
         h += sp.inline + sp.items * (chips.len() - 1u64).to_f32()
         for line in chips { h += line.h }
@@ -244,32 +244,6 @@ priv fn words(mut v: ui.View<nf.page.Msg>, text: str, face: u8, ink: ui.Color) {
     nf.page.controls.line(mut v, "text", text, CAPTION, face, ink, 16.0)
 }
 
-/// A pill that leads somewhere.
-priv fn pill(
-    mut v: ui.View<nf.page.Msg>, key: str, p: Placed, name: str, text: str, ink: nf.page.theme.Tint, dotted: bool, sp: nf.page.theme.Space
-    move msg: nf.page.Msg,
-) {
-    let skin = nf.page.controls.Skin { fill: ink.soft, hover: ink.soft, edge: .Some(ink.edge), radius: 11.0 }
-    nf.page.controls.pressable(mut v, key, name, p.w, p.h, skin, move msg, 0u8) { mut v =>
-        nf.page.controls.gap_w(mut v, "lead", sp.chip_pad + 1.0)
-        pill_face(mut v, text, ink, dotted, sp)
-    }
-}
-
-priv fn pill_face(mut v: ui.View<nf.page.Msg>, text: str, ink: nf.page.theme.Tint, dotted: bool, sp: nf.page.theme.Space) {
-    if dotted {
-        nf.page.controls.dot(mut v, "dot", 6.0, ink.ink)
-        nf.page.controls.gap_w(mut v, "gap", sp.inline)
-    }
-    words(mut v, text, MEDIUM, ink.ink)
-}
-
-/// Words a sighted reader gets from a mark: named for assistive tools, painted nowhere.
-priv fn hidden(mut v: ui.View<nf.page.Msg>, key: str, text: str) {
-    let style = v.style(ui.Style { font: ui.Font.sized(1.0, REGULAR), color: .Some(ui.Color.clear()), skip_text_measure: true })
-    v.text_box(key, text, .Fixed(0.0), .Fixed(1.0), style)
-}
-
 priv fn bar(mut v: ui.View<nf.page.Msg>, t: nf.page.theme.Theme, score: nf.page.model.Acceptance) {
     let parts: Vec<(u64, ui.Color)> = []
     if score.pass > 0u64 { parts.push((score.pass, t.tint(.Success).solid)) }
@@ -281,8 +255,8 @@ priv fn bar(mut v: ui.View<nf.page.Msg>, t: nf.page.theme.Theme, score: nf.page.
         v.decorative()
         for i in 0..parts.len() {
             let (count, fill) = parts[i]
-            let left = if i == 0u64 { 4.0 } else { 0.0 }
-            let right = if i + 1u64 == parts.len() { 4.0 } else { 0.0 }
+            let left = if i == 0u64 { t.shape.control_at(8.0) } else { 0.0 }
+            let right = if i + 1u64 == parts.len() { t.shape.control_at(8.0) } else { 0.0 }
             let style = v.style(ui.Style { bg: .Some(fill), radii: .Some(ui.CornerRadii { tl: left, bl: left, tr: right, br: right }) })
             v.rect("part$i", ui.Box { w: .Fixed(room * count.to_f32() / total), h: .Fixed(8.0), style })
             v.decorative()
@@ -293,7 +267,7 @@ priv fn bar(mut v: ui.View<nf.page.Msg>, t: nf.page.theme.Theme, score: nf.page.
 priv fn blocker(mut v: ui.View<nf.page.Msg>, key: str, p: Placed, t: nf.page.theme.Theme, base: ui.Color, sp: nf.page.theme.Space, lines: Vec<str>, summary: u64) {
     let red = t.tint(.Destructive).solid
     let style = v.style(ui.Style {
-        bg: .Some(base), border_w: 1.0, border: .Some(nf.page.theme.over(base, red, 0.4)), radius: 14.0
+        bg: .Some(base), border_w: 1.0, border: .Some(nf.page.theme.over(base, red, 0.4)), radius: t.shape.chip_at(p.h)
         pad: ui.Insets { left: sp.chip_pad + 1.0, right: 0.0, top: 3.0, bottom: 3.0 }
     })
     v.row(key, ui.Box { w: .Fixed(p.w), h: .Fixed(p.h), gap: sp.inline, style }) { mut v =>
@@ -320,186 +294,54 @@ priv fn draw_chip(mut v: ui.View<nf.page.Msg>, at: u64, p: Placed, task: nf.cont
     let edge = t.edge_on(base)
     match p.chip {
         .Stage { label, tone, href } => match href {
-            .Some(link) => pill(mut v, key, p, "$label: open", label, t.tint(tone), true, sp, .Link("$link")),
-            .None => {
-                let tint = t.tint(tone)
-                frame(mut v, key, p, tint.soft, tint.edge, sp, 11.0) { mut v => pill_face(mut v, label, tint, true, sp) }
-            }
+            .Some(link) => nf.page.marks.link_pill(mut v, key, "$label: open", p.w, label, t.tint(tone), true, t, sp, .Link("$link")),
+            .None => nf.page.marks.pill(mut v, key, p.w, label, t.tint(tone), true, t, sp),
         },
-        .Signals { live, mode } => frame(mut v, key, p, base, edge, sp, 10.0) { mut v =>
+        .Signals { live, mode } => frame(mut v, key, p, base, edge, sp, t.shape.chip_at(p.h)) { mut v =>
             if live is .Some(state) {
                 nf.page.controls.dot(mut v, "live", 6.0, live_ink(t, state))
                 if live_shown(state) {
                     nf.page.controls.gap_w(mut v, "gap", sp.inline)
                     words(mut v, live_words(state), REGULAR, live_ink(t, state))
                 } else {
-                    hidden(mut v, "live-name", live_words(state))
+                    nf.page.controls.hidden(mut v, "live-name", live_words(state))
                 }
                 if mode is .Some(_) { nf.page.controls.gap_w(mut v, "gap-2", sp.inline) }
             }
             if mode is .Some(own) {
                 nf.page.controls.glyph(mut v, "mode", if own is .Review { nf.page.icon.EYE } else { nf.page.icon.ZAP }, 12.0, t.quiet)
-                hidden(mut v, "mode-name", mode_words(own))
+                nf.page.controls.hidden(mut v, "mode-name", mode_words(own))
             }
         },
-        .Plain(text) => frame(mut v, key, p, base, edge, sp, 10.0) { mut v => words(mut v, text, REGULAR, t.ink) },
-        .Label(text) => frame(mut v, key, p, base, edge, sp, 10.0) { mut v =>
+        .Plain(text) => frame(mut v, key, p, base, edge, sp, t.shape.chip_at(p.h)) { mut v => words(mut v, text, REGULAR, t.ink) },
+        .Label(text) => frame(mut v, key, p, base, edge, sp, t.shape.chip_at(p.h)) { mut v =>
             nf.page.controls.dot(mut v, "dot", 6.0, t.chart(nf.page.model.colour_index(text, 5u64)))
             nf.page.controls.gap_w(mut v, "gap", sp.inline)
             words(mut v, text, REGULAR, t.ink)
         },
-        .Dependency { id, name, text, tone } => pill(mut v, key, p, "Depends on $name", text, t.tint(tone), false, sp, .Task("$id")),
-        .More(count) => frame(mut v, key, p, t.muted, edge, sp, 11.0) { mut v => words(mut v, "+$count", MEDIUM, t.quiet) },
+        .Dependency { id, name, text, tone } => nf.page.marks.link_pill(mut v, key, "Depends on $name", p.w, text, t.tint(tone), false, t, sp, .Task("$id")),
+        .More(count) => frame(mut v, key, p, t.muted, edge, sp, t.shape.control_at(p.h)) { mut v => words(mut v, "+$count", MEDIUM, t.quiet) },
         .Decision => {
             let amber = t.tint(.Warning).solid
-            frame(mut v, key, p, base, nf.page.theme.over(base, amber, 0.4), sp, 10.0) { mut v => words(mut v, "Decision needed", REGULAR, amber) }
+            frame(mut v, key, p, base, nf.page.theme.over(base, amber, 0.4), sp, t.shape.chip_at(p.h)) { mut v => words(mut v, "Decision needed", REGULAR, amber) }
         }
         .Blocker { lines, summary } => blocker(mut v, key, p, t, base, sp, lines, summary),
-        .Cost(text) => frame(mut v, key, p, base, edge, sp, 10.0) { mut v =>
-            hidden(mut v, "name", "Cost")
+        .Cost(text) => frame(mut v, key, p, base, edge, sp, t.shape.chip_at(p.h)) { mut v =>
+            nf.page.controls.hidden(mut v, "name", "Cost")
             words(mut v, text, REGULAR, t.ink)
         },
-        .Files(count) => frame(mut v, key, p, base, edge, sp, 10.0) { mut v =>
+        .Files(count) => frame(mut v, key, p, base, edge, sp, t.shape.chip_at(p.h)) { mut v =>
             nf.page.controls.glyph(mut v, "icon", nf.page.icon.PAPERCLIP, 12.0, t.quiet)
             nf.page.controls.gap_w(mut v, "gap", sp.inline)
             words(mut v, "$count", REGULAR, t.quiet)
-            hidden(mut v, "name", if count == 1u64 { "attachment" } else { "attachments" })
+            nf.page.controls.hidden(mut v, "name", if count == 1u64 { "attachment" } else { "attachments" })
         },
-        .Bar { score, total } => frame(mut v, key, p, base, edge, sp, 10.0) { mut v =>
-            hidden(mut v, "name", "Acceptance for ${task.id}")
+        .Bar { score, total } => frame(mut v, key, p, base, edge, sp, t.shape.chip_at(p.h)) { mut v =>
+            nf.page.controls.hidden(mut v, "name", "Acceptance for ${task.id}")
             bar(mut v, t, score)
             nf.page.controls.gap_w(mut v, "gap", sp.inline)
             words(mut v, "${score.pass}/$total", REGULAR, t.quiet)
         },
-    }
-}
-
-@derive(Copy)
-priv enum Logo { Claude, OpenAi, Pi, OpenCode, DeepSeek, Zai, None }
-
-priv fn model_logo(model: str) -> Logo {
-    let name = nf.domain.js_lower(model)
-    if name.contains("claude") { return .Claude }
-    if name.contains("deepseek") { return .DeepSeek }
-    if name.contains("glm") || name.contains("z-ai") || name.contains("zai") { return .Zai }
-    if name.contains("gpt") || name.contains("openai") || name.contains("codex") { return .OpenAi }
-    .Pi
-}
-
-priv fn logo_of(agent: nf.contracts.AgentRef) -> Logo {
-    match nf.domain.js_lower(agent.provider) {
-        "claudeagent" | "claude" | "anthropic" => .Claude,
-        "codex" | "openai" => .OpenAi,
-        "opencode" => .OpenCode,
-        "deepseek" => .DeepSeek,
-        "zai" | "z.ai" => .Zai,
-        "pi" => model_logo(agent.model),
-        _ => .None,
-    }
-}
-
-priv fn described(agent: nf.contracts.AgentRef) -> str {
-    match agent.effort {
-        .Some(effort) => "${agent.provider} · ${agent.model} · ${effort.name}: ${effort.value}",
-        .None => "${agent.provider} · ${agent.model}",
-    }
-}
-
-priv fn agent_name(attempt: nf.contracts.AttemptView) -> str {
-    let agent = nf.page.model.agent_of(attempt)
-    let own = described(agent)
-    let asked = described(attempt.configured)
-    if own == asked { own } else { "$own — requested $asked" }
-}
-
-/// "codex" gives "Co"; "open ai" and "openAi" give "OA".
-pub fn initials(name: str) -> str {
-    let starts: str = ""
-    let second: str = ""
-    let words: u64 = 0u64
-    let inside = false
-    let lower = false
-    for ch in name.chars() {
-        let letter = std.text.from_scalar(ch)
-        let upper = ch >= 65u32 && ch <= 90u32
-        let small = ch >= 97u32 && ch <= 122u32
-        let digit = ch >= 48u32 && ch <= 57u32
-        if !(upper || small || digit || ch > 127u32) { inside = false; lower = false; continue }
-        if !inside || (upper && lower) {
-            words += 1u64
-            if words <= 2u64 { starts.push(letter) }
-            inside = true
-        } else if words == 1u64 && second == "" {
-            second.push(letter)
-        }
-        lower = small || digit
-    }
-    if words == 0u64 { return "?" }
-    if words > 1u64 { return nf.domain.js_upper(starts) }
-    "${nf.domain.js_upper(starts)}${nf.domain.js_lower(second)}"
-}
-
-priv fn wash(t: nf.page.theme.Theme, base: ui.Color, provider: str) -> (ui.Color, ui.Color) {
-    let slot = nf.page.model.colour_index(provider, 8u64)
-    let (ink, soft, edge): (ui.Color, f32, f32) = match slot {
-        4u64 => (t.chart(4u64), 0.25, 0.6),
-        5u64 => (t.tint(.Info).solid, 0.15, 0.4),
-        6u64 => (t.tint(.Success).solid, 0.15, 0.4),
-        7u64 => (t.tint(.Warning).solid, 0.15, 0.4),
-        other => (t.chart(other), 0.2, 0.5),
-    }
-    let fill = nf.page.theme.over(base, ink, soft)
-    (fill, nf.page.theme.over(fill, ink, edge))
-}
-
-priv fn rgb(value: u32) -> ui.Color { ui.Color.from_rgb(value, 1.0) }
-
-/// The agent's mark; its name is read, not shown.
-priv fn avatar(mut v: ui.View<nf.page.Msg>, t: nf.page.theme.Theme, base: ui.Color, attempt: Option<nf.contracts.AttemptView>) {
-    v.stack("agent", ui.Box { w: .Fixed(20.0), h: .Fixed(20.0) }) { mut v =>
-        let .Some(own) = attempt else {
-            nf.page.controls.glyph(mut v, "nobody", nf.page.icon.UNASSIGNED, 20.0, t.quiet)
-            return
-        }
-        let agent = nf.page.model.agent_of(own)
-        let plain = if t.dark { rgb(0xF5F5F5u32) } else { rgb(0x0F0F0Fu32) }
-        match logo_of(agent) {
-            .Claude => nf.page.controls.glyph(mut v, "logo", nf.page.icon.LOGO_CLAUDE, 20.0, rgb(0xD97757u32)),
-            .OpenAi => nf.page.controls.glyph(mut v, "logo", nf.page.icon.LOGO_OPENAI, 20.0, plain),
-            .Pi => nf.page.controls.glyph(mut v, "logo", nf.page.icon.LOGO_PI, 20.0, plain),
-            .DeepSeek => nf.page.controls.glyph(mut v, "logo", nf.page.icon.LOGO_DEEPSEEK, 20.0, rgb(0x4D6BFEu32)),
-            .Zai => nf.page.controls.glyph(mut v, "logo", nf.page.icon.LOGO_ZAI, 20.0, if t.dark { plain } else { rgb(0u32) }),
-            .OpenCode => {
-                nf.page.controls.glyph(mut v, "inner", nf.page.icon.LOGO_OPENCODE_INNER, 20.0, if t.dark { rgb(0x4B4646u32) } else { rgb(0xCFCECDu32) })
-                nf.page.controls.glyph(mut v, "logo", nf.page.icon.LOGO_OPENCODE, 20.0, if t.dark { rgb(0xF1ECECu32) } else { rgb(0x211E1Eu32) })
-            }
-            .None => {
-                let (fill, edge) = wash(t, base, agent.provider)
-                let style = v.style(ui.Style { bg: .Some(fill), border_w: 1.0, border: .Some(edge), radius: 10.0 })
-                v.row("tint", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style }) { mut v =>
-                    v.decorative()
-                    nf.page.controls.line(mut v, "text", initials(agent.provider), 10.0, nf.page.metrics.SEMIBOLD, t.ink, 14.0)
-                }
-            }
-        }
-        hidden(mut v, "name", agent_name(own))
-    }
-}
-
-priv fn status_ink(t: nf.page.theme.Theme, status: nf.contracts.TaskStatus) -> ui.Color {
-    let tone = nf.page.model.status_tone(status)
-    if tone is .Neutral { t.quiet } else { t.tint(tone).solid }
-}
-
-priv fn status_mark(status: nf.contracts.TaskStatus) -> str {
-    match status {
-        .Proposed => nf.page.icon.STATUS_PROPOSED,
-        .Todo => nf.page.icon.STATUS_TODO,
-        .Working => nf.page.icon.STATUS_WORKING,
-        .Review => nf.page.icon.STATUS_REVIEW,
-        .Blocked => nf.page.icon.STATUS_BLOCKED,
-        .Done => nf.page.icon.STATUS_DONE,
-        .Cancelled => nf.page.icon.STATUS_CANCELLED,
     }
 }
 
@@ -529,8 +371,8 @@ priv fn keys(mut v: ui.View<nf.page.Msg>, task: str, r: Reach) {
 priv fn actions(mut v: ui.View<nf.page.Msg>, task: str, t: nf.page.theme.Theme, base: ui.Color, sp: nf.page.theme.Space) {
     let h = sp.control_small
     v.row("actions", ui.Box { w: .Fill, h: .Fixed(h), gap: sp.inline }) { mut v =>
-        nf.page.controls.text_button(mut v, "approve", "Approve $task", "Approve", h, sp.control_pad, t.primary_ink, nf.page.controls.Skin.primary(t, h / 2.0), .Approve("$task"))
-        nf.page.controls.text_button(mut v, "reject", "Reject $task", "Reject", h, sp.control_pad + 1.0, t.ink, nf.page.controls.Skin.outline(t, base, h / 2.0), .Reject("$task"))
+        nf.page.controls.text_button(mut v, "approve", "Approve $task", "Approve", h, sp.control_pad, t.primary_ink, nf.page.controls.Skin.primary(t, t.shape.control_at(h)), .Approve("$task"))
+        nf.page.controls.text_button(mut v, "reject", "Reject $task", "Reject", h, sp.control_pad + 1.0, t.ink, nf.page.controls.Skin.outline(t, base, t.shape.control_at(h)), .Reject("$task", v.scope_id().child("reject").child("hit")))
     }
 }
 
@@ -540,14 +382,14 @@ priv fn note(mut v: ui.View<nf.page.Msg>, own: Note, t: nf.page.theme.Theme, bas
     for text in own.lines { widest = widest.max(text_width(text, MEDIUM)) }
     let h = 16.0 * own.lines.len().to_f32() + 6.0
     let style = v.style(ui.Style {
-        bg: .Some(tint.soft), border_w: 1.0, border: .Some(tint.edge), radius: 11.0
+        bg: .Some(tint.soft), border_w: 1.0, border: .Some(tint.edge), radius: t.shape.control_at(h)
         pad: ui.Insets { left: sp.chip_pad + 1.0, right: 0.0, top: 3.0, bottom: 3.0 }
     })
     v.col("note", ui.Box { w: .Fixed(widest + 2.0 * sp.chip_pad + 2.0), h: .Fixed(h), style }) { mut v =>
         for i in 0..own.lines.len() { nf.page.controls.line(mut v, "line$i", own.lines[i], CAPTION, MEDIUM, tint.ink, 16.0) }
     }
     if own.again {
-        nf.page.controls.text_button(mut v, "again", "Notify again for ${own.id}", "Notify again", sp.control_small, sp.control_pad + 1.0, t.ink, nf.page.controls.Skin.outline(t, base, sp.control_small / 2.0), .NotifyAgain("${own.id}"))
+        nf.page.controls.text_button(mut v, "again", "Notify again for ${own.id}", "Notify again", sp.control_small, sp.control_pad + 1.0, t.ink, nf.page.controls.Skin.outline(t, base, t.shape.control_at(sp.control_small)), .NotifyAgain("${own.id}"))
     }
 }
 
@@ -561,24 +403,24 @@ pub fn draw(mut v: ui.View<nf.page.Msg>, s: nf.page.State, task: nf.contracts.Ta
     v.stack(task.id, ui.Box { w: .Fixed(w), h: .Fixed(p.h) }) { mut v =>
         let surface = v.style(ui.Style {
             bg: .Some(base), hover_bg: .Some(base), pressed_bg: .Some(base), border_w: 1.0, border: .Some(t.edge_on(base))
-            hover_border: .Some(t.ring), radius: nf.page.theme.CARD_RADIUS, color: .Some(ui.Color.clear()), skip_text_measure: true
+            hover_border: .Some(t.ring), radius: t.shape.card_at(p.h), color: .Some(ui.Color.clear()), skip_text_measure: true
         })
         v.button_box("open", "Open ${task.id} ${task.title}", .Fill, .Fill, surface, .Task("${task.id}"))
         keys(mut v, task.id, reach)
-        v.col("face", ui.Box { w: .Fill, h: .Fill, gap: sp.inline, style: v.style(ui.Style { pad: ui.Insets { left: sp.card_pad_x + 1.0, right: sp.card_pad_x + 1.0, top: sp.card_pad_y + 1.0, bottom: sp.card_pad_y + 1.0 } }) }) { mut v =>
+        v.col("face", ui.Box { w: .Fill, h: .Fill, gap: sp.inline, style: v.style(ui.Style { pad: ui.Insets { left: sp.item_pad_x + 1.0, right: sp.item_pad_x + 1.0, top: sp.item_pad_y + 1.0, bottom: sp.item_pad_y + 1.0 } }) }) { mut v =>
             v.row("top", ui.Box { w: .Fill, h: .Fixed(20.0), align: .Center, gap: sp.inline }) { mut v =>
                 nf.page.controls.line(mut v, "id", task.id, CAPTION, nf.page.metrics.MONO, t.quiet, 16.0)
                 v.spacer("rest", .Fill, .Fixed(1.0))
                 if pull_request(task) is .Some(link) {
                     let ink = if link.state is .Some(.Merged) { t.tint(.Success).solid } else { t.quiet }
-                    nf.page.controls.icon_button(mut v, "pull", "Open pull request ${link.label}", nf.page.icon.PULL_REQUEST, 20.0, ink, nf.page.controls.Skin.ghost(t, base, 10.0), .Link("${link.href}"))
+                    nf.page.controls.icon_button(mut v, "pull", "Open pull request ${link.label}", nf.page.icon.PULL_REQUEST, 20.0, ink, nf.page.controls.Skin.ghost(t, base, t.shape.control_at(20.0)), .Link("${link.href}"))
                 }
-                avatar(mut v, t, base, match nf.page.model.active_attempt(task) { .Some(at) => .Some(task.attempts[at].clone()), .None => .None })
+                nf.page.agent.avatar(mut v, t, base, match nf.page.model.active_attempt(task) { .Some(at) => .Some(task.attempts[at].clone()), .None => .None })
             }
             v.row("title", ui.Box { w: .Fill, h: .Fixed((TITLE_LINE * p.title.len().to_f32()).max(20.0)), gap: sp.inline }) { mut v =>
                 v.col("mark", ui.Box { w: .Fixed(14.0), h: .Fixed(20.0), justify: .Center }) { mut v =>
-                    nf.page.controls.glyph(mut v, "icon", status_mark(task.status), 14.0, status_ink(t, task.status))
-                    hidden(mut v, "name", nf.page.model.status_label(task.status))
+                    nf.page.controls.glyph(mut v, "icon", nf.page.marks.status_mark(task.status), 14.0, nf.page.marks.status_ink(t, task.status))
+                    nf.page.controls.hidden(mut v, "name", nf.page.model.status_label(task.status))
                 }
                 v.col("lines", ui.Box { w: .Fill, h: .Hug }) { mut v =>
                     v.decorative()

@@ -1,71 +1,6 @@
 /// `draw` and `on` together: what a click or a key does, on a small invented board.
 namespace nf.page.tests
 
-priv fn task(id: str, title: str, status: str, more: str) -> str {
-    "{\"id\":\"$id\",\"title\":\"$title\",\"project\":\"Tidewater\",\"status\":\"$status\",\"analysisMode\":\"autonomous\",\"dependsOn\":[],\"acceptance\":[],\"attempts\":[],\"updatedAt\":\"2026-12-21T20:42:29.000Z\"$more}"
-}
-
-priv fn board() -> str {
-    let tasks: Vec<str> = [
-        task("TDW-010", "Message templates", "todo", ",\"profile\":\"implementation\"")
-        task("TDW-002", "Season prices", "todo", ",\"profile\":\"bounded\"")
-        task("TDW-006", "Hold a berth", "working", ",\"location\":{\"stage\":\"branch\"}")
-        task("TDW-005", "Harbour map", "review", ",\"awaitingApproval\":true")
-        task("TDW-001", "Berth calendar", "done", "")
-    ]
-    let list = std.text.join(tasks, ",")
-    "{\"tasks\":[$list],\"stages\":[{\"id\":\"branch\",\"label\":\"Branch\",\"tone\":\"info\"}],\"inbox\":{\"questions\":[],\"messages\":[],\"coordinators\":[],\"waiting\":{\"TDW\":2}},\"projects\":[{\"prefix\":\"LMN\",\"name\":\"Lumen Notes\"},{\"prefix\":\"TDW\",\"name\":\"Tidewater\"}],\"generatedAt\":\"2026-12-22T20:42:29.000Z\"}"
-}
-
-priv fn on(mut s: nf.page.State, move msg: nf.page.Msg, move cmds: ui.Cmds<nf.page.Msg>) -> ui.Cmds<nf.page.Msg> {
-    let queue = move cmds
-    nf.page.on(mut s, move msg, mut queue)
-    move queue
-}
-
-priv struct Desk {
-    w: ui.Scene<nf.page.Msg>
-    s: nf.page.State
-    sh: ui.FakeShell
-}
-
-priv fn Desk.open(width: f32, height: f32) -> Desk {
-    let d = Desk { w: ui.Scene.open<nf.page.Msg>(4096u64, width, height), s: nf.page.State.open(.Some("TDW")), sh: ui.FakeShell {} }
-    d.w.prefer(.Instant)
-    d.send(.Load(board()))
-    move d
-}
-
-priv fn Desk.show(mut d: Desk) {
-    let _ = d.w.step_with(d.s, mut d.sh, ui.OutlineText {}, nf.page.draw)
-}
-
-priv fn Desk.send(mut d: Desk, move msg: nf.page.Msg) {
-    ui.dispatch_with(mut d.w, mut d.s, move msg, nf.page.draw, on)
-    d.show()
-}
-
-priv fn Desk.act(mut d: Desk, ev: ui.Input) {
-    d.w.input_with(mut d.s, ev, nf.page.draw, on)
-    d.show()
-}
-
-priv fn Desk.key(mut d: Desk, key: ui.KeyIn, mods: ui.Mods) { d.act(.Key { key, mods }) }
-
-priv fn Desk.click(mut d: Desk, id: ui.Id) -> bool {
-    let .Some(r) = d.w.rect_of(id) else { return false }
-    let x = r.x + r.w / 2.0
-    let y = r.y + r.h / 2.0
-    d.act(.Move { x, y })
-    d.act(.Down { x, y })
-    d.act(.Up { x, y })
-    true
-}
-
-priv fn bar() -> ui.Id { ui.key("nf").child("shell").child("column").child("topbar").child("bar") }
-
-priv fn content() -> ui.Id { ui.key("nf").child("shell").child("column").child("content") }
-
 test "the page loads its board" {
     let d = Desk.open(1440.0, 900.0)
     assert d.s.load is .Ready
@@ -86,8 +21,6 @@ test "Ctrl+K opens the palette on its field and Escape gives the keyboard back" 
 priv fn choices() -> ui.Id { content().child("main").child("tasks").child("toolbar").child("filters") }
 
 priv fn select(name: str) -> ui.Id { choices().child(name).child("select") }
-
-priv fn Desk.told(d: Desk, id: ui.Id) -> bool { d.w.a11y.curr.find(id) is .Some(_) }
 
 test "a select opens on the picked option, moves with the arrows and filters" {
     let d = Desk.open(1440.0, 900.0)
@@ -134,6 +67,17 @@ test "every control has a name, with each overlay open, wide and narrow" {
             assert all > 2u64
             assert nameless == 0u64
         }
+        d.s.overlay = .None
+        for view in [nf.page.TasksView.Table, nf.page.TasksView.Backlog] {
+            d.s.tasks_view = view
+            let (all, nameless) = controls_in(d.s, width, 844.0)
+            assert all > 2u64
+            assert nameless == 0u64
+        }
+        d.send(.Reject("TDW-005", ui.Id.none()))
+        let (all, nameless) = controls_in(d.s, width, 844.0)
+        assert all == 4u64
+        assert nameless == 0u64
     }
 }
 

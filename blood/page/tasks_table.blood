@@ -1,0 +1,121 @@
+/// Tasks as a table: one line per task, in the order of the column that was pressed.
+namespace nf.page.tasks_table
+
+pub const NAME: str = "tasks-table"
+
+@derive(Copy, Eq, Show)
+priv enum Field { Id, Title, Status, Profile, Agent, Attempts, Cost, Updated }
+
+/// Its id, its title, whether it sorts, whether it keeps to the end, and the widest it asks for.
+priv const COLUMNS: [(Field, str, str, bool, bool, f32); 8] = [
+    (.Id, "id", "ID", true, false, 320.0), (.Title, "title", "Title", true, false, 384.0), (.Status, "status", "Status", true, false, 320.0)
+    (.Profile, "profile", "Profile", false, false, 320.0), (.Agent, "agent", "Agent", false, false, 224.0)
+    (.Attempts, "attempts", "Attempts", true, true, 320.0), (.Cost, "cost", "Cost", true, true, 320.0), (.Updated, "updatedAt", "Updated", true, false, 320.0)
+]
+
+priv const ORDER: [nf.contracts.TaskStatus; 7] = [.Proposed, .Todo, .Working, .Review, .Blocked, .Done, .Cancelled]
+
+priv fn rank(status: nf.contracts.TaskStatus) -> f64 {
+    for i in 0..ORDER.len() { if ORDER[i] == status { return i.to_f64() } }
+    0.0
+}
+
+priv fn sort_value(task: nf.contracts.TaskView, field: Field) -> nf.view.SortValue {
+    match field {
+        .Id => .Text("${task.id}"),
+        .Title => .Text("${task.title}"),
+        .Status => .Number(rank(task.status)),
+        .Attempts => .Number(nf.page.model.attempt_count(task).to_f64()),
+        .Cost => nf.view.SortValue.of(nf.view.known_value(nf.page.model.cost_of(task))),
+        .Updated => match nf.domain.date_ms(task.updatedAt) { .Some(at) => .Number(at.to_f64()), .None => .Missing },
+        .Profile | .Agent => .Missing,
+    }
+}
+
+priv fn first_sort() -> nf.page.table.Sort { nf.page.table.Sort { column: "status", direction: .Ascending } }
+
+/// The tasks at `shown` in the table's order.
+pub fn ordered(s: nf.page.State, board: nf.page.model.BoardData, shown: Vec<u64>) -> Vec<u64> {
+    let sort = nf.page.table.sort_of(s, NAME, first_sort())
+    let by: Field = .Status
+    for (field, id, _, _, _, _) in COLUMNS { if id == sort.column { by = field } }
+    let values: Vec<nf.view.SortValue> = [sort_value(board.tasks[at], by) for at in shown]
+    [shown[i] for i in nf.view.sorted_order(values, sort.direction)]
+}
+
+priv fn attempt_of(task: nf.contracts.TaskView) -> Option<nf.contracts.AttemptView> {
+    match nf.page.model.active_attempt(task) { .Some(at) => .Some(task.attempts[at].clone()), .None => .None }
+}
+
+priv const TEXT: nf.page.theme.Type = nf.page.theme.TEXT
+priv const SMALL: nf.page.theme.Type = nf.page.theme.SMALL
+priv const REGULAR: u8 = nf.page.metrics.REGULAR
+priv const NOTHING: str = "—"
+
+priv fn words(task: nf.contracts.TaskView, field: Field, now_ms: i64) -> str {
+    match field {
+        .Id => "${task.id}",
+        .Title => "${task.title}",
+        .Status => nf.page.model.status_label(task.status),
+        .Profile => match task.profile { .Some(profile) => "$profile", .None => "$NOTHING" },
+        .Agent => "$NOTHING",
+        .Attempts => "${nf.page.model.attempt_count(task)}",
+        .Cost => nf.page.model.cost_text(nf.page.model.cost_of(task)),
+        .Updated => nf.view.format_ago(task.updatedAt, now_ms, .Long),
+    }
+}
+
+priv fn cell_width(task: nf.contracts.TaskView, field: Field, now_ms: i64, sp: nf.page.theme.Space) -> f32 {
+    let text = words(task, field, now_ms)
+    match field {
+        .Id => nf.page.metrics.width(text, SMALL.size, nf.page.metrics.MONO),
+        .Title => nf.page.metrics.width(text, TEXT.size, nf.page.metrics.MEDIUM),
+        .Status => 14.0 + sp.inline + nf.page.marks.pill_width(text, false, sp),
+        .Agent => match attempt_of(task) { .Some(attempt) => nf.page.agent.badge_width(attempt, sp), .None => nf.page.metrics.width(text, TEXT.size, REGULAR) },
+        _ => nf.page.metrics.width(text, TEXT.size, REGULAR),
+    }
+}
+
+/// A status pill is the tallest thing in a row, with a point of air on each side.
+priv const CONTENT: f32 = nf.page.marks.PILL + 1.0
+
+/// `tall` is the height left for the table in the window.
+pub fn draw(mut v: ui.View<nf.page.Msg>, s: nf.page.State, board: nf.page.model.BoardData, shown: Vec<u64>, t: nf.page.theme.Theme, sp: nf.page.theme.Space, room: f32, tall: f32) {
+    let order = ordered(s, board, shown)
+    let columns: Vec<nf.page.table.Column> = []
+    for (field, id, title, sorts, end, most) in COLUMNS {
+        let natural: f32 = 0.0
+        for at in order { natural = natural.max(cell_width(board.tasks[at], field, s.now_ms, sp)) }
+        columns.push(nf.page.table.Column { id: "$id", title: "$title", natural: (natural + 0.5).min(most - 2.0 * sp.item_pad_x), end, sorts })
+    }
+    let rows: Vec<nf.page.table.Row> = []
+    for at in order {
+        let id = board.tasks[at].id.clone()
+        rows.push(nf.page.table.Row { name: "Open $id ${board.tasks[at].title}", msg: .Task("$id"), id })
+    }
+    let own = nf.page.table.Table {
+        name: "$NAME", label: "Tasks", columns: move columns, rows: move rows, row: nf.page.table.row_height(sp, CONTENT)
+        empty: "No tasks match these filters.", sort: first_sort()
+    }
+    nf.page.table.draw(mut v, s, own, t, sp, room, tall) { mut v, i, j, w => cell(mut v, board.tasks[order[i]], COLUMNS[j].0, s.now_ms, t, sp, w) }
+}
+
+priv fn cell(mut v: ui.View<nf.page.Msg>, task: nf.contracts.TaskView, field: Field, now_ms: i64, t: nf.page.theme.Theme, sp: nf.page.theme.Space, room: f32) {
+    let text = words(task, field, now_ms)
+    match field {
+        .Id => nf.page.controls.line(mut v, "text", text, SMALL.size, nf.page.metrics.MONO, t.quiet, SMALL.line),
+        .Title => nf.page.controls.clipped(mut v, "text", text, TEXT.size, nf.page.metrics.MEDIUM, t.ink, TEXT.line, room),
+        .Status => {
+            nf.page.controls.glyph(mut v, "icon", nf.page.marks.status_mark(task.status), 14.0, nf.page.marks.status_ink(t, task.status))
+            nf.page.controls.gap_w(mut v, "gap", sp.inline)
+            nf.page.marks.pill(mut v, "pill", nf.page.marks.pill_width(text, false, sp), text, nf.page.marks.status_tint(t, task.status, t.page), false, t, sp)
+        }
+        .Agent => match attempt_of(task) {
+            .Some(attempt) => nf.page.agent.badge(mut v, "badge", attempt, t, t.page, sp, room),
+            .None => nf.page.controls.line(mut v, "text", text, TEXT.size, REGULAR, t.ink, TEXT.line),
+        },
+        .Attempts => nf.page.controls.line(mut v, "text", text, TEXT.size, REGULAR, t.ink, TEXT.line),
+        .Cost => nf.page.controls.line(mut v, "text", text, TEXT.size, REGULAR, if text == NOTHING { t.quiet } else { t.ink }, TEXT.line),
+        .Profile | .Updated => nf.page.controls.clipped(mut v, "text", text, TEXT.size, REGULAR, t.quiet, TEXT.line, room),
+    }
+}

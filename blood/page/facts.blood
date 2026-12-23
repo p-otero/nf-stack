@@ -1,0 +1,60 @@
+/// A description list: what something is called, and what it is.
+namespace nf.page.facts
+
+@derive(Eq, Show)
+pub struct Fact {
+    pub term: str
+    pub value: str
+}
+
+/// The narrowest column before the list goes to one fewer.
+priv const COLUMN: f32 = 144.0
+
+priv fn across(count: u64, sp: nf.page.theme.Space, room: f32) -> u64 {
+    let fit = ((room + sp.group) / (COLUMN + sp.group)).floor().to_u64()
+    std.num.max(std.num.min(fit, count), 1u64)
+}
+
+priv fn column(count: u64, sp: nf.page.theme.Space, room: f32) -> f32 {
+    let n = across(count, sp, room)
+    (room - (n - 1u64).to_f32() * sp.group) / n.to_f32()
+}
+
+priv fn line_height(list: Vec<Fact>, from: u64, to: u64, sp: nf.page.theme.Space, w: f32) -> f32 {
+    let tall: f32 = 0.0
+    for i in from..to { tall = tall.max(nf.page.prose.height(list[i].value, nf.page.theme.TEXT, nf.page.metrics.REGULAR, w)) }
+    nf.page.theme.SMALL.line + sp.inline + tall
+}
+
+pub fn height(list: Vec<Fact>, sp: nf.page.theme.Space, room: f32) -> f32 {
+    let n = across(list.len(), sp, room)
+    let w = column(list.len(), sp, room)
+    let total: f32 = 0.0
+    let at: u64 = 0u64
+    while at < list.len() {
+        if at > 0u64 { total += sp.items }
+        total += line_height(list, at, std.num.min(at + n, list.len()), sp, w)
+        at += n
+    }
+    total
+}
+
+/// Each term above its value, in as many columns as `room` takes.
+pub fn draw(mut v: ui.View<nf.page.Msg>, key: str, list: Vec<Fact>, t: nf.page.theme.Theme, sp: nf.page.theme.Space, room: f32) {
+    let n = across(list.len(), sp, room)
+    let w = column(list.len(), sp, room)
+    v.col(key, ui.Box { w: .Fixed(room), h: .Hug, gap: sp.items }) { mut v =>
+        for line in 0..(list.len() + n - 1u64) / n {
+            let from = line * n
+            let to = std.num.min(from + n, list.len())
+            v.row_at("line", line, ui.Box { w: .Fill, h: .Fixed(line_height(list, from, to, sp, w)), gap: sp.group }) { mut v =>
+                for i in from..to {
+                    v.col_at("fact", i, ui.Box { w: .Fixed(w), h: .Hug, gap: sp.inline }) { mut v =>
+                        nf.page.controls.clipped(mut v, "term", list[i].term, nf.page.theme.SMALL.size, nf.page.metrics.REGULAR, t.quiet, nf.page.theme.SMALL.line, w)
+                        nf.page.prose.draw(mut v, "value", list[i].value, nf.page.theme.TEXT, nf.page.metrics.REGULAR, t.ink, w)
+                    }
+                }
+            }
+        }
+    }
+}

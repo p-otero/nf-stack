@@ -1,0 +1,224 @@
+/// An area that scrolls both ways, and rows that are drawn only while they can be seen.
+/// `ui.View.scroll` goes down only, so the page keeps how far an area has moved in `pieces.State`.
+namespace nf.page.scroller
+
+@derive(Copy, Eq, Show)
+pub struct Offset {
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+}
+
+/// The scroll thumb being dragged, and where its area was then.
+@derive(Eq, Show)
+pub struct Hold {
+    pub name: str
+    pub down: bool
+    pub from: Offset
+}
+
+/// A window `w` by `h` on content `inner_w` by `inner_h`.
+@derive(Eq, Show)
+pub struct Area {
+    pub name: str
+    pub label: str
+    pub w: f32
+    pub h: f32
+    pub inner_w: f32
+    pub inner_h: f32
+}
+
+/// How far an arrow key moves an area.
+pub const STEP: f32 = 80.0
+
+priv const BAR: f32 = 8.0
+priv const THUMB: f32 = 4.0
+priv const LEAST_THUMB: f32 = 24.0
+
+pub fn Area.last(a: Area) -> Offset { Offset { x: (a.inner_w - a.w).max(0.0), y: (a.inner_h - a.h).max(0.0) } }
+
+pub fn Area.at(a: Area, s: nf.page.State) -> Offset { a.within(s.pieces.offset(a.name)) }
+
+pub fn Area.within(a: Area, to: Offset) -> Offset {
+    let last = a.last()
+    Offset { x: to.x.min(last.x).max(0.0), y: to.y.min(last.y).max(0.0) }
+}
+
+/// The offset that shows `[top, bottom)` with the least movement.
+pub fn Area.reveal(a: Area, from: Offset, top: f32, bottom: f32) -> Offset {
+    let y = if top < from.y { top } else if bottom > from.y + a.h { bottom - a.h } else { from.y }
+    a.within(Offset { x: from.x, y })
+}
+
+/// An area that can move is a stop of the Tab key, as in a browser, and the keys move it.
+priv fn answer(a: Area, from: Offset, event: ui.InputEvent) -> ui.Reply<nf.page.Msg> {
+    let .Key { key, .. } = event.kind else { return wheel(a, from, event) }
+    if event.mods.cmd || event.mods.ctrl || event.mods.opt { return .Pass }
+    let to = a.within(match key {
+        .Left => Offset { x: from.x - STEP, y: from.y },
+        .Right => Offset { x: from.x + STEP, y: from.y },
+        .Up => Offset { x: from.x, y: from.y - STEP },
+        .Down => Offset { x: from.x, y: from.y + STEP },
+        .PageUp => Offset { x: from.x, y: from.y - a.h * PAGE },
+        .PageDown => Offset { x: from.x, y: from.y + a.h * PAGE },
+        .Home => Offset { x: from.x, y: 0.0 },
+        .End => Offset { x: from.x, y: a.last().y },
+        _ => from,
+    })
+    if to == from { return .Pass }
+    .Send(.Piece(.Scroll("${a.name}", to)))
+}
+
+priv const PAGE: f32 = 0.875
+
+priv fn Area.moves(a: Area) -> bool { a.last() != Offset {} }
+
+/// The mostly sideways part of a wheel moves the area sideways, with Shift too. What does not move it moves the page.
+pub fn wheel(a: Area, from: Offset, event: ui.InputEvent) -> ui.Reply<nf.page.Msg> {
+    let .Wheel { dx, dy, .. } = event.kind else { return .Pass }
+    let turned = event.mods.shift && dx == 0.0
+    let x: f32 = if turned { dy } else { dx }
+    let y: f32 = if turned { 0.0 } else { dy }
+    let across = x.abs() > y.abs()
+    let to = a.within(Offset { x: from.x + (if across { x } else { 0.0 }), y: from.y + (if across { 0.0 } else { y }) })
+    if to == from { return .Pass }
+    .Send(.Piece(.Scroll("${a.name}", to)))
+}
+
+/// Everything in the area, drawn whether it can be seen or not.
+pub fn draw(mut v: ui.View<nf.page.Msg>, s: nf.page.State, a: Area, t: nf.page.theme.Theme, body: |mut ui.View<nf.page.Msg>| -> ()) {
+    let from = a.at(s)
+    let last = a.last()
+    let clip = v.style(ui.Style { clip_children: true })
+    v.stack(a.name, ui.Box { w: .Fixed(a.w), h: .Fixed(a.h), style: clip }) { mut v =>
+        v.describe(0u8, a.label)
+        v.col("down", ui.Box { w: .Fill, h: .Fixed(if last.y > 0.0 { a.inner_h - from.y } else { a.h }), justify: if last.y > 0.0 { .End } else { .Start } }) { mut v =>
+            v.row("across", ui.Box { w: .Fixed(if last.x > 0.0 { a.inner_w - from.x } else { a.w }), h: .Fixed(a.inner_h), justify: if last.x > 0.0 { .End } else { .Start } }) { mut v =>
+                v.stack("content", ui.Box { w: .Fixed(a.inner_w.max(a.w)), h: .Fill }) { mut v => body(mut v) }
+            }
+        }
+        bars(mut v, s, a, t, from)
+    }
+    if a.moves() { v.on_input { move event => answer(a, from, event) } }
+}
+
+/// Where each row starts, and where the last one ends.
+pub struct Rows {
+    pub tops: Vec<f32>
+}
+
+pub fn Rows.same(count: u64, h: f32) -> Rows { Rows { tops: [i.to_f32() * h for i in 0..count + 1u64] } }
+
+pub fn Rows.of(heights: Vec<f32>) -> Rows {
+    let tops: Vec<f32> = [0.0f32]
+    let at: f32 = 0.0
+    for h in heights {
+        at += h
+        tops.push(at)
+    }
+    Rows { tops: move tops }
+}
+
+pub fn Rows.count(r: Rows) -> u64 { r.tops.len() - 1u64 }
+
+pub fn Rows.height(r: Rows) -> f32 { r.tops[r.tops.len() - 1u64] }
+
+/// The row at `y` points from the top.
+pub fn Rows.at(r: Rows, y: f32) -> u64 {
+    let low: u64 = 0u64
+    let high: u64 = r.count()
+    while low + 1u64 < high {
+        let mid = (low + high) / 2u64
+        if r.tops[mid] <= y { low = mid } else { high = mid }
+    }
+    low
+}
+
+/// Rows kept ready past each edge.
+priv const SPARE: u64 = 4u64
+
+/// As [[draw]] for a list, with only the rows in sight declared: ten thousand cost what thirty do.
+/// `row` declares row `i` as one node as tall as `rows` says.
+pub fn list(mut v: ui.View<nf.page.Msg>, s: nf.page.State, a: Area, t: nf.page.theme.Theme, rows: Rows, row: |mut ui.View<nf.page.Msg>, u64| -> ()) {
+    let from = a.at(s)
+    let last = a.last()
+    let count = rows.count()
+    let anchor = rows.at(from.y)
+    let first = if anchor > SPARE { anchor - SPARE } else { 0u64 }
+    let end = std.num.min(rows.at(from.y + a.h) + 1u64 + SPARE, count)
+    let clip = v.style(ui.Style { clip_children: true })
+    v.stack(a.name, ui.Box { w: .Fixed(a.w), h: .Fixed(a.h), style: clip }) { mut v =>
+        v.row("across", ui.Box { w: .Fixed(if last.x > 0.0 { a.inner_w - from.x } else { a.w }), h: .Fill, justify: if last.x > 0.0 { .End } else { .Start } }) { mut v =>
+            let at = ui.ListAt { first, end, anchor, top: rows.tops[anchor] - from.y, sticky: .None, count }
+            v.list("rows", ui.Box { w: .Fixed(a.inner_w.max(a.w)), h: .Fill }, at) { mut v =>
+                v.describe(0u8, a.label)
+                for i in first..end { row(mut v, i) }
+            }
+        }
+        bars(mut v, s, a, t, from)
+    }
+    if a.moves() { v.on_input { move event => answer(a, from, event) } }
+}
+
+@derive(Copy)
+priv struct Bar {
+    length: f32
+    at: f32
+    room: f32
+    last: f32
+    down: bool
+}
+
+priv fn bar(room: f32, inner: f32, from: f32, down: bool) -> Bar {
+    let length = (room * room / inner).max(LEAST_THUMB).min(room)
+    let last = inner - room
+    Bar { length, at: (room - length) * from / last, room, last, down }
+}
+
+priv fn bars(mut v: ui.View<nf.page.Msg>, s: nf.page.State, a: Area, t: nf.page.theme.Theme, from: Offset) {
+    let last = a.last()
+    if last.x > 0.0 {
+        let own = bar(a.w, a.inner_w, from.x, false)
+        v.col("bar-x", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v =>
+            v.row("line", ui.Box { w: .Fill, h: .Fixed(BAR) }) { mut v =>
+                nf.page.controls.gap_w(mut v, "before", own.at)
+                thumb(mut v, s, a, t, own, from)
+            }
+        }
+    }
+    if last.y > 0.0 {
+        let own = bar(a.h, a.inner_h, from.y, true)
+        v.row("bar-y", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v =>
+            v.col("line", ui.Box { w: .Fixed(BAR), h: .Fill }) { mut v =>
+                nf.page.controls.gap_h(mut v, "before", own.at)
+                thumb(mut v, s, a, t, own, from)
+            }
+        }
+    }
+}
+
+priv fn thumb(mut v: ui.View<nf.page.Msg>, s: nf.page.State, a: Area, t: nf.page.theme.Theme, b: Bar, from: Offset) {
+    let held = s.pieces.held is .Some(own) && own.name == a.name && own.down == b.down
+    let start = if s.pieces.held is .Some(own) { own.from } else { from }
+    let inset = (BAR - THUMB) / 2.0
+    v.stack("thumb", ui.Box { w: .Fixed(if b.down { BAR } else { b.length }), h: .Fixed(if b.down { b.length } else { BAR }) }) { mut v =>
+        let fill = nf.page.theme.over(t.page, t.quiet, if held { 0.7 } else if v.hover_within(v.scope_id()) { 0.5 } else { 0.25 })
+        v.row("mark", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { pad: ui.Insets.all(inset) }) }) { mut v =>
+            v.rect("fill", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(fill), radius: nf.page.theme.circle(THUMB) }) })
+            v.decorative()
+        }
+        v.rect("grip", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) })
+        v.decorative()
+        v.on_drag { event => drag(a, b, from, start, event) }
+    }
+}
+
+priv fn drag(a: Area, b: Bar, from: Offset, start: Offset, event: ui.DragEvent) -> Option<nf.page.Msg> {
+    match event.kind {
+        .Start => .Some(.Piece(.Hold(.Some(Hold { name: "${a.name}", down: b.down, from })))),
+        .Move => {
+            let by = (if b.down { event.y - event.start_y } else { event.x - event.start_x }) * b.last / (b.room - b.length).max(1.0)
+            .Some(.Piece(.Scroll("${a.name}", a.within(if b.down { Offset { x: start.x, y: start.y + by } } else { Offset { x: start.x + by, y: start.y } }))))
+        }
+        .End | .Cancel => .Some(.Piece(.Hold(.None))),
+    }
+}

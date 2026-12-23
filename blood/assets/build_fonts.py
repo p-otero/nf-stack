@@ -29,6 +29,17 @@ LUCIDE = {
     "MONITOR": "monitor", "SUN": "sun", "MOON": "moon", "CHEVRON_DOWN": "chevron-down", "X": "x", "CHECK": "check",
     "FOLDER": "folder", "EYE": "eye", "ZAP": "zap", "TRIANGLE_ALERT": "triangle-alert", "PULL_REQUEST": "git-pull-request",
     "PAPERCLIP": "paperclip", "CIRCLE_PLUS": "circle-plus", "CIRCLE_MINUS": "circle-minus", "LOADER": "loader-circle",
+    "CHEVRON_UP": "chevron-up", "CHEVRON_LEFT": "chevron-left", "CHEVRON_RIGHT": "chevron-right", "ARROW_UP": "arrow-up",
+    "ARROW_DOWN": "arrow-down", "ARROW_LEFT": "arrow-left", "ARROW_RIGHT": "arrow-right", "ARROW_LEFT_RIGHT": "arrow-left-right",
+    "ARROW_UP_RIGHT": "arrow-up-right", "ARROW_DOWN_RIGHT": "arrow-down-right", "COPY": "copy", "MAXIMIZE": "maximize-2",
+    "MINIMIZE": "minimize-2", "REFRESH": "refresh-cw", "HISTORY": "history", "LIST": "list", "ROWS": "rows-3",
+    "COLUMNS": "columns-2", "WRAP_TEXT": "wrap-text", "CIRCLE_DOT": "circle-dot", "CIRCLE_CHECK": "circle-check",
+    "CIRCLE_DASHED": "circle-dashed", "CLOCK": "clock", "ELLIPSIS": "ellipsis", "EXTERNAL_LINK": "external-link",
+    "EYE_OFF": "eye-off", "MINUS": "minus", "ZOOM_IN": "zoom-in", "GRIP_VERTICAL": "grip-vertical",
+    "CLOUD_UPLOAD": "cloud-upload", "APP_WINDOW": "app-window", "GIT_COMMIT": "git-commit-horizontal",
+    "FOLDER_GIT": "folder-git-2", "FOLDER_OPEN": "folder-open", "FILE": "file", "FILE_CODE": "file-code",
+    "FILE_DIFF": "file-diff", "FILE_IMAGE": "file-image", "FILE_JSON": "file-braces", "FILE_MINUS": "file-minus",
+    "FILE_PLUS": "file-plus", "FILE_SYMLINK": "file-symlink", "FILE_TEXT": "file-text",
 }
 
 RING = ("circle", 8, 8, 6)

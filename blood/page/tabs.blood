@@ -1,0 +1,48 @@
+/// Tabs: one row of views of the same place. Left and Right open the next one, as in the browser.
+namespace nf.page.tabs
+
+pub fn height(sp: nf.page.theme.Space) -> f32 { sp.control }
+
+/// `options` side by side in a quiet track. Draw the picked one's panel below.
+pub fn draw(mut v: ui.View<nf.page.Msg>, key: str, name: str, t: nf.page.theme.Theme, base: ui.Color, options: Vec<nf.page.controls.Segment>) {
+    let sp = t.space
+    let inset = sp.control_inset()
+    let widths: Vec<f32> = [nf.page.controls.segment_width(option, sp.control_pad, sp.inline) for option in options]
+    let total: f32 = 2.0 * inset
+    for w in widths { total += w }
+    let track = nf.page.theme.over(base, t.muted, 0.6)
+    let style = v.style(ui.Style { bg: .Some(track), radius: t.shape.control_at(sp.control), pad: ui.Insets.all(inset) })
+    v.row(key, ui.Box { w: .Fixed(total), h: .Fixed(sp.control), style }) { mut v =>
+        v.describe(0u8, name)
+        let scope = v.scope_id()
+        for i in 0..options.len() {
+            tab(mut v, options, i, scope, t, track, widths[i])
+        }
+    }
+}
+
+priv fn tab(mut v: ui.View<nf.page.Msg>, options: Vec<nf.page.controls.Segment>, i: u64, scope: ui.Id, t: nf.page.theme.Theme, track: ui.Color, w: f32) {
+    let sp = t.space
+    let own = options[i].clone()
+    let round = t.shape.control_at(sp.control_small)
+    let skin = if own.picked { nf.page.controls.Skin.primary(t, round) } else { nf.page.controls.Skin.ghost(t, track, round) }
+    let ink = if own.picked { t.primary_ink } else { t.quiet }
+    let flags = ui.SELECTABLE | (if own.picked { ui.SELECTED } else { 0u8 })
+    let last = options.len() - 1u64
+    v.stack("item$i", ui.Box { w: .Fixed(w), h: .Fill }) { mut v =>
+        v.button_box("hit", own.label, .Fill, .Fill, v.style(skin.style()), own.msg.clone())
+        v.describe(flags, "")
+        for (key, to) in [(ui.KeyIn.Right, if i == last { 0u64 } else { i + 1u64 }), (ui.KeyIn.Left, if i == 0u64 { last } else { i - 1u64 }), (ui.KeyIn.Home, 0u64), (ui.KeyIn.End, last)] {
+            v.on_key(key, ui.Mods {}, .All([options[to].msg.clone(), .Focus(nf.page.item_id(scope, to))]))
+        }
+        v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+            v.decorative()
+            nf.page.controls.gap_w(mut v, "lead", sp.control_pad)
+            if own.mark is .Some(mark) {
+                nf.page.controls.glyph(mut v, "icon", mark, 16.0, ink)
+                nf.page.controls.gap_w(mut v, "gap", sp.inline)
+            }
+            nf.page.controls.line(mut v, "text", own.label, nf.page.theme.TEXT.size, nf.page.metrics.MEDIUM, ink, nf.page.theme.TEXT.line)
+        }
+    }
+}

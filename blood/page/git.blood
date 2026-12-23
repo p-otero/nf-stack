@@ -1,0 +1,29 @@
+/// The Git screen: its state, its messages and its drawing. `State` hangs from the page's.
+namespace nf.page.git
+
+pub struct State {}
+
+@derive(Eq, Show)
+pub enum Msg {
+    /// The person came to this screen.
+    Opened
+    /// The server's answer to an `Ask.Call` whose key began with `git:`, without that start.
+    Answered(str, i64, str)
+}
+
+pub fn on(mut s: nf.page.State, move msg: Msg, mut cmds: ui.Cmds<nf.page.Msg>) {
+    let _ = (s.screen, cmds.len())
+    match move msg {
+        .Opened => {},
+        .Answered(_, _, _) => {},
+    }
+}
+
+/// Draws the screen in the `w` by `h` left by the shell.
+pub fn draw(mut v: ui.View<nf.page.Msg>, s: nf.page.State, board: nf.page.model.BoardData, t: nf.page.theme.Theme, w: f32, h: f32) {
+    let _ = (board.tasks.len(), w, h)
+    nf.page.unported(mut v, t, nf.page.screen_label(s.screen))
+}
+
+/// What `Overlay.Screen` shows over this screen.
+pub fn dialog(mut v: ui.View<nf.page.Msg>, s: nf.page.State, t: nf.page.theme.Theme) { let _ = (v.width(), s.screen, t.dark) }

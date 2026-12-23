@@ -1,0 +1,20 @@
+/// A task's detail, over whichever screen it was opened from.
+namespace nf.page.detail
+
+pub struct State {}
+
+@derive(Eq, Show)
+pub enum Msg {
+    /// The server's answer to an `Ask.Call` whose key began with `task:`, without that start.
+    Answered(str, i64, str)
+}
+
+pub fn on(mut s: nf.page.State, move msg: Msg, mut cmds: ui.Cmds<nf.page.Msg>) {
+    let _ = (s.screen, cmds.len())
+    match move msg {
+        .Answered(_, _, _) => {},
+    }
+}
+
+/// What `Overlay.TaskDetail` shows.
+pub fn dialog(mut v: ui.View<nf.page.Msg>, s: nf.page.State, t: nf.page.theme.Theme) { let _ = (v.width(), s.screen, t.dark) }

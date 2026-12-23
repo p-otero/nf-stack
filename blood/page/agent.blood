@@ -1,0 +1,150 @@
+/// Who works on a task: the provider's mark, and the short badge a table shows.
+namespace nf.page.agent
+
+@derive(Copy)
+priv enum Logo { Claude, OpenAi, Pi, OpenCode, DeepSeek, Zai, None }
+
+priv fn model_logo(model: str) -> Logo {
+    let name = nf.domain.js_lower(model)
+    if name.contains("claude") { return .Claude }
+    if name.contains("deepseek") { return .DeepSeek }
+    if name.contains("glm") || name.contains("z-ai") || name.contains("zai") { return .Zai }
+    if name.contains("gpt") || name.contains("openai") || name.contains("codex") { return .OpenAi }
+    .Pi
+}
+
+priv fn logo_of(agent: nf.contracts.AgentRef) -> Logo {
+    match nf.domain.js_lower(agent.provider) {
+        "claudeagent" | "claude" | "anthropic" => .Claude,
+        "codex" | "openai" => .OpenAi,
+        "opencode" => .OpenCode,
+        "deepseek" => .DeepSeek,
+        "zai" | "z.ai" => .Zai,
+        "pi" => model_logo(agent.model),
+        _ => .None,
+    }
+}
+
+priv fn described(agent: nf.contracts.AgentRef) -> str {
+    match agent.effort {
+        .Some(effort) => "${agent.provider} · ${agent.model} · ${effort.name}: ${effort.value}",
+        .None => "${agent.provider} · ${agent.model}",
+    }
+}
+
+pub fn agent_name(attempt: nf.contracts.AttemptView) -> str {
+    let agent = nf.page.model.agent_of(attempt)
+    let own = described(agent)
+    let asked = described(attempt.configured)
+    if own == asked { own } else { "$own — requested $asked" }
+}
+
+/// "codex" gives "Co"; "open ai" and "openAi" give "OA".
+pub fn initials(name: str) -> str {
+    let starts: str = ""
+    let second: str = ""
+    let words: u64 = 0u64
+    let inside = false
+    let lower = false
+    for ch in name.chars() {
+        let letter = std.text.from_scalar(ch)
+        let upper = ch >= 65u32 && ch <= 90u32
+        let small = ch >= 97u32 && ch <= 122u32
+        let digit = ch >= 48u32 && ch <= 57u32
+        if !(upper || small || digit || ch > 127u32) { inside = false; lower = false; continue }
+        if !inside || (upper && lower) {
+            words += 1u64
+            if words <= 2u64 { starts.push(letter) }
+            inside = true
+        } else if words == 1u64 && second == "" {
+            second.push(letter)
+        }
+        lower = small || digit
+    }
+    if words == 0u64 { return "?" }
+    if words > 1u64 { return nf.domain.js_upper(starts) }
+    "${nf.domain.js_upper(starts)}${nf.domain.js_lower(second)}"
+}
+
+priv fn wash(t: nf.page.theme.Theme, base: ui.Color, provider: str) -> (ui.Color, ui.Color) {
+    let slot = nf.page.model.colour_index(provider, 8u64)
+    let (ink, soft, edge): (ui.Color, f32, f32) = match slot {
+        4u64 => (t.chart(4u64), 0.25, 0.6),
+        5u64 => (t.tint(.Info).solid, 0.15, 0.4),
+        6u64 => (t.tint(.Success).solid, 0.15, 0.4),
+        7u64 => (t.tint(.Warning).solid, 0.15, 0.4),
+        other => (t.chart(other), 0.2, 0.5),
+    }
+    let fill = nf.page.theme.over(base, ink, soft)
+    (fill, nf.page.theme.over(fill, ink, edge))
+}
+
+priv fn rgb(value: u32) -> ui.Color { ui.Color.from_rgb(value, 1.0) }
+
+/// The agent's mark; its name is read, not shown.
+pub fn avatar(mut v: ui.View<nf.page.Msg>, t: nf.page.theme.Theme, base: ui.Color, attempt: Option<nf.contracts.AttemptView>) {
+    v.stack("agent", ui.Box { w: .Fixed(20.0), h: .Fixed(20.0) }) { mut v =>
+        let .Some(own) = attempt else {
+            nf.page.controls.glyph(mut v, "nobody", nf.page.icon.UNASSIGNED, 20.0, t.quiet)
+            return
+        }
+        let agent = nf.page.model.agent_of(own)
+        let plain = if t.dark { rgb(0xF5F5F5u32) } else { rgb(0x0F0F0Fu32) }
+        match logo_of(agent) {
+            .Claude => nf.page.controls.glyph(mut v, "logo", nf.page.icon.LOGO_CLAUDE, 20.0, rgb(0xD97757u32)),
+            .OpenAi => nf.page.controls.glyph(mut v, "logo", nf.page.icon.LOGO_OPENAI, 20.0, plain),
+            .Pi => nf.page.controls.glyph(mut v, "logo", nf.page.icon.LOGO_PI, 20.0, plain),
+            .DeepSeek => nf.page.controls.glyph(mut v, "logo", nf.page.icon.LOGO_DEEPSEEK, 20.0, rgb(0x4D6BFEu32)),
+            .Zai => nf.page.controls.glyph(mut v, "logo", nf.page.icon.LOGO_ZAI, 20.0, if t.dark { plain } else { rgb(0u32) }),
+            .OpenCode => {
+                nf.page.controls.glyph(mut v, "inner", nf.page.icon.LOGO_OPENCODE_INNER, 20.0, if t.dark { rgb(0x4B4646u32) } else { rgb(0xCFCECDu32) })
+                nf.page.controls.glyph(mut v, "logo", nf.page.icon.LOGO_OPENCODE, 20.0, if t.dark { rgb(0xF1ECECu32) } else { rgb(0x211E1Eu32) })
+            }
+            .None => {
+                let (fill, edge) = wash(t, base, agent.provider)
+                let style = v.style(ui.Style { bg: .Some(fill), border_w: 1.0, border: .Some(edge), radius: nf.page.theme.circle(20.0) })
+                v.row("tint", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style }) { mut v =>
+                    v.decorative()
+                    nf.page.controls.line(mut v, "text", initials(agent.provider), 10.0, nf.page.metrics.SEMIBOLD, t.ink, 14.0)
+                }
+            }
+        }
+        nf.page.controls.hidden(mut v, "name", agent_name(own))
+    }
+}
+
+/// A model as a table names it: without its provider's path.
+priv fn short_model(agent: nf.contracts.AgentRef) -> str {
+    if agent.label is .Some(label) { return "$label" }
+    let from: u64 = 0u64
+    for i in 0..agent.model.len { if agent.model.byte(i) == 47u8 { from = i + 1u64 } }
+    "${agent.model[from..agent.model.len]}"
+}
+
+priv fn effort_of(agent: nf.contracts.AgentRef) -> str { if agent.effort is .Some(effort) { "${effort.value}" } else { "" } }
+
+priv const TEXT: nf.page.theme.Type = nf.page.theme.SMALL
+priv const MARK: f32 = 12.0
+
+/// The width of [[badge]] after its avatar and its model.
+priv fn badge_rest(attempt: nf.contracts.AttemptView, sp: nf.page.theme.Space) -> f32 {
+    let effort = effort_of(nf.page.model.agent_of(attempt))
+    let asked = if effort == "" { 0.0 } else { sp.inline + nf.page.metrics.width(effort, TEXT.size, nf.page.metrics.REGULAR) }
+    asked + (if nf.view.agent_differs(attempt) { sp.inline + MARK } else { 0.0 })
+}
+
+pub fn badge_width(attempt: nf.contracts.AttemptView, sp: nf.page.theme.Space) -> f32 {
+    20.0 + sp.inline + nf.page.metrics.width(short_model(nf.page.model.agent_of(attempt)), TEXT.size, nf.page.metrics.MEDIUM) + badge_rest(attempt, sp)
+}
+
+/// The agent's mark, its model and its effort; two arrows say it is not the one that was asked for.
+pub fn badge(mut v: ui.View<nf.page.Msg>, key: str, attempt: nf.contracts.AttemptView, t: nf.page.theme.Theme, base: ui.Color, sp: nf.page.theme.Space, room: f32) {
+    let agent = nf.page.model.agent_of(attempt)
+    v.row(key, ui.Box { w: .Hug, h: .Fixed(20.0), align: .Center, gap: sp.inline }) { mut v =>
+        avatar(mut v, t, base, .Some(attempt.clone()))
+        nf.page.controls.clipped(mut v, "model", short_model(agent), TEXT.size, nf.page.metrics.MEDIUM, t.ink, TEXT.line, room - 20.0 - sp.inline - badge_rest(attempt, sp))
+        let effort = effort_of(agent)
+        if effort != "" { nf.page.controls.line(mut v, "effort", effort, TEXT.size, nf.page.metrics.REGULAR, t.quiet, TEXT.line) }
+        if nf.view.agent_differs(attempt) { nf.page.controls.glyph(mut v, "differs", nf.page.icon.ARROW_LEFT_RIGHT, MARK, t.quiet) }
+    }
+}

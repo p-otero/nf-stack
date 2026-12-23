@@ -1,0 +1,167 @@
+/// The table and the backlog of Tasks, by mouse and by keys.
+namespace nf.page.tests
+
+test "a table sorts by the column pressed and turns round when it is pressed again" {
+    let d = Desk.open(1440.0, 900.0)
+    d.send(.Tasks(.Table))
+    assert d.top_to_bottom() == ["TDW-010", "TDW-002", "TDW-006", "TDW-005", "TDW-001"]
+    assert d.name(table_head(2u64)) == "Sort by Status, ascending"
+    assert d.click(table_head(0u64))
+    assert d.top_to_bottom() == ["TDW-001", "TDW-002", "TDW-005", "TDW-006", "TDW-010"]
+    assert d.name(table_head(0u64)) == "Sort by ID, ascending"
+    assert d.w.focused() == table_head(0u64)
+    d.key(.Enter, ui.Mods {})
+    assert d.top_to_bottom() == ["TDW-010", "TDW-006", "TDW-005", "TDW-002", "TDW-001"]
+    assert d.name(table_head(0u64)) == "Sort by ID, descending"
+    assert d.name(table_head(2u64)) == "Sort by Status"
+}
+
+priv fn Desk.top_to_bottom(d: Desk) -> Vec<str> {
+    let found: Vec<(f32, str)> = []
+    for id in ["TDW-001", "TDW-002", "TDW-005", "TDW-006", "TDW-010"] {
+        if d.w.rect_of(table_row(id)) is .Some(r) { found.push((r.y, "$id")) }
+    }
+    let out: Vec<str> = []
+    while !found.is_empty() {
+        let first: u64 = 0u64
+        for i in 0..found.len() { if found[i].0 < found[first].0 { first = i } }
+        out.push(found[first].1.clone())
+        found = [found[i].clone() for i in 0..found.len() if i != first]
+    }
+    move out
+}
+
+test "arrows, Home and End walk a table's rows and Enter opens one" {
+    let d = Desk.open(1440.0, 900.0)
+    d.send(.Tasks(.Table))
+    d.send(.Focus(table_row("TDW-010")))
+    d.key(.Down, ui.Mods {})
+    assert d.w.focused() == table_row("TDW-002")
+    d.key(.Char { ch: 'j' }, ui.Mods {})
+    assert d.w.focused() == table_row("TDW-006")
+    d.key(.Up, ui.Mods {})
+    assert d.w.focused() == table_row("TDW-002")
+    d.key(.End, ui.Mods {})
+    assert d.w.focused() == table_row("TDW-001")
+    d.key(.Down, ui.Mods {})
+    assert d.w.focused() == table_row("TDW-001")
+    d.key(.Home, ui.Mods {})
+    assert d.w.focused() == table_row("TDW-010")
+    assert d.name(table_row("TDW-010")) == "Open TDW-010 Message templates"
+    d.key(.Enter, ui.Mods {})
+    let effects = d.s.take_effects()
+    assert effects.len() == 1u64
+    assert effects[0] is .OpenTask("TDW-010")
+}
+
+test "a table wider than its room moves with the arrows, the wheel and its thumb" {
+    let d = Desk.open(390.0, 844.0)
+    d.send(.Tasks(.Table))
+    d.send(.Focus(table_row("TDW-010")))
+    d.key(.Right, ui.Mods {})
+    assert d.s.pieces.offset(nf.page.tasks_table.NAME).x == 80.0
+    let .Some(r) = d.w.rect_of(table_row("TDW-002")) else { assert false; return }
+    d.act(.Wheel { x: 100.0, y: r.y + 10.0, dy: 0.0, dx: 50.0 })
+    assert d.s.pieces.offset(nf.page.tasks_table.NAME).x == 130.0
+    d.key(.Left, ui.Mods {})
+    d.key(.Left, ui.Mods {})
+    assert d.s.pieces.offset(nf.page.tasks_table.NAME).x == 0.0
+    let area = view().child(nf.page.tasks_table.NAME)
+    let .Some(thumb) = d.w.rect_of(area.child("bar-x").child("line").child("thumb")) else { assert false; return }
+    d.act(.Move { x: thumb.x + 5.0, y: thumb.y + 4.0 })
+    d.act(.Down { x: thumb.x + 5.0, y: thumb.y + 4.0 })
+    d.act(.Move { x: thumb.x + 25.0, y: thumb.y + 4.0 })
+    assert d.s.pieces.offset(nf.page.tasks_table.NAME).x > 20.0
+    d.act(.Move { x: 1000.0, y: thumb.y + 4.0 })
+    d.act(.Up { x: 1000.0, y: thumb.y + 4.0 })
+    let .Some(end) = d.w.rect_of(area.child("bar-x").child("line").child("thumb")) else { assert false; return }
+    assert (end.x + end.w - 366.0).abs() < 1.0
+    assert d.s.pieces.held is .None
+}
+
+priv fn long_board(count: u64) -> str {
+    board_of([task("TDW-${1000u64 + i}", "Berth $i", "todo", "") for i in 0u64..count])
+}
+
+priv fn long_row(id: str) -> ui.Id { nf.page.table.long_rows_id(view(), nf.page.tasks_table.NAME).child(id).child("hit") }
+
+test "six hundred rows cost what a screenful does, and the keys reach the last" {
+    let d = Desk.open(1440.0, 900.0)
+    d.send(.Tasks(.Table))
+    d.send(.Load(long_board(600u64)))
+    assert d.w.draft.decl.len() < 2500u64
+    let .Some(area) = d.w.rect_of(view().child(nf.page.tasks_table.NAME)) else { assert false; return }
+    assert (area.y + area.h - (900.0 - 24.0)).abs() < 0.5
+    d.send(.Focus(long_row("TDW-1000")))
+    d.key(.Down, ui.Mods {})
+    assert d.w.focused() == long_row("TDW-1001")
+    d.key(.End, ui.Mods {})
+    assert d.w.focused() == long_row("TDW-1599")
+    assert d.w.rect_of(long_row("TDW-1599")) is .Some(_)
+    assert d.w.rect_of(long_row("TDW-1000")) is .None
+    d.key(.PageUp, ui.Mods {})
+    assert d.w.rect_of(d.w.focused()) is .Some(_)
+    d.key(.Home, ui.Mods {})
+    assert d.w.focused() == long_row("TDW-1000")
+    let .Some(r) = d.w.rect_of(long_row("TDW-1000")) else { assert false; return }
+    d.act(.Wheel { x: r.x + 40.0, y: r.y + 10.0, dy: 720.0 })
+    assert d.s.pieces.offset(nf.page.tasks_table.NAME).y == 720.0
+}
+
+priv fn waiting_board() -> str {
+    board_of([
+        task("TDW-013", "Design the guest page", "proposed", ",\"labels\":[\"UI\"]")
+        task("TDW-014", "Weather warnings", "proposed", "")
+        task("TDW-011", "Export bookings", "todo", ",\"ready\":false")
+        task("TDW-012", "Season prices", "todo", "")
+    ])
+}
+
+test "the backlog keeps proposals and what is not ready, walks them and copies the command" {
+    let d = Desk.open(1440.0, 900.0)
+    d.send(.Load(waiting_board()))
+    d.send(.Tasks(.Backlog))
+    let .Some(board) = d.s.board else { assert false; return }
+    let groups = nf.page.tasks_backlog.groups(board, [0u64, 1u64, 2u64, 3u64])
+    assert groups.len() == 2u64
+    assert groups[0].title == "Proposed"
+    assert groups[0].tasks == [0u64, 1u64]
+    assert groups[1].title == "Not ready"
+    assert groups[1].tasks == [2u64]
+    d.send(.Focus(backlog_row("TDW-013")))
+    d.key(.End, ui.Mods {})
+    assert d.w.focused() == backlog_row("TDW-011")
+    d.key(.Up, ui.Mods {})
+    assert d.w.focused() == backlog_row("TDW-014")
+    let copy = view().child("backlog").child("TDW-014").child("face").child("first").child("actions").child("command").child("copy").child("hit")
+    assert d.name(copy) == "Copy nf task approve TDW-014"
+    assert d.click(copy)
+    let asks = d.s.take_asks()
+    assert asks.len() == 1u64
+    assert asks[0] is .Copy("nf task approve TDW-014")
+    assert d.name(copy) == "Copied nf task approve TDW-014"
+    d.wait(1700u64)
+    assert d.name(copy) == "Copy nf task approve TDW-014"
+}
+
+test "an empty backlog and a table with no match say so" {
+    let d = Desk.open(1440.0, 900.0)
+    d.send(.Tasks(.Backlog))
+    assert d.w.rect_of(view().child("backlog-empty")) is .Some(_)
+    d.send(.Tasks(.Table))
+    d.send(.Query("zzz"))
+    assert d.w.rect_of(view().child("empty")) is .Some(_)
+}
+
+test "a row out of the window is not walked to, so the keyboard is never lost" {
+    let d = Desk.open(1440.0, 500.0)
+    d.send(.Tasks(.Table))
+    d.send(.Load(long_board(40u64)))
+    d.send(.Focus(table_row("TDW-1000")))
+    for _ in 0..20 { d.key(.Down, ui.Mods {}) }
+    let .Some(last) = d.w.rect_of(d.w.focused()) else { assert false; return }
+    assert last.y < 500.0
+    assert last.y + last.h > 480.0
+    d.key(.End, ui.Mods {})
+    assert !d.w.focused().is_none()
+}

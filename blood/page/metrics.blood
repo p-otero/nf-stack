@@ -100,3 +100,78 @@ pub fn wrap(text: str, size: f32, face: u8, room: f32, most: u64) -> Vec<str> {
     if line != "" { lines.push(fit(line, size, face, room)) }
     move lines
 }
+
+/// Bytes `from` to `to` of a text: one line of it.
+@derive(Copy, Eq, Show)
+pub struct Span {
+    pub from: u64
+    pub to: u64
+}
+
+/// Stands for a line break where a text may hold none, as a field's does.
+pub const BREAK: u32 = 0xE00Au32
+priv const BREAK_BYTES: [u8; 3] = [0xEEu8, 0x80u8, 0x8Au8]
+
+/// How many bytes a line break takes at `at`; none when there is no break.
+pub fn break_at(text: str, at: u64) -> u64 {
+    if text.byte(at) == 10u8 { return 1u64 }
+    if at + 3u64 > text.len { return 0u64 }
+    for i in 0u64..3u64 { if text.byte(at + i) != BREAK_BYTES[i] { return 0u64 } }
+    3u64
+}
+
+/// The lines `text` takes in `room`: at its own breaks, at spaces, and inside a word longer than a line.
+pub fn lines(text: str, size: f32, face: u8, room: f32) -> Vec<Span> {
+    let out: Vec<Span> = []
+    let from: u64 = 0u64
+    let at: u64 = 0u64
+    while at < text.len {
+        let broken = break_at(text, at)
+        if broken == 0u64 { at += 1u64; continue }
+        paragraph(mut out, text, from, at, size, face, room)
+        at += broken
+        from = at
+    }
+    paragraph(mut out, text, from, text.len, size, face, room)
+    move out
+}
+
+priv fn paragraph(mut out: Vec<Span>, text: str, start: u64, end: u64, size: f32, face: u8, room: f32) {
+    let from = start
+    let kept = start
+    let at = start
+    while at < end {
+        let word = at
+        while word < end && text.byte(word) == 32u8 { word += 1u64 }
+        let stop = word
+        while stop < end && text.byte(stop) != 32u8 { stop += 1u64 }
+        let last = if word == stop { at } else { stop }
+        if width(text[from..last], size, face) <= room + 0.01 {
+            kept = last
+            at = stop
+            continue
+        }
+        if kept > from {
+            out.push(Span { from, to: kept })
+            from = word
+        } else {
+            let cut = longest(text, from, stop, size, face, room)
+            out.push(Span { from, to: cut })
+            from = cut
+        }
+        kept = from
+        at = from
+    }
+    out.push(Span { from, to: if kept > from { kept } else { end } })
+}
+
+/// The end of the longest start of `[from, to)` that fits: one character at least.
+priv fn longest(text: str, from: u64, to: u64, size: f32, face: u8, room: f32) -> u64 {
+    let at = from + std.text.decode_char(text, from).len
+    while at < to {
+        let next = at + std.text.decode_char(text, at).len
+        if width(text[from..next], size, face) > room { break }
+        at = next
+    }
+    at
+}

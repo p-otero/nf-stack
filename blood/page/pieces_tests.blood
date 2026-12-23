@@ -1,0 +1,132 @@
+/// The dialog, the text area, tooltips and kept choices, by mouse and by keys.
+namespace nf.page.tests
+
+priv fn comment() -> ui.Id { nf.page.reject.comment_id() }
+
+priv fn Desk.comment(d: Desk) -> str { d.s.pieces.written(nf.page.reject.DRAFT) }
+
+priv fn Desk.rejecting() -> Desk {
+    let d = Desk.open(1440.0, 900.0)
+    d.send(.Reject("TDW-005", rejecting_from()))
+    move d
+}
+
+priv fn dialog_button(text: str) -> ui.Id { nf.page.dialog.button_id(text) }
+
+priv fn rejecting_from() -> ui.Id { content().child("main").child("tasks").child("toolbar") }
+
+test "the reject dialog opens on its comment and Escape gives the keyboard back" {
+    let d = Desk.open(1440.0, 900.0)
+    let opener = bar().child("search").child("hit")
+    d.send(.Reject("TDW-005", opener))
+    assert d.w.focused() == comment()
+    assert d.s.pieces.drafts[0].1.focused
+    d.key(.Escape, ui.Mods {})
+    assert d.s.overlay is .None
+    assert d.w.focused() == opener
+}
+
+test "an empty comment is asked for and a written one goes out" {
+    let d = Desk.rejecting()
+    d.key(.Tab, ui.Mods {})
+    assert !d.s.pieces.drafts[0].1.focused
+    assert d.w.focused() == dialog_button("Cancel")
+    d.key(.Tab, ui.Mods {})
+    assert d.w.focused() == dialog_button("Send back to working")
+    d.key(.Enter, ui.Mods {})
+    assert d.s.reject.missing
+    assert d.s.overlay is .Reject
+    assert d.w.focused() == comment()
+    assert d.s.pieces.drafts[0].1.focused
+    d.act(.Commit { text: "The numbers are hidden." })
+    assert d.comment() == "The numbers are hidden."
+    d.send(.SendBack)
+    assert d.s.overlay is .None
+    let asks = d.s.take_asks()
+    assert asks.len() == 1u64
+    assert asks[0] is .Reject { task: "TDW-005", comment: "The numbers are hidden." }
+}
+
+test "a text area breaks lines, walks them and undoes" {
+    let d = Desk.rejecting()
+    d.act(.Commit { text: "One" })
+    d.key(.Enter, ui.Mods {})
+    d.act(.Commit { text: "Second" })
+    assert d.comment() == "One\nSecond"
+    assert d.s.overlay is .Reject
+    d.key(.Up, ui.Mods {})
+    d.act(.Commit { text: "!" })
+    assert d.comment() == "One!\nSecond"
+    d.key(.Home, ui.Mods {})
+    d.act(.Commit { text: "At " })
+    assert d.comment() == "At One!\nSecond"
+    d.key(.End, ui.Mods { shift: true })
+    d.act(.Commit { text: "." })
+    assert d.comment() == "At .\nSecond"
+    d.key(.Char { ch: 'z' }, ui.Mods { cmd: true })
+    assert d.comment() == "At One!\nSecond"
+}
+
+test "a press in a text area puts the caret there and a drag selects" {
+    let d = Desk.rejecting()
+    d.act(.Commit { text: "Harbour map" })
+    let .Some(r) = d.w.rect_of(nf.page.dialog.body_id().child("field").child(nf.page.reject.DRAFT)) else { assert false; return }
+    let y = r.y + 16.0
+    d.act(.Move { x: r.x + 2.0, y })
+    d.act(.Down { x: r.x + 2.0, y })
+    assert d.w.focused() == comment()
+    assert d.s.pieces.drafts[0].1.focused
+    d.act(.Move { x: r.x + 300.0, y })
+    d.act(.Up { x: r.x + 300.0, y })
+    d.act(.Commit { text: "All" })
+    assert d.comment() == "All"
+}
+
+test "a second press picks the word and a third the line" {
+    let d = Desk.rejecting()
+    d.act(.Commit { text: "Harbour map" })
+    d.key(.Enter, ui.Mods {})
+    d.act(.Commit { text: "again" })
+    let .Some(r) = d.w.rect_of(nf.page.dialog.body_id().child("field").child(nf.page.reject.DRAFT)) else { assert false; return }
+    let at = (r.x + 30.0, r.y + 16.0)
+    d.press(at)
+    d.press(at)
+    let picked = d.s.pieces.drafts[0].1.selected()
+    assert picked == "Harbour"
+    d.press(at)
+    assert d.s.pieces.drafts[0].1.selected() == "Harbour map"
+}
+
+test "a tooltip waits for the pointer to rest and goes with a press" {
+    let d = Desk.open(1440.0, 900.0)
+    let .Some(r) = d.w.rect_of(bar().child("lead").child("side").child("hit")) else { assert false; return }
+    let x = r.x + 10.0
+    let y = r.y + 10.0
+    d.act(.Move { x, y })
+    assert !d.s.pieces.tip.shown
+    d.wait(500u64)
+    assert d.s.pieces.tip.shown
+    assert d.w.rect_of(ui.key("nf").child("tip")) is .Some(_)
+    d.act(.Down { x, y })
+    d.act(.Up { x, y })
+    assert d.s.rail
+    assert !d.s.pieces.tip.shown
+}
+
+test "the look's choices are kept, and a next visit takes them back" {
+    let d = Desk.open(1440.0, 900.0)
+    d.send(.Paint(.Dark))
+    d.send(.Pack(.Compact))
+    d.send(.Round(.Medium))
+    let asks = d.s.take_asks()
+    assert asks.len() == 3u64
+    assert asks[2].line() == "{\"Keep\":{\"key\":\"nf-board.radius\",\"value\":\"md\"}}"
+    let next = Desk.open(1440.0, 900.0)
+    for ask in asks { if ask is .Keep { key, value } { next.send(.Choose("$key", "$value")) } }
+    assert next.s.scheme is .Dark
+    assert next.s.density is .Compact
+    assert next.s.corners is .Medium
+    assert next.s.take_asks().is_empty()
+    next.send(.Choose("nf-board.radius", "oval"))
+    assert next.s.corners is .Medium
+}

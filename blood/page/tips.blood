@@ -1,0 +1,88 @@
+/// Tooltips: a target says what it is called, and the page shows it after a moment's rest on it.
+namespace nf.page.tips
+
+/// Where a target is in the window.
+@derive(Copy, Eq, Show)
+pub struct Spot {
+    pub x: f32
+    pub y: f32
+    pub w: f32
+    pub h: f32
+}
+
+pub struct State {
+    pub text: str = ""
+    pub spot: Spot = Spot { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    pub shown: bool = false
+    timer: u64 = 0u64
+}
+
+@derive(Eq, Show)
+pub enum Act {
+    Over(str, Spot)
+    Out(Spot)
+    Rested(u64)
+}
+
+priv const REST_MS: i64 = 450
+
+pub fn State.on(mut s: State, move act: Act, mut cmds: ui.Cmds<nf.page.Msg>) {
+    match move act {
+        .Over(text, spot) => {
+            if s.text == text && s.spot == spot { return }
+            let warm = s.shown
+            s.text = move text
+            s.spot = spot
+            s.timer += 1u64
+            if !warm { cmds.after(std.time.millis(REST_MS), .Piece(.Tip(.Rested(s.timer)))) }
+        }
+        .Out(spot) => if s.spot == spot { s.text = ""; s.shown = false; s.timer += 1u64 },
+        .Rested(timer) => if timer == s.timer && s.text != "" { s.shown = true },
+    }
+}
+
+/// A press hides the tooltip until the pointer comes back.
+pub fn State.hide(mut s: State) {
+    s.shown = false
+    s.timer += 1u64
+}
+
+/// Gives the press target just declared a tooltip.
+pub fn attach(mut v: ui.View<nf.page.Msg>, text: str) {
+    v.on_input { move event =>
+        let spot = Spot { x: event.rect.x, y: event.rect.y, w: event.rect.w, h: event.rect.h }
+        match event.kind {
+            .Move | .Focus => .Send(.Piece(.Tip(.Over("$text", spot)))),
+            .Leave | .Blur => .Send(.Piece(.Tip(.Out(spot)))),
+            _ => .Pass,
+        }
+    }
+}
+
+priv const WIDEST: f32 = 320.0
+priv const APART: f32 = 4.0
+
+/// The tooltip in view, above its target or below it where there is no room, inside the window.
+pub fn draw(mut v: ui.View<nf.page.Msg>, s: State, t: nf.page.theme.Theme, w: f32) {
+    if !s.shown || s.text == "" { return }
+    let sp = t.space
+    let kind = nf.page.theme.SMALL
+    let face = nf.page.metrics.REGULAR
+    let around = 2.0 * sp.item_pad_x
+    let room = nf.page.metrics.width(s.text, kind.size, face).min(WIDEST - around)
+    let wide = (room + around).ceil()
+    let tall = nf.page.prose.height(s.text, kind, face, room) + 2.0 * sp.inline
+    let y = if s.spot.y >= tall + 2.0 * APART { s.spot.y - tall - APART } else { s.spot.y + s.spot.h + APART }
+    let x = (s.spot.x + (s.spot.w - wide) / 2.0).min(w - wide - APART).max(APART)
+    v.col("tip", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: false }) }) { mut v =>
+        v.decorative()
+        nf.page.controls.gap_h(mut v, "y", y.round())
+        v.row("line", ui.Box { w: .Fill, h: .Fixed(tall) }) { mut v =>
+            nf.page.controls.gap_w(mut v, "x", x.round())
+            let style = v.style(ui.Style { bg: .Some(t.primary), radius: t.shape.control_at(tall), pad: ui.Insets { left: sp.item_pad_x, right: 0.0, top: sp.inline, bottom: 0.0 } })
+            v.col("bubble", ui.Box { w: .Fixed(wide), h: .Fill, style }) { mut v =>
+                nf.page.prose.draw(mut v, "text", s.text, kind, face, t.primary_ink, room)
+            }
+        }
+    }
+}

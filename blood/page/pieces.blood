@@ -1,0 +1,96 @@
+/// What the shared pieces remember between frames, under the name a screen gives each one: the
+/// order of a table, how far an area has scrolled, what is being written, the tooltip in view.
+namespace nf.page.pieces
+
+pub struct State {
+    pub drafts: Vec<(str, nf.page.area.Draft)> = []
+    pub sorts: Vec<(str, nf.page.table.Sort)> = []
+    pub offsets: Vec<(str, nf.page.scroller.Offset)> = []
+    pub held: Option<nf.page.scroller.Hold> = .None
+    pub tip: nf.page.tips.State = nf.page.tips.State {}
+    pub copied: str = ""
+    copies: u64 = 0u64
+}
+
+@derive(Eq, Show)
+pub enum Act {
+    Write(str, nf.page.area.Act)
+    Sort(str, nf.page.table.Sort)
+    Scroll(str, nf.page.scroller.Offset)
+    Hold(Option<nf.page.scroller.Hold>)
+    /// Brings a row into view and gives it the keyboard.
+    Land(str, nf.page.scroller.Offset, ui.Id)
+    Tip(nf.page.tips.Act)
+    Copy(str)
+    CopyShown(u64)
+}
+
+/// How long a copy button says that it copied.
+priv const COPIED_MS: i64 = 1600
+
+pub fn State.offset(s: State, name: str) -> nf.page.scroller.Offset {
+    for (own, at) in s.offsets { if own == name { return at } }
+    nf.page.scroller.Offset {}
+}
+
+pub fn State.sort(s: State, name: str) -> Option<nf.page.table.Sort> {
+    for (own, sort) in s.sorts { if own == name { return .Some(sort.clone()) } }
+    .None
+}
+
+pub fn State.written(s: State, name: str) -> str {
+    for i in 0..s.drafts.len() { if s.drafts[i].0 == name { return s.drafts[i].1.text() } }
+    ""
+}
+
+/// Puts `text` in the text area called `name`, with nothing to undo.
+pub fn State.write(mut s: State, name: str, text: str) {
+    let at = s.draft_at(name)
+    s.drafts[at].1 = nf.page.area.Draft.of(text)
+}
+
+/// Shows `name` as focused from its first frame: a field focused before it is drawn hears no `Focus`.
+pub fn State.enter(mut s: State, name: str) {
+    let at = s.draft_at(name)
+    s.drafts[at].1.focused = true
+}
+
+priv fn State.draft_at(mut s: State, name: str) -> u64 {
+    for i in 0..s.drafts.len() { if s.drafts[i].0 == name { return i } }
+    s.drafts.push(("$name", nf.page.area.Draft {}))
+    s.drafts.len() - 1u64
+}
+
+pub fn State.scroll(mut s: State, name: str, to: nf.page.scroller.Offset) {
+    for i in 0..s.offsets.len() { if s.offsets[i].0 == name { s.offsets[i].1 = to; return } }
+    s.offsets.push(("$name", to))
+}
+
+pub fn on(mut s: nf.page.State, move act: Act, mut cmds: ui.Cmds<nf.page.Msg>) {
+    match move act {
+        .Write(name, change) => {
+            let at = s.pieces.draft_at(name)
+            s.pieces.drafts[at].1.on(change, mut cmds)
+        }
+        .Sort(name, sort) => {
+            for i in 0..s.pieces.sorts.len() {
+                if s.pieces.sorts[i].0 == name { s.pieces.sorts[i].1 = move sort; return }
+            }
+            s.pieces.sorts.push((move name, move sort))
+        }
+        .Scroll(name, to) => s.pieces.scroll(name, to),
+        .Hold(hold) => s.pieces.held = move hold,
+        .Land(name, to, row) => {
+            if name != "" { s.pieces.scroll(name, to) }
+            cmds.focus(row)
+        }
+        .Tip(change) => s.pieces.tip.on(move change, mut cmds),
+        .Copy(text) => {
+            s.pieces.copied = "$text"
+            s.pieces.copies += 1u64
+            cmds.after(std.time.millis(COPIED_MS), .Piece(.CopyShown(s.pieces.copies)))
+            s.asks.push(.Copy(move text))
+        }
+        .CopyShown(copy) => if copy == s.pieces.copies { s.pieces.copied = "" },
+    }
+}
