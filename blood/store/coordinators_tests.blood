@@ -82,7 +82,7 @@ test "a notice goes out once, is claimed by one sender and is reclaimed when it 
         assert refused(try enqueue_notice(id, new_task(id, "b")?, input)) == "invalid_value: task event $decision belongs to another task"
         assert claim_notice(notice.id)? && !claim_notice(notice.id)?
         assert list_stale_notices("9999")?.len() == 1 && reclaim_stale_notice(notice.id, "2000")? is .None
-        assert reclaim_stale_notice(notice.id, "9999")? is .Some(back) && back.error_kind is .Some(.Unreachable)
+        assert reclaim_stale_notice(notice.id, "9999")? is .Some(back) && back.error_kind is .Some(.Unreachable) && back.reason == .Some("the sender stopped before recording a result")
         let closed = mark_notice_result(notice.id, .Failed { error_kind: "server_not_running", reason: .Some(" off ") })?
         assert closed.tries == 0 && closed.reason == .Some("off")
         assert requeue_notice(notice.id)?.state is .Pending
@@ -90,5 +90,22 @@ test "a notice goes out once, is claimed by one sender and is reclaimed when it 
         let sent = mark_notice_result(notice.id, .Sent { delivery: "queued", message_id: "msg", run_id: .None })?
         assert sent.tries == 1 && sent.delivery is .Some(.Queued) && list_latest_notices(id)? == [sent]
         assert list_drainable_notices()?.len() == 0
+    }
+}
+
+test "notices of the same moment are listed by their id, and the newest of a task wins" {
+    provide { nf.sqlite.Sys, nf.sqlite.Open(":memory:", journal_wal: false), std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, Records.Live("m") } {
+        let id = demo()?
+        let key = new_task(id, "a")?
+        let task = get_task(id, key)?
+        for text in ["one", "two"] {
+            let decided = event(task.id, "accept", .User, EventExtra {})?
+            let _ = enqueue_notice(id, key, EnqueueNoticeInput { task_event_id: decided, thread_id: .Some("lead"), text: text.clone() })?
+        }
+        exec(sql"UPDATE coordinator_notices SET created_at = '2026', updated_at = '2026'")?
+        let waiting = [n.id.clone() for n in list_drainable_notices()?]
+        assert waiting.len() == 2 && waiting[0] < waiting[1] && list_latest_notices(id)?[0].id == waiting[1]
+        exec(sql"UPDATE coordinator_notices SET state = 'sending'")?
+        assert [n.id.clone() for n in list_stale_notices("2027")?] == waiting
     }
 }
