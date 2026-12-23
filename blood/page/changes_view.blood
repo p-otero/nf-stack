@@ -19,6 +19,9 @@ pub struct Place {
     pub w: f32
     pub narrow: bool
     pub within: nf.page.changes_list.Within = nf.page.changes_list.Within {}
+    /// What Tab does on the button that folds it, when what comes next is out of view.
+    pub onward: Option<nf.page.Msg> = .None
+    pub back: Option<nf.page.Msg> = .None
 }
 
 priv fn Place.inner(p: Place, sp: nf.page.theme.Space) -> f32 { p.w - 2.0 * sp.item_pad_x - 2.0 }
@@ -120,7 +123,7 @@ pub fn draw(mut v: ui.View<nf.page.Msg>, s: nf.page.State, p: Place, t: nf.page.
     v.col("task-changes", ui.Box { w: .Fixed(p.w), h: .Fixed(h), gap: 2.0 * sp.items, style }) { mut v =>
         let w = p.inner(sp)
         let tall = head_height(g, w, sp)
-        head(mut v, g, w, tall, t, base)
+        head(mut v, p, g, w, tall, t, base)
         if g.open { body(mut v, s, p, sp.item_pad_y + 1.0 + tall + 2.0 * sp.items, t, base) }
     }
 }
@@ -142,9 +145,19 @@ priv fn spoken(g: nf.page.changes.State) -> str {
     move out
 }
 
-priv fn head(mut v: ui.View<nf.page.Msg>, g: nf.page.changes.State, w: f32, h: f32, t: nf.page.theme.Theme, base: ui.Color) {
+priv fn head(mut v: ui.View<nf.page.Msg>, p: Place, g: nf.page.changes.State, w: f32, h: f32, t: nf.page.theme.Theme, base: ui.Color) {
     let skin = nf.page.controls.Skin.ghost(t, base, t.shape.control_at(h))
-    nf.page.controls.pressable(mut v, "fold", spoken(g), w, h, skin, .Git(.Task(.Fold)), if g.open { ui.EXPANDED } else { 0u8 }) { mut v => head_face(mut v, g, w, t, base) }
+    v.stack("fold", ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
+        v.button_box("hit", spoken(g), .Fill, .Fill, v.style(skin.style()), .Git(.Task(.Fold)))
+        if g.open { v.describe(ui.EXPANDED, "") }
+        nf.page.place.hold(mut v, skin.place)
+        if p.onward is .Some(msg) { v.on_key(.Tab, ui.Mods {}, msg.clone()) }
+        if p.back is .Some(msg) { v.on_key(.Tab, ui.Mods { shift: true }, msg.clone()) }
+        v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+            v.decorative()
+            head_face(mut v, g, w, t, base)
+        }
+    }
 }
 
 priv fn head_face(mut v: ui.View<nf.page.Msg>, g: nf.page.changes.State, w: f32, t: nf.page.theme.Theme, base: ui.Color) {

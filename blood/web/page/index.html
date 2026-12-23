@@ -6,6 +6,8 @@
 <meta name="google" content="notranslate">
 <meta name="color-scheme" content="light dark">
 <title>NF board</title>
+<!-- nf-board-data -->
+<script src="scheme.js"></script>
 <style>
   @font-face { font-family: Geist; font-weight: 400; src: url(fonts/geist-400.ttf) }
   @font-face { font-family: Geist; font-weight: 500; src: url(fonts/geist-500.ttf) }
@@ -22,12 +24,13 @@
   canvas, #access, #access-overlay, :is(#access, #access-overlay) button { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none }
   :is(#access, #access-overlay) button { padding: 0; border: 0; background: none; color: transparent }
   :is(#access, #access-overlay) button:focus-visible { outline: none }
-  :is(#access, #access-overlay) input { position: absolute; top: 0; left: 0; box-sizing: border-box; min-width: 0; margin: 0; padding: 0;
+  :is(#access, #access-overlay) :is(input, textarea) { position: absolute; top: 0; left: 0; box-sizing: border-box; min-width: 0; margin: 0; padding: 0;
     border: 0; outline: none; background: transparent; color: inherit; caret-color: currentColor; font: 400 14px Geist, sans-serif;
     pointer-events: auto; user-select: text; touch-action: auto }
-  :is(#access, #access-overlay) input::placeholder { color: #505050; opacity: 1 }
-  :root[data-scheme=dark] :is(#access, #access-overlay) input::placeholder { color: #b1b1b1 }
-  @media (max-width: 767px) { :is(#access, #access-overlay) input { font-size: 16px } }
+  :is(#access, #access-overlay) :is(input, textarea)::placeholder { color: #505050; opacity: 1 }
+  :root[data-scheme=dark] :is(#access, #access-overlay) :is(input, textarea)::placeholder { color: #b1b1b1 }
+  :is(#access, #access-overlay) textarea { overflow: hidden; resize: none; white-space: pre }
+  @media (max-width: 767px) { :is(#access, #access-overlay) :is(input, textarea) { font-size: 16px } }
   .words { position: absolute; inset: 0; overflow: clip; contain: strict; color: transparent; forced-color-adjust: none }
   #words-overlay { pointer-events: none }
   #words-overlay > * { pointer-events: auto }
@@ -43,6 +46,14 @@
   .words ::selection { color: transparent; background: rgb(45 125 255 / .35) }
   @media (forced-colors: active) {
     .words ::selection { color: HighlightText; background: Highlight }
+  }
+  /* Paper gets what the screen shows, as wide as the paper. */
+  @media print {
+    @page { margin: 10mm }
+    :root { background: none !important }
+    #surface { position: static; print-color-adjust: exact; -webkit-print-color-adjust: exact }
+    #surface > :not(canvas) { display: none }
+    #surface canvas { width: 100% !important; height: auto !important }
   }
   #error:not([hidden]) { position: fixed; inset: auto 24px 24px; font: 14px Geist, sans-serif }
 </style>

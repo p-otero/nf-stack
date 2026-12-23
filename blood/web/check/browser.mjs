@@ -8,7 +8,7 @@ const PLACES = {
   chrome: ["C:/Program Files/Google/Chrome/Application/chrome.exe", "/usr/bin/google-chrome", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"],
   edge: ["C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe", "/usr/bin/microsoft-edge"],
 }
-const TYPES = { ".html": "text/html", ".js": "text/javascript", ".wasm": "application/wasm", ".json": "application/json", ".png": "image/png", ".ttf": "font/ttf" }
+export const TYPES = { ".html": "text/html", ".js": "text/javascript", ".wasm": "application/wasm", ".json": "application/json", ".png": "image/png", ".ttf": "font/ttf" }
 
 const READY = "document.querySelectorAll('#access button').length > 3 || document.querySelectorAll('.words span').length > 3 || document.getElementById('error')?.hidden === false"
 
@@ -73,9 +73,9 @@ export const launch = async (name = "chrome", flags = []) => {
     socket.send(JSON.stringify({ id, method, params, sessionId }))
   })
 
-  const open = async (url, { width = 1440, height = 900, scale = 1, touch = false, media = {}, before = "", ready = READY } = {}) => {
-    const { browserContextId } = await send("Target.createBrowserContext")
-    const { targetId } = await send("Target.createTarget", { url: "about:blank", browserContextId, width, height })
+  const open = async (url, { width = 1440, height = 900, scale = 1, touch = false, media = {}, before = "", ready = READY, context } = {}) => {
+    const browserContextId = context ?? (await send("Target.createBrowserContext")).browserContextId
+    const { targetId } = await send("Target.createTarget", { url: "about:blank", browserContextId, ...(context ? {} : { width, height }) })
     const { sessionId } = await send("Target.attachToTarget", { targetId, flatten: true })
     const errors = []
     heard.add(({ sessionId: from, method, params }) => {

@@ -28,18 +28,12 @@ pub enum Effect {
     Reload
     OpenTask(str)
     OpenLink(str)
-    Approve(str)
-    /// Kept for hosts that match on it; the page asks with `Ask.Reject`, which carries the comment.
-    Reject(str)
-    NotifyAgain(str)
 }
 
 /// What a host does for the page and `Effect` has no word for. `line` is one of them as JSON.
 @derive(std.Json, Eq, Show)
 pub enum Ask {
     Copy(str)
-    /// Sends a review back with its reason.
-    Reject { task: str, comment: str }
     /// Keeps a choice between visits; `Msg.Choose` gives it back on the next one.
     Keep { key: str, value: str }
     /// Calls the board's server; the answer comes back as `Msg.Answered` with the same `key`.
@@ -64,6 +58,10 @@ pub enum Msg {
     Close
     Paint(Scheme)
     SystemDark(bool)
+    /// The time now, every so often and with each board. Without it the clock stops when the board was made, as in a picture.
+    Clock(i64)
+    /// The zone of the person's clocks.
+    Zone(nf.view.Zone)
     Pack(Density)
     Round(theme.Corners)
     Tasks(TasksView)
@@ -99,6 +97,8 @@ pub struct State {
     pub load: Load = .Waiting
     pub board: Option<model.BoardData> = .None
     pub now_ms: i64 = 0
+    pub ticks: bool = false
+    pub zone: nf.view.Zone = nf.view.Zone.utc()
     pub screen: Screen = .Tasks
     pub project: Option<str> = .None
     pub rail: bool = false
@@ -156,6 +156,9 @@ pub fn State.title(s: State) -> str {
     if waiting > 0u64 { "($waiting) NF board" } else { "NF board" }
 }
 
+/// The task whose detail is over the page, for its address.
+pub fn State.task_in_view(s: State) -> str { "${s.detail.task}" }
+
 pub fn State.is_folded(s: State, column: str) -> bool {
     for id in s.folded { if id == column { return true } }
     false
@@ -210,12 +213,17 @@ priv fn choose(mut s: State, key: str, value: str) {
     if key == RADIUS_KEY { for (own, name) in RADII { if name == value { s.corners = own } } }
 }
 
-/// Which screen a call was for: `git:log` belongs to Git.
-priv fn answered(mut s: State, key: str, status: i64, body: str, mut cmds: ui.Cmds<Msg>) {
+@derive(std.Json)
+priv struct Unheard { error: str }
+
+/// Which screen a call was for: `git:log` belongs to Git. Inbox says by itself why nobody answered; the
+/// others read it as an error of the server.
+priv fn answered(mut s: State, key: str, status: i64, said: str, mut cmds: ui.Cmds<Msg>) {
     let split = key.find(":") ?? key.len
     let rest = key[std.num.min(split + 1u64, key.len)..key.len]
+    if key[0u64..split] == "inbox" { inbox.on(mut s, .Answered("$rest", status, "$said"), mut cmds); return }
+    let body = if status == 0 { std.json.encode(Unheard { error: "$said" }) } else { "$said" }
     match key[0u64..split] {
-        "inbox" => inbox.on(mut s, .Answered("$rest", status, "$body"), mut cmds),
         "git" => git.on(mut s, .Answered("$rest", status, "$body"), mut cmds),
         "telemetry" => telemetry.on(mut s, .Answered("$rest", status, "$body"), mut cmds),
         "task" => detail.on(mut s, .Answered("$rest", status, "$body"), mut cmds),
@@ -293,7 +301,7 @@ priv fn by_hand(msg: Msg) -> bool {
         for own in list { if by_hand(own) { return true } }
         return false
     }
-    !(msg is .Piece(_) || msg is .Load(_) || msg is .Fail(_) || msg is .SystemDark(_) || msg is .Answered(_, _, _) || msg is .Choose(_, _))
+    !(msg is .Piece(_) || msg is .Load(_) || msg is .Fail(_) || msg is .SystemDark(_) || msg is .Clock(_) || msg is .Zone(_) || msg is .Answered(_, _, _) || msg is .Choose(_, _))
 }
 
 pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
@@ -302,7 +310,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Load(text) => {
             match (try std.json.decode<model.BoardData>(text)).ok() {
                 .Some(board) => {
-                    s.now_ms = nf.domain.date_ms(board.generatedAt) ?? 0
+                    if !s.ticks { s.now_ms = nf.domain.date_ms(board.generatedAt) ?? 0 }
                     s.board = .Some(move board)
                     s.load = .Ready
                     inbox.on(mut s, .Loaded, mut cmds)
@@ -355,6 +363,11 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             for (own, name) in SCHEMES { if own == scheme { keep(mut s, SCHEME_KEY, name) } }
         }
         .SystemDark(dark) => s.system_dark = dark,
+        .Clock(now_ms) => {
+            s.ticks = true
+            s.now_ms = now_ms
+        }
+        .Zone(zone) => s.zone = move zone,
         .Pack(density) => {
             s.density = density
             for (own, name) in DENSITIES { if own == density { keep(mut s, DENSITY_KEY, name) } }

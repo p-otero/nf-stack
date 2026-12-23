@@ -11,11 +11,9 @@ pub shareable extern service Registry {
     priv fn value(root: u64, @ptr key: [u16], @ptr name: [u16], flags: u32, kind: u64, @ptr mut data: [u32], @ptr mut size: [u32]) -> i32 = "RegGetValueW";
 }
 
-/// ASCII as the zero-ended UTF-16 that Windows takes.
+/// Text as the zero-ended UTF-16 that Windows takes.
 priv fn wide(text: str) -> Vec<u16> {
-    let bytes: [u8] = text
-    let out: Vec<u16> = []
-    for byte in bytes { out.push(byte.to_u16()) }
+    let out = std.utf16.utf8_to_utf16(text)
     out.push(0u16)
     out
 }

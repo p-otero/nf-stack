@@ -6,11 +6,6 @@ priv const REGULAR: u8 = nf.page.metrics.REGULAR
 priv const MEDIUM: u8 = nf.page.metrics.MEDIUM
 priv const ICON: f32 = 16.0
 
-/// The page does not know in which zone it is read, so every date says that it is in UTC.
-pub fn zone() -> nf.view.Zone { nf.view.Zone.utc() }
-
-pub fn viewer() -> nf.view.Zone { nf.view.Zone.fixed("unknown", 0) }
-
 priv fn cut_of(what: str, files: Vec<nf.contracts.GitFileChange>, patch: str, truncated: bool) -> Vec<(str, str)> {
     match nf.view.Truncation.of(files, patch, truncated) { .Some(cut) => [cut.text(what)], .None => [] }
 }
@@ -96,8 +91,8 @@ priv struct Facts {
 
 pub fn facts_of(page: bool, sp: nf.page.theme.Space) -> Facts { Facts { kind: if page { sp.body } else { sp.caption }, page } }
 
-priv fn when(own: nf.contracts.GitCommit, f: Facts, now: i64) -> str {
-    if f.page { "committed ${nf.view.format_instant(own.date, zone(), viewer())}" } else { nf.view.format_relative(own.date, now) }
+priv fn when(s: nf.page.State, own: nf.contracts.GitCommit, f: Facts) -> str {
+    if f.page { "committed ${nf.view.format_instant(own.date, s.zone, s.zone)}" } else { nf.view.format_relative(own.date, s.now_ms) }
 }
 
 priv fn list(own: nf.contracts.GitCommitDetail, head: nf.view.CommitHeading, f: Facts) -> Vec<Fact> {
@@ -111,10 +106,10 @@ priv const CUT: str = "patch truncated"
 
 priv fn parents(head: nf.view.CommitHeading) -> str { std.text.join(head.parents, " + ") }
 
-priv fn fact_width(fact: Fact, own: nf.contracts.GitCommit, head: nf.view.CommitHeading, f: Facts, now: i64, sp: nf.page.theme.Space) -> f32 {
+priv fn fact_width(s: nf.page.State, fact: Fact, own: nf.contracts.GitCommit, head: nf.view.CommitHeading, f: Facts, sp: nf.page.theme.Space) -> f32 {
     let gap = nf.page.metrics.width(" ", f.kind.size, REGULAR)
     match fact {
-        .Who => nf.page.metrics.width(own.author, f.kind.size, MEDIUM) + gap + nf.page.metrics.width(when(own, f, now), f.kind.size, REGULAR),
+        .Who => nf.page.metrics.width(own.author, f.kind.size, MEDIUM) + gap + nf.page.metrics.width(when(s, own, f), f.kind.size, REGULAR),
         .Hash => nf.page.metrics.width(head.hash, f.kind.size, MONO) + sp.inline + sp.control_small + (if f.page { ICON + sp.inline } else { 0.0 }),
         .Parents => nf.page.metrics.width(head.parents_text, f.kind.size, REGULAR) + nf.page.metrics.width(parents(head), f.kind.size, MONO),
         .Cut => nf.page.marks.pill_width(CUT, false, sp),
@@ -130,10 +125,10 @@ priv fn fact_height(fact: Fact, f: Facts, sp: nf.page.theme.Space) -> f32 {
     }
 }
 
-priv fn fact_lines(own: nf.contracts.GitCommitDetail, f: Facts, now: i64, room: f32, sp: nf.page.theme.Space) -> (Vec<Fact>, Vec<Vec<u64>>, Vec<f32>) {
+priv fn fact_lines(s: nf.page.State, own: nf.contracts.GitCommitDetail, f: Facts, room: f32, sp: nf.page.theme.Space) -> (Vec<Fact>, Vec<Vec<u64>>, Vec<f32>) {
     let head = nf.view.CommitHeading.of(own.commit)
     let all = list(own, head, f)
-    let widths = [fact_width(fact, own.commit, head, f, now, sp) for fact in all]
+    let widths = [fact_width(s, fact, own.commit, head, f, sp) for fact in all]
     let lines = nf.page.git_marks.flow(widths, room, sp.group)
     let heights: Vec<f32> = []
     for line in lines {
@@ -144,8 +139,8 @@ priv fn fact_lines(own: nf.contracts.GitCommitDetail, f: Facts, now: i64, room: 
     (move all, move lines, move heights)
 }
 
-pub fn facts_height(own: nf.contracts.GitCommitDetail, f: Facts, now: i64, room: f32, sp: nf.page.theme.Space) -> f32 {
-    let (_, _, heights) = fact_lines(own, f, now, room, sp)
+pub fn facts_height(s: nf.page.State, own: nf.contracts.GitCommitDetail, f: Facts, room: f32, sp: nf.page.theme.Space) -> f32 {
+    let (_, _, heights) = fact_lines(s, own, f, room, sp)
     let out: f32 = 0.0
     for h in heights { out += h + sp.inline }
     out - sp.inline
@@ -154,7 +149,7 @@ pub fn facts_height(own: nf.contracts.GitCommitDetail, f: Facts, now: i64, room:
 /// Who wrote a commit and when, its hash with a button that copies it, its parents and its tags.
 pub fn facts(mut v: ui.View<nf.page.Msg>, s: nf.page.State, own: nf.contracts.GitCommitDetail, f: Facts, t: nf.page.theme.Theme, room: f32, base: ui.Color) {
     let sp = t.space
-    let (all, lines, heights) = fact_lines(own, f, s.now_ms, room, sp)
+    let (all, lines, heights) = fact_lines(s, own, f, room, sp)
     let head = nf.view.CommitHeading.of(own.commit)
     v.col("facts", ui.Box { w: .Fixed(room), h: .Hug, gap: sp.inline }) { mut v =>
         for line in 0..lines.len() {
@@ -170,8 +165,8 @@ priv fn fact(mut v: ui.View<nf.page.Msg>, s: nf.page.State, key: str, own: Fact,
     let (size, line) = (f.kind.size, f.kind.line)
     match own {
         .Who => {
-            let told = when(commit, f, s.now_ms)
-            if fact_width(own, commit, head, f, s.now_ms, sp) > room {
+            let told = when(s, commit, f)
+            if fact_width(s, own, commit, head, f, sp) > room {
                 v.col(key, ui.Box { w: .Fixed(room), h: .Hug }) { mut v =>
                     nf.page.controls.clipped(mut v, "author", commit.author, size, MEDIUM, t.ink, line, room)
                     nf.page.controls.clipped(mut v, "when", told, size, REGULAR, t.quiet, line, room)
@@ -213,7 +208,7 @@ pub fn commit(mut v: ui.View<nf.page.Msg>, s: nf.page.State, own: nf.contracts.G
     let button = if full is .Some(_) { full_width(sp) } else { 0.0 }
     let title = room - (if button > 0.0 { button + sp.items } else { 0.0 })
     let first = nf.page.prose.height(own.commit.subject, sp.body, MEDIUM, title).max(if button > 0.0 { sp.control_small } else { 0.0 })
-    let tall = down + first + sp.inline + facts_height(own, f, s.now_ms, room, sp)
+    let tall = down + first + sp.inline + facts_height(s, own, f, room, sp)
     v.col("commit", ui.Box { w: .Fixed(w), h: .Fixed(h), gap: sp.items }) { mut v =>
         v.describe(0u8, "Commit ${nf.view.short_hash(own.commit.sha)}")
         v.col("head", ui.Box { w: .Fixed(w), h: .Fixed(tall), gap: sp.inline, style: v.style(head_style(t, tall)) }) { mut v =>

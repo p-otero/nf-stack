@@ -1,0 +1,56 @@
+/// The place of the page that an address names: enough to come back to it with a link or with Back.
+namespace nf.words.place
+
+priv const VIEWS: [(nf.page.Screen, nf.page.TasksView, str); 6] = [
+    (.Tasks, .Board, ""), (.Tasks, .Table, "table"), (.Tasks, .Backlog, "backlog"),
+    (.Inbox, .Board, "inbox"), (.Git, .Board, "git"), (.Telemetry, .Board, "telemetry"),
+]
+
+/// Each one empty when the address says nothing. The React board names `project` and the screens of
+/// `view` alike, and takes the views of the tasks for its tasks.
+@derive(std.Json, Eq, Show)
+pub struct Place {
+    pub project: str
+    pub view: str
+    pub task: str
+    pub repo: str = ""
+    pub branch: str = ""
+    pub commit: str = ""
+    pub worktree: str = ""
+}
+
+priv fn named(text: str) -> Option<str> { if text == "" { .None } else { .Some("$text") } }
+
+pub fn Place.of(s: nf.page.State) -> Place {
+    let view = ""
+    for (screen, tasks, name) in VIEWS {
+        if screen == s.screen && (tasks == s.tasks_view || !(screen is .Tasks)) { view = "$name" }
+    }
+    let out = Place { project: "${s.project ?? ""}", view, task: "${s.task_in_view()}" }
+    if s.screen is .Git {
+        let own = s.git.location
+        out.repo = "${own.repo ?? ""}"
+        out.branch = "${own.branch ?? ""}"
+        out.commit = "${own.commit ?? ""}"
+        out.worktree = "${own.worktree ?? ""}"
+    }
+    move out
+}
+
+/// What takes the page there, in order.
+pub fn Place.way(p: Place, s: nf.page.State) -> Vec<nf.page.Msg> {
+    let out: Vec<nf.page.Msg> = []
+    let from = Place.of(s)
+    let screen = nf.page.Screen.Tasks
+    let tasks = nf.page.TasksView.Board
+    for (own, shown, name) in VIEWS { if name == p.view { screen = own; tasks = shown } }
+    if p.project != from.project { out.push(.Project(if p.project == "" { .None } else { .Some("${p.project}") })) }
+    if screen != s.screen { out.push(.Go(screen)) }
+    if screen is .Tasks && tasks != s.tasks_view { out.push(.Tasks(tasks)) }
+    let git = nf.view.GitLocation { repo: named(p.repo), branch: named(p.branch), commit: named(p.commit), worktree: named(p.worktree) }
+    let there = p.project == from.project && git == s.git.location
+    if screen is .Git && !there { out.push(.Git(.At(move git))) }
+    let open = if p.project != from.project || screen != s.screen { "" } else { from.task }
+    if p.task != open { out.push(if p.task == "" { .Close } else { .Task("${p.task}") }) }
+    move out
+}

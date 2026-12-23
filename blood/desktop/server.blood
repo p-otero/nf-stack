@@ -1,0 +1,153 @@
+/// The window's line to the board's server. Each call waits in a thread, so the window never does.
+namespace nf.desktop
+
+priv const PROBE_MS: i64 = 3_000
+priv const MOST_BYTES: u64 = 64u64 * 1024u64 * 1024u64
+priv const NO_SERVER: str = "The board's server does not answer. Start it with \"nf serve --background\"."
+priv const STILL: str = "This window shows the picture of a board: it has no server."
+
+/// Where the board comes from: a file, an address, or the server that a home names.
+@derive(Eq, Show)
+enum Place { Picture(str), Address(str), Home(str) }
+
+struct Told { id: i64, status: i64, body: str, file: Vec<u8> = [] }
+
+struct Line { asks: std.sync.Channel<nf.words.feed.Request>, told: std.sync.Channel<Told> }
+
+fn Line.open() -> Line { Line { asks: std.sync.Channel.new(0), told: std.sync.Channel.new(0) } }
+
+fn Line.release(move line: Line) {
+    let Line { asks, told } = move line
+    std.sync.Channel.release(move asks)
+    std.sync.Channel.release(move told)
+}
+
+/// `$NF_HOME`, or `~/.nf`: the home the command line takes.
+priv fn nf_home() -> str needs { std.sys.Env } {
+    let given = std.sys.Env.var("NF_HOME") ?? ""
+    if given != "" { return given }
+    std.path.join_in(std.path.host_flavor(), std.sys.home_dir() ?? "", ".nf")
+}
+
+/// `--board FILE`, `--server ADDRESS`, or the home's server.
+fn place_named(board: Option<str>, address: Option<str>, home: str) -> Place {
+    if board is .Some(path) { return .Picture("$path") }
+    if address is .Some(own) { return .Address(if own.ends_with("/") { "${own[0u64..own.len - 1u64]}" } else { "$own" }) }
+    .Home("$home")
+}
+
+/// What a thread knows of the server it called last: only a page the server serves says its token.
+priv struct Known { base: str = "", token: str = "" }
+
+priv struct Answer { status: i64, body: str, file: Vec<u8> = [] }
+
+priv fn silent(why: str) -> Answer { Answer { status: 0, body: "$why" } }
+
+/// The server a home names, asked for its name when it is not the one from the last call: another home's
+/// board must not be shown, and even less written.
+priv fn reach(place: Place, mut known: Known) -> Result<str, str> needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Fs } {
+    match place {
+        .Picture(_) => .Err("$STILL"),
+        .Address(base) => .Ok("$base"),
+        .Home(home) => {
+            let port = nf.board.recorded_port(home)
+            let base = "http://${nf.board.HOST}:$port"
+            if base == known.base { return .Ok(base) }
+            known.token = ""
+            match nf.board.port_holder(port, PROBE_MS) {
+                .Nf { health } => {
+                    if !nf.board.same_home(health.nfHome, home) { return .Err("Port $port of this machine serves the board of another NF_HOME: ${health.nfHome}") }
+                    known.base = base.clone()
+                    .Ok(base)
+                }
+                .Other => .Err("Port $port of this machine is not a board's server."),
+                _ => .Err("$NO_SERVER"),
+            }
+        }
+    }
+}
+
+priv fn call(method: str, url: str, headers: Vec<(str, str)>, body: str) -> Answer needs { http.Client } {
+    let request = http.ClientRequest.new(if method == "GET" { .Get } else { .Post }, url).with_max_response_bytes(MOST_BYTES)
+    if body != "" { request = request.with_text_body(body) }
+    let options = http.RequestOptions { headers: headers.clone() }
+    let ready: Result<http.ClientRequest, http.InvalidHeader> = try request.with_options(options)
+    let .Ok(asked) = move ready else { return silent("The request cannot be written.") }
+    let reply: Result<http.ClientResponse, http.ClientError> = try http.Client.execute(asked)
+    match move reply {
+        .Ok(own) => Answer { status: own.status.to_i64(), body: std.text.from_utf8_lossy(own.body.view_of()) },
+        .Err(_) => silent(NO_SERVER),
+    }
+}
+
+/// A file the server gives as it is, or nothing.
+priv fn fetch(url: str) -> Answer needs { http.Client } {
+    let request = http.ClientRequest.new(.Get, url).with_max_response_bytes(MOST_BYTES)
+    let reply: Result<http.ClientResponse, http.ClientError> = try http.Client.execute(request)
+    let .Ok(own) = move reply else { return silent(NO_SERVER) }
+    if !own.is_ok() { return Answer { status: own.status.to_i64(), body: "" } }
+    Answer { status: 200, body: "", file: own.body.clone() }
+}
+
+@derive(std.Json)
+priv struct Source { token: str }
+
+/// The token in the page that the server serves, or nothing.
+fn token_in(page: str) -> str {
+    let mark = "id=\"board-source\">"
+    let found: Option<u64> = try page.find(mark)
+    let .Some(at) = found else { return "" }
+    let rest = page[at + mark.len..page.len]
+    let ends: Option<u64> = try rest.find("</script>")
+    let .Some(end) = ends else { return "" }
+    match (try std.json.decode<Source>(rest[0u64..end])).ok() { .Some(source) => source.token.clone(), .None => "" }
+}
+
+priv fn Known.write(mut k: Known, base: str, r: nf.words.feed.Request) -> Answer needs { http.Client } {
+    let headers: Vec<(str, str)> = [("Accept", "application/json"), ("Origin", "$base"), ("X-NF-Board-Token", k.token.clone())]
+    if r.body != "" { headers.push(("Content-Type", "application/json")) }
+    call(r.method, "$base${r.path}", headers, r.body)
+}
+
+/// Reads the server's page for its token. True when it is a new one.
+priv fn Known.renew(mut k: Known, base: str) -> bool needs { http.Client } {
+    let page = call("GET", "$base/", [("Accept", "text/html")], "")
+    let token = if page.status == 200 { token_in(page.body) } else { "" }
+    if token == "" || token == k.token { return false }
+    k.token = token
+    true
+}
+
+/// A write that a server started again refuses goes once more with its new token.
+priv fn Known.ask(mut k: Known, place: Place, r: nf.words.feed.Request) -> Answer needs { http.Client, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Fs } {
+    if place is .Picture(path) && r.method == "GET" && r.path.starts_with("/api/board") {
+        let bytes: Option<Vec<u8>> = try std.sys.Fs.read(path)
+        return match bytes { .Some(file) => Answer { status: 200, body: std.text.from_utf8_lossy(file.view_of()) }, .None => silent("$path cannot be read.") }
+    }
+    let reached = reach(place, mut k)
+    let base: str = match reached { .Ok(own) => "$own", .Err(why) => return silent(why) }
+    if r.id < 0 { return fetch("$base${r.path}") }
+    let answer = if r.method == "GET" { call("GET", "$base${r.path}", [("Accept", "application/json")], "") } else {
+        if k.token == "" { let _ = k.renew(base) }
+        let first = k.write(base, r)
+        if first.status == 403 && k.renew(base) { k.write(base, r) } else { move first }
+    }
+    if answer.status != 0 { return answer }
+    k = Known {}
+    if place is .Address(_) { silent("There is no board's server at $base.") } else { answer }
+}
+
+priv bundle Online = { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
+
+/// Carries requests, one at a time, until the line closes. Several threads run it.
+fn Line.carry(line: Line, place: Place) needs { Online } {
+    let known = Known {}
+    provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+        loop {
+            let next: Result<nf.words.feed.Request, std.sync.ChannelClosed> = try line.asks.recv()
+            let .Ok(request) = move next else { return }
+            let answer = known.ask(place, request)
+            let _ = line.told.try_send(Told { id: request.id, status: answer.status, body: answer.body.clone(), file: answer.file.clone() })
+        }
+    }
+}

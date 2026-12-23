@@ -7,7 +7,7 @@ const at = process.argv.indexOf("--shots")
 const shots = at > 0 ? resolve(process.argv[at + 1]) : undefined
 if (shots) mkdirSync(shots, { recursive: true })
 const same = (seen, wanted, what) => { if (seen !== wanted) throw Error(`${what}: ${JSON.stringify(seen)}, wanted ${JSON.stringify(wanted)}`) }
-const showing = (sample) => `{ const real = window.fetch; window.fetch = (url, ...rest) => (url === 'board.json' ? Promise.reject(Error('${sample}')) : real(url, ...rest)) }`
+const showing = (sample) => `{ const real = window.fetch; window.fetch = (url, ...rest) => (url === 'board.json' ? Promise.resolve(new Response(JSON.stringify({ error: '${sample}' }), { status: 500 })) : real(url, ...rest)) }`
 const spot = (text, nth = 0) => `(() => { const node = [...document.querySelectorAll('.words span')].filter(node => node.textContent.startsWith(${JSON.stringify(text)}))[${nth}]; const range = document.createRange(); range.selectNodeContents(node); const box = range.getBoundingClientRect(); return { x: box.x + box.width / 2, y: box.y + box.height / 2, left: box.x, right: box.right } })()`
 
 const [server, browser] = await Promise.all([serve(join(process.argv[2], "page")), launch()])

@@ -1,0 +1,24 @@
+/// Whether the window is minimized, where the board is not read. `ui.app` does not say.
+namespace nf.desktop
+
+priv const WINDOW_CLASS: str = "BloodUiWindowClass"
+
+pub shareable extern service Windows {
+    priv fn next(parent: u64, after: u64, @ptr class: [u16], title: u64) -> u64 = "FindWindowExW";
+    priv fn owner(window: u64, @ptr mut process: [u32]) -> u32 = "GetWindowThreadProcessId";
+    priv fn iconic(window: u64) -> i32 = "IsIconic";
+}
+
+priv fn own_window(process: u32) -> u64 needs { Windows } {
+    let class = wide(WINDOW_CLASS)
+    let at: u64 = 0u64
+    loop {
+        at = Windows.next(0u64, at, class.view_of(), 0u64)
+        if at == 0u64 { return 0u64 }
+        let owner: [u32; 1] = [0u32]
+        let _ = Windows.owner(at, mut owner)
+        if owner[0] == process { return at }
+    }
+}
+
+priv fn minimized(window: u64) -> bool needs { Windows } { window != 0u64 && Windows.iconic(window) != 0 }

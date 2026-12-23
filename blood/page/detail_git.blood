@@ -1,74 +1,20 @@
-/// The place of a task's branch and of its changes in the detail, until the Git screen fills it.
+/// The branch of a task and what it changes, as pieces of the detail.
 namespace nf.page.detail_git
-
-priv const TEXT: nf.page.theme.Type = nf.page.theme.TEXT
-priv const REGULAR: u8 = nf.page.metrics.REGULAR
-priv const MEDIUM: u8 = nf.page.metrics.MEDIUM
-priv const MARK: f32 = 16.0
 
 pub const CHANGES: str = "changes"
 
-priv fn state(s: nf.page.State) -> nf.view.TaskBranchState { if s.detail.channel is .Some(_) { .Missing } else { .Unavailable } }
-
 /// The branch under the figures, and the way to its history.
-pub fn line(mut out: nf.page.detail_sheet.Sheet, s: nf.page.State, at: nf.page.detail_sheet.Slot, t: nf.page.theme.Theme, base: ui.Color) -> f32 {
-    let sp = t.space
-    let text = state(s).text()
-    let history = nf.page.detail_sheet.Button { name: "Branch history", text: "Branch history", mark: nf.page.icon.HISTORY, msg: .Go(.Git), off: true }
-    let wide = nf.page.detail_sheet.button_width(history, sp)
-    let lead = MARK + sp.inline
-    let words = nf.page.metrics.width(text, TEXT.size, REGULAR)
-    let one = lead + words + sp.items + wide <= at.w
-    let room = if one { words + 1.0 } else { at.w - lead }
-    let tall = nf.page.prose.height(text, TEXT, REGULAR, room)
-    let y = at.y + (if one { (sp.control - tall) / 2.0 } else { 0.0 })
-    out.glyph("branch-mark", at.x, y + (tall - MARK) / 2.0, nf.page.icon.GIT_BRANCH, MARK, t.quiet)
-    let _ = out.text("branch-text", nf.page.detail_sheet.Slot { x: at.x + lead, y, w: room }, text, TEXT, REGULAR, t.quiet)
-    let under = if one { (sp.control - sp.control_small) / 2.0 } else { tall + sp.items }
-    let _ = out.button("history", at.x + at.w - wide, at.y + under, history, t, base)
-    if one { sp.control } else { under + sp.control_small }
-}
-
-/// The changes of the task's branch, folded.
-pub fn changes(mut out: nf.page.detail_sheet.Sheet, s: nf.page.State, at: nf.page.detail_sheet.Slot, t: nf.page.theme.Theme, base: ui.Color) -> f32 {
-    let sp = t.space
-    let open = s.detail.is_open(CHANGES)
-    let text = state(s).text()
-    let own = at.inside(sp.item_pad_x + 1.0, sp.item_pad_y + 1.0)
-    let title = nf.page.metrics.width("Changes", TEXT.size, MEDIUM)
-    let x = own.x + sp.control_pad
-    let room = own.w - 2.0 * sp.control_pad - title - 2.0 * sp.items - MARK
-    let words = nf.page.prose.height(text, TEXT, MEDIUM, room)
-    let tall = words.max(sp.control)
-    let inside = if open { 2.0 * sp.items + empty_height(own.w, sp) } else { 0.0 }
-    let h = tall + inside + 2.0 * (sp.item_pad_y + 1.0)
-    out.panel("changes-card", at.x, at.y, at.w, h, base, t.edge_on(base), t.shape.surface_at(h))
-    let skin = nf.page.controls.Skin.ghost(t, base, t.shape.control_at(tall))
-    out.add("changes", own.x, own.y, own.w, tall, .Press(nf.page.detail_sheet.Press { name: "Changes: $text", skin, msg: .Detail(.Toggle("$CHANGES")), flags: if open { ui.EXPANDED } else { 0u8 } }))
-    let _ = out.line("changes-title", x, own.y + (tall - TEXT.line) / 2.0, "Changes", TEXT, MEDIUM, t.ink)
-    let _ = out.text("changes-text", nf.page.detail_sheet.Slot { x: x + title + sp.items, y: own.y + (tall - words) / 2.0, w: room }, text, TEXT, MEDIUM, t.quiet)
-    out.glyph("changes-arrow", own.x + own.w - sp.control_pad - MARK, own.y + (tall - MARK) / 2.0, if open { nf.page.icon.CHEVRON_UP } else { nf.page.icon.CHEVRON_DOWN }, MARK, t.ink)
-    if open { empty(mut out, own.down(tall + 2.0 * sp.items), t, base) }
+pub fn line(mut out: nf.page.detail_sheet.Sheet, s: nf.page.State, at: nf.page.detail_sheet.Slot, t: nf.page.theme.Theme) -> f32 {
+    let h = nf.page.changes_line.height(s, at.w, t.space)
+    out.add("branch", at.x, at.y, at.w, h, .Branch)
     h
 }
 
-priv const PICTURE: f32 = 24.0
-priv const WIDEST: f32 = 384.0
-
-priv fn empty_room(w: f32, sp: nf.page.theme.Space) -> f32 { (w - 2.0 * sp.surface_pad - 2.0).min(WIDEST) }
-
-priv fn empty_height(w: f32, sp: nf.page.theme.Space) -> f32 {
-    2.0 * (sp.surface_pad + 1.0) + PICTURE + 2.0 * sp.items + TEXT.line + nf.page.prose.height(nf.view.NO_CHANGES_TEXT, TEXT, REGULAR, empty_room(w, sp))
-}
-
-priv fn empty(mut out: nf.page.detail_sheet.Sheet, at: nf.page.detail_sheet.Slot, t: nf.page.theme.Theme, base: ui.Color) {
+/// The section with the diffs, which starts folded.
+pub fn changes(mut out: nf.page.detail_sheet.Sheet, s: nf.page.State, at: nf.page.detail_sheet.Slot, t: nf.page.theme.Theme) -> f32 {
     let sp = t.space
-    let h = empty_height(at.w, sp)
-    out.panel("changes-empty", at.x, at.y, at.w, h, base, t.edge_on(base), t.shape.surface_at(h))
-    let y = at.y + sp.surface_pad + 1.0
-    let middle = at.x + at.w / 2.0
-    out.glyph("changes-picture", middle - PICTURE / 2.0, y, nf.page.icon.GIT_BRANCH, PICTURE, t.quiet)
-    let title = nf.view.NO_CHANGES_TITLE
-    let _ = out.line("changes-none", middle - nf.page.metrics.width(title, TEXT.size, MEDIUM) / 2.0, y + PICTURE + sp.items, title, TEXT, MEDIUM, t.ink)
-    let _ = out.centred("changes-why", middle, y + PICTURE + 2.0 * sp.items + TEXT.line, empty_room(at.w, sp), nf.view.NO_CHANGES_TEXT, TEXT, REGULAR, t.quiet)
+    let narrow = nf.page.git_page.is_narrow(at.w + 2.0 * (sp.surface_pad + sp.floating_offset + 1.0))
+    let h = nf.page.changes_view.height(s, nf.page.changes_view.Place { w: at.w, narrow }, sp)
+    out.add(CHANGES, at.x, at.y, at.w, h, .Changes { narrow })
+    h
 }

@@ -4,14 +4,22 @@ struct State {
     model: nf.page.State
     surface: ui.web.Surface<nf.page.Msg>
     text: nf.words.TextFrame
+    feed: nf.words.feed.Feed
+    /// What `turn_page` could not hand over yet, as its buffer was too small.
+    said: str
+    /// The control that had the keyboard at the last frame.
+    ring: ui.Id
 }
 
 @export("open_surface")
 pub fn open_surface(width: f32, height: f32, reduced: bool) -> u64 {
     std.hot.box_new<State>(State {
-        model: nf.page.State.open(.Some("TDW"))
+        model: nf.page.State.open(.None)
         surface: ui.web.Surface.open<nf.page.Msg>(width, height, reduced)
         text: nf.words.TextFrame.empty()
+        feed: nf.words.feed.Feed.open(true)
+        said: ""
+        ring: ui.Id.none()
     })
 }
 
@@ -26,9 +34,22 @@ pub fn step_surface(
 ) -> u32 {
     let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
     defer { std.hot.box_put<State>(handle, move s) }
-    let h = s.surface.step_with(mut s.model, now_ns, kind, mods, a, b, nf.page.draw, on)
+    let h = s.frame(now_ns, kind, mods, a, b)
+    if s.surface.win.eph.focus != s.ring || s.model.dark() != (s.surface.shell.core.theme is .Dark) {
+        s.ring = s.surface.win.eph.focus
+        s.surface.win.invalidate()
+        h = s.frame(now_ns, ui.engine.EV_TICK, 0u32, 0i32, 0i32)
+    }
     s.text.note(s.surface.win)
     ui.web.write_header(h, mut header)
+}
+
+priv fn State.theme(s: State) -> ui.tokens.Theme { if s.model.dark() { .Dark } else { .Light } }
+
+priv fn State.frame(mut s: State, now_ns: u64, kind: u32, mods: u32, a: i32, b: i32) -> ui.web.FrameHeader {
+    s.surface.shell.core.theme = s.theme()
+    let ring = s.ring
+    s.surface.step_with(mut s.model, now_ns, kind, mods, a, b, |m, mut v| { nf.page.draw(m, mut v); ring_on(mut v, ring) }, on)
 }
 
 @export("edit_surface")
@@ -38,7 +59,26 @@ pub fn edit_surface(
     let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
     defer { std.hot.box_put<State>(handle, move s) }
     s.text.stale = true
-    s.surface.edit_with(mut s.model, id, time_ns, basis, command, anchor, caret, data, nf.page.draw, on)
+    let ring = s.ring
+    s.surface.edit_with(mut s.model, id, time_ns, basis, command, anchor, caret, data, |m, mut v| { nf.page.draw(m, mut v); ring_on(mut v, ring) }, on)
+}
+
+/// The ring of the button with the keyboard: `pkg/ui` gives one only to what names it, and no button of the page does.
+/// It gives one to every field, but the field of the palette, always with the keyboard, goes without.
+priv fn ring_on(mut v: ui.View<nf.page.Msg>, focus: ui.Id) {
+    if focus.is_none() { return }
+    if focus == nf.page.palette_field() {
+        for i in 0u64..v.decl.style.len() {
+            let own = v.decl.styles[v.decl.style[i].to_u64()]
+            if own.focus_for == focus { v.decl.style[i] = v.decl.intern_style(i.to_u32(), ui.Style { focus_for: ui.Id.none(), ..own }) }
+        }
+        return
+    }
+    let .Some(node) = v.decl.find(focus) else { return }
+    let i = node.to_u64()
+    let own = v.decl.styles[v.decl.style[i].to_u64()]
+    if !(v.decl.kind[i] is .Button) { return }
+    if own.focus_for.is_none() { v.decl.style[i] = v.decl.intern_style(node, ui.Style { focus_for: focus, ..own }) }
 }
 
 priv fn on(mut s: nf.page.State, move msg: nf.page.Msg, move cmds: ui.Cmds<nf.page.Msg>) -> ui.Cmds<nf.page.Msg> {
@@ -47,48 +87,125 @@ priv fn on(mut s: nf.page.State, move msg: nf.page.Msg, move cmds: ui.Cmds<nf.pa
     move queue
 }
 
-priv fn tell(handle: u64, move msg: nf.page.Msg) -> bool {
+priv fn State.tell(mut s: State, move msg: nf.page.Msg) {
+    let ring = s.ring
+    ui.dispatch_with(mut s.surface.win, mut s.model, move msg, |m, mut v| { nf.page.draw(m, mut v); ring_on(mut v, ring) }, on)
+    s.surface.win.invalidate()
+}
+
+/// Says that the page shows the picture of a board, which is read once.
+@export("still_page")
+pub fn still_page(handle: u64) -> bool {
     let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
     defer { std.hot.box_put<State>(handle, move s) }
-    let queue = ui.Cmds.new<nf.page.Msg>()
-    nf.page.on(mut s.model, move msg, mut queue)
-    s.surface.win.invalidate()
+    s.feed = nf.words.feed.Feed.open(false)
+    s.model.inbox.live = false
+    s.model.telemetry.live = false
+    s.model.detail.channel = .None
     true
 }
 
-@export("load_board")
-pub fn load_board(handle: u64, json: [u8]) -> bool { tell(handle, .Load(std.text.from_utf8_lossy(json))) }
-
-@export("fail_board")
-pub fn fail_board(handle: u64, why: [u8]) -> bool { tell(handle, .Fail(std.text.from_utf8_lossy(why))) }
-
-@export("system_dark")
-pub fn system_dark(handle: u64, dark: bool) -> bool { tell(handle, .SystemDark(dark)) }
-
-/// What the page around the canvas needs: `dark` or `light`, the window's title, then one line per
-/// effect, a word and its argument. An effect is handed over once.
-@export("read_page")
-pub fn read_page(handle: u64, mut out: [u8]) -> u32 {
-    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+/// How large the picture of a file is, once the browser has it.
+@export("size_page")
+pub fn size_page(handle: u64, w: f32, h: f32, source: [u8]) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
     defer { std.hot.box_put<State>(handle, move s) }
-    let lines: Vec<str> = [if s.model.dark() { "dark" } else { "light" }, s.model.title()]
-    for effect in s.model.take_effects() { lines.push(effect_line(effect)) }
-    let text = std.text.join(lines, "\n")
-    let bytes: [u8] = text
-    if bytes.len() > out.len() { return 0u32 }
-    for i in 0u64..bytes.len() { out[i] = bytes[i] }
-    bytes.len().to_u32()
+    s.tell(.Detail(.Picture(nf.page.detail_files.Size { source: std.text.from_utf8_lossy(source), w, h })))
+    true
 }
 
-priv fn effect_line(effect: nf.page.Effect) -> str {
-    match effect {
-        .Reload => "reload",
-        .OpenTask(id) => "task $id",
-        .OpenLink(href) => "link ${href.replace("\\", "\\\\").replace("\n", "\\n")}",
-        .Approve(id) => "approve $id",
-        .Reject(id) => "reject $id",
-        .NotifyAgain(id) => "notify $id",
+@export("system_dark")
+pub fn system_dark(handle: u64, dark: bool) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.tell(.SystemDark(dark))
+    true
+}
+
+/// Gives the page the choices of an earlier visit, or of another tab: a JSON object of names and values.
+@export("choose_page")
+pub fn choose_page(handle: u64, kept: [u8]) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let .Some(choices) = (try std.json.decode<std.Map<str, str>>(std.text.from_utf8_lossy(kept))).ok() else { return false }
+    for (key, value) in choices.entries() { s.tell(.Choose("$key", "$value")) }
+    true
+}
+
+/// The zone of the browser's clocks, as JSON.
+@export("zone_page")
+pub fn zone_page(handle: u64, zone: [u8]) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let .Some(own) = (try std.json.decode<nf.view.Zone>(std.text.from_utf8_lossy(zone))).ok() else { return false }
+    s.tell(.Zone(own.clone()))
+    true
+}
+
+/// Goes to the place an address names, as JSON.
+@export("visit_page")
+pub fn visit_page(handle: u64, place: [u8]) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let .Some(wanted) = (try std.json.decode<nf.words.place.Place>(std.text.from_utf8_lossy(place))).ok() else { return false }
+    for msg in wanted.way(s.model) { s.tell(msg.clone()) }
+    true
+}
+
+/// Whether the page is in view.
+@export("see_page")
+pub fn see_page(handle: u64, seen: bool) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.feed.see(seen)
+    true
+}
+
+/// Reads the board at once, as when the connection is back.
+@export("hurry_page")
+pub fn hurry_page(handle: u64) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.feed.hurry()
+    true
+}
+
+/// The server's answer to the request `id`; status 0 says that there was none.
+@export("answer_page")
+pub fn answer_page(handle: u64, id: u32, status: u32, now_ms: f64, body: [u8]) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.feed.answer(id.to_i64(), status.to_i64(), std.text.from_utf8_lossy(body), now_ms.to_i64())
+    loop {
+        let .Some(msg) = s.feed.next(mut s.model) else { return true }
+        s.tell(move msg)
     }
+}
+
+/// What the page around the canvas needs, by lines: `dark` or `light`, the window's title, the
+/// milliseconds until the next turn, 0 when a frame is due or nothing when it can sleep, the place its
+/// address names, and then what the page asks for, these as JSON. Returns the bytes it takes: a text longer than `out` waits for a call with more room.
+@export("turn_page")
+pub fn turn_page(handle: u64, now_ms: f64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    if s.said == "" {
+        let asked: Vec<str> = []
+        for errand in s.feed.turn(mut s.model, now_ms.to_i64()) { asked.push(std.json.encode(errand)) }
+        while s.feed.next(mut s.model) is .Some(msg) { s.tell(msg.clone()) }
+        let stirred = s.feed.stirs()
+        if stirred { s.surface.win.invalidate() }
+        let rest = if stirred { "0" } else { match s.feed.rest_ms(now_ms.to_i64()) { .Some(ms) => "$ms", .None => "" } }
+        let lines: Vec<str> = [if s.model.dark() { "dark" } else { "light" }, s.model.title(), move rest, std.json.encode(nf.words.place.Place.of(s.model))]
+        for own in asked { lines.push("$own") }
+        s.said = std.text.join(lines, "\n")
+    }
+    let bytes: [u8] = s.said
+    let size = bytes.len()
+    if size > out.len() { return size.to_u32() }
+    for i in 0u64..size { out[i] = bytes[i] }
+    s.said = ""
+    size.to_u32()
 }
 
 @export("read_surface_text")
@@ -247,13 +364,15 @@ pub fn prefer_reduced(handle: u64, reduced: bool) -> bool {
     true
 }
 
-/// Whether some view wants this key, so that the browser keeps every other shortcut.
+/// Whether some view wants this key, so that the browser keeps every other shortcut. Tab is the
+/// browser's too, but for the control with the keyboard that says where to go from it.
 @export("takes_key")
 pub fn takes_key(handle: u64, code: u32, mods: u32) -> bool {
     let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
     defer { std.hot.box_put<State>(handle, move s) }
     let wanted = ui.Mods { cmd: (mods & 1u32) != 0u32, shift: (mods & 2u32) != 0u32, opt: false, ctrl: false }
     for bind in s.surface.win.slab.v.decl.keys {
+        if bind.key is .Tab && bind.owner != s.surface.win.eph.focus { continue }
         if bind.mods == wanted && key_code(bind.key) == code { return true }
     }
     false
@@ -268,6 +387,7 @@ priv fn key_code(key: ui.KeyIn) -> u32 {
         .Home => 63273u32,
         .End => 63275u32,
         .Enter => 13u32,
+        .Tab => 9u32,
         .Delete => 63272u32,
         .Char { ch } => ch,
         _ => 0u32,

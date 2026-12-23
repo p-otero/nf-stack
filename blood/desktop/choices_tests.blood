@@ -1,0 +1,49 @@
+/// The choices of the window between two openings.
+namespace nf.desktop.tests
+
+priv fn fresh(name: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    let folder = "${std.sys.Env.var("TEMP") ?? "."}/nf-choices-$name"
+    let _ = try std.sys.Fs.remove_tree(folder)
+    folder
+}
+
+test "choices come back, and two windows keep each other's" {
+    provide { std.sys.Host } {
+        let folder = fresh("shared")
+        let path = "$folder/in/window.json"
+        let one = nf.desktop.Choices.open(path)
+        let two = nf.desktop.Choices.open(path)
+        assert one.kept().is_empty()
+        one.keep("nf-board.density", "default", 1_000)
+        one.keep("nf-board.density", "compact", 1_100)
+        assert one.rest_ms(1_200) == .Some(300)
+        assert one.write()
+        assert one.rest_ms(1_600) is .None
+        two.keep("nf-board.color-scheme", "dark", 1_000)
+        assert two.write()
+        let s = nf.page.State.open(.None)
+        nf.desktop.Choices.open(path).give(mut s)
+        assert s.density is .Compact
+        assert s.scheme is .Dark
+        std.sys.Fs.remove_tree(folder)?
+    }
+}
+
+test "a broken file, and no file, keep nothing" {
+    provide { std.sys.Host } {
+        let folder = fresh("broken")
+        let path = "$folder/window.json"
+        std.sys.Fs.make_dir_all(folder)?
+        let text: [u8] = "{\"nf-board.density\":"
+        std.sys.Fs.write(path, std.slice.to_vec(text))?
+        let c = nf.desktop.Choices.open(path)
+        assert c.kept().is_empty()
+        c.keep("nf-board.radius", "lg", 0)
+        assert c.write()
+        assert c.kept().len() == 1u64
+        let nowhere = nf.desktop.Choices.open("")
+        nowhere.keep("nf-board.radius", "lg", 0)
+        assert !nowhere.write()
+        std.sys.Fs.remove_tree(folder)?
+    }
+}

@@ -51,6 +51,8 @@ pub enum Msg {
     Repository(str)
     Worktree(str)
     Branch(str)
+    /// The place that an address names.
+    At(nf.view.GitLocation)
     Tree(nf.page.git_tree.Act)
     Task(nf.page.changes.Act)
 }
@@ -255,6 +257,7 @@ pub fn on(mut s: nf.page.State, move msg: Msg, mut cmds: ui.Cmds<nf.page.Msg>) {
             let .Some(checkout) = at.checkout else { return }
             go(mut s, checkout.at(.Some(move name), .None), mut cmds)
         }
+        .At(to) => go(mut s, move to, mut cmds),
         .Tree(act) => s.git.tree.on(move act),
         .Task(act) => nf.page.changes.on(mut s, move act, mut cmds),
     }

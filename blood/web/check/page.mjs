@@ -1,50 +1,25 @@
 // node blood/web/check/page.mjs FOLDER [--browser chrome|edge] [--only WORD] [--shots FOLDER] : tries the built page as a person would.
-import { mkdirSync } from "node:fs"
-import { join } from "node:path"
-import { launch, serve, sleep, until } from "./browser.mjs"
-
-const option = (name) => (process.argv.includes(name) ? process.argv[process.argv.indexOf(name) + 1] : undefined)
-const folder = process.argv[2], shots = option("--shots"), only = option("--only") ?? "", browserName = option("--browser") ?? "chrome"
-if (shots) mkdirSync(shots, { recursive: true })
+import { serve, sleep } from "./browser.mjs"
+import { assert, box, option, press, runCases, same, seen } from "./person.mjs"
 
 const CTRL = 2, SHIFT = 8
-const assert = (good, what, seen) => { if (!good) throw Error(`${what}${seen === undefined ? "" : `: ${JSON.stringify(seen)}`}`) }
-const same = (seen, wanted, what) => assert(JSON.stringify(seen) === JSON.stringify(wanted), `${what}, wanted ${JSON.stringify(wanted)}`, seen)
-
-const helpers = `
-  const wordsOf = () => [...document.querySelectorAll('.words span:not(.control):not(.shield)')]
-  const boxOf = (start, nth = 0) => {
-    const node = wordsOf().filter(node => node.textContent.startsWith(start))[nth]
-    if (!node) return null
-    const range = document.createRange()
-    range.selectNodeContents(node)
-    const { left, top, right, bottom } = range.getBoundingClientRect()
-    return { left, top, right, bottom, x: (left + right) / 2, y: (top + bottom) / 2 }
-  }
-  const mainArea = () => [...document.querySelectorAll('.area')].filter(a => a.scrollHeight > a.clientHeight + 1).sort((a, b) => b.clientHeight * b.clientWidth - a.clientHeight * a.clientWidth)[0]
-`
-const box = async (page, start, nth = 0) => {
-  const found = await page.evaluate(`boxOf(${JSON.stringify(start)}, ${nth})`)
-  assert(found, `"${start}" is not on the page`)
-  return found
-}
-const seen = (page, start) => page.evaluate(`boxOf(${JSON.stringify(start)}) !== null`)
-const press = async (page, start, nth) => {
-  const at = await box(page, start, nth)
-  await page.click(at.x, at.y)
-  await page.settle(150)
-}
 const top = (page) => page.evaluate("mainArea().scrollTop")
 let clipboard = Promise.resolve()
 /** One page at a time: they share the browser's clipboard. */
-const copy = (page) => {
-  const read = clipboard.then(async () => {
-    await page.key("c", { code: "KeyC", vk: 67, modifiers: CTRL, commands: ["copy"] })
-    return page.evaluate("navigator.clipboard.readText()")
-  })
-  clipboard = read.catch(() => {})
-  return read
+const inTurn = (work) => {
+  const done = clipboard.then(work)
+  clipboard = done.catch(() => {})
+  return done
 }
+const copy = (page) => inTurn(async () => {
+  await page.key("c", { code: "KeyC", vk: 67, modifiers: CTRL, commands: ["copy"] })
+  return page.evaluate("navigator.clipboard.readText()")
+})
+const paste = (page, text) => inTurn(async () => {
+  await page.evaluate(`navigator.clipboard.writeText(${JSON.stringify(text)})`)
+  await page.key("v", { code: "KeyV", vk: 86, modifiers: CTRL, commands: ["paste"] })
+  await page.settle()
+})
 const select = async (page, from, to) => {
   const a = await box(page, from), b = await box(page, to)
   await page.drag([a.left + 1, a.y], [b.right - 1, b.y])
@@ -147,6 +122,76 @@ const CASES = {
     await page.settle(300)
     same(await page.evaluate("document.title.includes('Git') || boxOf('Git') !== null"), true, "Enter runs the choice")
     assert(await page.evaluate("document.activeElement.tagName !== 'INPUT'"), "and closes the search")
+  },
+  "the ring follows the keyboard, and not the pointer": async (open, shot) => {
+    const page = await open()
+    const ringed = () => page.evaluate("document.getElementById('access').classList.contains('blood-focus')")
+    const tab = async () => { await page.key("Tab", { vk: 9 }); await page.settle() }
+    await tab()
+    assert(await ringed(), "after the first Tab")
+    await shot(page, "ring")
+    await tab()
+    assert(await ringed(), "after the second")
+    await press(page, "Table")
+    assert(!(await ringed()), "none after a press")
+    await tab()
+    assert(await ringed(), "and again with the keyboard")
+    await page.key("k", { code: "KeyK", vk: 75, modifiers: CTRL })
+    await page.settle(300)
+    assert(!(await ringed()), "none in the palette, whose field always has the keyboard")
+  },
+  "a comment of several lines": async (open, shot) => {
+    const page = await open()
+    await press(page, "Reject")
+    const held = () => page.evaluate("Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').get.call(document.activeElement)")
+    const key = (name, vk, more) => page.key(name, { vk, ...more }).then(() => page.settle())
+    await paste(page, "The pier is missing\r\n\r\nand the lights")
+    same(await held(), "The pier is missing\n\nand the lights", "what is pasted")
+    const first = await box(page, "The pier"), last = await box(page, "and the lights")
+    assert(Math.abs(last.top - first.top - 40) < 1 && Math.abs(last.left - first.left) < 1, "each line in its place", [first, last])
+    await key("Enter", 13)
+    await page.call("Input.insertText", { text: "at night" })
+    await key("Enter", 13, { modifiers: SHIFT, text: "\r" })
+    await page.call("Input.imeSetComposition", { text: "e\u0301", selectionStart: 2, selectionEnd: 2 })
+    await page.call("Input.insertText", { text: "\u00e9" })
+    await page.settle()
+    const all = "The pier is missing\n\nand the lights\nat night\n\u00e9"
+    same(await held(), all, "and what is written")
+    await shot(page, "several-lines")
+    await key("ArrowUp", 38)
+    await key("Home", 36)
+    await page.call("Input.insertText", { text: "all " })
+    same(await held(), all.replace("at night", "all at night"), "a line up, at its start")
+    await key("z", 90, { code: "KeyZ", modifiers: CTRL })
+    await key("a", 65, { code: "KeyA", modifiers: CTRL, commands: ["selectAll"] })
+    same((await copy(page)).replaceAll("\r\n", "\n"), all, "what is copied")
+    await paste(page, "One\ntwo")
+    same(await held(), "One\ntwo", "pasted over it all")
+    await page.key("Escape", { vk: 27 })
+    await page.key("k", { code: "KeyK", vk: 75, modifiers: CTRL })
+    await page.settle(300)
+    await paste(page, "git\nlog")
+    same(await page.evaluate("document.activeElement.value"), "git log", "a field of one line makes them spaces")
+  },
+  "a field that a press or a key opens has the keyboard": async (open) => {
+    const page = await open()
+    const field = () => page.evaluate("document.activeElement.placeholder")
+    const at = await box(page, "Reject")
+    for (const [what, x, y] of [["words", at.x, at.y], ["the edge of the button", at.left - 6, at.top - 2]]) {
+      await page.click(x, y)
+      await page.settle(300)
+      same(await field(), "Comment", `the field after a press on ${what}`)
+      await page.call("Input.insertText", { text: "Late" })
+      await page.settle()
+      same(await page.evaluate("document.activeElement.value"), "Late", "what is written")
+      await page.key("Escape", { vk: 27 })
+      await page.settle(300)
+    }
+    await page.settle(300)
+    await select(page, "TDW-010", "bounded")
+    await page.key("k", { code: "KeyK", vk: 75, modifiers: CTRL })
+    await page.settle(300)
+    assert(await page.evaluate("document.activeElement.tagName === 'INPUT'"), "and after Ctrl+K with words selected")
   },
   "touch": async (open, shot) => {
     const page = await open({ width: 390, height: 844, scale: 3, touch: true })
@@ -252,32 +297,5 @@ const CASES = {
   },
 }
 
-const [server, browser] = await Promise.all([serve(folder), launch(browserName)])
-if (!browser) throw Error(`${browserName} is not installed`)
-await browser.send("Browser.getVersion").then(({ product }) => console.log(product))
-let wrong = 0
-const run = async ([name, body]) => {
-  const pages = [], start = Date.now()
-  const open = async (options = {}) => {
-    const page = await browser.open(server.url, { ...options, before: `${helpers};${options.before ?? ""}` })
-    pages.push(page)
-    await browser.send("Browser.grantPermissions", { browserContextId: page.context, origin: server.url.slice(0, -1), permissions: ["clipboardReadWrite", "clipboardSanitizedWrite"] })
-    await page.settle(300)
-    return page
-  }
-  try {
-    await body(open, (page, file) => shots && page.shot(join(shots, `${file}.png`)))
-    same(pages.flatMap((page) => page.errors), [], "errors")
-    console.log(`ok   ${name} (${Date.now() - start} ms)`)
-  } catch (error) {
-    wrong++
-    console.log(`FAIL ${name}: ${error.message}`)
-    if (shots && pages.length) await pages.at(-1).shot(join(shots, `fail-${name.replaceAll(" ", "-")}.png`)).catch(() => {})
-  }
-  for (const page of pages) await page.close().catch(() => {})
-}
-const queue = Object.entries(CASES).filter(([name]) => name.includes(only))
-await Promise.all(Array.from({ length: 3 }, async () => { while (queue.length) await run(queue.shift()) }))
-await browser.close()
-server.close()
-process.exit(wrong ? 1 : 0)
+const server = await serve(process.argv[2])
+await runCases(CASES, () => ({ url: server.url }))

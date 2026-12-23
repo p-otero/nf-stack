@@ -55,7 +55,7 @@ pub fn build(mut out: nf.page.detail_sheet.Sheet, s: nf.page.State, task: nf.con
     let at = nf.page.detail_sheet.Slot { x: 0.0, y: 0.0, w }
     let y: f32 = 0.0
     if task.notice is .Some(own) { y += notice(mut out, s, task.id, own, at, t, base) + sp.section }
-    y += nf.page.detail_git.changes(mut out, s, at.down(y), t, base) + sp.section
+    y += nf.page.detail_git.changes(mut out, s, at.down(y), t) + sp.section
     let (main, side) = nf.view.detail_sections(task)
     if w < TWO_COLUMNS {
         y += column(mut out, s, task, main, at.down(y), t, base) + sp.group

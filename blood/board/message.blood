@@ -137,8 +137,10 @@ pub fn matches_etag(ask: Ask, etag: str) -> bool {
     given == .Some(etag.clone()) || given == .Some("*")
 }
 
-pub fn sha256_hex(text: str) -> str {
+pub fn sha256_hex(text: str) -> str { bytes_hex(text) }
+
+priv fn bytes_hex(bytes: [u8]) -> str {
     let out = ""
-    std.enc.push_hex(mut out, std.crypto.sha256(text), 32)
+    std.enc.push_hex(mut out, std.crypto.sha256(bytes), 32)
     out
 }

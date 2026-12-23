@@ -309,7 +309,7 @@ priv fn history(mut v: ui.View<nf.page.Msg>, s: nf.page.State, own: Sheet, t: nf
     }
     let look = nf.page.history.Look {
         name: "${nf.page.git.HISTORY}", label: "History of ${nf.view.repo_name(own.checkout.repo.id, own.checkout.repo.path)}", selected: own.place.selected()
-        now_ms: s.now_ms, zone: nf.page.git_panes.zone(), viewer: nf.page.git_panes.viewer(), beside: own.wide
+        now_ms: s.now_ms, zone: s.zone.clone(), viewer: s.zone.clone(), beside: own.wide
     }
     nf.page.history.draw(mut v, s, s.git.history, look, t, w, tall) { mut v, room => head(mut v, s, own, t, room, own.w - 2.0 * sp.item_pad_x) }
 }
@@ -436,7 +436,7 @@ priv fn about(mut v: ui.View<nf.page.Msg>, s: nf.page.State, own: nf.contracts.G
     let title = nf.page.prose.height(own.commit.subject, kind, nf.page.metrics.SEMIBOLD, room)
     let text = nf.domain.js_trim(own.commit.body)
     let body = nf.page.prose.height(text, nf.page.theme.TEXT, REGULAR, room.min(BODY))
-    let h = 2.0 * sp.surface_pad + 2.0 + title + sp.group + (if body > 0.0 { body + sp.items } else { 0.0 }) + nf.page.git_panes.facts_height(own, f, s.now_ms, room, sp)
+    let h = 2.0 * sp.surface_pad + 2.0 + title + sp.group + (if body > 0.0 { body + sp.items } else { 0.0 }) + nf.page.git_panes.facts_height(s, own, f, room, sp)
     let style = v.style(ui.Style {
         bg: .Some(t.stat), border_w: 1.0, border: .Some(t.edge_on(t.page)), radius: t.shape.surface_at(h), pad: ui.Insets.all(sp.surface_pad + 1.0)
         ..nf.page.history.RAISED

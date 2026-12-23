@@ -77,7 +77,7 @@ priv fn serve_store(cli: Cli, caller: nf.board.Caller, request: nf.board.ServeRe
 priv fn run_server(cli: Cli, caller: nf.board.Caller, port: i64, move loaded: Option<str>) needs { Serving, nf.board.Announcer, nf.board.Launcher } fails { nf.contracts.NfError } {
     let template = board_template()?
     let machine = nf.sources.load_machine_config(cli.home)?
-    serve_store(cli, caller, nf.board.ServeRequest { port, loaded: move loaded, template }, machine.sync_interval_ms)?
+    serve_store(cli, caller, nf.board.ServeRequest { port, loaded: move loaded, template, blood_page: blood_page_folder() }, machine.sync_interval_ms)?
 }
 
 priv fn serve(cli: Cli, argv: Vec<str>) needs { System } fails { UsageError, nf.contracts.NfError } {

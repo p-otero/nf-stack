@@ -1,0 +1,15 @@
+/// Where the window looks for its server, and the token in the page it serves.
+namespace nf.desktop.tests
+
+test "a file or an address goes before the home" {
+    assert nf.desktop.place_named(.Some("board.json"), .Some("http://127.0.0.1:5000"), "h") == nf.desktop.Place.Picture("board.json")
+    assert nf.desktop.place_named(.None, .Some("http://127.0.0.1:5000/"), "h") == nf.desktop.Place.Address("http://127.0.0.1:5000")
+    assert nf.desktop.place_named(.None, .None, "h") == nf.desktop.Place.Home("h")
+}
+
+test "the token is read from the page and from nothing else" {
+    let page = "<head><script type=\"application/json\" id=\"board-source\">{\"kind\":\"live\",\"api\":\"/api/board\",\"token\":\"a-\\u003cb\"}</script></head>"
+    assert nf.desktop.token_in(page) == "a-<b"
+    assert nf.desktop.token_in("<head></head>") == ""
+    assert nf.desktop.token_in("<script id=\"board-source\">{\"kind\"") == ""
+}

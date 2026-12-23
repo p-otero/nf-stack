@@ -1,0 +1,8 @@
+namespace nf.desktop
+
+test "only a web address leaves the window" {
+    for href in ["https://github.com/invented/repo/pull/7", "http://127.0.0.1:47123/x?y=1#z", "HTTPS://example.com"] { assert is_web(href) }
+    for href in ["", "copy-here", "file:///C:/Windows/notepad.exe", "C:\\Windows\\notepad.exe", "ms-settings:display", "javascript:alert(1)", "https://", "https:example.com", "https://a b", "https://a\" --flag", "mailto:hi@example.com", "\\\\server\\share"] {
+        assert !is_web(href)
+    }
+}

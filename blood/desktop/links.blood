@@ -1,0 +1,25 @@
+/// Links that leave the window, in the browser the person has chosen in Windows; `--browser PROGRAM` names another.
+namespace nf.desktop
+
+priv const SHOW_NORMAL: i32 = 1i32
+
+pub shareable extern service Links {
+    priv fn open(window: u64, @ptr verb: [u16], @ptr file: [u16], @ptr words: [u16], folder: u64, show: i32) -> u64 = "ShellExecuteW";
+}
+
+/// Windows opens whatever it is given, programs too, so only a clean web address may pass.
+fn is_web(href: str) -> bool {
+    let bytes: [u8] = href
+    for byte in bytes { if byte <= 32u8 || byte == 127u8 || byte == 34u8 || byte == 92u8 { return false } }
+    let .Some(address) = (try std.url.parse_view(href)).ok() else { return false }
+    let web = std.text.eq_ignore_ascii_case(address.scheme, "https") || std.text.eq_ignore_ascii_case(address.scheme, "http")
+    web && !address.host.is_empty()
+}
+
+fn open_link(href: str, browser: Option<str>) -> bool needs { Links } {
+    if !is_web(href) { return false }
+    let verb = wide("open")
+    let file = wide(browser ?? href)
+    let words = wide(if browser is .Some(_) { href } else { "" })
+    Links.open(0u64, verb.view_of(), file.view_of(), words.view_of(), 0u64, SHOW_NORMAL) > 32u64
+}

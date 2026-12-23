@@ -34,6 +34,10 @@ pub enum What {
     Picture { source: str, alt: str, radius: f32, size: Option<(f32, f32)> }
     /// A strip that moves sideways when its pieces do not fit.
     Strip { name: str, label: str, inner: f32, sheet: Sheet }
+    /// The line of the task's branch.
+    Branch
+    /// What the branch changes, in one column when it is `narrow`.
+    Changes { narrow: bool }
 }
 
 pub struct Piece {
@@ -289,6 +293,8 @@ priv fn Within.aside(w: Within, x: f32, wide: f32) -> Option<nf.page.Msg> {
 /// `pkg/ui` only stops at what can be seen.
 priv struct Stop {
     id: ui.Id
+    /// Others that are not known here come after it.
+    many: bool = false
     onward: Option<nf.page.Msg> = .None
     back: Option<nf.page.Msg> = .None
 }
@@ -310,14 +316,25 @@ priv fn strip_area(p: Piece, name: str, label: str, inner: f32) -> nf.page.scrol
     nf.page.scroller.Area { name: "$name", label: "$label", w: p.w, h: p.h, inner_w: inner, inner_h: p.h }
 }
 
+/// So much of the changes comes into view for the button that folds them.
+priv const FOLD: f32 = 64.0
+
+/// The button that folds the changes of the piece `key`.
+pub fn fold_id(home: ui.Id, key: str) -> ui.Id { home.child(key).child("task-changes").child("fold").child("hit") }
+
 /// Every stop of a sheet in order, with the way to it when it is out of view.
-priv fn landings(mut out: Vec<(ui.Id, Option<nf.page.Msg>)>, s: nf.page.State, sheet: Sheet, home: ui.Id, within: Within) {
+priv fn landings(mut out: Vec<(ui.Id, Option<nf.page.Msg>, bool)>, s: nf.page.State, sheet: Sheet, home: ui.Id, within: Within) {
     for p in sheet.pieces {
         match p.what {
             .Press(own) => if own.flags & ui.DISABLED == 0u8 {
                 let id = hit_id(home, p.key)
-                out.push((id, within.land(p, id)))
+                out.push((id, within.land(p, id), false))
             },
+            .Changes { .. } => {
+                let id = fold_id(home, p.key)
+                let head = Piece { key: "${p.key}", x: p.x, y: p.y, w: p.w, h: p.h.min(FOLD), what: .Branch }
+                out.push((id, within.land(head, id), s.git.task.open))
+            }
             .Strip { name, label, inner, sheet: held } => {
                 let area = strip_area(p, name, label, inner)
                 landings(mut out, s, held, strip_home(home, p.key, name), within.of_strip(p, area, area.at(s)))
@@ -333,12 +350,12 @@ pub fn strip_home(home: ui.Id, key: str, name: str) -> ui.Id { home.child(key).c
 priv fn stops(s: nf.page.State, sheet: Sheet, home: ui.Id, within: Option<Within>) -> Vec<Stop> {
     let out: Vec<Stop> = []
     let .Some(view) = within else { return out }
-    let list: Vec<(ui.Id, Option<nf.page.Msg>)> = []
+    let list: Vec<(ui.Id, Option<nf.page.Msg>, bool)> = []
     landings(mut list, s, sheet, home, view)
     for i in 0..list.len() {
-        let stop = Stop { id: list[i].0 }
+        let stop = Stop { id: list[i].0, many: list[i].2 }
         if i + 1u64 < list.len() { stop.onward = list[i + 1u64].1.clone() }
-        if i > 0u64 { stop.back = list[i - 1u64].1.clone() }
+        if i > 0u64 && !list[i - 1u64].2 { stop.back = list[i - 1u64].1.clone() }
         if stop.onward is .Some(_) || stop.back is .Some(_) { out.push(move stop) }
     }
     out
@@ -404,6 +421,18 @@ priv fn face(mut v: ui.View<nf.page.Msg>, s: nf.page.State, p: Piece, t: nf.page
             v.decorative()
         }
         .Bar(parts) => bar(mut v, parts, p.w, p.h, t),
+        .Branch => nf.page.changes_line.draw(mut v, s, t, base, p.w),
+        .Changes { narrow } => {
+            let place = nf.page.changes_view.Place { w: p.w, narrow }
+            let id = v.scope_id().child("task-changes").child("fold").child("hit")
+            for stop in turns {
+                if stop.id != id { continue }
+                if !stop.many { place.onward = stop.onward.clone() }
+                place.back = stop.back.clone()
+            }
+            if within is .Some(own) { place.within = nf.page.changes_list.Within { area: .Some(own.area.clone()), y: own.pad + p.y } }
+            nf.page.changes_view.draw(mut v, s, place, t, base)
+        }
         .Pill { text, tint } => nf.page.marks.pill(mut v, "pill", p.w, text, tint, false, t, t.space),
         .Press(own) => {
             let style = own.skin.style()

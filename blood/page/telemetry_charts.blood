@@ -162,9 +162,6 @@ pub fn cache(mut v: ui.View<nf.page.Msg>, s: nf.page.State, view: nf.contracts.T
 
 priv const NO_DAYS: str = "No day has usage yet."
 
-/// The day a date is read on; see `nf.view.format_day`.
-priv fn viewer() -> nf.view.Zone { nf.page.telemetry.viewer() }
-
 /// The words of a legend in lines of `w`: which ones start a line.
 priv fn legend_lines(texts: Vec<str>, w: f32, sp: nf.page.theme.Space) -> Vec<Vec<u64>> {
     let out: Vec<Vec<u64>> = []
@@ -184,8 +181,8 @@ priv fn legend_lines(texts: Vec<str>, w: f32, sp: nf.page.theme.Space) -> Vec<Ve
 
 priv const DOT: f32 = 8.0
 
-pub fn days_height(view: nf.contracts.TelemetryView, w: f32, sp: nf.page.theme.Space) -> f32 {
-    let own = nf.view.daily_chart(view, w.to_f64(), viewer())
+pub fn days_height(s: nf.page.State, view: nf.contracts.TelemetryView, w: f32, sp: nf.page.theme.Space) -> f32 {
+    let own = nf.view.daily_chart(view, w.to_f64(), s.zone)
     let lines = legend_lines(own.legend, w, sp).len().to_f32()
     lines * SMALL.line + (lines - 1.0) * sp.items + sp.items + (if own.rows.is_empty() { note_height(NO_DAYS, w) } else { own.chart.height.to_f32() })
 }
@@ -193,7 +190,7 @@ pub fn days_height(view: nf.contracts.TelemetryView, w: f32, sp: nf.page.theme.S
 /// What each day cost, and in its legend all of them together.
 pub fn days(mut v: ui.View<nf.page.Msg>, s: nf.page.State, view: nf.contracts.TelemetryView, r: Room, t: nf.page.theme.Theme) {
     let sp = t.space
-    let own = nf.view.daily_chart(view, r.w.to_f64(), viewer())
+    let own = nf.view.daily_chart(view, r.w.to_f64(), s.zone)
     let inks: Vec<ui.Color> = [t.chart(0u64), t.chart(1u64)]
     legend(mut v, own.legend, r.w, inks, t)
     nf.page.controls.gap_h(mut v, "gap", sp.items)

@@ -137,7 +137,7 @@ pub layer BoardExchange(site: Site): http.Exchange needs { BoardSource, Errands,
     }
     fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome { answer_request(req, site) }
     fn on_send(_meta: http.RequestMeta, mut head: http.ResponseHead) {
-        for item in security_headers() { let _ = try head.headers.set(item.name, item.value) }
+        for item in security_headers() { if head.headers.get(item.name) is .None { let _ = try head.headers.set(item.name, item.value) } }
     }
 }
 
@@ -172,6 +172,8 @@ pub struct ServeRequest {
     pub loaded: Option<str> = .None,
     /// The board's page before its data script is filled in.
     pub template: str,
+    /// The folder of the page made in Blood, which need not be there.
+    pub blood_page: str = "",
 }
 
 @derive(std.Json)
@@ -201,7 +203,7 @@ pub fn serve_board(caller: Caller, request: ServeRequest) needs {
         .Listening { listener, port } => {
             if background { let _ = try end_start(home) }
             let _ = try std.sys.Net.set_nonblocking(listener, true)
-            let site = Site { home: home.clone(), port: (port & 65535).to_u16(), page: live_page(request.template, token), token, health: own_health(caller.version, home, background) }
+            let site = Site { home: home.clone(), port: (port & 65535).to_u16(), page: live_page(request.template, token), blood_page: request.blood_page.clone(), token, health: own_health(caller.version, home, background) }
             let end = run_site(caller, site, request.loaded, move listener)
             if background { after_background_end(home, port, end) }
         }

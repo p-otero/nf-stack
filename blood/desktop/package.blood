@@ -2,9 +2,12 @@ Package {
     name: "nf.desktop"
     src: "."
     entry: "nf.desktop.main"
-    caps: [.Env, .Fs, .Process]
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
     deps: [
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "nf.board", source: .Path { path: "../board" }, allow_ffi: true, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
         Dep { name: "nf.page", source: .Path { path: "../page" }, allow_ffi: true }
+        Dep { name: "nf.view", source: .Path { path: "../view" } }
         Dep { name: "nf.words", source: .Path { path: "../words" }, allow_ffi: true }
         Dep { name: "image", source: .Blood }
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
@@ -12,7 +15,7 @@ Package {
         Dep { name: "ui.tokens", source: .Blood }
     ]
     ffi: Ffi {
-        symbols: ["RegGetValueW"]
-        windows: Link { libs: ["advapi32"] }
+        symbols: ["RegGetValueW", "FindWindowExW", "GetWindowThreadProcessId", "IsIconic", "ShellExecuteW", "ucal_*"]
+        windows: Link { libs: ["advapi32", "icu", "shell32", "user32"] }
     }
 }

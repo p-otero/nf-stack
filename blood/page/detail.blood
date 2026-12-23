@@ -40,7 +40,6 @@ pub struct State {
     pub viewer: Option<Viewer> = .None
     /// Where a live board writes; a snapshot has nowhere.
     pub channel: Option<nf.view.WriteChannel> = .Some(nf.view.WriteChannel { actions: "/api/tasks", token: "" })
-    pub zone: nf.view.Zone = nf.view.Zone.utc()
     pub sizes: Vec<nf.page.detail_files.Size> = []
     /// Where the pieces of the body hang from.
     pub home: ui.Id = body_home()
@@ -75,8 +74,6 @@ pub enum Msg {
     Zoom
     /// How large a picture is, from the host that loaded it.
     Picture(nf.page.detail_files.Size)
-    /// The zone the clocks of this window are in.
-    Zone(nf.view.Zone)
     Channel(Option<nf.view.WriteChannel>)
     /// From the notice that a task changed to the task.
     Look
@@ -88,7 +85,7 @@ pub const VIEWER: str = "task-viewer"
 /// Whether it came from the pointer passing by or from the host, and not from a decision.
 pub fn is_quiet(msg: Msg) -> bool {
     match msg {
-        .Over(_) | .Out | .Due(_) | .Picture(_) | .Zone(_) | .Channel(_) | .Answered(_, _, _) => true,
+        .Over(_) | .Out | .Due(_) | .Picture(_) | .Channel(_) | .Answered(_, _, _) => true,
         _ => false,
     }
 }
@@ -164,7 +161,13 @@ pub fn open(mut s: nf.page.State, move id: str, opener: ui.Id, mut cmds: ui.Cmds
     s.detail.drop_layers()
     s.pieces.scroll(AREA, nf.page.scroller.Offset {})
     s.overlay = .TaskDetail
+    look_at_git(mut s, mut cmds)
     cmds.focus(if s.detail.seen { area_id() } else { nf.page.dialog.button_id(CLOSE) })
+}
+
+/// Asks for the branch of the task in view; a snapshot has nobody to ask.
+priv fn look_at_git(mut s: nf.page.State, mut cmds: ui.Cmds<nf.page.Msg>) {
+    nf.page.changes.show(mut s, "${s.detail.task}", s.detail.channel is .Some(_), mut cmds)
 }
 
 priv const CLOSE: str = "Close"
@@ -185,6 +188,7 @@ pub fn closed(mut s: nf.page.State) {
     s.detail.first = ""
     s.detail.task = ""
     s.detail.drop_layers()
+    nf.page.changes.hide(mut s)
 }
 
 /// Closes only what is over the dialog. True when there was something.
@@ -348,8 +352,10 @@ pub fn on(mut s: nf.page.State, move msg: Msg, mut cmds: ui.Cmds<nf.page.Msg>) {
             for i in 0..s.detail.sizes.len() { if s.detail.sizes[i].source == size.source { s.detail.sizes[i] = move size; return } }
             s.detail.sizes.push(move size)
         }
-        .Zone(zone) => s.detail.zone = move zone,
-        .Channel(channel) => s.detail.channel = move channel,
+        .Channel(channel) => {
+            s.detail.channel = move channel
+            if s.overlay is .TaskDetail { look_at_git(mut s, mut cmds) }
+        }
         .Look => nf.page.reject.look(mut s, mut cmds),
     }
 }

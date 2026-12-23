@@ -71,7 +71,7 @@ fn Desk.press_id(mut d: Desk, id: ui.Id) {
 }
 
 priv fn Desk.call(mut d: Desk) -> (str, str, str) {
-    for ask in d.s.take_asks() { if ask is .Call { key, method, path, body } { assert method == "POST"; return ("$key", "$path", "$body") } }
+    for ask in d.s.take_asks() { if ask is .Call { key, method, path, body } && method == "POST" { return ("$key", "$path", "$body") } }
     ("", "", "")
 }
 
@@ -165,19 +165,52 @@ test "a task that never was says so, and one that leaves the board closes its di
 
 test "every section unfolds in its place" {
     let d = Desk.reading(1440.0)
-    for key in ["changes", "files:TDW-005-A1", "usage:TDW-005-A2"] {
+    for key in ["files:TDW-005-A1", "usage:TDW-005-A2"] {
         let own = piece(key)
         assert d.told(own)
         d.press_id(own)
         assert d.s.detail.is_open(key)
         assert d.w.focused() == own
     }
-    assert d.w.rect_of(drawn("changes-empty")) is .Some(_)
     assert d.w.rect_of(drawn("strip:TDW-005-A1")) is .Some(_)
     assert d.w.rect_of(drawn("TDW-005-A2-row0-value")) is .Some(_)
     assert d.w.rect_of(drawn("TDW-005-A1-blocker")) is .Some(_)
-    d.press_id(piece("changes"))
-    assert d.w.rect_of(drawn("changes-empty")) is .None
+}
+
+priv fn fold() -> ui.Id { nf.page.detail_sheet.fold_id(nf.page.detail.body_home(), nf.page.detail_git.CHANGES) }
+
+/// How far under the top of the changes the decisions are.
+priv fn Desk.under_fold(d: Desk) -> f32 {
+    let .Some(top) = d.w.rect_of(fold()) else { return 0.0 }
+    let .Some(own) = d.w.rect_of(piece("approve")) else { return 0.0 }
+    own.y - top.y
+}
+
+/// The server's answers about the branch of the task in view.
+priv fn Desk.serve_branch(mut d: Desk) -> Vec<str> {
+    let asked: Vec<str> = []
+    for ask in d.s.take_asks() {
+        let .Call { key, path, .. } = ask else { continue }
+        asked.push("$path")
+        if path.ends_with("/branch") { d.send(.Answered("$key", 200, work_json("\"main\"", "null", two_commits()))) }
+        else if path.contains("/compare?") { d.send(.Answered("$key", 200, compare_json())) }
+    }
+    move asked
+}
+
+test "the detail asks for the branch of its task and unfolds what it changes in its place" {
+    for width in [1440.0f32, 390.0f32] {
+        let d = Desk.reading(width)
+        assert d.serve_branch() == ["/api/tasks/TDW-005/branch"]
+        assert d.serve_branch().len() > 0u64
+        assert d.name(fold()).contains("1 files +12")
+        let apart = d.under_fold()
+        d.press_id(fold())
+        assert d.under_fold() > apart + 200.0
+        d.key(.Escape, ui.Mods {})
+        assert d.s.git.task.task == ""
+        assert d.serve_branch().is_empty()
+    }
 }
 
 /// The names of what Tab stops at, from the dialog's area to its close button.
@@ -258,6 +291,7 @@ test "the earlier routes of an attempt open beside their button" {
 
 test "a thread with a link opens it, and one without gives its id" {
     let d = Desk.reading(1440.0)
+    let _ = d.s.take_asks()
     assert d.name(piece("TDW-005-A2-thread")) == "Open in T3"
     d.press_id(piece("TDW-005-A2-thread"))
     assert d.s.take_effects() == [nf.page.Effect.OpenLink("https://t3.example/thread-2")]

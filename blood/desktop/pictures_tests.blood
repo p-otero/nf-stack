@@ -1,0 +1,21 @@
+/// Where the picture in a file ends.
+namespace nf.desktop.tests
+
+fn chunk(mut out: Vec<u8>, size: u8, name: str) {
+    for own in [0u8, 0u8, 0u8, size] { out.push(own) }
+    let word: [u8] = name
+    for i in 0u64..4u64 { out.push(word[i]) }
+    for _ in 0u64..size.to_u64() + 4u64 { out.push(7u8) }
+}
+
+test "a PNG ends with its last chunk, whatever follows it" {
+    let file: Vec<u8> = [0u8 for _ in 0u64..8u64]
+    chunk(mut file, 13u8, "IHDR")
+    chunk(mut file, 5u8, "IDAT")
+    chunk(mut file, 0u8, "IEND")
+    let whole = file.len()
+    assert nf.desktop.png_end(file.view_of()) == whole
+    file.push(1u8)
+    assert nf.desktop.png_end(file.view_of()) == whole
+    assert nf.desktop.png_end(file[0u64..40u64]) == 40u64
+}
