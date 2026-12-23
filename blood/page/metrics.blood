@@ -1,0 +1,102 @@
+namespace nf.page.metrics
+
+pub const REGULAR: u8 = 16u8
+pub const MEDIUM: u8 = 17u8
+pub const SEMIBOLD: u8 = 18u8
+pub const DISPLAY: u8 = 19u8
+pub const MONO: u8 = 20u8
+pub const ICONS: u8 = 21u8
+
+priv const UNITS: f32 = 1000.0
+priv const MONO_ADVANCE: f32 = 0.6
+priv const FIRST: u32 = 32u32
+priv const ASCII: u32 = 95u32
+priv const ELLIPSIS: str = "…"
+
+priv fn glyph_of(ch: u32) -> Option<u64> {
+    if ch >= FIRST && ch < FIRST + ASCII { return .Some((ch - FIRST).to_u64()) }
+    let low: u64 = 0u64
+    let high: u64 = CHARS.len()
+    while low < high {
+        let mid = (low + high) / 2u64
+        if CHARS[mid] == ch { return .Some(mid) }
+        if CHARS[mid] < ch { low = mid + 1u64 } else { high = mid }
+    }
+    .None
+}
+
+/// Width of one line, in points, with the kerning of the shipped Geist files.
+pub fn width(text: str, size: f32, face: u8) -> f32 {
+    if face == MONO || face == ICONS {
+        let count: f32 = 0.0
+        for _ in text.chars() { count += 1.0 }
+        return count * size * (if face == MONO { MONO_ADVANCE } else { 1.0 })
+    }
+    let weight = if face >= REGULAR && face <= DISPLAY { (face - REGULAR).to_u64() } else { 0u64 }
+    let total: i64 = 0
+    let before: Option<u64> = .None
+    for ch in text.chars() {
+        match glyph_of(ch) {
+            .Some(glyph) => {
+                total += ADVANCES[weight * CHARS.len() + glyph].to_i64()
+                if before is .Some(left) {
+                    let row = KERN_LEFT[left].to_u64()
+                    let col = KERN_RIGHT[glyph].to_u64()
+                    total += KERNING[(weight * KERN_ROWS + row) * KERN_COLS + col].to_i64()
+                }
+                before = .Some(glyph)
+            }
+            .None => {
+                total += 600
+                before = .None
+            }
+        }
+    }
+    total.to_f32() * size / UNITS
+}
+
+/// The text itself when it fits, or its longest start that fits followed by an ellipsis.
+pub fn fit(text: str, size: f32, face: u8, room: f32) -> str {
+    if width(text, size, face) <= room + 0.01 { return "$text" }
+    let keep: u64 = 0u64
+    let at: u64 = 0u64
+    while at < text.len {
+        let next = at + std.text.decode_char(text, at).len
+        let start = text[0u64..next]
+        if width("${start}$ELLIPSIS", size, face) > room { break }
+        keep = next
+        at = next
+    }
+    let kept = text[0u64..keep].trim_end()
+    "${kept}$ELLIPSIS"
+}
+
+/// Greedy wrap at spaces into at most `most` lines; the last one ends in an ellipsis when text is left.
+pub fn wrap(text: str, size: f32, face: u8, room: f32, most: u64) -> Vec<str> {
+    let lines: Vec<str> = []
+    let line: str = ""
+    let rest: u64 = 0u64
+    let at: u64 = 0u64
+    while at < text.len {
+        while at < text.len && text.byte(at) == 32u8 { at += 1u64 }
+        if at >= text.len { break }
+        let start = at
+        while at < text.len && text.byte(at) != 32u8 { at += 1u64 }
+        let word = text[start..at]
+        let longer = if line == "" { "$word" } else { "$line $word" }
+        if line == "" || width(longer, size, face) <= room + 0.01 {
+            line = move longer
+            continue
+        }
+        if lines.len() + 1u64 >= most {
+            let tail = text[rest..text.len]
+            lines.push(fit(tail, size, face, room))
+            return move lines
+        }
+        lines.push(move line)
+        rest = start
+        line = "$word"
+    }
+    if line != "" { lines.push(fit(line, size, face, room)) }
+    move lines
+}

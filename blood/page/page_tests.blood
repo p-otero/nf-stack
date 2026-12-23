@@ -1,0 +1,242 @@
+/// `draw` and `on` together: what a click or a key does, on a small invented board.
+namespace nf.page.tests
+
+priv fn task(id: str, title: str, status: str, more: str) -> str {
+    "{\"id\":\"$id\",\"title\":\"$title\",\"project\":\"Tidewater\",\"status\":\"$status\",\"analysisMode\":\"autonomous\",\"dependsOn\":[],\"acceptance\":[],\"attempts\":[],\"updatedAt\":\"2026-12-21T20:42:29.000Z\"$more}"
+}
+
+priv fn board() -> str {
+    let tasks: Vec<str> = [
+        task("TDW-010", "Message templates", "todo", ",\"profile\":\"implementation\"")
+        task("TDW-002", "Season prices", "todo", ",\"profile\":\"bounded\"")
+        task("TDW-006", "Hold a berth", "working", ",\"location\":{\"stage\":\"branch\"}")
+        task("TDW-005", "Harbour map", "review", ",\"awaitingApproval\":true")
+        task("TDW-001", "Berth calendar", "done", "")
+    ]
+    let list = std.text.join(tasks, ",")
+    "{\"tasks\":[$list],\"stages\":[{\"id\":\"branch\",\"label\":\"Branch\",\"tone\":\"info\"}],\"inbox\":{\"questions\":[],\"messages\":[],\"coordinators\":[],\"waiting\":{\"TDW\":2}},\"projects\":[{\"prefix\":\"LMN\",\"name\":\"Lumen Notes\"},{\"prefix\":\"TDW\",\"name\":\"Tidewater\"}],\"generatedAt\":\"2026-12-22T20:42:29.000Z\"}"
+}
+
+priv fn on(mut s: nf.page.State, move msg: nf.page.Msg, move cmds: ui.Cmds<nf.page.Msg>) -> ui.Cmds<nf.page.Msg> {
+    let queue = move cmds
+    nf.page.on(mut s, move msg, mut queue)
+    move queue
+}
+
+priv struct Desk {
+    w: ui.Scene<nf.page.Msg>
+    s: nf.page.State
+    sh: ui.FakeShell
+}
+
+priv fn Desk.open(width: f32, height: f32) -> Desk {
+    let d = Desk { w: ui.Scene.open<nf.page.Msg>(4096u64, width, height), s: nf.page.State.open(.Some("TDW")), sh: ui.FakeShell {} }
+    d.w.prefer(.Instant)
+    d.send(.Load(board()))
+    move d
+}
+
+priv fn Desk.show(mut d: Desk) {
+    let _ = d.w.step_with(d.s, mut d.sh, ui.OutlineText {}, nf.page.draw)
+}
+
+priv fn Desk.send(mut d: Desk, move msg: nf.page.Msg) {
+    ui.dispatch_with(mut d.w, mut d.s, move msg, nf.page.draw, on)
+    d.show()
+}
+
+priv fn Desk.act(mut d: Desk, ev: ui.Input) {
+    d.w.input_with(mut d.s, ev, nf.page.draw, on)
+    d.show()
+}
+
+priv fn Desk.key(mut d: Desk, key: ui.KeyIn, mods: ui.Mods) { d.act(.Key { key, mods }) }
+
+priv fn Desk.click(mut d: Desk, id: ui.Id) -> bool {
+    let .Some(r) = d.w.rect_of(id) else { return false }
+    let x = r.x + r.w / 2.0
+    let y = r.y + r.h / 2.0
+    d.act(.Move { x, y })
+    d.act(.Down { x, y })
+    d.act(.Up { x, y })
+    true
+}
+
+priv fn bar() -> ui.Id { ui.key("nf").child("shell").child("column").child("topbar").child("bar") }
+
+priv fn content() -> ui.Id { ui.key("nf").child("shell").child("column").child("content") }
+
+test "the page loads its board" {
+    let d = Desk.open(1440.0, 900.0)
+    assert d.s.load is .Ready
+    assert d.w.rect_of(content()) is .Some(_)
+}
+
+test "Ctrl+K opens the palette on its field and Escape gives the keyboard back" {
+    let d = Desk.open(1440.0, 900.0)
+    d.key(.Char { ch: 'k' }, ui.Mods { cmd: true })
+    assert d.s.overlay is .Palette
+    assert d.w.rect_of(nf.page.palette_field()) is .Some(_)
+    assert d.w.focused() == nf.page.palette_field()
+    d.key(.Escape, ui.Mods {})
+    assert d.s.overlay is .None
+    assert d.w.focused() == bar().child("search").child("hit")
+}
+
+priv fn choices() -> ui.Id { content().child("main").child("tasks").child("toolbar").child("filters") }
+
+priv fn select(name: str) -> ui.Id { choices().child(name).child("select") }
+
+priv fn Desk.told(d: Desk, id: ui.Id) -> bool { d.w.a11y.curr.find(id) is .Some(_) }
+
+test "a select opens on the picked option, moves with the arrows and filters" {
+    let d = Desk.open(1440.0, 900.0)
+    let trigger = select("Profile").child("trigger").child("hit")
+    assert d.click(trigger)
+    assert d.s.overlay is .Profile
+    let menu = select("Profile").child("drop").child("menu")
+    assert d.w.focused() == nf.page.item_id(menu, 0u64)
+    assert d.told(nf.page.item_id(menu, 0u64))
+    assert d.told(nf.page.item_id(menu, 2u64))
+    d.key(.Down, ui.Mods {})
+    assert d.w.focused() == nf.page.item_id(menu, 1u64)
+    d.key(.Enter, ui.Mods {})
+    assert d.s.filters.profile is .Some("bounded")
+    assert d.s.overlay is .None
+    assert d.w.focused() == trigger
+}
+
+priv fn columns() -> ui.Id { content().child("main").child("tasks").child("board").child("track").child("columns") }
+
+priv fn card(column: str, id: str) -> ui.Id { nf.page.card_id(columns(), column, id) }
+
+/// How many controls a frame drawn from nothing tells about, and how many of them have no name.
+priv fn controls_in(s: nf.page.State, width: f32, height: f32) -> (u64, u64) {
+    let w = ui.Scene.open<nf.page.Msg>(4096u64, width, height)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, nf.page.draw)
+    let all: u64 = 0u64
+    let nameless: u64 = 0u64
+    for node in w.a11y.update.nodes {
+        if !(node.role is .Button || node.role is .TextField || node.role is .Switch) { continue }
+        all += 1u64
+        if node.label_len == 0u32 && node.value_len == 0u32 { nameless += 1u64 }
+    }
+    (all, nameless)
+}
+
+test "every control has a name, with each overlay open, wide and narrow" {
+    for width in [1440.0f32, 390.0f32] {
+        let d = Desk.open(width, 844.0)
+        for overlay in [nf.page.Overlay.None, nf.page.Overlay.Projects, nf.page.Overlay.Palette, nf.page.Overlay.Appearance, nf.page.Overlay.Drawer, nf.page.Overlay.Profile, nf.page.Overlay.Model] {
+            d.s.overlay = overlay
+            let (all, nameless) = controls_in(d.s, width, 844.0)
+            assert all > 2u64
+            assert nameless == 0u64
+        }
+    }
+}
+
+test "the project menu opens on the picked project and switches" {
+    let d = Desk.open(1440.0, 900.0)
+    let brand = ui.key("nf").child("shell").child("sidebar").child("inside").child("brand").child("hit")
+    assert d.click(brand)
+    assert d.s.overlay is .Projects
+    assert d.w.focused() == nf.page.projects_landing(d.s)
+    d.key(.Up, ui.Mods {})
+    d.key(.Enter, ui.Mods {})
+    assert d.s.project is .Some("LMN")
+    assert d.s.overlay is .None
+    assert d.w.focused() == brand
+}
+
+test "the palette finds a screen by its words and runs it with Enter" {
+    let d = Desk.open(1440.0, 900.0)
+    d.key(.Char { ch: 'k' }, ui.Mods { cmd: true })
+    d.act(.Commit { text: "tele" })
+    assert d.s.find == "tele"
+    d.key(.Enter, ui.Mods {})
+    assert d.s.screen is .Telemetry
+    assert d.s.overlay is .None
+}
+
+test "Ctrl+B folds the sidebar to a rail and back, and opens the drawer on a narrow window" {
+    let d = Desk.open(1440.0, 900.0)
+    d.key(.Char { ch: 'b' }, ui.Mods { cmd: true })
+    assert d.s.rail
+    d.key(.Char { ch: 'b' }, ui.Mods { cmd: true })
+    assert !d.s.rail
+    let narrow = Desk.open(390.0, 844.0)
+    narrow.key(.Char { ch: 'b' }, ui.Mods { cmd: true })
+    assert narrow.s.overlay is .Drawer
+    narrow.key(.Escape, ui.Mods {})
+    assert narrow.s.overlay is .None
+}
+
+test "search, stage and Clear filters narrow the board and open it again" {
+    let d = Desk.open(1440.0, 900.0)
+    assert d.click(choices().child("query").child("box").child("search").child("find").child("field"))
+    d.act(.Commit { text: "berth" })
+    assert d.s.filters.query == "berth"
+    assert d.w.rect_of(card("working", "TDW-006")) is .Some(_)
+    assert d.w.rect_of(card("todo", "TDW-010")) is .None
+    d.send(.Stage("branch"))
+    assert d.w.rect_of(card("done", "TDW-001")) is .None
+    d.send(.ClearFilters)
+    assert d.w.rect_of(card("todo", "TDW-010")) is .Some(_)
+}
+
+test "arrows walk the cards and Enter opens one" {
+    let d = Desk.open(1440.0, 900.0)
+    d.send(.Focus(card("todo", "TDW-010")))
+    d.key(.Down, ui.Mods {})
+    assert d.w.focused() == card("todo", "TDW-002")
+    d.key(.Right, ui.Mods {})
+    assert d.w.focused() == card("working", "TDW-006")
+    d.key(.End, ui.Mods { cmd: true })
+    assert d.w.focused() == card("done", "TDW-001")
+    d.key(.Enter, ui.Mods {})
+    assert d.s.take_effects() == [nf.page.Effect.OpenTask("TDW-001")]
+}
+
+test "an arrow past the edge of a narrow board brings its column into view" {
+    let d = Desk.open(390.0, 844.0)
+    d.send(.Focus(card("todo", "TDW-002")))
+    d.key(.Right, ui.Mods {})
+    assert d.s.pan > 0.0
+    let .Some(r) = d.w.rect_of(card("working", "TDW-006")) else { assert false; return }
+    assert r.x >= 0.0 && r.x + r.w <= 390.0
+}
+
+test "a wheel sideways pans the board and one downwards scrolls the page" {
+    let d = Desk.open(390.0, 700.0)
+    let .Some(r) = d.w.rect_of(card("todo", "TDW-010")) else { assert false; return }
+    d.act(.Wheel { x: r.x + 20.0, y: r.y + 10.0, dy: 0.0, dx: 120.0 })
+    assert d.s.pan > 0.0
+    d.act(.Wheel { x: r.x + 20.0, y: r.y + 10.0, dy: 120.0 })
+    assert d.w.scroll_of(content().child("main")) > 0.0
+}
+
+test "a narrow window has the bottom bar in place of the sidebar" {
+    let d = Desk.open(390.0, 844.0)
+    let shell = ui.key("nf").child("shell")
+    assert d.w.rect_of(shell.child("sidebar")) is .None
+    assert d.w.rect_of(shell.child("column").child("bottom")) is .Some(_)
+}
+
+test "a board that cannot be read says so and Retry asks for it again" {
+    let d = Desk.open(1440.0, 900.0)
+    d.send(.Load("[]"))
+    assert d.s.load is .Failed(_)
+    d.send(.Retry)
+    assert d.s.load is .Waiting
+    assert d.s.take_effects() == [nf.page.Effect.Reload]
+}
+
+test "a click outside an open select only closes it" {
+    let d = Desk.open(1440.0, 900.0)
+    assert d.click(select("Profile").child("trigger").child("hit"))
+    assert d.click(card("todo", "TDW-010"))
+    assert d.s.overlay is .None
+    assert d.s.take_effects().is_empty()
+}

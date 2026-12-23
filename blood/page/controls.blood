@@ -1,0 +1,239 @@
+/// The board's own controls over `ui.View`: exact text boxes, icon buttons, pills and fields.
+namespace nf.page.controls
+
+pub const TEXT: f32 = 14.0
+pub const CAPTION: f32 = 12.0
+
+pub fn ink_style(size: f32, face: u8, ink: ui.Color) -> ui.Style {
+    ui.Style { font: ui.Font.sized(size, face), color: .Some(ink), skip_text_measure: true }
+}
+
+/// One line of text in a box exactly as wide as the text.
+pub fn line(mut v: ui.View<nf.page.Msg>, key: str, text: str, size: f32, face: u8, ink: ui.Color, height: f32) {
+    let style = v.style(ink_style(size, face, ink))
+    v.text_box(key, text, .Fixed(nf.page.metrics.width(text, size, face)), .Fixed(height), style)
+}
+
+/// One line that gives up its end when it is wider than `room`.
+pub fn clipped(mut v: ui.View<nf.page.Msg>, key: str, text: str, size: f32, face: u8, ink: ui.Color, height: f32, room: f32) {
+    line(mut v, key, nf.page.metrics.fit(text, size, face, room), size, face, ink, height)
+}
+
+pub fn glyph(mut v: ui.View<nf.page.Msg>, key: str, mark: str, size: f32, ink: ui.Color) {
+    let style = v.style(ink_style(size, nf.page.metrics.ICONS, ink))
+    v.text_box(key, mark, .Fixed(size), .Fixed(size), style)
+    v.decorative()
+}
+
+pub fn dot(mut v: ui.View<nf.page.Msg>, key: str, size: f32, fill: ui.Color) {
+    let style = v.style(ui.Style { bg: .Some(fill), radius: size / 2.0 })
+    v.rect(key, ui.Box { w: .Fixed(size), h: .Fixed(size), style })
+    v.decorative()
+}
+
+pub fn ring(mut v: ui.View<nf.page.Msg>, key: str, size: f32, edge: ui.Color) {
+    let style = v.style(ui.Style { bg: .Some(ui.Color.clear()), border_w: 1.0, border: .Some(edge), radius: size / 2.0 })
+    v.rect(key, ui.Box { w: .Fixed(size), h: .Fixed(size), style })
+    v.decorative()
+}
+
+pub fn gap_w(mut v: ui.View<nf.page.Msg>, key: str, w: f32) { v.spacer(key, .Fixed(w), .Fixed(1.0)) }
+
+pub fn gap_h(mut v: ui.View<nf.page.Msg>, key: str, h: f32) { v.spacer(key, .Fixed(1.0), .Fixed(h)) }
+
+/// The look of a control's box, at rest and under the pointer.
+@derive(Copy)
+pub struct Skin {
+    pub fill: ui.Color
+    pub hover: ui.Color
+    pub edge: Option<ui.Color> = .None
+    pub radius: f32 = 0.0
+}
+
+pub fn Skin.ghost(t: nf.page.theme.Theme, base: ui.Color, radius: f32) -> Skin {
+    Skin { fill: base, hover: t.hover(base), radius }
+}
+
+pub fn Skin.outline(t: nf.page.theme.Theme, base: ui.Color, radius: f32) -> Skin {
+    Skin { fill: base, hover: t.hover(base), edge: .Some(t.input_on(base)), radius }
+}
+
+pub fn Skin.primary(t: nf.page.theme.Theme, radius: f32) -> Skin {
+    Skin { fill: t.primary, hover: nf.page.theme.over(t.page, t.primary, 0.9), radius }
+}
+
+pub fn Skin.style(k: Skin) -> ui.Style {
+    ui.Style {
+        bg: .Some(k.fill), hover_bg: .Some(k.hover), pressed_bg: .Some(k.hover), radius: k.radius
+        border_w: if k.edge is .Some(_) { 1.0 } else { 0.0 }
+        border: k.edge
+        font: ui.Font.sized(TEXT, nf.page.metrics.MEDIUM)
+        color: .Some(ui.Color.clear())
+        skip_text_measure: true
+    }
+}
+
+/// A row's place in a menu, for its arrow keys.
+@derive(Copy)
+pub struct Row {
+    pub menu: ui.Id
+    pub at: u64
+    pub count: u64
+}
+
+/// A press target named `label` with `face` drawn over it. The target's id is `key/hit`.
+pub fn pressable(
+    mut v: ui.View<nf.page.Msg>, key: str, label: str, w: f32, h: f32, skin: Skin, move msg: nf.page.Msg,
+    flags: u8, face: |mut ui.View<nf.page.Msg>| -> (),
+) {
+    menu_row(mut v, key, label, w, h, skin, move msg, flags, .None, face)
+}
+
+/// A [[pressable]] that is one row of a menu.
+pub fn menu_row(
+    mut v: ui.View<nf.page.Msg>, key: str, label: str, w: f32, h: f32, skin: Skin, move msg: nf.page.Msg,
+    flags: u8, menu: Option<Row>, face: |mut ui.View<nf.page.Msg>| -> (),
+) {
+    v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
+        v.button_box("hit", label, .Fill, .Fill, v.style(skin.style()), move msg)
+        if flags != 0u8 { v.describe(flags, "") }
+        if menu is .Some(row) { nf.page.menu_keys(mut v, row.menu, row.at, row.count) }
+        v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+            v.decorative()
+            face(mut v)
+        }
+    }
+}
+
+pub fn icon_button(
+    mut v: ui.View<nf.page.Msg>, key: str, label: str, mark: str, box: f32, ink: ui.Color, skin: Skin, move msg: nf.page.Msg,
+    flags: u8 = 0u8,
+) {
+    pressable(mut v, key, label, box, box, skin, move msg, flags) { mut v =>
+        gap_w(mut v, "lead", (box - 16.0) / 2.0)
+        glyph(mut v, "icon", mark, 16.0, ink)
+    }
+}
+
+pub fn text_button_width(text: str, pad: f32) -> f32 { (nf.page.metrics.width(text, TEXT, nf.page.metrics.MEDIUM) + 2.0 * pad).round() }
+
+/// A button whose name may say more than its text, as "Approve TDW-005" for "Approve".
+pub fn text_button(
+    mut v: ui.View<nf.page.Msg>, key: str, label: str, text: str, h: f32, pad: f32, ink: ui.Color, skin: Skin, move msg: nf.page.Msg,
+) {
+    pressable(mut v, key, label, text_button_width(text, pad), h, skin, move msg, 0u8) { mut v =>
+        gap_w(mut v, "lead", pad)
+        line(mut v, "text", text, TEXT, nf.page.metrics.MEDIUM, ink, 20.0)
+    }
+}
+
+/// One option of a segmented control.
+@derive(Eq)
+pub struct Segment {
+    pub label: str
+    pub mark: Option<str> = .None
+    pub picked: bool
+    pub msg: nf.page.Msg
+}
+
+pub fn segment_width(s: Segment, pad: f32) -> f32 {
+    text_button_width(s.label, pad) + (if s.mark is .Some(_) { 22.0 } else { 0.0 })
+}
+
+/// Options side by side in a capsule. `width` spreads them evenly; without it each takes its own.
+pub fn segmented(
+    mut v: ui.View<nf.page.Msg>, key: str, t: nf.page.theme.Theme, base: ui.Color, h: f32, pad: f32,
+    width: Option<f32>, options: Vec<Segment>,
+) {
+    let natural: f32 = 0.0
+    for option in options { natural += segment_width(option, pad) }
+    let extra = match width {
+        .Some(total) => (total - 6.0 - natural) / options.len().to_f32(),
+        .None => 0.0,
+    }
+    let track = nf.page.theme.over(base, t.muted, 0.6)
+    let style = v.style(ui.Style {
+        bg: .Some(track), border_w: 1.0, border: .Some(t.edge_on(base)), radius: h / 2.0, pad: ui.Insets.all(3.0)
+    })
+    v.row(key, ui.Box { w: .Fixed(natural + extra * options.len().to_f32() + 6.0), h: .Fixed(h), style }) { mut v =>
+        for i in 0..options.len() {
+            let option = options[i].clone()
+            let own = segment_width(option, pad)
+            let w = own + extra
+            let skin = if option.picked { Skin.primary(t, (h - 6.0) / 2.0) } else { Skin.ghost(t, track, (h - 6.0) / 2.0) }
+            let ink = if option.picked { t.primary_ink } else { t.quiet }
+            let flags = ui.SELECTABLE | (if option.picked { ui.SELECTED } else { 0u8 })
+            pressable(mut v, option.label, option.label, w, h - 6.0, skin, option.msg.clone(), flags) { mut v =>
+                gap_w(mut v, "lead", (w - own) / 2.0 + pad)
+                if option.mark is .Some(mark) {
+                    glyph(mut v, "icon", mark, 16.0, ink)
+                    gap_w(mut v, "gap", 6.0)
+                }
+                line(mut v, "text", option.label, TEXT, nf.page.metrics.MEDIUM, ink, 20.0)
+            }
+        }
+    }
+}
+
+pub fn badge_width(count: u64, pad: f32) -> f32 {
+    (nf.page.metrics.width("$count", CAPTION, nf.page.metrics.MEDIUM) + 2.0 * pad + 2.0).round()
+}
+
+/// A count on a quiet pill.
+pub fn badge(mut v: ui.View<nf.page.Msg>, key: str, t: nf.page.theme.Theme, count: u64, pad: f32) {
+    let w = badge_width(count, pad)
+    let style = v.style(ui.Style { bg: .Some(t.muted), radius: 11.0 })
+    v.row(key, ui.Box { w: .Fixed(w), h: .Fixed(22.0), align: .Center, justify: .Center, style }) { mut v =>
+        line(mut v, "count", "$count", CAPTION, nf.page.metrics.MEDIUM, if t.dark { t.ink } else { t.primary }, 16.0)
+    }
+}
+
+/// A search box with its icon. `pkg/ui` shows a field's label while it is empty, in the field's own
+/// ink, so the label is the hint and the ink follows the value. The browser takes the field away
+/// under an overlay; `still` leaves its words as plain text meanwhile.
+pub fn search(
+    mut v: ui.View<nf.page.Msg>, key: str, hint: str, value: str, w: f32, h: f32, pad: f32, size: f32,
+    t: nf.page.theme.Theme, boxed: bool, trail: f32, still: bool, send: |move str| -> nf.page.Msg,
+) {
+    let gap = if pad > 12.0 { 6.0 } else { 4.0 }
+    let lead = pad + 1.0 + 16.0 + gap
+    v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
+        if boxed {
+            let frame = v.style(ui.Style { bg: .Some(t.field), border_w: 1.0, border: .Some(t.input), radius: h / 2.0 })
+            v.rect("frame", ui.Box { w: .Fill, h: .Fill, style: frame })
+            v.decorative()
+        }
+        v.row("find", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+            gap_w(mut v, "lead", pad + 1.0)
+            glyph(mut v, "icon", nf.page.icon.SEARCH, 16.0, t.quiet)
+            gap_w(mut v, "gap", gap)
+            let style = v.style(ui.Style {
+                font: ui.Font.sized(size, nf.page.metrics.REGULAR), color: .Some(if value == "" { t.quiet } else { t.ink })
+                bg: .Some(ui.Color.clear()), pad: ui.Insets.zero()
+            })
+            if still {
+                let words = if value == "" { hint } else { value }
+                line(mut v, "words", words, size, nf.page.metrics.REGULAR, if value == "" { t.quiet } else { t.ink }, 24.0)
+                return
+            }
+            v.field("field", hint, value, ui.FieldSpec { w: .Fixed(w - lead - pad - 1.0 - trail), h: .Fixed(std.num.min(h - 4.0, 28.0)), style }, send)
+        }
+    }
+}
+
+/// The trigger of a single-choice menu; its options open as an overlay.
+pub fn trigger(
+    mut v: ui.View<nf.page.Msg>, key: str, name: str, value: str, w: f32, h: f32, pad: f32, size: f32,
+    t: nf.page.theme.Theme, open: bool, overlay: nf.page.Overlay, landing: ui.Id,
+) {
+    let skin = Skin { fill: t.field, hover: t.hover(t.field), edge: .Some(t.input), radius: h / 2.0 }
+    let hit = v.scope_id().child(key).child("hit")
+    pressable(mut v, key, "$name: $value", w, h, skin, .Open(overlay, hit, landing), if open { ui.EXPANDED } else { 0u8 }) { mut v =>
+        gap_w(mut v, "lead", pad + 1.0)
+        let room = w - 2.0 * pad - 2.0 - 16.0 - 6.0
+        clipped(mut v, "value", value, size, nf.page.metrics.REGULAR, t.ink, 24.0, room)
+        v.spacer("rest", .Fill, .Fixed(1.0))
+        glyph(mut v, "chevron", nf.page.icon.CHEVRON_DOWN, 16.0, t.quiet)
+        gap_w(mut v, "trail", pad + 1.0)
+    }
+}

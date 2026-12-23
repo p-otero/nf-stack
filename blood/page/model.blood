@@ -1,0 +1,451 @@
+/// What the board shows, worked out from `nf.contracts` data and the filters.
+namespace nf.page.model
+
+pub const NO_STAGE: str = "__none__"
+
+@derive(std.Json, Eq, Show)
+pub struct ProjectName {
+    pub prefix: str,
+    pub name: str,
+}
+
+/// The part of `/api/board` this page reads.
+@derive(std.Json, Eq, Show)
+pub struct BoardData {
+    pub tasks: Vec<nf.contracts.TaskView>,
+    pub stages: Vec<nf.contracts.TaskStage>,
+    pub inbox: nf.contracts.InboxView,
+    pub projects: Vec<ProjectName>,
+    pub generatedAt: str,
+}
+
+@derive(Eq, Show)
+pub struct Filters {
+    pub query: str = "",
+    pub profile: Option<str> = .None,
+    pub model: Option<str> = .None,
+    pub stages: Vec<str> = [],
+}
+
+pub fn Filters.active(f: Filters) -> bool {
+    f.query != "" || f.profile is .Some(_) || f.model is .Some(_) || !f.stages.is_empty()
+}
+
+pub fn agent_of(attempt: nf.contracts.AttemptView) -> nf.contracts.AgentRef {
+    match attempt.executed {
+        .Some(agent) => agent.clone(),
+        .None => attempt.configured.clone(),
+    }
+}
+
+/// Index of the attempt a card speaks for: the active one, or the last.
+pub fn active_attempt(task: nf.contracts.TaskView) -> Option<u64> {
+    if task.attempts.is_empty() { return .None }
+    if task.activeAttemptId is .Some(wanted) {
+        for i in 0..task.attempts.len() {
+            if task.attempts[i].id == wanted { return .Some(i) }
+        }
+    }
+    .Some(task.attempts.len() - 1u64)
+}
+
+pub fn attempt_count(task: nf.contracts.TaskView) -> i64 {
+    match task.counts {
+        .Some(counts) => counts.attempts,
+        .None => task.attempts.len().to_i64(),
+    }
+}
+
+pub fn is_ready(task: nf.contracts.TaskView) -> bool {
+    if task.ready is .Some(ready) { return ready }
+    for dependency in task.dependsOn {
+        if !(dependency.status is .Done) { return false }
+    }
+    true
+}
+
+pub fn needs_decision(task: nf.contracts.TaskView) -> bool {
+    if task.decisionNeeded is .Some(_) { return true }
+    task.status is .Proposed && task.analysisMode is .Some(.Review)
+}
+
+pub fn awaits_approval(task: nf.contracts.TaskView) -> bool { task.awaitingApproval is .Some(true) }
+
+pub fn in_project(task: nf.contracts.TaskView, project: Option<str>) -> bool {
+    match project {
+        .Some(name) => task.project is .Some(own) && own == name,
+        .None => true,
+    }
+}
+
+priv fn has_model(task: nf.contracts.TaskView, model: str) -> bool {
+    for attempt in task.attempts {
+        if agent_of(attempt).model == model { return true }
+    }
+    false
+}
+
+priv fn found(task: nf.contracts.TaskView, query: str) -> bool {
+    if query == "" { return true }
+    if nf.domain.js_lower(task.id).contains(query) || nf.domain.js_lower(task.title).contains(query) { return true }
+    task.goal is .Some(goal) && nf.domain.js_lower(goal).contains(query)
+}
+
+pub fn stage_of(task: nf.contracts.TaskView) -> str {
+    match task.location {
+        .Some(location) => "${location.stage}",
+        .None => "$NO_STAGE",
+    }
+}
+
+/// Every filter but the stage, whose own toggles count what they would show.
+pub fn matches_but_stage(task: nf.contracts.TaskView, project: Option<str>, f: Filters) -> bool {
+    if !in_project(task, project) { return false }
+    if f.profile is .Some(wanted) {
+        if !(task.profile is .Some(own) && own == wanted) { return false }
+    }
+    if f.model is .Some(wanted) {
+        if !has_model(task, wanted) { return false }
+    }
+    found(task, nf.domain.js_lower(nf.domain.js_trim(f.query)))
+}
+
+pub fn matches(task: nf.contracts.TaskView, project: Option<str>, f: Filters) -> bool {
+    if !matches_but_stage(task, project, f) { return false }
+    if f.stages.is_empty() { return true }
+    let own = stage_of(task)
+    for stage in f.stages { if stage == own { return true } }
+    false
+}
+
+priv fn digits_from(text: str, at: u64) -> u64 {
+    let end = at
+    while end < text.len && text.byte(end) >= '0' && text.byte(end) <= '9' { end += 1u64 }
+    end
+}
+
+/// Case aside, and with runs of digits compared as numbers.
+pub fn natural_compare(a: str, b: str) -> Ordering {
+    let left = nf.domain.js_lower(a)
+    let right = nf.domain.js_lower(b)
+    let i: u64 = 0u64
+    let j: u64 = 0u64
+    while i < left.len && j < right.len {
+        let i_end = digits_from(left, i)
+        let j_end = digits_from(right, j)
+        if i_end > i && j_end > j {
+            while i + 1u64 < i_end && left.byte(i) == '0' { i += 1u64 }
+            while j + 1u64 < j_end && right.byte(j) == '0' { j += 1u64 }
+            let x = left[i..i_end]
+            let y = right[j..j_end]
+            if x.len != y.len { return x.len.cmp(y.len) }
+            if x != y { return x.cmp(y) }
+            i = i_end
+            j = j_end
+            continue
+        }
+        let i_next = i + std.text.decode_char(left, i).len
+        let j_next = j + std.text.decode_char(right, j).len
+        let step = nf.domain.locale_compare(left[i..i_next], right[j..j_next])
+        if !(step is .Equal) { return step }
+        i = i_next
+        j = j_next
+    }
+    (left.len - i).cmp(right.len - j)
+}
+
+priv fn push_new(mut out: Vec<str>, value: str) {
+    for known in out { if known == value { return } }
+    out.push("$value")
+}
+
+pub fn profiles(board: BoardData, project: Option<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for task in board.tasks {
+        if !in_project(task, project) { continue }
+        if task.profile is .Some(profile) { push_new(mut out, profile) }
+    }
+    out.sort_by { a, b => natural_compare(a, b) }
+    move out
+}
+
+pub fn models(board: BoardData, project: Option<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for task in board.tasks {
+        if !in_project(task, project) { continue }
+        for attempt in task.attempts { push_new(mut out, agent_of(attempt).model) }
+    }
+    out.sort_by { a, b => natural_compare(a, b) }
+    move out
+}
+
+@derive(Eq, Show)
+pub struct StageChoice {
+    pub id: str,
+    pub label: str,
+    pub tone: nf.page.theme.Tone,
+    pub count: u64,
+}
+
+pub fn stage_choices(board: BoardData, project: Option<str>, f: Filters) -> Vec<StageChoice> {
+    let out: Vec<StageChoice> = []
+    for stage in board.stages {
+        out.push(StageChoice {
+            id: "${stage.id}", label: "${stage.label}", tone: nf.page.theme.Tone.of(stage.tone ?? ""), count: 0u64
+        })
+    }
+    let without = false
+    for task in board.tasks {
+        if in_project(task, project) && task.location is .None { without = true }
+    }
+    if without { out.push(StageChoice { id: "$NO_STAGE", label: "No code", tone: .Neutral, count: 0u64 }) }
+    for task in board.tasks {
+        if !matches_but_stage(task, project, f) { continue }
+        let own = stage_of(task)
+        for i in 0..out.len() { if out[i].id == own { out[i].count += 1u64 } }
+    }
+    move out
+}
+
+@derive(Eq, Show)
+pub struct Group {
+    pub title: str,
+    pub tasks: Vec<u64>,
+}
+
+@derive(Eq, Show)
+pub struct Column {
+    pub id: str,
+    pub title: str,
+    pub tone: nf.page.theme.Tone,
+    pub count: u64,
+    pub groups: Vec<Group>,
+}
+
+priv fn column(id: str, title: str, tone: nf.page.theme.Tone, tasks: Vec<u64>) -> Column {
+    Column { id: "$id", title: "$title", tone, count: tasks.len(), groups: [Group { title: "", tasks: tasks.clone() }] }
+}
+
+/// The board's five columns in order, over the tasks at `shown`. To do splits by readiness.
+pub fn columns(board: BoardData, shown: Vec<u64>) -> Vec<Column> {
+    let ready: Vec<u64> = []
+    let waiting: Vec<u64> = []
+    let working: Vec<u64> = []
+    let review: Vec<u64> = []
+    let blocked: Vec<u64> = []
+    let done: Vec<u64> = []
+    for at in shown {
+        match board.tasks[at].status {
+            .Todo => if is_ready(board.tasks[at]) { ready.push(at) } else { waiting.push(at) },
+            .Working => working.push(at),
+            .Review => review.push(at),
+            .Blocked => blocked.push(at),
+            .Done => done.push(at),
+            .Proposed | .Cancelled => {},
+        }
+    }
+    let count = ready.len() + waiting.len()
+    let groups: Vec<Group> = []
+    if !ready.is_empty() { groups.push(Group { title: "Ready", tasks: move ready }) }
+    if !waiting.is_empty() { groups.push(Group { title: "Waiting on dependencies", tasks: move waiting }) }
+    [
+        Column { id: "todo", title: "To do", tone: .Neutral, count, groups: move groups },
+        column("working", "Working", .Info, working),
+        column("review", "Review", .Warning, review),
+        column("blocked", "Blocked", .Destructive, blocked),
+        column("done", "Done", .Success, done),
+    ]
+}
+
+pub fn shown(board: BoardData, project: Option<str>, f: Filters) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..board.tasks.len() { if matches(board.tasks[i], project, f) { out.push(i) } }
+    move out
+}
+
+priv const UNKNOWN: nf.contracts.Quantity = nf.contracts.Quantity { value: .None, quality: .Unknown }
+
+/// Adds costs the way the board reads them: one unknown part makes the total an estimate.
+priv fn sum(parts: Vec<nf.contracts.Quantity>) -> nf.contracts.Quantity {
+    let total: f64 = 0.0
+    let known: u64 = 0u64
+    let last: nf.contracts.Quality = .Unknown
+    let estimated = false
+    for part in parts {
+        match part.value {
+            .Some(value) => {
+                total += value
+                known += 1u64
+                last = part.quality
+                if part.quality is .Estimated { estimated = true }
+            }
+            .None => estimated = true,
+        }
+    }
+    if known == 0u64 { return UNKNOWN.clone() }
+    let quality: nf.contracts.Quality = if estimated { .Estimated } else if known == 1u64 { last } else { .Derived }
+    nf.contracts.Quantity { value: .Some(total), quality }
+}
+
+pub fn cost_of(task: nf.contracts.TaskView) -> nf.contracts.Quantity {
+    if task.usage is .Some(usage) { return usage.costUsd.clone() }
+    let parts: Vec<nf.contracts.Quantity> = []
+    for attempt in task.attempts {
+        parts.push(match attempt.usage {
+            .Some(usage) => usage.costUsd.clone(),
+            .None => UNKNOWN.clone(),
+        })
+    }
+    sum(parts)
+}
+
+priv fn grouped(whole: str) -> str {
+    let out: str = ""
+    for i in 0..whole.len {
+        if i > 0u64 && (whole.len - i) % 3u64 == 0u64 { out.push(",") }
+        out.push(whole[i..i + 1u64])
+    }
+    move out
+}
+
+/// `~$2.48` for an estimate, a dash for an unknown amount.
+pub fn cost_text(cost: nf.contracts.Quantity) -> str {
+    let .Some(value) = cost.value else { return "—" }
+    let text = nf.domain.to_fixed(value, 2u64)
+    let dot = text.find(".") ?? text.len
+    let mark = if cost.quality is .Estimated { "~" } else { "" }
+    "$mark$$${grouped(text[0u64..dot])}${text[dot..text.len]}"
+}
+
+@derive(Eq, Show)
+pub struct Summary {
+    pub total: u64,
+    pub accepted: u64,
+    pub rated: u64,
+    pub cost: str,
+    pub deciding: u64,
+}
+
+pub fn summarize(board: BoardData, shown: Vec<u64>) -> Summary {
+    let accepted: u64 = 0u64
+    let rated: u64 = 0u64
+    let deciding: u64 = 0u64
+    let costs: Vec<nf.contracts.Quantity> = []
+    for at in shown {
+        if board.tasks[at].acceptedFirstPass is .Some(first) {
+            rated += 1u64
+            if first { accepted += 1u64 }
+        }
+        if needs_decision(board.tasks[at]) { deciding += 1u64 }
+        if board.tasks[at].usage is .Some(_) || !board.tasks[at].attempts.is_empty() {
+            costs.push(cost_of(board.tasks[at]))
+        }
+    }
+    Summary { total: shown.len(), accepted, rated, cost: cost_text(sum(costs)), deciding }
+}
+
+@derive(Copy, Eq, Show)
+pub struct Acceptance {
+    pub pass: u64
+    pub fail: u64
+    pub open: u64
+}
+
+/// A result from before the branch moved counts as not checked.
+pub fn acceptance_of(task: nf.contracts.TaskView) -> Acceptance {
+    let out = Acceptance { pass: 0u64, fail: 0u64, open: 0u64 }
+    for item in task.acceptance {
+        if item.staleSince is .Some(_) { out.open += 1u64; continue }
+        match item.result {
+            .Pass => out.pass += 1u64,
+            .Fail => out.fail += 1u64,
+            .Unverified => out.open += 1u64,
+        }
+    }
+    out
+}
+
+pub fn status_tone(status: nf.contracts.TaskStatus) -> nf.page.theme.Tone {
+    match status {
+        .Working => .Info,
+        .Review => .Warning,
+        .Blocked => .Destructive,
+        .Done => .Success,
+        .Proposed | .Todo | .Cancelled => .Neutral,
+    }
+}
+
+pub fn status_label(status: nf.contracts.TaskStatus) -> str {
+    match status {
+        .Proposed => "Proposed",
+        .Todo => "To do",
+        .Working => "Working",
+        .Review => "In review",
+        .Blocked => "Blocked",
+        .Done => "Done",
+        .Cancelled => "Cancelled",
+    }
+}
+
+/// `Intl.RelativeTimeFormat("en", { numeric: "auto", style: "short" })` over the largest unit that fits.
+pub fn ago(at: str, now_ms: i64) -> str {
+    let .Some(then) = nf.domain.date_ms(at) else { return "$at" }
+    let diff = then - now_ms
+    let size = if diff < 0 { 0 - diff } else { diff }
+    let (unit, short, week_like): (i64, str, bool) = if size < 60_000 { (1_000, "sec.", false) }
+        else if size < 3_600_000 { (60_000, "min.", false) }
+        else if size < 86_400_000 { (3_600_000, "hr.", false) }
+        else if size < 604_800_000 { (86_400_000, "days", false) }
+        else if size < 2_592_000_000 { (604_800_000, "wk.", true) }
+        else if size < 31_536_000_000 { (2_592_000_000, "mo.", true) }
+        else { (31_536_000_000, "yr.", true) }
+    let past = diff < 0
+    let count = if past { (2 * size + unit - 1) / (2 * unit) } else { (2 * size + unit) / (2 * unit) }
+    if count == 0 {
+        return match short {
+            "sec." => "now",
+            "min." => "this minute",
+            "hr." => "this hour",
+            "days" => "today",
+            other => "this $other",
+        }
+    }
+    if count == 1 && short == "days" { return if past { "yesterday" } else { "tomorrow" } }
+    if count == 1 && week_like { return if past { "last $short" } else { "next $short" } }
+    if past { "$count $short ago" } else { "in $count $short" }
+}
+
+priv fn mixed(text: str) -> u32 {
+    let hash: u32 = 0x811C9DC5u32
+    for ch in text.chars() {
+        if ch > 0xFFFFu32 {
+            let rest = ch - 0x10000u32
+            hash = (hash ^ (0xD800u32 + (rest >> 10))).wrapping_mul(0x01000193u32)
+            hash = (hash ^ (0xDC00u32 + (rest & 0x3FFu32))).wrapping_mul(0x01000193u32)
+        } else {
+            hash = (hash ^ ch).wrapping_mul(0x01000193u32)
+        }
+    }
+    hash = (hash ^ (hash >> 16)).wrapping_mul(0x7FEB352Du32)
+    hash = (hash ^ (hash >> 15)).wrapping_mul(0x846CA68Bu32)
+    hash ^ (hash >> 16)
+}
+
+/// The colour slot the React board gives a label or provider.
+pub fn colour_index(text: str, slots: u64) -> u64 { mixed(text).to_u64() % slots }
+
+pub fn waiting_questions(board: BoardData, prefix: Option<str>) -> u64 {
+    let count: u64 = 0u64
+    for question in board.inbox.questions {
+        if !(question.state is .Waiting) { continue }
+        if prefix is .Some(own) { if question.project != own { continue } }
+        count += 1u64
+    }
+    count
+}
+
+pub fn name_of(board: BoardData, prefix: Option<str>) -> Option<str> {
+    let .Some(wanted) = prefix else { return .None }
+    for project in board.projects { if project.prefix == wanted { return .Some("${project.name}") } }
+    .None
+}

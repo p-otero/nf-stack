@@ -1,0 +1,168 @@
+/// The board's Eskais UI tokens as opaque colours: the renderer blends in linear light, so every
+/// translucent token is composited here in sRGB, as a browser would.
+namespace nf.page.theme
+
+@derive(Copy, Eq, Show)
+pub enum Tone { Neutral, Info, Success, Warning, Destructive }
+
+pub fn Tone.of(name: str) -> Tone {
+    match name {
+        "info" => .Info,
+        "success" => .Success,
+        "warning" => .Warning,
+        "destructive" => .Destructive,
+        _ => .Neutral,
+    }
+}
+
+/// `solid` marks (dots, borders, icons); `soft`, `ink` and `edge` make a tinted pill.
+@derive(Copy)
+pub struct Tint {
+    pub solid: ui.Color
+    pub soft: ui.Color
+    pub ink: ui.Color
+    pub edge: ui.Color
+}
+
+@derive(Copy)
+pub struct Theme {
+    pub dark: bool
+    pub page: ui.Color
+    pub ink: ui.Color
+    pub quiet: ui.Color
+    pub muted: ui.Color
+    pub card: ui.Color
+    pub popover: ui.Color
+    pub dialog: ui.Color
+    pub sidebar: ui.Color
+    pub column: ui.Color
+    pub stat: ui.Color
+    pub field: ui.Color
+    pub primary: ui.Color
+    pub primary_ink: ui.Color
+    pub edge: ui.Color
+    pub input: ui.Color
+    pub ring: ui.Color
+    pub scrim: ui.Color
+}
+
+priv fn hex(value: u32) -> ui.Color { ui.Color.from_rgb(value, 1.0) }
+
+pub fn over(base: ui.Color, top: ui.Color, alpha: f32) -> ui.Color { ui.Color.over_srgb(base, top, alpha) }
+
+priv const WHITE: u32 = 0xFFFFFFu32
+
+pub fn Theme.light() -> Theme {
+    let page = hex(WHITE)
+    let muted = hex(0xF5F5F5u32)
+    let panel = over(page, muted, 0.6)
+    Theme {
+        dark: false, page, ink: hex(0x0A0A0Au32), quiet: hex(0x505050u32), muted, card: page
+        popover: hex(0xFDFDFDu32), dialog: page, sidebar: panel, column: panel, stat: page
+        field: over(page, hex(0xFAFAFAu32), 0.6)
+        primary: hex(0x171717u32), primary_ink: hex(0xFAFAFAu32)
+        edge: hex(0xE5E5E5u32), input: hex(0xD7D7D7u32), ring: hex(0xA1A1A1u32)
+        scrim: ui.Color.srgb(0u8, 0u8, 0u8, 0.5)
+    }
+}
+
+pub fn Theme.night() -> Theme {
+    let page = hex(0x0A0A0Au32)
+    let muted = hex(0x262626u32)
+    let card = hex(0x171717u32)
+    let white = hex(WHITE)
+    let panel = over(page, muted, 0.6)
+    Theme {
+        dark: true, page, ink: hex(0xFAFAFAu32), quiet: hex(0xB1B1B1u32), muted, card
+        popover: hex(0x1C1C1Cu32), dialog: card, sidebar: panel, column: panel, stat: over(page, card, 0.6)
+        field: over(page, white, 0.03)
+        primary: hex(0xE5E5E5u32), primary_ink: hex(0x171717u32)
+        edge: over(page, white, 0.1), input: over(page, white, 0.15), ring: hex(0x737373u32)
+        scrim: ui.Color.srgb(0u8, 0u8, 0u8, 0.7)
+    }
+}
+
+pub fn Theme.of(dark: bool) -> Theme { if dark { Theme.night() } else { Theme.light() } }
+
+/// The border token over `base`: solid in light, a white veil in dark.
+pub fn Theme.edge_on(t: Theme, base: ui.Color) -> ui.Color { if t.dark { over(base, hex(WHITE), 0.1) } else { t.edge } }
+
+pub fn Theme.input_on(t: Theme, base: ui.Color) -> ui.Color { if t.dark { over(base, hex(WHITE), 0.15) } else { t.input } }
+
+/// A card's surface inside a column.
+pub fn Theme.card_on(t: Theme, base: ui.Color) -> ui.Color { over(base, t.card, 0.6) }
+
+pub fn Theme.floating_edge(t: Theme) -> ui.Color { over(t.popover, t.ink, if t.dark { 0.12 } else { 0.1 }) }
+
+pub fn Theme.current(t: Theme, base: ui.Color) -> ui.Color { over(base, t.ink, if t.dark { 0.09 } else { 0.06 }) }
+
+pub fn Theme.current_edge(t: Theme, base: ui.Color) -> ui.Color { over(base, t.ink, if t.dark { 0.12 } else { 0.1 }) }
+
+pub fn Theme.picked(t: Theme, base: ui.Color) -> ui.Color { over(base, t.ink, if t.dark { 0.1 } else { 0.07 }) }
+
+pub fn Theme.picked_edge(t: Theme, base: ui.Color) -> ui.Color { over(base, t.ink, if t.dark { 0.15 } else { 0.12 }) }
+
+pub fn Theme.bone(t: Theme) -> ui.Color { over(t.page, t.ink, if t.dark { 0.14 } else { 0.1 }) }
+
+pub fn Theme.hover(t: Theme, base: ui.Color) -> ui.Color { over(base, t.ink, if t.dark { 0.07 } else { 0.04 }) }
+
+priv fn inks(solid: u32, soft: u32, ink: u32, edge: u32) -> Tint {
+    Tint { solid: hex(solid), soft: hex(soft), ink: hex(ink), edge: hex(edge) }
+}
+
+pub fn Theme.tint(t: Theme, tone: Tone) -> Tint {
+    if t.dark {
+        match tone {
+            .Neutral => inks(0x717171u32, 0x2E2E2Eu32, 0xDEDEDEu32, 0x4D4D4Du32),
+            .Info => inks(0x51A2FFu32, 0x1A2D51u32, 0xBCD2F9u32, 0x31559Au32),
+            .Success => inks(0x00BC7Du32, 0x0F3620u32, 0x91ECB2u32, 0x1B683Eu32),
+            .Warning => inks(0xFFB900u32, 0x412805u32, 0xFCD176u32, 0x81520Au32),
+            .Destructive => inks(0xFF6467u32, 0x4F1A18u32, 0xF9C1BCu32, 0x9A3130u32),
+        }
+    } else {
+        match tone {
+            .Neutral => inks(0x808080u32, 0xF0F0F0u32, 0x333333u32, 0xD1D1D1u32),
+            .Info => inks(0x1447E6u32, 0xE7EFFEu32, 0x0E4EC8u32, 0xB2CBF9u32),
+            .Success => inks(0x016630u32, 0xE0F7E4u32, 0x03642Bu32, 0xA0DCACu32),
+            .Warning => inks(0x973C00u32, 0xFFEED3u32, 0x874814u32, 0xEDC388u32),
+            .Destructive => inks(0xC10007u32, 0xFDE9E7u32, 0xB31319u32, 0xFBB7B0u32),
+        }
+    }
+}
+
+priv const CHART_LIGHT: [u32; 5] = [0x2A78D6u32, 0xEB6834u32, 0x0BA975u32, 0x683297u32, 0x7B5518u32]
+priv const CHART_DARK: [u32; 5] = [0x3987E5u32, 0xD95926u32, 0x199E70u32, 0xCEACF7u32, 0xF5CC58u32]
+
+pub fn Theme.chart(t: Theme, at: u64) -> ui.Color { hex(if t.dark { CHART_DARK[at % 5u64] } else { CHART_LIGHT[at % 5u64] }) }
+
+/// The spacing and sizes that change with the density.
+@derive(Copy, Eq)
+pub struct Space {
+    pub inline: f32
+    pub items: f32
+    pub section: f32
+    pub control: f32
+    pub control_small: f32
+    pub control_pad: f32
+    pub surface_pad: f32
+    pub chip_pad: f32
+    pub card_pad_x: f32
+    pub card_pad_y: f32
+    pub column: f32
+    pub wash: f32
+}
+
+pub const ROOMY: Space = Space {
+    inline: 6.0, items: 8.0, section: 24.0, control: 36.0, control_small: 32.0, control_pad: 14.0
+    surface_pad: 24.0, chip_pad: 8.0, card_pad_x: 10.0, card_pad_y: 8.0, column: 352.0, wash: 40.0
+}
+
+pub const TIGHT: Space = Space {
+    inline: 4.0, items: 6.0, section: 16.0, control: 32.0, control_small: 28.0, control_pad: 10.0
+    surface_pad: 16.0, chip_pad: 6.0, card_pad_x: 8.0, card_pad_y: 6.0, column: 240.0, wash: 34.0
+}
+
+pub const CARD_RADIUS: f32 = 16.0
+pub const SURFACE_RADIUS: f32 = 20.0
+pub const FLOATING_RADIUS: f32 = 22.0
+pub const CHIP_RADIUS: f32 = 14.0

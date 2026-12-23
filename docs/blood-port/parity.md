@@ -86,6 +86,13 @@ ejecutarlo aquí.
 | 18 | `pkg/http` fija el máximo de cabeceras en 8 KiB y 32 líneas, sin ajuste | El servidor TS admite 16 KiB. Las cookies de `localhost` se comparten entre puertos: con muchas, el tablero respondería 431 | Por decidir: pedir el ajuste a Blood o cambiar el paquete | Probado |
 | 19 | `pkg/http` contesta en texto plano y sin las cabeceras del tablero a peticiones mal formadas | Rutas con `%2F` o `\\`, sin `Host` o con cuerpos troceados de más de 64 KiB. Se rechazan igual, con otro texto o código | Aceptar la diferencia | Probado |
 | 20 | Un fallo interno de Blood en un proceso sin consola no se escribe en ningún sitio | `serve.log` no guardaría la causa de una caída | Por buscar | Probado |
+| 21 | `ui.web` pinta el texto en un lienzo | En el navegador no se puede seleccionar, copiar ni buscar texto, y un lector de pantalla solo ve botones y campos | Por decidir antes del detalle y del diff | Probado |
+| 22 | `ui.web` solo pinta rectángulos y texto: ni líneas, ni triángulos, ni imágenes | Gráficas, grafo de commits y capturas adjuntas en el navegador | Por decidir | Leído |
+| 23 | El anfitrión de `ui.web` no pasa atajos con Ctrl, flechas, Inicio, Fin ni desplazamiento táctil | Teclado y móvil | `blood/web/window.js` los reenvía, y `build.mjs` corrige cuatro ficheros JavaScript de Blood. Se para con un error si cambian | Probado |
+| 24 | `ui.web` no atiende al alto contraste ni a la impresión | Accesibilidad e impresión en el navegador | Sin salida por ahora | Probado |
+| 25 | En Windows, `pkg/ui` no informa del tema claro u oscuro del sistema | «System» siempre sale claro en la ventana nativa | Leer el ajuste de Windows por FFI | Probado |
+| 26 | `pkg/ui` solo carga fuentes nativas desde un fichero | El ejecutable necesita sus fuentes al lado, o escribirlas en una carpeta al arrancar | Por decidir | Probado |
+| 27 | El efecto de cristal solo existe en macOS | La opción «Liquid» de Appearance no está | Quitarla en Windows y en el navegador | Leído |
 
 Dos puntos no son huecos de Blood, pero cambian con un binario nativo:
 
@@ -113,7 +120,7 @@ Hora local del 2026-12-23. La espera se cuenta aparte.
 | 2b. Comandos con datos | | | | |
 | 3a. Servidor HTTP del tablero | 07:06 | 07:59 | 53 min | Un subagente Opus. Los datos del tablero se conectan después |
 | 3a2. Lógica del front sin pantalla | 08:05 | | | Un subagente Opus |
-| 3b. Front: marco y Tasks | 07:00 | | | Un subagente Opus |
+| 3b. Front: marco y Tasks | 06:57 | 08:10 | 73 min | Un subagente Opus. Ventana nativa y navegador |
 | 3c. Datos del tablero y demás pantallas | | | | |
 | 4. Tests y mediciones | | | | |
 

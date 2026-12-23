@@ -105,6 +105,19 @@ Comprobado con `blood 0.0.19` en Windows:
 - Las listas largas van con `v.list`.
 - Todo control tiene nombre accesible y se maneja con el teclado.
 
+Trampas de `pkg/ui` ya conocidas:
+
+- Un cierre no se puede guardar en un `let`, y anidar muchos dentro de funciones propias falla: pasa la parte
+  interior a una `fn` con nombre.
+- Un parámetro con valor por defecto delante de un cierre final se queda con el cierre.
+- `blocks_input` es `true` por defecto en los `overlay`: escribe `false` si no debe bloquear.
+- `v.on_input` se engancha al contenedor que se acaba de cerrar.
+- Un campo de 32 pt o más alinea el texto arriba.
+- Una capa que bloquea toda la ventana esconde los menús posteriores del árbol de accesibilidad.
+- `provide { ui.WindowHost }` solo se admite en la función de entrada.
+- Un `Runner` sin ventana espera 2 s por vuelta si no llamas a `set_idle_wait_ms(0)`.
+- `blood/desktop --shots` saca las capturas de todos los estados. No pintan la fila de menú con el foco.
+
 ## Seguridad de la máquina
 
 - El tablero real usa el 4646, el puerto por defecto. Una prueba de `nf serve` lleva siempre `NF_HOME` temporal
