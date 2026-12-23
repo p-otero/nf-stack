@@ -1,0 +1,65 @@
+/// What is copied for a point or a range, on a small page of code and prose.
+namespace nf.words.tests
+
+@derive(Copy)
+enum Msg { Nothing }
+
+struct Page { lines: Vec<(str, str)> }
+
+priv fn mono(mut v: ui.View<Msg>, key: str, text: str) {
+    let style = v.style(ui.Style { font: ui.Font.sized(12.0, nf.page.metrics.MONO), color: .Some(ui.Color.srgb(20u8, 20u8, 20u8, 1.0)), skip_text_measure: true })
+    v.text_box(key, text, .Fixed(nf.page.metrics.width(text, 12.0, nf.page.metrics.MONO)), .Fixed(20.0), style)
+}
+
+priv fn draw(p: Page, mut v: ui.View<Msg>) {
+    v.col("page", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        for i in 0u64..p.lines.len() {
+            let (first, rest) = p.lines[i]
+            v.row_ix(i, ui.Box { w: .Fill, h: .Fixed(20.0) }) { mut v =>
+                mono(mut v, "gutter", "${i + 1u64}")
+                v.spacer("gap", .Fixed(16.0), .Fixed(1.0))
+                if first != "" { mono(mut v, "first", first) }
+                if rest != "" { mono(mut v, "rest", rest) }
+            }
+        }
+    }
+}
+
+priv fn shown(p: Page) -> (ui.Scene<Msg>, nf.words.TextFrame) {
+    let scene = ui.Scene.open<Msg>(256u64, 600.0, 400.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(p, mut sh, ui.OutlineText {}, draw)
+    let f = nf.words.TextFrame.empty()
+    f.gather(scene, 600.0, 400.0)
+    (move scene, move f)
+}
+
+/// What is between the line at `from` and the one at `to`, both of them included.
+priv fn copied(f: nf.words.TextFrame, bytes: [u8], x: f32, from: f32, to: f32) -> str {
+    let .Some((a, b)) = f.under(bytes, x, from) else { return "nothing" }
+    let .Some((c, d)) = f.under(bytes, x, to) else { return "nothing" }
+    f.text(bytes, std.num.min<u64>(a, c), std.num.max<u64>(b, d))
+}
+
+priv fn code() -> Page { Page { lines: [("  if ", "(late) {"), ("", ""), ("\treturn ", "0"), ("}", "")] } }
+
+test "a point on a line of code gives the whole line without its number" {
+    let (scene, f) = shown(code())
+    let bytes: [u8] = scene.slab.v.decl.bytes.view_of()
+    assert copied(f, bytes, 300.0, 10.0, 10.0) == "  if (late) {"
+    assert copied(f, bytes, 2.0, 50.0, 50.0) == "\treturn 0"
+}
+
+test "a range keeps the empty lines, in either direction" {
+    let (scene, f) = shown(code())
+    let bytes: [u8] = scene.slab.v.decl.bytes.view_of()
+    let all = "  if (late) {\n\n\treturn 0\n}"
+    assert copied(f, bytes, 300.0, 10.0, 70.0) == all
+    assert copied(f, bytes, 300.0, 70.0, 10.0) == all
+}
+
+test "a point outside every text gives nothing" {
+    let (scene, f) = shown(code())
+    assert f.under(scene.slab.v.decl.bytes.view_of(), 300.0, 200.0) is .None
+}

@@ -1,0 +1,13 @@
+/// What the window draws: the page, and what a browser would do around it.
+namespace nf.desktop
+
+struct Frame { pictures: Pictures, copying: Copying }
+
+fn Frame.open() -> Frame { Frame { pictures: Pictures {}, copying: Copying.empty() } }
+
+fn Frame.draw(mut f: Frame, s: nf.page.State, mut v: ui.View<nf.page.Msg>) {
+    nf.page.draw(s, mut v)
+    f.copying.keys(mut v)
+    f.copying.draw(mut v, s.dark())
+    f.pictures.resolve(mut v)
+}

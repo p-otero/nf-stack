@@ -1,0 +1,62 @@
+/// The files behind `nf.page.drawing.picture`: loaded once, the first time each is drawn.
+namespace nf.desktop
+
+priv const NAMED: u32 = 0x40000000u32
+
+priv struct Picture { named: u32, source: str, image: Option<ui.ImageId> }
+
+struct Pictures { known: Vec<Picture> = [], waiting: bool = false }
+
+/// Puts the window's own image in place of each name, and notes the ones to load.
+fn Pictures.resolve<Msg>(mut p: Pictures, mut v: ui.View<Msg>) {
+    for i in 0u64..v.decl.images.len() {
+        let shown = v.decl.images[i]
+        if (shown.image.raw & NAMED) == 0u32 { continue }
+        let found: Option<u64> = .None
+        for at in 0u64..p.known.len() { if p.known[at].named == shown.image.raw { found = .Some(at) } }
+        if found is .Some(at) {
+            v.decl.images[i].image = p.known[at].image ?? ui.ImageId.none()
+            continue
+        }
+        let source = source_of(v.decl, shown.node.to_u64())
+        v.decl.images[i].image = ui.ImageId.none()
+        p.known.push(Picture { named: shown.image.raw, source, image: .None })
+        p.waiting = true
+    }
+}
+
+priv fn source_of(decl: ui.engine.Decl, image: u64) -> str {
+    let parent = decl.parent[image].to_u64()
+    let wanted = decl.id[parent].child(nf.page.drawing.SOURCE)
+    for i in image + 1u64..decl.id.len() {
+        if decl.id[i] != wanted { continue }
+        let from = decl.text_at[i].to_u64()
+        let bytes: [u8] = decl.bytes.view_of()
+        return std.text.from_utf8_lossy(bytes[from..from + decl.text_len[i].to_u64()])
+    }
+    ""
+}
+
+/// `image.decode` knows every format and makes the program 0.4 MB larger.
+priv fn decoded(file: [u8]) -> Option<image.Image> {
+    if file.len > 1u64 && file[0] == 0xFFu8 && file[1] == 0xD8u8 {
+        (try image.jpeg_decode_with(file, image.Caps.default(), image.JpegOptions {})).ok()
+    } else {
+        (try image.png_decode(file, image.Caps.default(), .Libpng)).ok()
+    }
+}
+
+/// Loads what the last frame asked for. A file that is missing or is no picture stays unpainted.
+fn Pictures.load(mut p: Pictures, folder: str, mut own: ui.Window) needs { ui.WindowHost, std.sys.Fs } {
+    p.waiting = false
+    for at in 0u64..p.known.len() {
+        if !(p.known[at].image is .None) { continue }
+        let bytes: Option<Vec<u8>> = (try std.sys.Fs.read("$folder/${p.known[at].source}")).ok()
+        let .Some(file) = move bytes else { p.known[at].image = .Some(ui.ImageId.none()); continue }
+        let decoded = decoded(file)
+        p.known[at].image = .Some(match decoded {
+            .Some(it) => own.upload_image(it.pixels.view_of(), it.w.to_u64(), it.h.to_u64()),
+            .None => ui.ImageId.none(),
+        })
+    }
+}

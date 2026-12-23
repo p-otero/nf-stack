@@ -1,8 +1,9 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" translate="no">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="google" content="notranslate">
 <meta name="color-scheme" content="light dark">
 <title>NF board</title>
 <style>
@@ -12,12 +13,12 @@
   @font-face { font-family: Geist; font-weight: 650; src: url(fonts/geist-650.ttf) }
   @font-face { font-family: "Geist Mono"; font-weight: 400; src: url(fonts/geist-mono-400.ttf) }
   @font-face { font-family: "NF Icons"; font-weight: 400; src: url(fonts/nf-icons.ttf) }
-  html, body { height: 100%; margin: 0; overflow: hidden }
+  html, body { height: 100%; margin: 0; overflow: hidden; overscroll-behavior: none }
   :root { background: #fff; color: #0a0a0a }
   @media (prefers-color-scheme: dark) { :root:not([data-scheme]) { background: #0a0a0a; color: #fafafa } }
   :root[data-scheme=light] { color-scheme: light }
   :root[data-scheme=dark] { background: #0a0a0a; color: #fafafa; color-scheme: dark }
-  #surface { position: fixed; inset: 0; user-select: none; touch-action: none; outline: none; cursor: default }
+  #surface { position: fixed; inset: 0; user-select: none; -webkit-user-select: none; touch-action: manipulation; -webkit-tap-highlight-color: transparent; outline: none; cursor: default }
   canvas, #access, #access-overlay, :is(#access, #access-overlay) button { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none }
   :is(#access, #access-overlay) button { padding: 0; border: 0; background: none; color: transparent }
   :is(#access, #access-overlay) button:focus-visible { outline: none }
@@ -27,11 +28,27 @@
   :is(#access, #access-overlay) input::placeholder { color: #505050; opacity: 1 }
   :root[data-scheme=dark] :is(#access, #access-overlay) input::placeholder { color: #b1b1b1 }
   @media (max-width: 767px) { :is(#access, #access-overlay) input { font-size: 16px } }
+  .words { position: absolute; inset: 0; overflow: clip; contain: strict; color: transparent; forced-color-adjust: none }
+  #words-overlay { pointer-events: none }
+  #words-overlay > * { pointer-events: auto }
+  .words :is(div, span) { position: absolute }
+  .area { overflow: auto; outline: none; scrollbar-width: none; contain: strict }
+  .area > div { will-change: transform }
+  .words span { white-space: pre; tab-size: 1; user-select: text; -webkit-user-select: text; cursor: text }
+  .words [aria-hidden] { cursor: default }
+  .words :is(.gutter, .unseen, .control, .shield) { user-select: none; -webkit-user-select: none; cursor: default }
+  .words .control { pointer-events: none }
+  /* Chrome tints the end of a selected line over the text that touches it; clipping always would slow long diffs. */
+  .selected [data-touching] { overflow: clip }
+  .words ::selection { color: transparent; background: rgb(45 125 255 / .35) }
+  @media (forced-colors: active) {
+    .words ::selection { color: HighlightText; background: Highlight }
+  }
   #error:not([hidden]) { position: fixed; inset: auto 24px 24px; font: 14px Geist, sans-serif }
 </style>
 </head>
 <body>
-<div id="surface" data-capture-scroll="true" role="application" aria-label="NF board">
+<div id="surface" data-capture-scroll="true">
   <canvas id="back" aria-hidden="true"></canvas>
   <canvas id="labels" aria-hidden="true"></canvas>
   <div id="access"></div>

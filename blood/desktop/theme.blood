@@ -1,0 +1,30 @@
+/// Whether Windows shows its apps dark. The window gets no message with the answer, so the loop reads
+/// it again twice a second; `--theme-key` names another key to try the change without touching it.
+namespace nf.desktop
+
+priv const CURRENT_USER: u64 = 0xFFFFFFFF80000001u64
+priv const DWORD_ONLY: u32 = 0x10u32
+priv const PERSONALIZE: str = "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"
+priv const THEME_WAIT_MS: u64 = 500u64
+
+pub shareable extern service Registry {
+    priv fn value(root: u64, @ptr key: [u16], @ptr name: [u16], flags: u32, kind: u64, @ptr mut data: [u32], @ptr mut size: [u32]) -> i32 = "RegGetValueW";
+}
+
+/// ASCII as the zero-ended UTF-16 that Windows takes.
+priv fn wide(text: str) -> Vec<u16> {
+    let bytes: [u8] = text
+    let out: Vec<u16> = []
+    for byte in bytes { out.push(byte.to_u16()) }
+    out.push(0u16)
+    out
+}
+
+/// Light when Windows does not say.
+priv fn windows_dark(key: str) -> bool needs { Registry } {
+    let path = wide(key)
+    let name = wide("AppsUseLightTheme")
+    let data: [u32; 1] = [1u32]
+    let size: [u32; 1] = [4u32]
+    Registry.value(CURRENT_USER, path.view_of(), name.view_of(), DWORD_ONLY, 0u64, mut data, mut size) == 0 && data[0] == 0u32
+}

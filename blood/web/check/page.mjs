@@ -1,0 +1,283 @@
+// node blood/web/check/page.mjs FOLDER [--browser chrome|edge] [--only WORD] [--shots FOLDER] : tries the built page as a person would.
+import { mkdirSync } from "node:fs"
+import { join } from "node:path"
+import { launch, serve, sleep, until } from "./browser.mjs"
+
+const option = (name) => (process.argv.includes(name) ? process.argv[process.argv.indexOf(name) + 1] : undefined)
+const folder = process.argv[2], shots = option("--shots"), only = option("--only") ?? "", browserName = option("--browser") ?? "chrome"
+if (shots) mkdirSync(shots, { recursive: true })
+
+const CTRL = 2, SHIFT = 8
+const assert = (good, what, seen) => { if (!good) throw Error(`${what}${seen === undefined ? "" : `: ${JSON.stringify(seen)}`}`) }
+const same = (seen, wanted, what) => assert(JSON.stringify(seen) === JSON.stringify(wanted), `${what}, wanted ${JSON.stringify(wanted)}`, seen)
+
+const helpers = `
+  const wordsOf = () => [...document.querySelectorAll('.words span:not(.control):not(.shield)')]
+  const boxOf = (start, nth = 0) => {
+    const node = wordsOf().filter(node => node.textContent.startsWith(start))[nth]
+    if (!node) return null
+    const range = document.createRange()
+    range.selectNodeContents(node)
+    const { left, top, right, bottom } = range.getBoundingClientRect()
+    return { left, top, right, bottom, x: (left + right) / 2, y: (top + bottom) / 2 }
+  }
+  const mainArea = () => [...document.querySelectorAll('.area')].filter(a => a.scrollHeight > a.clientHeight + 1).sort((a, b) => b.clientHeight * b.clientWidth - a.clientHeight * a.clientWidth)[0]
+`
+const box = async (page, start, nth = 0) => {
+  const found = await page.evaluate(`boxOf(${JSON.stringify(start)}, ${nth})`)
+  assert(found, `"${start}" is not on the page`)
+  return found
+}
+const seen = (page, start) => page.evaluate(`boxOf(${JSON.stringify(start)}) !== null`)
+const press = async (page, start, nth) => {
+  const at = await box(page, start, nth)
+  await page.click(at.x, at.y)
+  await page.settle(150)
+}
+const top = (page) => page.evaluate("mainArea().scrollTop")
+let clipboard = Promise.resolve()
+/** One page at a time: they share the browser's clipboard. */
+const copy = (page) => {
+  const read = clipboard.then(async () => {
+    await page.key("c", { code: "KeyC", vk: 67, modifiers: CTRL, commands: ["copy"] })
+    return page.evaluate("navigator.clipboard.readText()")
+  })
+  clipboard = read.catch(() => {})
+  return read
+}
+const select = async (page, from, to) => {
+  const a = await box(page, from), b = await box(page, to)
+  await page.drag([a.left + 1, a.y], [b.right - 1, b.y])
+  await page.settle()
+}
+
+const CASES = {
+  "select over cards and copy": async (open, shot) => {
+    const page = await open()
+    await select(page, "TDW-010", "bounded")
+    const text = "TDW-010\nMessage templates in three languages\nimplementation 0/2\nUpdated yesterday\nTDW-011\nExport bookings as CSV\nbounded"
+    same(await copy(page), text, "copied text")
+    await shot(page, "selected-cards")
+    await page.settle(300)
+    same(await copy(page), text, "the selection stays")
+    const at = await box(page, "Export bookings")
+    await page.mouse("mousePressed", at.x, at.y, { button: "right" })
+    assert(await page.evaluate("getSelection().toString().length > 0"), "a right click keeps the selection")
+    await page.mouse("mouseReleased", at.x, at.y, { button: "right" })
+    await page.click(700, 20)
+    assert(await page.evaluate("getSelection().isCollapsed"), "a press elsewhere ends the selection")
+  },
+  "select words, lines and with shift": async (open) => {
+    const page = await open()
+    const at = await box(page, "Awaiting a decision")
+    await page.click(at.left + 5, at.y)
+    await page.click(at.left + 5, at.y, { clickCount: 2 })
+    same((await copy(page)).trim(), "Awaiting", "a double click takes a word")
+    await page.click(at.left + 5, at.y, { clickCount: 3 })
+    same((await copy(page)).trim(), "Awaiting a decision", "a triple click takes a line")
+    const from = await box(page, "Estimated cost"), to = await box(page, "Awaiting a decision")
+    await page.click(from.left + 1, from.y)
+    await page.click(to.right - 1, to.y, { modifiers: SHIFT })
+    const far = await copy(page)
+    assert(far.startsWith("Estimated cost") && far.trimEnd().endsWith("Awaiting a decision"), "shift extends", far)
+  },
+  // The find bar itself is out of reach here: it moves to a match as this does, and only through areas a person can scroll.
+  "go to a text that is out of view": async (open, shot) => {
+    const page = await open({ height: 600 })
+    same(await page.evaluate("[...new Set([...document.querySelectorAll('.area')].map(a => getComputedStyle(a).overflowY + a.tabIndex))]"), ["auto-1"], "areas")
+    await page.evaluate("wordsOf().find(node => node.textContent.startsWith('Invoice as')).scrollIntoView({ block: 'center', inline: 'center' })")
+    await page.settle(400)
+    const at = await box(page, "Invoice as")
+    assert(at.top > 0 && at.bottom < 600 && at.right <= 1440, "the page scrolls to it", at)
+    assert((await top(page)) > 0 && (await page.evaluate("[...document.querySelectorAll('.area')].some(a => a.scrollLeft > 64)")), "the app scrolled both ways")
+    await shot(page, "scrolled-to")
+  },
+  "press, drag and scroll the app": async (open) => {
+    const page = await open()
+    await press(page, "Table")
+    assert(!(await seen(page, "Awaiting a decision")) || (await seen(page, "Table")), "the view changed")
+    await press(page, "Board")
+    const before = await box(page, "TDW-010")
+    await page.wheel(700, 600, 0, 40)
+    await page.settle(200)
+    const after = await box(page, "TDW-010")
+    assert(Math.abs(before.top - after.top - 40) < 1.5, "the text follows the wheel", before.top - after.top)
+    const side = await box(page, "TDW-009")
+    await page.wheel(700, 600, 60, 0)
+    await page.settle(200)
+    assert(Math.abs(side.left - (await box(page, "TDW-009")).left - 60) < 1.5, "the text follows a sideways wheel")
+    await press(page, "Any profile")
+    assert(await page.evaluate("document.querySelectorAll('#words-overlay span').length > 2"), "a menu opens and its text is over the page")
+    await page.key("Escape", { vk: 27 })
+  },
+  "keys": async (open) => {
+    const page = await open({ height: 600 })
+    const most = await page.evaluate("mainArea().scrollHeight - mainArea().clientHeight")
+    await page.click(1150, 20)
+    const step = async (key, vk, want, what) => {
+      await page.key(key, { vk })
+      await page.settle(250)
+      const at = await top(page)
+      assert(want(at), `${key}: ${what}`, at)
+      return at
+    }
+    await step("End", 35, (at) => Math.abs(at - most) < 2, "goes to the end")
+    await step("Home", 36, (at) => at === 0, "goes to the start")
+    const down = await step("PageDown", 34, (at) => at > 200, "goes a page down")
+    await step("PageUp", 33, (at) => at < down, "goes back")
+    await step("ArrowDown", 40, (at) => at > 0, "goes a little down")
+    await step("ArrowUp", 38, (at) => at === 0, "goes back")
+    const kept = await page.evaluate(`(() => {
+      const free = (key, more) => { const e = new KeyboardEvent('keydown', { key, ctrlKey: true, bubbles: true, cancelable: true, ...more }); document.getElementById('surface').dispatchEvent(e); return !e.defaultPrevented }
+      return ['f', 'p', 'r', 't', 'w', 'l', 'a', 'c', '+', '-', '0', 'Tab'].filter(key => !free(key)).concat(['F5', 'F12', 'F11'].filter(key => !free(key, { ctrlKey: false })))
+    })()`)
+    same(kept, [], "shortcuts the page takes from the browser")
+    await page.key("k", { code: "KeyK", vk: 75, modifiers: CTRL })
+    await page.settle(300)
+    assert(await page.evaluate("document.activeElement.tagName === 'INPUT'"), "Ctrl+K opens the search")
+    await page.call("Input.insertText", { text: "git" })
+    await page.settle(100)
+    await page.key("Home", { vk: 36, commands: ["moveToBeginningOfLine"] })
+    same(await page.evaluate("document.activeElement.selectionStart"), 0, "Home in a field")
+    await page.key("End", { vk: 35, commands: ["moveToEndOfLine"] })
+    same(await page.evaluate("document.activeElement.selectionStart"), 3, "End in a field")
+    await page.key("a", { code: "KeyA", vk: 65, modifiers: CTRL, commands: ["selectAll"] })
+    same(await page.evaluate("[document.activeElement.selectionStart, document.activeElement.selectionEnd]"), [0, 3], "Ctrl+A in a field")
+    await page.key("Enter", { vk: 13, text: "\r" })
+    await page.settle(300)
+    same(await page.evaluate("document.title.includes('Git') || boxOf('Git') !== null"), true, "Enter runs the choice")
+    assert(await page.evaluate("document.activeElement.tagName !== 'INPUT'"), "and closes the search")
+  },
+  "touch": async (open, shot) => {
+    const page = await open({ width: 390, height: 844, scale: 3, touch: true })
+    await page.evaluate("window.path = []; mainArea().addEventListener('scroll', () => path.push([performance.now(), mainArea().scrollTop]))")
+    await page.evaluate("window.ends = 0; window.addEventListener('touchend', () => { ends = performance.now() }, { capture: true })")
+    const fling = async () => {
+      await page.evaluate("path = []; mainArea().scrollTop = 0")
+      await page.settle(200)
+      const x = 200
+      await page.touch("touchStart", [[x, 600]])
+      for (let i = 1; i <= 8; i++) {
+        await page.touch("touchMove", [[x, 600 - i * 30]])
+        await sleep(12)
+      }
+      await page.touch("touchEnd", [])
+      await page.settle(900)
+      return page.evaluate("path.length ? [path.findLast(([at]) => at <= ends)?.[1] ?? 0, path.at(-1)[1]] : null")
+    }
+    let glide = await fling()
+    // On a busy machine the moves arrive late and the finger leaves at rest.
+    for (let i = 0; i < 3 && !(glide?.[1] > glide?.[0] + 40); i++) glide = await fling()
+    assert(glide && glide[0] > 100, "a finger scrolls", glide)
+    assert(glide[1] > glide[0] + 40, "and it goes on after the finger leaves", glide)
+    const at = await box(page, "TDW-01")
+    assert(at.top < 844, "the text goes along", at)
+    await page.call("Input.synthesizePinchGesture", { x: 200, y: 400, scaleFactor: 2, relativeSpeed: 800 })
+    assert((await page.evaluate("visualViewport.scale")) > 1.5, "a pinch zooms")
+    await shot(page, "pinch")
+  },
+  "nothing stops a long press": async (open) => {
+    const page = await open({ width: 390, height: 844, scale: 2, touch: true })
+    await page.evaluate("window.stopped = []; for (const type of ['pointerdown', 'touchstart', 'selectstart', 'contextmenu']) window.addEventListener(type, e => { if (e.defaultPrevented) stopped.push(type) })")
+    const at = await box(page, "Awaiting a decision")
+    await page.touch("touchStart", [[at.left + 12, at.y]])
+    await sleep(900)
+    await page.touch("touchEnd", [])
+    same(await page.evaluate("[...stopped, getComputedStyle(document.elementFromPoint(" + (at.left + 12) + "," + at.y + ")).userSelect]"), ["text"], "stopped events and user-select")
+  },
+  "read aloud in order": async (open) => {
+    const page = await open()
+    await sleep(200)
+    const { nodes } = await page.call("Accessibility.getFullAXTree")
+    const byId = new Map(nodes.map((node) => [node.nodeId, node]))
+    const said = []
+    const walk = (node, inside) => {
+      if (!node) return
+      const role = node.role?.value, name = node.name?.value ?? ""
+      const spoken = !node.ignored && name && ["button", "StaticText", "textbox", "heading", "image", "searchbox", "combobox"].includes(role) && !inside
+      if (spoken) said.push(`${role === "StaticText" ? "" : `${role} `}${name}`)
+      for (const id of node.childIds ?? []) walk(byId.get(id), inside || (spoken && role === "button"))
+    }
+    walk(nodes[0], false)
+    if (option("--print")) console.log(said.join("\n"))
+    const order = ["Work", "button Tasks", "button Inbox", "Insights", "button Board", "button Table", "Accepted first pass", "3 of 4", "To do", "TDW-010"]
+    let from = -1
+    for (const word of order) {
+      const at = said.findIndex((text, i) => i > from && text.startsWith(word))
+      assert(at > from, `"${word}" is not read after what goes before it`, said.slice(0, 60))
+      from = at
+    }
+    const twice = said.filter((text, i) => text.startsWith("button TDW") && said.indexOf(text) !== i)
+    same(twice, [], "said twice")
+  },
+  "sharp at every scale": async (open, shot) => {
+    await Promise.all([[1, 1440, 900], [1.25, 1153, 721], [2, 720, 450], [3, 390, 844]].map(async ([scale, width, height]) => {
+      const page = await open({ scale, width, height })
+      const off = await page.evaluate(`[...document.querySelectorAll('canvas')].map(c => { const r = c.getBoundingClientRect(); return [c.width - r.width * devicePixelRatio, c.height - r.height * devicePixelRatio] }).flat()`)
+      assert(off.every((by) => Math.abs(by) < 0.01), `a pixel of the canvas is one of the screen at ${scale}`, off)
+      await shot(page, `scale-${scale}`)
+    }))
+  },
+  "less motion, also when it changes": async (open) => {
+    const moved = async (page, reduce) => {
+      await page.media({ "prefers-reduced-motion": reduce ? "reduce" : "no-preference" })
+      await page.settle(300)
+      return page.evaluate(`(async () => {
+        const place = () => Math.round(boxOf('Accepted first pass').left)
+        const seen = new Set(), start = performance.now()
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'b', code: 'KeyB', keyCode: 66, ctrlKey: true, bubbles: true, cancelable: true }))
+        while (performance.now() - start < 300) { seen.add(place()); await new Promise(requestAnimationFrame) }
+        return seen.size
+      })()`)
+    }
+    const page = await open()
+    const still = await moved(page, true)
+    await moved(page, false)
+    const again = await moved(page, true)
+    assert(still <= 2 && again <= 2, "nothing slides with less motion", [still, again])
+  },
+  "themes and contrast": async (open, shot) => {
+    const looks = {
+      dark: { "prefers-color-scheme": "dark" },
+      "contrast-light": { "prefers-contrast": "more" },
+      "contrast-dark": { "prefers-contrast": "more", "prefers-color-scheme": "dark" },
+      "forced-dark": { "forced-colors": "active", "prefers-color-scheme": "dark" },
+      "forced-light": { "forced-colors": "active" },
+    }
+    await Promise.all(Object.entries(looks).map(async ([name, media]) => {
+      const page = await open({ media })
+      await select(page, "TDW-010", "bounded")
+      await shot(page, name)
+    }))
+  },
+}
+
+const [server, browser] = await Promise.all([serve(folder), launch(browserName)])
+if (!browser) throw Error(`${browserName} is not installed`)
+await browser.send("Browser.getVersion").then(({ product }) => console.log(product))
+let wrong = 0
+const run = async ([name, body]) => {
+  const pages = [], start = Date.now()
+  const open = async (options = {}) => {
+    const page = await browser.open(server.url, { ...options, before: `${helpers};${options.before ?? ""}` })
+    pages.push(page)
+    await browser.send("Browser.grantPermissions", { browserContextId: page.context, origin: server.url.slice(0, -1), permissions: ["clipboardReadWrite", "clipboardSanitizedWrite"] })
+    await page.settle(300)
+    return page
+  }
+  try {
+    await body(open, (page, file) => shots && page.shot(join(shots, `${file}.png`)))
+    same(pages.flatMap((page) => page.errors), [], "errors")
+    console.log(`ok   ${name} (${Date.now() - start} ms)`)
+  } catch (error) {
+    wrong++
+    console.log(`FAIL ${name}: ${error.message}`)
+    if (shots && pages.length) await pages.at(-1).shot(join(shots, `fail-${name.replaceAll(" ", "-")}.png`)).catch(() => {})
+  }
+  for (const page of pages) await page.close().catch(() => {})
+}
+const queue = Object.entries(CASES).filter(([name]) => name.includes(only))
+await Promise.all(Array.from({ length: 3 }, async () => { while (queue.length) await run(queue.shift()) }))
+await browser.close()
+server.close()
+process.exit(wrong ? 1 : 0)

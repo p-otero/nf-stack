@@ -1,59 +1,67 @@
 import { openWindow as openSurface } from './surface.js'
 import { EV } from './abi.js'
+import { contrasted, onContrast } from './contrast.js'
+import { shapes } from './shapes.js'
+import { textLayer } from './text.js'
 
 const RELAY = '\uE800'
 const COMMAND = 1, SHIFT = 2
-const KEYS = { ArrowUp: 63232, ArrowDown: 63233, ArrowLeft: 63234, ArrowRight: 63235, Home: 63273, End: 63275 }
-const ENTER = 13
-const SHORTCUTS = new Set(['k', 'b'])
+const KEYS = { ArrowUp: 63232, ArrowDown: 63233, ArrowLeft: 63234, ArrowRight: 63235, Home: 63273, End: 63275, Delete: 63272, Enter: 13 }
+/** What stays with the browser and the fields even if a view asks for it. */
+const BROWSER = new Set([...'acfjlnoprtuvwxz0123456789+-='])
+const LINE = 40
 const PAGE_BYTES = 65536
 const isMac = /Mac|iPhone|iPad/.test(navigator.platform)
 const encoder = new TextEncoder(), decoder = new TextDecoder()
 
 const isTyping = node => node?.tagName === 'INPUT' || node?.tagName === 'TEXTAREA'
 
-const relayed = e => {
+/** Leaves to a field the keys that move or edit inside it. */
+const editsField = (e, command) => isTyping(e.target) && (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'Home' || e.key === 'End'
+  || e.key === 'Delete' || (e.key === 'Enter' && e.shiftKey) || (command && e.key.startsWith('Arrow')))
+
+const relayed = (e, takes) => {
   const command = isMac ? e.metaKey : e.ctrlKey
-  if (e.altKey || (isMac ? e.ctrlKey : e.metaKey)) return null
+  if (e.altKey || (isMac ? e.ctrlKey : e.metaKey) || editsField(e, command)) return null
+  const mods = (command ? COMMAND : 0) | (e.shiftKey ? SHIFT : 0)
   const key = e.key.toLowerCase()
-  if (command && SHORTCUTS.has(key)) return { mods: COMMAND, code: key.codePointAt(0) }
-  if (e.key === 'Enter' && !command && !e.shiftKey && !e.repeat && isTyping(e.target)) return { mods: 0, code: ENTER }
+  if (command && key.length === 1) return !BROWSER.has(key) && takes(key.codePointAt(0), mods) ? { mods, code: key.codePointAt(0) } : null
   const code = KEYS[e.key]
   if (!code) return null
-  if (isTyping(e.target) && !(e.key === 'ArrowUp' || e.key === 'ArrowDown')) return null
-  return { mods: (command ? COMMAND : 0) | (e.shiftKey ? SHIFT : 0), code }
+  if (e.key === 'Enter') return !e.repeat && (command ? takes(code, mods) : isTyping(e.target)) ? { mods, code } : null
+  return { mods, code }
 }
 
-const SLOP = 8
-
-const panByTouch = surface => {
-  let touch = null
+/** Lets a press become a selection: once text is being selected the app no longer has the pointer. */
+const selectByPointer = (surface, ownsDrag) => {
+  let press = null
   const listen = (type, heard) => window.addEventListener(type, heard, { capture: true })
   listen('pointerdown', e => {
-    if (e.pointerType === 'touch' && e.isPrimary && surface.contains(e.target)) touch = { id: e.pointerId, x: e.clientX, y: e.clientY, axis: null }
+    if (!e.isPrimary || e.button !== 0) return
+    press = surface.contains(e.target) ? { id: e.pointerId, selecting: false } : null
+    if (press && e.pointerType !== 'touch' && !e.shiftKey && !isTyping(e.target)) getSelection().removeAllRanges()
   })
   listen('pointermove', e => {
-    if (!touch || e.pointerId !== touch.id) return
-    const dx = touch.x - e.clientX, dy = touch.y - e.clientY
-    if (!touch.axis) {
-      if (Math.hypot(dx, dy) < SLOP) return
-      touch.axis = Math.abs(dx) > Math.abs(dy) ? 'x' : 'y'
-      surface.dispatchEvent(new PointerEvent('pointercancel', { pointerId: e.pointerId, pointerType: 'touch', isPrimary: true }))
+    if (press?.id !== e.pointerId || isTyping(document.activeElement)) return
+    if (ownsDrag()) {
+      if (!surface.hasPointerCapture(e.pointerId)) surface.setPointerCapture(e.pointerId)
+      return
     }
-    e.stopImmediatePropagation()
-    touch.x = e.clientX
-    touch.y = e.clientY
-    surface.dispatchEvent(new WheelEvent('wheel', {
-      deltaX: touch.axis === 'x' ? dx : 0, deltaY: touch.axis === 'y' ? dy : 0,
-      clientX: e.clientX, clientY: e.clientY, bubbles: true, cancelable: true,
-    }))
+    if (!press.selecting && !getSelection().isCollapsed) {
+      press.selecting = true
+      surface.dispatchEvent(new PointerEvent('pointercancel', { pointerId: e.pointerId, pointerType: e.pointerType, isPrimary: true }))
+    }
+    if (press.selecting) e.stopImmediatePropagation()
   })
   listen('pointerup', e => {
-    if (!touch || e.pointerId !== touch.id) return
-    if (touch.axis) e.stopImmediatePropagation()
-    touch = null
+    if (press?.id !== e.pointerId) return
+    if (press.selecting) e.stopImmediatePropagation()
+    press = null
   })
-  listen('pointercancel', e => { if (e.isTrusted && touch?.id === e.pointerId) touch = null })
+  surface.addEventListener('selectstart', e => { if (ownsDrag()) e.preventDefault() })
+  surface.addEventListener('mousedown', e => { if (e.detail > 1 && e.target.closest?.('.words [aria-hidden]')) e.preventDefault() })
+  surface.addEventListener('dragstart', e => e.preventDefault())
+  surface.addEventListener('touchmove', e => { if (e.cancelable && ownsDrag()) e.preventDefault() }, { passive: false })
 }
 
 export async function openWindow(bytes, width, height, reduced) {
@@ -62,8 +70,9 @@ export async function openWindow(bytes, width, height, reduced) {
   const { exports: blood, handle } = ui
   const surface = document.getElementById('surface')
   const pending = []
-  const dark = matchMedia('(prefers-color-scheme: dark)')
+  const dark = matchMedia('(prefers-color-scheme: dark)'), still = matchMedia('(prefers-reduced-motion: reduce)')
   const page = blood.blood_alloc(PAGE_BYTES, 16) >>> 0
+  const pictures = new Map()
   let shown = ''
 
   const relay = item => {
@@ -73,6 +82,29 @@ export async function openWindow(bytes, width, height, reduced) {
     }
     surface.dispatchEvent(new KeyboardEvent('keydown', { key: RELAY, bubbles: true, cancelable: true }))
   }
+  let pointer = [-16, -16], back = 0
+  const putBack = () => surface.dispatchEvent(new PointerEvent('pointermove', { clientX: pointer[0], clientY: pointer[1], isPrimary: true, bubbles: true }))
+  /** Scrolls what the app has in a box as a wheel over it would, and then puts the pointer back where it was. */
+  const scrollBy = ([left, top, right, bottom], deltaX, deltaY) => {
+    const { x, y } = surface.getBoundingClientRect()
+    surface.dispatchEvent(new WheelEvent('wheel', {
+      deltaX, deltaY, bubbles: true, cancelable: true, clientX: x + (left + Math.min(innerWidth, right)) / 2, clientY: y + (top + Math.min(innerHeight, bottom)) / 2,
+    }))
+    clearTimeout(back)
+    back = setTimeout(putBack, 120)
+  }
+  const loadPicture = async (id, source) => {
+    pictures.set(id, null)
+    try {
+      const response = await fetch(source)
+      if (!response.ok) throw Error(`HTTP ${response.status}`)
+      pictures.set(id, await createImageBitmap(await response.blob()))
+      relay()
+    } catch (error) {
+      console.warn(`Picture ${source}:`, error)
+    }
+  }
+  const words = textLayer(surface, blood, handle, scrollBy, (id, source) => { if (!pictures.has(id)) loadPicture(id, source) })
   const withText = (text, call) => {
     const data = encoder.encode(text)
     const size = Math.max(data.length, 1)
@@ -94,8 +126,9 @@ export async function openWindow(bytes, width, height, reduced) {
   const carryOut = effect => {
     const at = effect.indexOf(' ')
     const name = at < 0 ? effect : effect.slice(0, at)
-    const value = at < 0 ? '' : effect.slice(at + 1)
+    const value = at < 0 ? '' : effect.slice(at + 1).replace(/\\(.)/g, (_, char) => char === 'n' ? '\n' : char)
     if (name === 'reload') load()
+    else if (name === 'link' && value.startsWith('copy:')) navigator.clipboard?.writeText(value.slice(5)).catch(() => {})
     else if (name === 'link' && /^https?:/.test(value)) window.open(value, '_blank', 'noopener,noreferrer')
     else surface.dispatchEvent(new CustomEvent('nf', { detail: { name, value } }))
   }
@@ -109,9 +142,17 @@ export async function openWindow(bytes, width, height, reduced) {
     document.title = title
     for (const effect of effects) carryOut(effect)
   }
+  /** Runs once the frame is painted: what it calls may move the memory the frame is read from. */
+  const placed = (at, length) => () => {
+    words.sync(() => new Uint8Array(blood.memory.buffer, at, length))
+    settle()
+  }
   const step = (...args) => {
     const frame = ui.step(...args)
-    settle()
+    if (frame.quit) return frame
+    contrasted(frame, document.documentElement.dataset.scheme === 'dark')
+    frame.runs = [...shapes(frame, pictures), ...frame.runs]
+    frame.placed = placed(frame.text.byteOffset, frame.textBytes)
     return frame
   }
   const follow = () => {
@@ -121,24 +162,32 @@ export async function openWindow(bytes, width, height, reduced) {
 
   window.addEventListener('keydown', e => {
     if (e.key === RELAY || e.isComposing || e.defaultPrevented) return
-    const item = relayed(e)
+    if (e.shiftKey && !getSelection().isCollapsed && !isTyping(e.target)) return
+    const item = relayed(e, (code, mods) => blood.takes_key(handle, code, mods))
     if (!item) return
     e.preventDefault()
     e.stopImmediatePropagation()
+    const before = words.state()
     relay(item)
+    if (isTyping(e.target) || item.mods || words.state() !== before) return
+    const by = { ArrowUp: -LINE, ArrowDown: LINE, Home: -Infinity, End: Infinity }[e.key]
+    if (by) words.scrollMain(by)
   }, { capture: true })
   dark.addEventListener('change', follow)
-  panByTouch(surface)
+  still.addEventListener('change', () => {
+    blood.prefer_reduced(handle, still.matches)
+    relay()
+  })
+  onContrast(() => relay())
+  surface.addEventListener('pointermove', e => { if (e.isTrusted) pointer = e.pointerType === 'touch' ? [-16, -16] : [e.clientX, e.clientY] }, { capture: true })
+  surface.addEventListener('pointerleave', () => { pointer = [-16, -16] })
+  selectByPointer(surface, () => blood.owns_drag(handle) !== 0)
   blood.system_dark(handle, dark.matches)
   load()
 
   return {
     get dead() { return ui.dead },
-    edit(...args) {
-      const done = ui.edit(...args)
-      settle()
-      return done
-    },
+    edit: ui.edit,
     close: () => ui.close(),
     step(now, kind = 0, mods = 0, a = 0, b = 0) {
       if (kind !== EV.key || a !== RELAY.codePointAt(0)) return step(now, kind, mods, a, b)
