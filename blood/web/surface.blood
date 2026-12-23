@@ -64,12 +64,20 @@ pub fn edit_surface(
 }
 
 /// The ring of the button with the keyboard: `pkg/ui` gives one only to what names it, and no button of the page does.
+/// It gives one to every field, but the field of the palette, always with the keyboard, goes without.
 priv fn ring_on(mut v: ui.View<nf.page.Msg>, focus: ui.Id) {
     if focus.is_none() { return }
+    if focus == nf.page.palette_field() {
+        for i in 0u64..v.decl.style.len() {
+            let own = v.decl.styles[v.decl.style[i].to_u64()]
+            if own.focus_for == focus { v.decl.style[i] = v.decl.intern_style(i.to_u32(), ui.Style { focus_for: ui.Id.none(), ..own }) }
+        }
+        return
+    }
     let .Some(node) = v.decl.find(focus) else { return }
     let i = node.to_u64()
-    if !(v.decl.kind[i] is .Button) { return }
     let own = v.decl.styles[v.decl.style[i].to_u64()]
+    if !(v.decl.kind[i] is .Button) { return }
     if own.focus_for.is_none() { v.decl.style[i] = v.decl.intern_style(node, ui.Style { focus_for: focus, ..own }) }
 }
 
@@ -144,13 +152,21 @@ pub fn visit_page(handle: u64, place: [u8]) -> bool {
     true
 }
 
-/// Whether the page is in view, and whether to read the board at once, as when the connection is back.
+/// Whether the page is in view.
 @export("see_page")
-pub fn see_page(handle: u64, seen: bool, hurry: bool) -> bool {
+pub fn see_page(handle: u64, seen: bool) -> bool {
     let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
     defer { std.hot.box_put<State>(handle, move s) }
     s.feed.see(seen)
-    if hurry { s.feed.hurry() }
+    true
+}
+
+/// Reads the board at once, as when the connection is back.
+@export("hurry_page")
+pub fn hurry_page(handle: u64) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.feed.hurry()
     true
 }
 

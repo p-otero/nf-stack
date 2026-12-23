@@ -136,6 +136,9 @@ const CASES = {
     assert(!(await ringed()), "none after a press")
     await tab()
     assert(await ringed(), "and again with the keyboard")
+    await page.key("k", { code: "KeyK", vk: 75, modifiers: CTRL })
+    await page.settle(300)
+    assert(!(await ringed()), "none in the palette, whose field always has the keyboard")
   },
   "a comment of several lines": async (open, shot) => {
     const page = await open()

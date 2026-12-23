@@ -144,7 +144,7 @@ priv fn on_lines(mut r: ui.app.Runner<Win, nf.page.Msg>, mut s: nf.page.State, a
         copy(mut r, selected.replace("\n", "\r\n"))
         if act == COPY { return }
     }
-    let _ = r.send(mut s, Win {}, .Piece(.Write(name, .Edit(change.clone()))), nf.page.on)
+    let _ = r.send(mut s, Win {}, .Piece(.Write(name, .Edit(move change))), nf.page.on)
 }
 
 /// A link of the page, or one of the window's own keys.

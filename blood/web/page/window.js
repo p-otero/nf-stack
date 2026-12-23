@@ -225,11 +225,12 @@ export async function openWindow(bytes, width, height, reduced) {
   surface.addEventListener('pointerleave', () => { pointer = [-16, -16] })
   selectByPointer(surface, () => blood.owns_drag(handle) !== 0)
   document.addEventListener('visibilitychange', () => {
-    blood.see_page(handle, !document.hidden, false)
+    blood.see_page(handle, !document.hidden)
     settle()
   })
   window.addEventListener('online', () => {
-    blood.see_page(handle, !document.hidden, true)
+    blood.see_page(handle, !document.hidden)
+    blood.hurry_page(handle)
     settle()
   })
   window.addEventListener('storage', ({ key, newValue }) => {
@@ -245,7 +246,7 @@ export async function openWindow(bytes, width, height, reduced) {
     place.visit()
     relay()
   })
-  blood.see_page(handle, !document.hidden, false)
+  blood.see_page(handle, !document.hidden)
   if (!server.live) blood.still_page(handle)
   settle()
 
