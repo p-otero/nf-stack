@@ -188,6 +188,9 @@ pub fn State.title(s: State) -> str {
     if waiting > 0u64 { "($waiting) NF board" } else { "NF board" }
 }
 
+/// The task whose detail is over the page, for its address; none until `detail` opens one.
+pub fn State.task_in_view(_s: State) -> str { "" }
+
 pub fn State.is_folded(s: State, column: str) -> bool {
     for id in s.folded { if id == column { return true } }
     false
