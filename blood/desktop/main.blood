@@ -1,5 +1,5 @@
 /// NF's board in a native window. It shows the board of `--server ADDRESS`, or of the server of `$NF_HOME`,
-/// or the picture of a board in `--board FILE`; `--project`, `--fonts` and `--scheme light|dark` replace the defaults.
+/// or the picture of a board in `--board FILE`; `--project`, `--fonts`, `--settings` and `--scheme light|dark` replace the defaults.
 namespace nf.desktop
 
 @derive(Copy, Eq, Show)
@@ -100,10 +100,11 @@ priv fn hear(mut r: ui.app.Runner<Win, nf.page.Msg>, mut s: nf.page.State, mut f
 }
 
 /// How long the window sleeps when nobody touches it: an answer has no way to wake it.
-priv fn idle_ms(feed: nf.words.feed.Feed, now_ms: i64) -> u64 {
+priv fn idle_ms(feed: nf.words.feed.Feed, choices: Choices, now_ms: i64) -> u64 {
     if feed.waits() { return ANSWER_WAIT_MS }
-    let rest = feed.rest_ms(now_ms) ?? THEME_WAIT_MS.to_i64()
-    std.num.max<u64>(std.num.min<u64>(rest.to_u64(), THEME_WAIT_MS), 1u64)
+    let most = THEME_WAIT_MS.to_i64()
+    let rest = std.num.min<i64>(feed.rest_ms(now_ms) ?? most, choices.rest_ms(now_ms) ?? most)
+    std.num.max<i64>(std.num.min<i64>(rest, most), 1).to_u64()
 }
 
 priv const ANSWER_WAIT_MS: u64 = 16u64
@@ -132,7 +133,9 @@ priv fn show(place: Place, line: Line) needs { Registry, Windows, std.sys.Clock,
     let theme_key = option("--theme-key") ?? PERSONALIZE
     let pictures = option("--pictures") ?? "."
     let state = nf.page.State.open(option("--project"))
-    state.scheme = scheme_named(option("--scheme") ?? "")
+    let choices = Choices.open(settings_file())
+    choices.give(mut state)
+    if option("--scheme") is .Some(name) { state.scheme = scheme_named(name) }
     state.system_dark = windows_dark(theme_key)
     let feed = nf.words.feed.Feed.open(!(place is .Picture(_)))
     let look_at: u64 = 0u64
@@ -164,14 +167,17 @@ priv fn show(place: Place, line: Line) needs { Registry, Windows, std.sys.Clock,
             match errand {
                 .Send { request } => { let _ = line.asks.try_send(request.clone()) }
                 .Copy { text } => copy(mut r, text),
+                .Keep { key, value } => choices.keep(key, value, now_ms),
                 .Link { href } => if href == HERE || href == UP_TO { copy_pointed(mut r, mut f, href == UP_TO) },
                 _ => {},
             }
         }
         hear(mut r, mut state, mut feed)
         if feed.stirs() { r.invalidate(Win {}) }
-        r.set_idle_wait_ms(idle_ms(feed, now_ms))
+        if choices.rest_ms(now_ms) is .Some(0) { let _ = choices.write() }
+        r.set_idle_wait_ms(idle_ms(feed, choices, now_ms))
     }
+    let _ = choices.write()
     let until = std.sys.Clock.now() + LAST_WAIT_NS
     while feed.writes() && std.sys.Clock.now() < until {
         if line.told.recv_timeout(50_000_000u64) is .Ok(own) { feed.answer(own.id, own.status, own.body, 0) }

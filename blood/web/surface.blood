@@ -74,6 +74,16 @@ pub fn system_dark(handle: u64, dark: bool) -> bool {
     true
 }
 
+/// Gives the page the choices of an earlier visit, or of another tab: a JSON object of names and values.
+@export("choose_page")
+pub fn choose_page(handle: u64, kept: [u8]) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let .Some(choices) = (try std.json.decode<std.Map<str, str>>(std.text.from_utf8_lossy(kept))).ok() else { return false }
+    for (key, value) in choices.entries() { s.tell(.Choose("$key", "$value")) }
+    true
+}
+
 /// Whether the page is in view, and whether to read the board at once, as when the connection is back.
 @export("see_page")
 pub fn see_page(handle: u64, seen: bool, hurry: bool) -> bool {

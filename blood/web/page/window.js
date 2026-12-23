@@ -12,6 +12,7 @@ const KEYS = { ArrowUp: 63232, ArrowDown: 63233, ArrowLeft: 63234, ArrowRight: 6
 const BROWSER = new Set([...'acfjlnoprtuvwxz0123456789+-='])
 const LINE = 40
 const PAGE_BYTES = 65536
+const CHOICES = 'nf-board.'
 const isMac = /Mac|iPhone|iPad/.test(navigator.platform)
 const encoder = new TextEncoder(), decoder = new TextDecoder()
 
@@ -38,6 +39,16 @@ const takeKeyboard = surface => {
   const active = document.activeElement
   if (!surface.contains(active) || active.classList.contains('area')) surface.focus({ preventScroll: true })
 }
+
+/** What a person chose on an earlier visit, here or in the board made with React; a browser may refuse to say. */
+const kept = () => {
+  try {
+    return Object.fromEntries(Object.entries(localStorage).filter(([key]) => key.startsWith(CHOICES)))
+  } catch {
+    return {}
+  }
+}
+const keep = (key, value) => { try { localStorage.setItem(key, value) } catch {} }
 
 /** Lets a press become a selection: once text is being selected the app no longer has the pointer. */
 const selectByPointer = (surface, ownsDrag) => {
@@ -126,9 +137,11 @@ export async function openWindow(bytes, width, height, reduced) {
     withText(text, (ptr, len) => blood.answer_page(handle, id, status, Date.now(), ptr, len))
     relay()
   }
+  const choose = choices => withText(JSON.stringify(choices), (ptr, len) => blood.choose_page(handle, ptr, len))
   const errands = {
     Send: ({ request: { id, method, path, body } }) => server.ask(method, path, body).then(({ status, text }) => answer(id, status, text)),
     Copy: ({ text }) => navigator.clipboard?.writeText(text).catch(() => {}),
+    Keep: ({ key, value }) => keep(key, value),
     Link: ({ href }) => { if (/^https?:/.test(href)) window.open(href, '_blank', 'noopener,noreferrer') },
   }
   /** Carries out what the page asks for, now and when it says that it has more. */
@@ -200,7 +213,13 @@ export async function openWindow(bytes, width, height, reduced) {
     blood.see_page(handle, !document.hidden, true)
     settle()
   })
+  window.addEventListener('storage', ({ key, newValue }) => {
+    if (!key?.startsWith(CHOICES) || newValue === null) return
+    choose({ [key]: newValue })
+    relay()
+  })
   blood.system_dark(handle, dark.matches)
+  choose(kept())
   blood.see_page(handle, !document.hidden, false)
   if (!server.live) blood.still_page(handle)
   settle()

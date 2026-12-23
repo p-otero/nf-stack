@@ -108,6 +108,23 @@ const CASES = {
       assert(!(await seen(page, "Approve")), "the old board came back")
     }
   },
+  "keeps the choices, by the names the React board uses": async (open, server, shot) => {
+    const page = await open({ before: "if (!localStorage.length) { localStorage.setItem('nf-board.color-scheme', 'dark'); localStorage.setItem('nf-board.density', 'compact'); localStorage.setItem('nf-board.theme', 'liquid'); localStorage.setItem('nf-board.reject-drafts', JSON.stringify({ 'TDW-005': 'From the other board' })) }" })
+    await shows(page, "Reject")
+    same(await page.evaluate("document.documentElement.dataset.scheme"), "dark", "the scheme of the other board")
+    await press(page, "Reject")
+    assert(await seen(page, "From the other board"), "its comment")
+    await shot(page, "choices")
+    await say(page, ", and more")
+    const kept = () => page.evaluate("Object.fromEntries(Object.entries(localStorage))")
+    await until("the comment to be kept", async () => JSON.parse((await kept())["nf-board.reject-drafts"])["TDW-005"].includes("and more"), 2000)
+    await press(page, "Cancel")
+    await until("no comment to be kept", async () => (await kept())["nf-board.reject-drafts"] === "{}", 2000)
+    const other = await open({ context: page.context })
+    await other.evaluate("localStorage.setItem('nf-board.color-scheme', 'light')")
+    await until("the choice of another tab", () => page.evaluate("document.documentElement.dataset.scheme === 'light'"), 3000)
+    same((await kept())["nf-board.theme"], "liquid", "a choice this page does not have")
+  },
 }
 
 await runCases(CASES, async () => {

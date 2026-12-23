@@ -73,9 +73,9 @@ export const launch = async (name = "chrome", flags = []) => {
     socket.send(JSON.stringify({ id, method, params, sessionId }))
   })
 
-  const open = async (url, { width = 1440, height = 900, scale = 1, touch = false, media = {}, before = "", ready = READY } = {}) => {
-    const { browserContextId } = await send("Target.createBrowserContext")
-    const { targetId } = await send("Target.createTarget", { url: "about:blank", browserContextId, width, height })
+  const open = async (url, { width = 1440, height = 900, scale = 1, touch = false, media = {}, before = "", ready = READY, context } = {}) => {
+    const browserContextId = context ?? (await send("Target.createBrowserContext")).browserContextId
+    const { targetId } = await send("Target.createTarget", { url: "about:blank", browserContextId, ...(context ? {} : { width, height }) })
     const { sessionId } = await send("Target.attachToTarget", { targetId, flatten: true })
     const errors = []
     heard.add(({ sessionId: from, method, params }) => {
