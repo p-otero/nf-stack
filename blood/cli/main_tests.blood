@@ -132,7 +132,7 @@ test "a failed change of a task leaves nothing half done" {
 }
 
 test "clean deletes the backups it lists and keeps the newest" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.TlsRoots.Live, std.sys.Dns.Live, http.DnsLookup, nf.sqlite.Sys } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.TlsRoots.Live, std.sys.Dns.Live, http.DnsLookup, nf.sqlite.Sys, nf.boarddata.Icu, nf.board.ErrorStream, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.with_prefix("nf-main")?
         defer std.r#test.TempDir.close_quiet(move dir)
         let home = dir.path()
@@ -151,7 +151,7 @@ test "clean deletes the backups it lists and keeps the newest" {
 }
 
 test "the T3 project file is named with the slashes of the system" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.TlsRoots.Live, std.sys.Dns.Live, http.DnsLookup, nf.sqlite.Sys } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.TlsRoots.Live, std.sys.Dns.Live, http.DnsLookup, nf.sqlite.Sys, nf.boarddata.Icu, nf.board.ErrorStream, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.with_prefix("nf-main")?
         defer std.r#test.TempDir.close_quiet(move dir)
         let home = dir.path()
@@ -165,7 +165,7 @@ test "the T3 project file is named with the slashes of the system" {
 }
 
 test "an attempt goes from its start to the acceptance of its task" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.TlsRoots.Live, std.sys.Dns.Live, http.DnsLookup, nf.sqlite.Sys } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.TlsRoots.Live, std.sys.Dns.Live, http.DnsLookup, nf.sqlite.Sys, nf.boarddata.Icu, nf.board.ErrorStream, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.with_prefix("nf-main")?
         defer std.r#test.TempDir.close_quiet(move dir)
         let home = dir.path()
