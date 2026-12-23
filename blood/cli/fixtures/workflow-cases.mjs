@@ -567,7 +567,7 @@ describe("corners", () => {
 
   test("a policy with numbers out of range", async () => {
     const { nf, home } = await lab();
-    for (const [from, to] of [["default: always", "default: sample, sample_rate: 2"], ["default: always", "default: sample, sample_rate: -0.5"], ["default: always", "default: always, always_when: { diff_lines_over: -1 }"], ["analysis_mode: review", "analysis_mode: review\ndisabled: [nowhere, 'pi:', ':x', 'pi:small/model']"]]) {
+    for (const [from, to] of [["default: always", "default: sample, sample_rate: 2"], ["default: always", "default: sample, sample_rate: -0.5"], ["default: always", "default: always, always_when: { diff_lines_over: -1 }"], ['disabled: [ "pi:old/model" ]', "disabled: [nowhere, 'pi:', ':x', 'pi:small/model']"], ["analysis_mode: review", "analysis_mode: review\nanalysis_mode: review"]]) {
       writeFileSync(join(home, "policy.yaml"), POLICY.replace(from, to));
       await each(nf, ["policy show", "policy resolve bounded", "policy check"]);
     }

@@ -324,8 +324,8 @@ pub fn propose_policy(input: ProposeInput) -> ProposeResult needs { nf.store.Sto
     let target = nf.sources.proposal_file(input.home)
     try {
         std.sys.Fs.make_dir_all(input.home)?
-        std.sys.Fs.write(target, std.bytes.of_str("${nf.contracts.encode_pretty(proposal)}\n"))?
-    } catch { e => fail refusal("proposal_write_failed", "$target cannot be written: $e") }
+        nf.sources.write_file(target, "${nf.contracts.encode_pretty(proposal)}\n")?
+    } catch { e => fail refusal("store_failed", nf.sources.open_failure(e, target)) }
     ProposeResult { file: target, proposal }
 }
 

@@ -74,10 +74,12 @@ test "a notice goes out once, is claimed by one sender and is reclaimed when it 
         assert notice_recipient(id, task.id)? is .None
         let _ = register_coordinator_thread(id, "lead")?
         assert notice_recipient(id, task.id)? == .Some("lead")
-        let input = EnqueueNoticeInput { task_event_id: decision, thread_id: .Some("lead"), text: "done" }
+        let input = EnqueueNoticeInput { task_event_id: decision.clone(), thread_id: .Some("lead"), text: "done" }
         let notice = enqueue_notice(id, key, input)?
         assert notice.state is .Pending && notice.task_key == key
         assert refused(try enqueue_notice(id, key, input)) == "conflict: T-001: the decision event already has a notice"
+        assert refused(try enqueue_notice(id, key, EnqueueNoticeInput { task_event_id: "none", ..input.clone() })) == "not_found: task event none not found"
+        assert refused(try enqueue_notice(id, new_task(id, "b")?, input)) == "invalid_value: task event $decision belongs to another task"
         assert claim_notice(notice.id)? && !claim_notice(notice.id)?
         assert list_stale_notices("9999")?.len() == 1 && reclaim_stale_notice(notice.id, "2000")? is .None
         assert reclaim_stale_notice(notice.id, "9999")? is .Some(back) && back.error_kind is .Some(.Unreachable)

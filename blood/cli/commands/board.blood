@@ -18,8 +18,8 @@ priv fn board_file(cli: Cli, a: Args, project: nf.contracts.Project, at: str) ->
 priv fn write_board(path: str, text: str) needs { std.sys.Fs } fails { nf.contracts.NfError } {
     try {
         std.sys.Fs.make_dir_all(parent_folder(nf.sources.resolve_path(path)))?
-        std.sys.write_text(path, text)?
-    } catch { e => fail nf.contracts.NfError { code: "store_failed", message: "$e" } }
+        nf.sources.write_file(path, text)?
+    } catch { e => fail nf.contracts.NfError { code: "store_failed", message: nf.sources.open_failure(e, nf.sources.resolve_path(path)) } }
 }
 
 /// How many tasks the board has, and its page or their JSON.

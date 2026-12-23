@@ -48,6 +48,7 @@ const STAMP = /\d{8}T\d{6}Z(?:-\d+)?/g;
 /** Differences both teams know about; a call that only differs in these is counted apart. */
 const KNOWN = [
   ["the words of `JSON.parse`", /json: (?:not valid JSON|Expected [^\n]*|Unexpected [^\n]*|Unterminated [^\n]*|Bad [^\n]*)/g, "json: <syntax>"],
+  ["the words of the YAML parser", /yaml: [^\n]*?(?= at line \d+, column \d+:)/g, "yaml: <syntax>"],
   ["the bytes of a thumbnail", /data:image\/jpeg;base64,[A-Za-z0-9+/=]+/g, "<thumbnail>"],
 ];
 

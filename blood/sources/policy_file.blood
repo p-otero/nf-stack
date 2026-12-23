@@ -202,11 +202,9 @@ pub fn ensure_policy_file(home: str, template: str) -> EnsuredPolicy needs { std
     try {
         std.sys.Fs.make_dir_all(home)?
         copy_file(template, file)?
-    } catch { e => fail nf_error(POLICY_WRITE_FAILED, open_failure(e, file)) }
+    } catch { e => fail nf_error("store_failed", open_failure(e, file)) }
     EnsuredPolicy { file, created: true }
 }
-
-priv const POLICY_WRITE_FAILED: str = "policy_write_failed"
 
 priv fn copy_file(from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     let bytes = std.sys.Fs.read(from)?
