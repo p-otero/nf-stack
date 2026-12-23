@@ -58,7 +58,7 @@ priv struct ProposalUnclassified {
     model: str,
 }
 
-@derive(std.Json)
+@derive(std.Json, Copy)
 priv struct ProposalSummary {
     add: i64,
     reorder: i64,

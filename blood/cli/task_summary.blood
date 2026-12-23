@@ -1,6 +1,6 @@
 namespace nf
 
-@derive(std.Json, Eq, Show)
+@derive(std.Json, Eq, Show, Copy)
 priv struct AcceptanceCount {
     total: u64,
     pass: u64,
