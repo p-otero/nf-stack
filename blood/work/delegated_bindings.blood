@@ -1,0 +1,75 @@
+namespace nf.work
+
+/// A `delegate_task` attempt without a thread whose dispatch T3 may have projected.
+@derive(std.Json, Eq, Show)
+pub struct Dispatch {
+    pub attempt: str,
+    pub client_request_id: str,
+    pub coordinator_thread_id: Option<str>,
+}
+
+pub fn dispatch_of(attempt: nf.contracts.Attempt) -> Option<Dispatch> {
+    if attempt.thread_id is .Some(_) || !(attempt.mechanism is .DelegateTask) { return .None }
+    let .Some(client_request_id) = attempt.client_request_id.clone() else { return .None }
+    .Some(Dispatch { attempt: attempt.key.clone(), client_request_id, coordinator_thread_id: attempt.coordinator_thread_id.clone() })
+}
+
+priv fn is_key_character(raw: [u8], at: u64) -> bool {
+    if at >= raw.len { return false }
+    let c = raw[at]
+    (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
+}
+
+/// The attempt key a brief names as a whole token, e.g. `NF-056-A1` but not `NF-056-A10`.
+priv fn names_attempt(prompt: str, attempt_key: str) -> bool {
+    let raw: [u8] = prompt
+    let from: u64 = 0
+    while from <= prompt.len() {
+        let found: Option<u64> = try prompt[from..].find(attempt_key)
+        let .Some(offset) = found else { return false }
+        let at = from + offset
+        let glued = (at > 0 && is_key_character(raw, at - 1)) || is_key_character(raw, at + attempt_key.len())
+        if !glued { return true }
+        from = at + 1
+    }
+    false
+}
+
+/// The thread T3 created for each dispatch: an exact client request id wins, else the one
+/// conversation under the attempt's own coordinator whose brief names the attempt key. Anything
+/// else stays unbound rather than binding the wrong thread; the caller reports it in flight.
+pub fn delegated_bindings(dispatches: Vec<Dispatch>, exact: Map<str, str>, delegations: Vec<nf.sources.DelegatedThread>, claimed: Set<str>) -> Map<str, str> {
+    let bindings: Map<str, str> = Map.new()
+    let taken = claimed.clone()
+    let unresolved: Vec<Dispatch> = []
+    for dispatch in dispatches {
+        let thread = exact.lookup(dispatch.client_request_id)
+        if thread is .Some(id) && !taken.contains(id) {
+            bindings.insert(dispatch.attempt.clone(), id.clone())
+            let _ = taken.insert(id.clone())
+        } else {
+            unresolved.push(dispatch.clone())
+        }
+    }
+    if unresolved.len() == 0 { return bindings }
+    let named: Map<str, Vec<str>> = Map.new()
+    for delegation in delegations {
+        for dispatch in unresolved {
+            if dispatch.coordinator_thread_id != .Some(delegation.parent_thread_id.clone()) || !names_attempt(delegation.prompt, dispatch.attempt) { continue }
+            let keys = named.lookup(delegation.thread_id) ?? []
+            if !keys.contains(dispatch.attempt) { keys.push(dispatch.attempt.clone()) }
+            named.insert(delegation.thread_id.clone(), keys)
+        }
+    }
+    for dispatch in unresolved {
+        let candidates: Vec<str> = []
+        for (thread, keys) in named.entries() {
+            if keys == [dispatch.attempt.clone()] && !taken.contains(thread) { candidates.push(thread.clone()) }
+        }
+        if candidates.len() == 1 {
+            bindings.insert(dispatch.attempt.clone(), candidates[0].clone())
+            let _ = taken.insert(candidates[0].clone())
+        }
+    }
+    bindings
+}

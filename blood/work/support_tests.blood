@@ -1,0 +1,111 @@
+namespace nf.work
+
+const THREAD: str = "thread-checkout"
+
+priv fn at(folder: str, name: str) -> str { std.path.normalize_in(std.path.host_flavor(), "$folder/$name") }
+
+priv fn said<T>(result: Result<T, nf.contracts.NfError>) -> str {
+    match result { .Ok(_) => "accepted", .Err(e) => "${e.code}: ${e.message}" }
+}
+
+priv fn new_project(root: str) -> str needs { nf.store.Store, std.sys.Fs } fails { nf.contracts.NfError } {
+    nf.store.register_project(nf.store.RegisterProjectInput { name: .Some("demo"), prefix: .Some("T"), root_path: root.clone(), remote_url: .Some("https://example.test/demo.git") })?.project.id
+}
+
+priv fn new_task(project: str, acceptance: Vec<str>) -> str needs { nf.store.Store } fails { nf.contracts.NfError } {
+    nf.store.add_task(project, nf.store.AddTaskInput { title: "A task", goal: "Something observable", acceptance: acceptance.clone() })?.key.clone()
+}
+
+priv fn started(project: str, task: str, base: Option<str>) -> nf.contracts.Attempt needs { nf.store.Store } fails { nf.contracts.NfError } {
+    nf.store.start_attempt(project, task, nf.store.StartAttemptInput {
+        kind: "implementation",
+        mechanism: "delegate_task",
+        provider: .Some("codex"),
+        model: .Some("model-x"),
+        profile: .Some("bounded"),
+        reason: .Some("test"),
+        base_commit: base.clone(),
+    })?
+}
+
+/// Writes for the tests only, on repositories they create.
+priv fn git(cwd: str, args: Vec<str>) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let command = std.sys.command("git")
+    for setting in ["user.name=Test", "user.email=test@example.test", "commit.gpgsign=false", "core.autocrlf=false"] {
+        command.args.push("-c")
+        command.args.push(setting.clone())
+    }
+    for arg in args { command.args.push(arg.clone()) }
+    command.cwd = cwd.clone()
+    nf.domain.js_trim(std.sys.Process.run(command)?.stdout)
+}
+
+priv fn commit(repo: str, name: str) -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    std.sys.write_text(at(repo, name), "$name\n")?
+    let _ = git(repo, ["add", "-A"])?
+    let _ = git(repo, ["commit", "-q", "-m", "Add $name"])?
+    git(repo, ["rev-parse", "HEAD"])?
+}
+
+/// A project's checkout on main, and a linked worktree on `feat/lamp`.
+priv struct Checkout {
+    root: str,
+    work: str,
+    base: str,
+}
+
+priv fn new_checkout(dir: str) -> Checkout needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let root = at(dir, "repo")
+    let work = at(dir, "tree ñ")
+    std.sys.Fs.make_dir_all(root)?
+    let _ = git(root, ["init", "-q", "-b", "main"])?
+    let base = commit(root, "start.txt")?
+    let _ = git(root, ["worktree", "add", "-q", "-b", "feat/lamp", work.clone()])?
+    Checkout { root, work, base }
+}
+
+priv const T3_TABLES: [str; 8] = [
+    "CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, title TEXT, created_at TEXT, deleted_at TEXT, archived_at TEXT)",
+    "CREATE TABLE orchestration_v2_projection_runs (run_id TEXT PRIMARY KEY, thread_id TEXT, ordinal INTEGER, status TEXT, requested_at TEXT, completed_at TEXT, payload_json TEXT DEFAULT '{}')",
+    "CREATE TABLE orchestration_v2_projection_nodes (node_id TEXT PRIMARY KEY, thread_id TEXT, run_id TEXT, kind TEXT, status TEXT)",
+    "CREATE TABLE orchestration_v2_projection_turn_items (turn_item_id TEXT, thread_id TEXT, run_id TEXT, type TEXT, updated_at TEXT, payload_json TEXT DEFAULT '{}')",
+    "CREATE TABLE orchestration_v2_projection_messages (message_id TEXT, thread_id TEXT, run_id TEXT, role TEXT, created_at TEXT, updated_at TEXT, payload_json TEXT DEFAULT '{}')",
+    "CREATE TABLE orchestration_v2_projection_subagents (subagent_id TEXT, thread_id TEXT, run_id TEXT, provider TEXT, child_thread_id TEXT, origin TEXT, started_at TEXT, completed_at TEXT, payload_json TEXT DEFAULT '{}')",
+    "CREATE TABLE orchestration_v2_projection_provider_turns (provider_turn_id TEXT, thread_id TEXT, provider_thread_id TEXT, node_id TEXT, run_attempt_id TEXT, started_at TEXT, completed_at TEXT, payload_json TEXT DEFAULT '{}')",
+    "CREATE TABLE orchestration_v2_projection_runtime_requests (runtime_request_id TEXT, thread_id TEXT, node_id TEXT, kind TEXT, status TEXT, created_at TEXT, resolved_at TEXT)",
+]
+
+/// An invented T3 state in `dir` with the rows of `statements`.
+priv fn t3_state(dir: str, statements: Vec<str>) -> str needs { nf.sqlite.Sys } fails { sql.Error } {
+    let file = at(dir, "statev2.sqlite")
+    provide { nf.sqlite.Open(file, nf.sqlite.Options {}) } {
+        for statement in T3_TABLES { let _ = sql.exec(statement, [])? }
+        for statement in statements { let _ = sql.exec(statement, [])? }
+    }
+    file
+}
+
+priv struct FakeT3 {
+    answer: nf.store.NoticeResult,
+    sent: Vec<str>,
+}
+
+/// Answers every send with `answer` and keeps what it was asked to send.
+priv layer FakeSender(fake: std.sync.Shared<std.sync.Mutex<FakeT3>>): T3Sender {
+    fn send(thread: str, text: str) -> nf.store.NoticeResult {
+        std.sync.Shared.with_mutex(fake, |mut t3: FakeT3| -> nf.store.NoticeResult {
+            t3.sent.push("$thread: $text")
+            t3.answer.clone()
+        })
+    }
+}
+
+priv fn sent_so_far(fake: std.sync.Shared<std.sync.Mutex<FakeT3>>) -> Vec<str> {
+    std.sync.Shared.with_mutex(fake, |mut t3: FakeT3| -> Vec<str> { t3.sent.clone() })
+}
+
+/// The wall clock moved by `ms`.
+priv layer Later(ms: i64): std.sys.Clock needs { std.sys.Clock } {
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: std.sys.Clock.wall().ns + ms * 1_000_000 } }
+    ..
+}

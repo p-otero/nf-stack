@@ -1,0 +1,236 @@
+namespace nf.work_probe
+
+@derive(std.Json)
+pub struct Request {
+    pub op: str,
+    /// The wall clock both sides see, in epoch milliseconds.
+    pub now: i64,
+    /// The copy of the store; none for an operation that reads only git.
+    pub db: Option<str> = .None,
+    pub home: str = "",
+    pub machine: str = "",
+    pub t3_state: str = "",
+    /// `$NF_T3_CLI` and the like, as the caller set them.
+    pub env: Map<str, str>,
+    pub timeout_ms: Option<i64> = .None,
+    pub project: str = "",
+    /// A task, attempt or question.
+    pub target: str = "",
+    pub input: Option<std.json.Value> = .None,
+}
+
+@derive(std.Json)
+pub struct Reply {
+    pub answer: str,
+    pub code: Option<str> = .None,
+}
+
+@derive(std.Json)
+pub struct StartWire {
+    pub kind: str,
+    pub mechanism: str,
+    pub provider: Option<str> = .None,
+    pub model: Option<str> = .None,
+    pub options: Option<std.json.Value> = .None,
+    pub profile: Option<str> = .None,
+    pub strategy: Option<str> = .None,
+    pub coordinator_model: Option<str> = .None,
+    pub reason: Option<str> = .None,
+    pub context_mode: Option<str> = .None,
+    pub source_thread: Option<str> = .None,
+    pub never_reuse_for: Vec<str> = [],
+    pub repair_of: Option<str> = .None,
+    pub branch: Option<str> = .None,
+    pub limits: Option<nf.contracts.PolicyLimits> = .None,
+    pub route_unresolved: Option<str> = .None,
+    pub override: bool = false,
+    pub client_request_id: Option<str> = .None,
+    pub base_commit: Option<str> = .None,
+    pub environment_id: Option<str> = .None,
+    pub actor: nf.contracts.ActorRole = .Coordinator,
+}
+
+@derive(std.Json)
+pub struct CheckWire {
+    pub command: str,
+    pub result: str,
+    pub detail: Option<str> = .None,
+}
+
+/// The fields a `null` clears are read apart, from the input itself.
+@derive(std.Json)
+pub struct PatchWire {
+    pub status: Option<str> = .None,
+    pub add_fallback: Vec<std.json.Value> = [],
+    pub add_commits: Vec<str> = [],
+    pub add_checks: Vec<CheckWire> = [],
+    pub from_report: bool = false,
+    pub actor: nf.contracts.ActorRole = .Coordinator,
+}
+
+@derive(std.Json)
+pub struct FinishWire {
+    pub status: str,
+    pub verdict: Option<str> = .None,
+    pub reviewed_head: Option<str> = .None,
+    pub outcome: Option<str> = .None,
+    pub failure_class: Option<str> = .None,
+    pub failure_detail: Option<str> = .None,
+    pub retry_at: Option<str> = .None,
+    pub last_verified: Option<str> = .None,
+    pub remaining: Option<str> = .None,
+    pub actor: nf.contracts.ActorRole = .Coordinator,
+    pub override: bool = false,
+    pub reason: Option<str> = .None,
+}
+
+@derive(std.Json)
+pub struct ProposalWire {
+    pub item: i64,
+    pub evidence: str,
+}
+
+@derive(std.Json)
+pub struct ReportWire {
+    pub kind: str,
+    pub body: str,
+    pub cwd: str,
+    pub default_branch: Option<str> = .None,
+    pub proposals: Vec<ProposalWire> = [],
+    pub actor: nf.contracts.ActorRole = .Worker,
+}
+
+@derive(std.Json)
+pub struct DeliverWire {
+    pub attempt: Option<str> = .None,
+    pub pr_url: Option<str> = .None,
+    /// None is `--pass all`.
+    pub pass: Option<Vec<i64>> = .None,
+    pub actor: nf.contracts.ActorRole = .Coordinator,
+}
+
+@derive(std.Json)
+pub struct RepairWire {
+    pub task: nf.contracts.Task,
+    pub repair_of: str,
+    pub root: str,
+    pub base_commit: Option<str> = .None,
+    pub actor: nf.contracts.ActorRole = .Coordinator,
+}
+
+@derive(std.Json)
+pub struct AttachWire {
+    pub file: str,
+    pub kind: Option<str> = .None,
+    pub theme: Option<str> = .None,
+    pub name: Option<str> = .None,
+    pub actor: nf.contracts.ActorRole = .Worker,
+}
+
+@derive(std.Json)
+pub struct DetachWire {
+    pub reference: str,
+    pub delete_file: bool = false,
+    pub actor: nf.contracts.ActorRole = .Worker,
+}
+
+@derive(std.Json)
+pub struct ReviewWire {
+    pub task: nf.contracts.Task,
+    pub attempts: Vec<nf.contracts.Attempt>,
+    pub root: str,
+    pub gate: Option<nf.contracts.ReviewGate> = .None,
+    pub base: Option<str> = .None,
+    pub head: Option<str> = .None,
+    pub actor: nf.contracts.ActorRole = .Coordinator,
+}
+
+@derive(std.Json)
+pub struct PolicyWire {
+    pub paths: Vec<str>,
+    pub max_changed_lines: i64,
+    pub max_changed_files: i64,
+    pub new_screens: nf.contracts.UiReviewDecision,
+    pub theme_or_tokens: nf.contracts.UiReviewDecision,
+}
+
+@derive(std.Json)
+pub struct UiWire {
+    pub root: str,
+    pub attempts: Vec<nf.contracts.Attempt>,
+    pub review: Option<PolicyWire> = .None,
+    pub events: Vec<nf.contracts.TaskEvent>,
+}
+
+@derive(std.Json)
+pub struct RangeWire {
+    pub root: str,
+    pub base: str,
+    pub head: str,
+    pub attempts: Vec<nf.contracts.Attempt>,
+    pub configured: Option<str> = .None,
+}
+
+@derive(std.Json)
+pub struct ChainWire {
+    pub root: str = "",
+    pub attempt: nf.contracts.Attempt,
+    pub attempts: Vec<nf.contracts.Attempt> = [],
+}
+
+@derive(std.Json, Copy)
+pub struct LivenessWire {
+    pub stall_minutes: Option<i64> = .None,
+    pub dispatch_timeout_minutes: Option<i64> = .None,
+    pub apply: bool = false,
+    pub best_effort: bool = false,
+}
+
+@derive(std.Json)
+pub struct OptionWire {
+    pub label: str,
+    pub detail: Option<str> = .None,
+}
+
+@derive(std.Json)
+pub struct AskWire {
+    pub thread_id: str,
+    pub environment_id: Option<str> = .None,
+    pub title: str,
+    pub context: Option<str> = .None,
+    pub options: Vec<OptionWire> = [],
+    pub recommended: Option<str> = .None,
+    pub why: Option<str> = .None,
+    pub blocks: Vec<str> = [],
+    /// Whether the asker's title is looked up in T3.
+    pub titled: bool = false,
+}
+
+@derive(std.Json)
+pub struct CloseWire {
+    pub reason: str = "",
+    pub text: Option<str> = .None,
+    pub option: Option<str> = .None,
+    pub actor: nf.contracts.ActorRole = .Coordinator,
+    pub thread: Option<str> = .None,
+    pub force: Option<str> = .None,
+}
+
+@derive(std.Json)
+pub struct AnswersWire {
+    pub answers: Vec<nf.work.BoardAnswer>,
+}
+
+@derive(std.Json)
+pub struct QuestionsWire {
+    pub questions: Vec<nf.contracts.Question>,
+}
+
+@derive(std.Json, Copy)
+pub struct LimitsWire {
+    pub max_age_ms: Option<i64> = .None,
+    pub stale_sending_ms: Option<i64> = .None,
+    /// Zero or less: no limit.
+    pub max_tries: Option<i64> = .None,
+    pub backs_off: bool = true,
+}

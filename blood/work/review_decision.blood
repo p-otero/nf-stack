@@ -1,0 +1,215 @@
+namespace nf.work
+
+pub struct ReviewDecisionInput {
+    pub task: nf.contracts.Task,
+    pub attempts: Vec<nf.contracts.Attempt>,
+    /// The project checkout whose diff the gate counts.
+    pub root: str,
+    /// None without a `review_gate`: the decision is always a review.
+    pub gate: Option<nf.contracts.ReviewGate>,
+    /// Defaults to the newest succeeded implementation or repair attempt's base, inherited from the
+    /// attempt it continues when it recorded none, and walked back over the earlier attempts whose work
+    /// that base contains.
+    pub base: Option<str> = .None,
+    /// Defaults to that attempt's last recorded commit, else its branch or worktree, else the one it
+    /// continued on; without a record, or when a commit it recorded lies behind another, the decision
+    /// fails asking for --head.
+    pub head: Option<str> = .None,
+    pub actor: nf.contracts.ActorRole = .Coordinator,
+}
+
+priv struct GateDiff {
+    paths: Vec<str> = [],
+    created_paths: Vec<str> = [],
+    module_collisions: Vec<nf.contracts.ModuleCollision> = [],
+    manifest_changes: Vec<nf.domain.ManifestChange> = [],
+    diff_lines: i64 = 0,
+    base: Option<str> = .None,
+    head: Option<str> = .None,
+}
+
+/// The `nf review decide` call that answers a decision which could not be computed.
+pub fn review_decide_retry(task_key: str, code: str) -> str {
+    let flags = match code {
+        "base_required" => " --base <sha>",
+        "head_required" => " --head <sha>",
+        "git_failed" => " --base <sha> --head <sha>",
+        _ => "",
+    }
+    "nf review decide $task_key$flags"
+}
+
+priv fn ask_for_head(detail: str) -> nf.contracts.NfError { nf_error("head_required", "$detail; pass --head") }
+
+priv fn worktree_head(worktree: str) -> str needs { nf.sources.Git } fails { nf.contracts.NfError } {
+    resolve_commit(worktree, "HEAD") ?? fail ask_for_head("cannot resolve HEAD in $worktree")
+}
+
+/// The branch or worktree of the attempt it continued, else none. A continued integration answers
+/// nothing: its commit is work already integrated, and the target branch it records grows with every
+/// other task, so neither says where the repair ended.
+priv fn continued_head(root: str, attempt: nf.contracts.Attempt, attempts: Vec<nf.contracts.Attempt>) -> Option<str> needs { nf.sources.Git } fails { nf.contracts.NfError } {
+    let chain = attempt_chain(attempt, attempts)
+    for i in 1..chain.len() {
+        let candidate = chain[i].clone()
+        if candidate.kind is .Integration { return .None }
+        if candidate.branch is .Some(branch) {
+            return .Some(resolve_commit(root, branch) ?? fail ask_for_head("cannot resolve branch $branch recorded by ${candidate.key} in $root"))
+        }
+        if candidate.worktree is .Some(worktree) { return .Some(worktree_head(worktree)?) }
+    }
+    .None
+}
+
+/// The commit the gate diffs: only the attempt's own records or the branch or worktree it
+/// continued on, so neither another attempt's commit nor the checkout's HEAD answers for it. A
+/// continued head the base already contains holds none of the attempt's work.
+priv fn head_of(input: ReviewDecisionInput, subject: Option<nf.contracts.Attempt>, base: str) -> str needs { nf.sources.Git } fails { nf.contracts.NfError } {
+    if input.head is .Some(given) { return given.clone() }
+    let .Some(attempt) = subject else { fail ask_for_head("no implementation or repair attempt to review") }
+    match recorded_head_of(input.root, attempt) {
+        .Resolved { sha } => return sha.clone(),
+        .Stale { detail } => fail ask_for_head(detail),
+        .Unresolved { detail } => fail ask_for_head(detail),
+        .None => (),
+    }
+    if attempt.worktree is .Some(worktree) { return worktree_head(worktree)? }
+    if continued_head(input.root, attempt, input.attempts)? is .Some(continued) && !contains(input.root, continued, base) { return continued.clone() }
+    fail ask_for_head("${attempt.key} has no commit, branch or worktree to review")
+}
+
+priv const MODULE_EXTENSIONS: [str; 6] = [".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"]
+
+/// Pathspec lists stay far below the command-line limit git accepts on every platform.
+priv const PATHS_PER_LISTING: u64 = 200
+
+/// The collisions the change takes part in: a changed module two or more files at head answer.
+priv fn collisions_at(root: str, head: str, changed_paths: Vec<str>) -> Vec<nf.contracts.ModuleCollision> needs { nf.sources.Git } fails { nf.contracts.NfError } {
+    let modules: Set<str> = Set.new()
+    let candidates: Vec<str> = []
+    let listed: Set<str> = Set.new()
+    for path in changed_paths {
+        let .Some(module) = nf.domain.module_of(path) else { continue }
+        if !modules.insert(module.clone()) { continue }
+        for extension in MODULE_EXTENSIONS {
+            push_new(mut candidates, mut listed, "$module$extension")
+            push_new(mut candidates, mut listed, "$module/index$extension")
+        }
+    }
+    let related: Vec<str> = []
+    let present: Set<str> = Set.new()
+    let start: u64 = 0
+    while start < candidates.len() {
+        let end = std.num.min<u64>(start + PATHS_PER_LISTING, candidates.len())
+        let .Some(paths) = nf.sources.tree_paths(root, head, candidates[start..end].to_vec()) else {
+            fail nf_error("git_failed", "git cannot list the files of $head in $root")
+        }
+        for path in paths {
+            if nf.domain.module_of(path) is .Some(module) && modules.contains(module) { push_new(mut related, mut present, path) }
+        }
+        start = end
+    }
+    nf.domain.module_collisions(related)
+}
+
+priv struct ManifestSide {
+    text: Option<str>,
+    unreadable: bool,
+}
+
+/// `git show` answers nothing both for a path the side does not carry and for one it carries but
+/// cannot read (a submodule gitlink); `ls-tree` tells the two apart.
+priv fn manifest_at(root: str, rev: str, path: str) -> ManifestSide needs { nf.sources.Git } {
+    let text = nf.sources.Git.text_or_none(root, ["show", "$rev:$path"])
+    if text is .Some(_) { return ManifestSide { text, unreadable: false } }
+    let .Some(listed) = nf.sources.Git.text_or_none(root, ["ls-tree", rev.clone(), "--", path.clone()]) else { return ManifestSide { text: .None, unreadable: true } }
+    let present = false
+    for line in std.text.split(listed, "\n") { present = present || line.ends_with("\t$path") }
+    ManifestSide { text: .None, unreadable: present }
+}
+
+/// The changed manifests with the content they had on each side of the diff.
+priv fn manifest_changes(root: str, base: str, head: str, paths: Vec<str>) -> Vec<nf.domain.ManifestChange> needs { nf.sources.Git } {
+    let out: Vec<nf.domain.ManifestChange> = []
+    for path in paths {
+        if !nf.domain.is_manifest_path(path) { continue }
+        let at_base = manifest_at(root, base, path)
+        let at_head = manifest_at(root, head, path)
+        out.push(nf.domain.ManifestChange { path: path.clone(), base: at_base.text, head: at_head.text, unreadable: at_base.unreadable || at_head.unreadable })
+    }
+    out
+}
+
+priv fn subject_of(attempts: Vec<nf.contracts.Attempt>) -> Option<nf.contracts.Attempt> {
+    let work: Vec<nf.domain.AttemptWork> = []
+    for attempt in attempts {
+        work.push(nf.domain.AttemptWork { key: attempt.key.clone(), kind: attempt.kind, repair_of: attempt.repair_of.clone(), status: attempt.status })
+    }
+    let .Some(subject) = nf.domain.review_subject(work) else { return .None }
+    attempts.find { attempt => attempt.key == subject.key }
+}
+
+/// The given base, or the default one, or the refusal that names what stops it.
+priv fn base_of(input: ReviewDecisionInput, subject: Option<nf.contracts.Attempt>) -> str needs { nf.sources.Git } fails { nf.contracts.NfError } {
+    if input.base is .Some(given) { return given.clone() }
+    let .Some(attempt) = subject else { fail nf_error("base_required", "${input.task.key} has no attempt with a base commit; pass --base") }
+    match task_change_base(input.root, attempt, input.attempts) {
+        .Base { sha } => sha.clone(),
+        .Unresolved { detail } => fail nf_error("base_required", "$detail; pass --base"),
+        .None => fail nf_error("base_required", "${attempt.key} has no base commit; pass --base"),
+    }
+}
+
+priv fn gate_diff(input: ReviewDecisionInput, gate: nf.contracts.ReviewGate) -> GateDiff needs { nf.sources.Git } fails { nf.contracts.NfError } {
+    let attempt = subject_of(input.attempts)
+    let base = base_of(input, attempt)?
+    let head = head_of(input, attempt, base)?
+    let .Some(files) = nf.sources.changed_files(input.root, base, head) else {
+        fail nf_error("git_failed", "git cannot diff $base..$head in ${input.root}; check --base and --head")
+    }
+    let diff = GateDiff { base: .Some(base.clone()), head: .Some(head.clone()) }
+    for file in files {
+        diff.paths.push(file.path.clone())
+        if file.added { diff.created_paths.push(file.path.clone()) }
+    }
+    let generated = nf.sources.generated_paths(input.root, diff.paths)
+    for file in files {
+        if nf.domain.counts_toward_diff(file.path, gate, generated) { diff.diff_lines += file.lines }
+    }
+    diff.module_collisions = collisions_at(input.root, head, diff.paths)?
+    diff.manifest_changes = manifest_changes(input.root, base, head, diff.paths)
+    diff
+}
+
+/// Applies the policy's review gate to a task and records the outcome as a task event.
+pub fn decide_review(input: ReviewDecisionInput) -> nf.contracts.ReviewDecision needs { nf.store.Store, nf.sources.Git } fails { nf.contracts.NfError } {
+    let diff = GateDiff {}
+    let notes: Vec<str> = []
+    if input.gate is .Some(gate) {
+        diff = gate_diff(input, gate)?
+        notes = nf.domain.touched_note_paths(diff.paths, gate)
+    }
+    let verdict = nf.domain.evaluate_review_gate(input.gate, nf.domain.ReviewGateFacts {
+        key: input.task.key.clone(),
+        kind: input.task.kind,
+        strategy: input.task.strategy,
+        acceptance: input.task.acceptance.clone(),
+        changed_paths: diff.paths.clone(),
+        created_paths: diff.created_paths.clone(),
+        module_collisions: diff.module_collisions.clone(),
+        manifest_changes: diff.manifest_changes.clone(),
+        diff_lines: diff.diff_lines,
+    })
+    let decision = nf.contracts.ReviewDecision {
+        review: verdict.review,
+        rule: verdict.rule.text(),
+        reason: verdict.reason.clone(),
+        diff_lines: diff.diff_lines,
+        touched_note_paths: notes,
+        base: .Some(diff.base.clone()),
+        head: .Some(diff.head.clone()),
+        module_collisions: .Some(diff.module_collisions.clone()),
+    }
+    let _ = nf.store.event(input.task.id, nf.domain.REVIEW_DECISION_EVENT, input.actor, nf.store.EventExtra { note: .Some(nf.contracts.encode(decision)) })?
+    decision
+}

@@ -1,0 +1,13 @@
+namespace nf.work
+
+priv fn nf_error(code: str, message: str) -> nf.contracts.NfError {
+    nf.contracts.NfError { code: code.clone(), message: message.clone() }
+}
+
+priv fn counted(count: i64, word: str) -> str { "$count $word${if count == 1 { "" } else { "s" }}" }
+
+priv fn last_text(list: Vec<str>) -> Option<str> {
+    if list.len() == 0 { .None } else { .Some(list[list.len() - 1].clone()) }
+}
+
+priv fn now_ms() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000 }
