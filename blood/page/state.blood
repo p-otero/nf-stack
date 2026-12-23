@@ -14,7 +14,11 @@ pub enum Scheme { System, Light, Dark }
 pub enum Density { Comfortable, Compact }
 
 @derive(Copy, Eq, Show)
-pub enum Overlay { None, Projects, Palette, Appearance, Drawer, Profile, Model }
+pub enum Overlay {
+    None, Projects, Palette, Appearance, Drawer, Profile, Model
+    /// The dialogs: rejecting a review, a task's detail, and whatever the screen in view opens.
+    Reject, TaskDetail, Screen
+}
 
 @derive(Copy, Eq, Show)
 pub enum Way { Up, Down, Left, Right, First, Last, BoardFirst, BoardLast }
@@ -26,9 +30,24 @@ pub enum Effect {
     OpenTask(str)
     OpenLink(str)
     Approve(str)
+    /// Kept for hosts that match on it; the page asks with `Ask.Reject`, which carries the comment.
     Reject(str)
     NotifyAgain(str)
 }
+
+/// What a host does for the page and `Effect` has no word for. `line` is one of them as JSON.
+@derive(std.Json, Eq, Show)
+pub enum Ask {
+    Copy(str)
+    /// Sends a review back with its reason.
+    Reject { task: str, comment: str }
+    /// Keeps a choice between visits; `Msg.Choose` gives it back on the next one.
+    Keep { key: str, value: str }
+    /// Calls the board's server; the answer comes back as `Msg.Answered` with the same `key`.
+    Call { key: str, method: str, path: str, body: str }
+}
+
+pub fn Ask.line(ask: Ask) -> str { std.json.encode(ask) }
 
 @derive(Eq, Show)
 pub enum Load { Waiting, Failed(str), Ready }
@@ -68,7 +87,8 @@ pub enum Msg {
     Fold(str)
     Task(str)
     Approve(str)
-    Reject(str)
+    Reject(str, ui.Id)
+    SendBack
     Link(str)
     NotifyAgain(str)
     Find(str)
@@ -76,6 +96,16 @@ pub enum Msg {
     Run(u64)
     Move(Step)
     Pan(f32)
+    Piece(pieces.Act)
+    All(Vec<Msg>)
+    /// A choice kept on an earlier visit, by the names `Ask.Keep` used.
+    Choose(str, str)
+    /// The server's answer to `Ask.Call`: its key, its status and its body.
+    Answered(str, i64, str)
+    Inbox(inbox.Msg)
+    Git(git.Msg)
+    Telemetry(telemetry.Msg)
+    Detail(detail.Msg)
 }
 
 pub struct State {
@@ -98,6 +128,13 @@ pub struct State {
     pub picked: u64 = 0u64
     pub pan: f32 = 0.0
     pub effects: Vec<Effect> = []
+    pub asks: Vec<Ask> = []
+    pub pieces: pieces.State = pieces.State {}
+    pub reject: reject.State = reject.State {}
+    pub inbox: inbox.State = inbox.State {}
+    pub git: git.State = git.State {}
+    pub telemetry: telemetry.State = telemetry.State {}
+    pub detail: detail.State = detail.State {}
 }
 
 pub fn State.open(project: Option<str>) -> State { State { project: project.clone() } }
@@ -140,6 +177,42 @@ pub fn State.take_effects(mut s: State) -> Vec<Effect> {
     let out = move s.effects
     s.effects = []
     move out
+}
+
+pub fn State.take_asks(mut s: State) -> Vec<Ask> {
+    let out = move s.asks
+    s.asks = []
+    move out
+}
+
+pub const SCHEMES: [(Scheme, str); 3] = [(.System, "system"), (.Light, "light"), (.Dark, "dark")]
+pub const DENSITIES: [(Density, str); 2] = [(.Comfortable, "default"), (.Compact, "compact")]
+pub const RADII: [(theme.Corners, str); 6] = [(.Default, "default"), (.None, "none"), (.Small, "sm"), (.Medium, "md"), (.Large, "lg"), (.Full, "full")]
+
+pub const SCHEME_KEY: str = "nf-board.color-scheme"
+pub const DENSITY_KEY: str = "nf-board.density"
+pub const RADIUS_KEY: str = "nf-board.radius"
+
+priv fn keep(mut s: State, key: str, value: str) { s.asks.push(.Keep { key: "$key", value: "$value" }) }
+
+/// Takes back a kept choice; a name it does not know changes nothing.
+priv fn choose(mut s: State, key: str, value: str) {
+    if key == SCHEME_KEY { for (own, name) in SCHEMES { if name == value { s.scheme = own } } }
+    if key == DENSITY_KEY { for (own, name) in DENSITIES { if name == value { s.density = own } } }
+    if key == RADIUS_KEY { for (own, name) in RADII { if name == value { s.corners = own } } }
+}
+
+/// Which screen a call was for: `git:log` belongs to Git.
+priv fn answered(mut s: State, key: str, status: i64, body: str, mut cmds: ui.Cmds<Msg>) {
+    let split = key.find(":") ?? key.len
+    let rest = key[std.num.min(split + 1u64, key.len)..key.len]
+    match key[0u64..split] {
+        "inbox" => inbox.on(mut s, .Answered("$rest", status, "$body"), mut cmds),
+        "git" => git.on(mut s, .Answered("$rest", status, "$body"), mut cmds),
+        "telemetry" => telemetry.on(mut s, .Answered("$rest", status, "$body"), mut cmds),
+        "task" => detail.on(mut s, .Answered("$rest", status, "$body"), mut cmds),
+        _ => {},
+    }
 }
 
 priv fn toggle(mut list: Vec<str>, value: str) {
@@ -239,7 +312,13 @@ priv fn move_card(mut s: State, step: Step, mut cmds: ui.Cmds<Msg>) {
     if left + step.column > s.pan + step.room { s.pan = (left + step.column - step.room).max(0.0) }
 }
 
+/// Whether a person did it: what the page hears by itself leaves a tooltip alone.
+priv fn by_hand(msg: Msg) -> bool {
+    !(msg is .Piece(_) || msg is .Load(_) || msg is .Fail(_) || msg is .SystemDark(_) || msg is .Answered(_, _, _) || msg is .Choose(_, _))
+}
+
 pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    if by_hand(msg) { s.pieces.tip.hide() }
     match move msg {
         .Load(text) => {
             match (try std.json.decode<model.BoardData>(text)).ok() {
@@ -259,6 +338,12 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Go(screen) => {
             s.screen = screen
             if !(s.overlay is .None) { close(mut s, mut cmds) }
+            match screen {
+                .Inbox => inbox.on(mut s, .Opened, mut cmds),
+                .Git => git.on(mut s, .Opened, mut cmds),
+                .Telemetry => telemetry.on(mut s, .Opened, mut cmds),
+                .Tasks => {},
+            }
         }
         .Project(project) => {
             s.project = move project
@@ -276,10 +361,19 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Focus(id) => cmds.focus(id),
         .Close => close(mut s, mut cmds),
-        .Paint(scheme) => s.scheme = scheme,
+        .Paint(scheme) => {
+            s.scheme = scheme
+            for (own, name) in SCHEMES { if own == scheme { keep(mut s, SCHEME_KEY, name) } }
+        }
         .SystemDark(dark) => s.system_dark = dark,
-        .Pack(density) => s.density = density,
-        .Round(corners) => s.corners = corners,
+        .Pack(density) => {
+            s.density = density
+            for (own, name) in DENSITIES { if own == density { keep(mut s, DENSITY_KEY, name) } }
+        }
+        .Round(corners) => {
+            s.corners = corners
+            for (own, name) in RADII { if own == corners { keep(mut s, RADIUS_KEY, name) } }
+        }
         .Tasks(view) => s.tasks_view = view,
         .Query(text) => { s.filters.query = move text; s.pan = 0.0 }
         .Profile(value) => { s.filters.profile = move value; s.pan = 0.0; close(mut s, mut cmds) }
@@ -289,7 +383,13 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Fold(column) => toggle(mut s.folded, column),
         .Task(id) => s.effects.push(.OpenTask(move id)),
         .Approve(id) => s.effects.push(.Approve(move id)),
-        .Reject(id) => s.effects.push(.Reject(move id)),
+        .Reject(id, opener) => {
+            reject.open(mut s, move id)
+            s.overlay = .Reject
+            s.opener = opener
+            cmds.focus(reject.comment_id())
+        }
+        .SendBack => if reject.send(mut s, mut cmds) { close(mut s, mut cmds) },
         .Link(href) => s.effects.push(.OpenLink(move href)),
         .NotifyAgain(id) => s.effects.push(.NotifyAgain(move id)),
         .Find(text) => { s.find = move text; s.picked = 0u64 }
@@ -303,6 +403,14 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Move(step) => move_card(mut s, step, mut cmds),
         .Pan(to) => s.pan = to.max(0.0),
+        .Piece(act) => pieces.on(mut s, move act, mut cmds),
+        .All(list) => for own in list { on(mut s, own.clone(), mut cmds) },
+        .Choose(key, value) => choose(mut s, key, value),
+        .Answered(key, status, body) => answered(mut s, key, status, body, mut cmds),
+        .Inbox(own) => inbox.on(mut s, move own, mut cmds),
+        .Git(own) => git.on(mut s, move own, mut cmds),
+        .Telemetry(own) => telemetry.on(mut s, move own, mut cmds),
+        .Detail(own) => detail.on(mut s, move own, mut cmds),
     }
 }
 

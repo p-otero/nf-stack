@@ -1,0 +1,61 @@
+/// Rejecting a review needs its reason: the comment becomes the repair note of the task.
+namespace nf.page.reject
+
+pub struct State {
+    pub task: str = ""
+    pub missing: bool = false
+}
+
+pub const DRAFT: str = "reject"
+priv const CANCEL: str = "Cancel"
+priv const SEND: str = "Send back to working"
+priv const MISSING: str = "A comment is required: say what the next attempt must fix."
+
+pub fn comment_id() -> ui.Id { nf.page.area.field_id(nf.page.dialog.body_id().child("field"), DRAFT) }
+
+pub fn open(mut s: nf.page.State, move task: str) {
+    s.reject = State { task: move task }
+    s.pieces.write(DRAFT, "")
+    s.pieces.enter(DRAFT)
+}
+
+/// Hands the rejection over, or says what is missing. True when the dialog is done.
+pub fn send(mut s: nf.page.State, mut cmds: ui.Cmds<nf.page.Msg>) -> bool {
+    let comment = nf.domain.js_trim(s.pieces.written(DRAFT))
+    if comment == "" {
+        s.reject.missing = true
+        cmds.focus(comment_id())
+        return false
+    }
+    s.asks.push(.Reject { task: "${s.reject.task}", comment: move comment })
+    true
+}
+
+pub fn draw(mut v: ui.View<nf.page.Msg>, s: nf.page.State, t: nf.page.theme.Theme) {
+    let sp = t.space
+    let w = v.width()
+    let room = nf.page.dialog.room(w, nf.page.dialog.MEDIUM, sp)
+    let kind = nf.page.theme.entry(w < nf.page.WIDE)
+    let text = nf.page.theme.TEXT
+    let missing = s.reject.missing && nf.domain.js_trim(s.pieces.written(DRAFT)) == ""
+    let spec = nf.page.area.Spec { name: DRAFT.clone(), after: nf.page.dialog.button_id(if w < nf.page.dialog.SHEET { SEND } else { CANCEL }), label: "Comment", hint: "What must the next attempt fix?", w: room, wrong: missing }
+    let said = if missing { sp.inline + nf.page.prose.height(MISSING, text, nf.page.metrics.REGULAR, room) } else { 0.0 }
+    let frame = nf.page.dialog.Frame {
+        title: "Reject ${s.reject.task}?", about: "The task goes back to working, and your comment becomes its repair note."
+        body: text.line + sp.inline + nf.page.area.height(s, spec, sp, kind) + said
+        buttons: [
+            nf.page.dialog.Button { text: "$CANCEL", look: .Plain, msg: .Close }
+            nf.page.dialog.Button { text: "$SEND", look: .Destructive, msg: .SendBack }
+        ]
+    }
+    nf.page.dialog.draw(mut v, frame, t) { mut v => field(mut v, s, spec, t, kind, room) }
+}
+
+priv fn field(mut v: ui.View<nf.page.Msg>, s: nf.page.State, spec: nf.page.area.Spec, t: nf.page.theme.Theme, kind: nf.page.theme.Type, room: f32) {
+    let text = nf.page.theme.TEXT
+    v.col("field", ui.Box { w: .Fixed(room), h: .Hug, gap: t.space.inline }) { mut v =>
+        nf.page.controls.line(mut v, "label", spec.label, text.size, nf.page.metrics.MEDIUM, t.ink, text.line)
+        nf.page.area.draw(mut v, s, spec, t, kind)
+        if spec.wrong { nf.page.prose.draw(mut v, "missing", MISSING, text, nf.page.metrics.REGULAR, t.tint(.Destructive).solid, room) }
+    }
+}

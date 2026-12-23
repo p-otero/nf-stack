@@ -24,7 +24,7 @@ priv fn backdrop(mut v: ui.View<Msg>, fill: ui.Color) {
 }
 
 /// Puts one panel at a point of the window.
-priv fn at(mut v: ui.View<Msg>, x: f32, y: f32, body: |mut ui.View<Msg>| -> ()) {
+pub fn at(mut v: ui.View<Msg>, x: f32, y: f32, body: |mut ui.View<Msg>| -> ()) {
     v.col("place", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         controls.gap_h(mut v, "y", y)
         v.row("line", ui.Box { w: .Fill, h: .Hug }) { mut v =>
@@ -41,12 +41,13 @@ priv fn section_label(mut v: ui.View<Msg>, key: str, text: str, t: theme.Theme) 
     }
 }
 
-/// The keys of a menu of `count` rows named `item0`, `item1`… for the row just declared.
-pub fn menu_keys(mut v: ui.View<Msg>, menu: ui.Id, at: u64, count: u64) {
-    let next = (at + 1u64) % count
-    let before = (at + count - 1u64) % count
-    for (key, to) in [(ui.KeyIn.Down, next), (ui.KeyIn.Up, before), (ui.KeyIn.Home, 0u64), (ui.KeyIn.End, count - 1u64)] {
-        v.on_key(key, ui.Mods {}, .Focus(item_id(menu, to)))
+/// The keys of a menu whose rows are named `item0`, `item1`… for the row just declared.
+pub fn menu_keys(mut v: ui.View<Msg>, row: controls.Row) {
+    let next = (row.at + 1u64) % row.count
+    let before = (row.at + row.count - 1u64) % row.count
+    let (on, back) = if row.across { (ui.KeyIn.Right, ui.KeyIn.Left) } else { (ui.KeyIn.Down, ui.KeyIn.Up) }
+    for (key, to) in [(on, next), (back, before), (ui.KeyIn.Home, 0u64), (ui.KeyIn.End, row.count - 1u64)] {
+        v.on_key(key, ui.Mods {}, .Focus(item_id(row.menu, to)))
     }
 }
 
@@ -262,11 +263,21 @@ pub fn select_backdrop(mut v: ui.View<Msg>, s: State) {
     v.stack("outside", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: false }) }) { mut v => backdrop(mut v, ui.Color.clear()) }
 }
 
+/// The dialog of the screen in view: each screen draws its own.
+priv fn screen_dialog(mut v: ui.View<Msg>, s: State, t: theme.Theme) {
+    match s.screen {
+        .Tasks => {},
+        .Inbox => inbox.dialog(mut v, s, t),
+        .Git => git.dialog(mut v, s, t),
+        .Telemetry => telemetry.dialog(mut v, s, t),
+    }
+}
+
 priv fn overlays(mut v: ui.View<Msg>, s: State, t: theme.Theme, w: f32, wide: bool) {
     if s.overlay is .None || s.overlay is .Profile || s.overlay is .Model { return }
     v.stack("overlay", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: true }) }) { mut v =>
         v.key(.Escape, ui.Mods {}, .Close)
-        let dims = s.overlay is .Palette || s.overlay is .Drawer
+        let dims = !(s.overlay is .Projects || s.overlay is .Appearance)
         backdrop(mut v, if dims { t.scrim } else { ui.Color.clear() })
         let h = v.height()
         match s.overlay {
@@ -274,6 +285,9 @@ priv fn overlays(mut v: ui.View<Msg>, s: State, t: theme.Theme, w: f32, wide: bo
             .Palette => palette(mut v, s, t, w, h, wide),
             .Appearance => appearance(mut v, s, t, w, wide),
             .Drawer => drawer(mut v, s, t, h),
+            .Reject => reject.draw(mut v, s, t),
+            .TaskDetail => detail.dialog(mut v, s, t),
+            .Screen => screen_dialog(mut v, s, t),
             .None | .Profile | .Model => {},
         }
     }

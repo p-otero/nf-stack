@@ -1,0 +1,161 @@
+/// A dialog over the page: title, description, a body that scrolls when it does not fit, and its
+/// buttons. On a narrow window it is a sheet that rises from the bottom.
+namespace nf.page.dialog
+
+@derive(Copy, Eq, Show)
+pub enum Look { Plain, Primary, Destructive }
+
+@derive(Eq, Show)
+pub struct Button {
+    pub text: str
+    pub look: Look
+    pub msg: nf.page.Msg
+}
+
+/// What a dialog says around its body. `body` is the height its content needs.
+@derive(Eq, Show)
+pub struct Frame {
+    pub title: str
+    pub about: str
+    pub wide: f32 = MEDIUM
+    pub body: f32
+    /// In reading order: the one that closes first, the one that does it last.
+    pub buttons: Vec<Button>
+}
+
+pub const SMALL: f32 = 384.0
+pub const MEDIUM: f32 = 512.0
+pub const LARGE: f32 = 768.0
+pub const WIDEST: f32 = 1152.0
+
+/// Below this width a dialog is a sheet and its buttons stack.
+pub const SHEET: f32 = 640.0
+
+/// How wide the body of a dialog of `wide` is in this window.
+pub fn room(window: f32, wide: f32, sp: nf.page.theme.Space) -> f32 {
+    let w = if window < SHEET { window } else { wide.min(window - 2.0 * sp.floating_offset) }
+    w - 2.0 * sp.surface_pad - 2.0
+}
+
+/// Where the body's nodes hang from, for the one that takes the keyboard as the dialog opens.
+pub fn body_id() -> ui.Id { inside().child("body").child("content") }
+
+pub fn button_id(text: str) -> ui.Id { inside().child("foot").child(text).child("hit") }
+
+priv fn inside() -> ui.Id { ui.key("nf").child("overlay").child("place").child("line").child("dialog").child("inside") }
+
+@derive(Copy)
+priv struct Measure {
+    room: f32
+    about: f32
+    foot: f32
+    body: f32
+    tall: f32
+    sheet: bool
+}
+
+priv fn measure(f: Frame, sp: nf.page.theme.Space, w: f32, h: f32) -> Measure {
+    let sheet = w < SHEET
+    let room = room(w, f.wide, sp)
+    let about = nf.page.prose.height(f.about, nf.page.theme.TEXT, nf.page.metrics.REGULAR, room)
+    let lines = if f.buttons.is_empty() { 0u64 } else if sheet { f.buttons.len() } else { 1u64 }
+    let foot = lines.to_f32() * sp.control + (if lines > 1u64 { (lines - 1u64).to_f32() * sp.items } else { 0.0 })
+    let around = 2.0 * sp.surface_pad + 2.0 + sp.title.size + sp.group
+        + (if about > 0.0 { about + sp.group } else { 0.0 }) + (if foot > 0.0 { foot + sp.group } else { 0.0 })
+    let most = h - (if sheet { 1.0 } else { 2.0 }) * sp.floating_offset
+    let body = f.body.min((most - around).max(0.0))
+    Measure { room, about, foot, body, tall: around + body, sheet }
+}
+
+/// Draws `f` in the middle of the window. `body` gets a column [[room]] wide.
+pub fn draw(mut v: ui.View<nf.page.Msg>, f: Frame, t: nf.page.theme.Theme, body: |mut ui.View<nf.page.Msg>| -> ()) {
+    let sp = t.space
+    let w = v.width()
+    let h = v.height()
+    let m = measure(f, sp, w, h)
+    let wide = m.room + 2.0 * sp.surface_pad + 2.0
+    let round = t.shape.floating_at(m.tall)
+    let radii = if m.sheet { ui.CornerRadii.new(round, round, 0.0, 0.0) } else { ui.CornerRadii.new(round, round, round, round) }
+    let style = v.style(ui.Style {
+        overlay: true, blocks_input: true, bg: .Some(t.dialog), border_w: 1.0, border: .Some(t.floating_edge()), radii: .Some(radii)
+        shadow_blur: 40.0, shadow_dy: 16.0, shadow_alpha: 0.24
+    })
+    let y = if m.sheet { h - m.tall + 1.0 } else { ((h - m.tall) / 2.0).round() }
+    nf.page.at(mut v, ((w - wide) / 2.0).round(), y) { mut v =>
+        panel(mut v, f, m, t, wide, style, body)
+    }
+}
+
+priv fn panel(mut v: ui.View<nf.page.Msg>, f: Frame, m: Measure, t: nf.page.theme.Theme, wide: f32, style: ui.StyleId, body: |mut ui.View<nf.page.Msg>| -> ()) {
+    let sp = t.space
+    v.stack("dialog", ui.Box { w: .Fixed(wide), h: .Fixed(m.tall), style }) { mut v =>
+        v.describe_dialog()
+        let pad = v.style(ui.Style { pad: ui.Insets.all(sp.surface_pad + 1.0) })
+        v.col("inside", ui.Box { w: .Fill, h: .Fill, gap: sp.group, style: pad }) { mut v =>
+            nf.page.controls.clipped(mut v, "title", f.title, sp.title.size, nf.page.metrics.SEMIBOLD, t.ink, sp.title.size, m.room - sp.control)
+            if m.about > 0.0 { nf.page.prose.draw(mut v, "about", f.about, nf.page.theme.TEXT, nf.page.metrics.REGULAR, t.quiet, m.room) }
+            held(mut v, f, m, sp, body)
+            foot(mut v, f, m, t)
+        }
+        close(mut v, t, wide)
+    }
+}
+
+/// The ring of a control at the body's edge needs a little more than the body itself.
+priv const RING: f32 = 4.0
+
+priv fn held(mut v: ui.View<nf.page.Msg>, f: Frame, m: Measure, sp: nf.page.theme.Space, body: |mut ui.View<nf.page.Msg>| -> ()) {
+    if f.body <= m.body {
+        v.col("body", ui.Box { w: .Fixed(m.room), h: .Fixed(m.body) }) { mut v =>
+            v.col("content", ui.Box { w: .Fixed(m.room), h: .Hug, gap: sp.group }) { mut v => body(mut v) }
+        }
+        return
+    }
+    v.scroll("body", ui.Box { w: .Fixed(m.room + RING), h: .Fixed(m.body) }) { mut v =>
+        v.col("content", ui.Box { w: .Fixed(m.room), h: .Hug, gap: sp.group }) { mut v => body(mut v) }
+    }
+}
+
+priv fn foot(mut v: ui.View<nf.page.Msg>, f: Frame, m: Measure, t: nf.page.theme.Theme) {
+    if f.buttons.is_empty() { return }
+    let sp = t.space
+    if m.sheet {
+        v.col("foot", ui.Box { w: .Fixed(m.room), h: .Fixed(m.foot), gap: sp.items }) { mut v =>
+            for back in 1u64..f.buttons.len() + 1u64 { button(mut v, f.buttons[f.buttons.len() - back], t, .Some(m.room)) }
+        }
+    } else {
+        v.row("foot", ui.Box { w: .Fixed(m.room), h: .Fixed(m.foot), gap: sp.items, justify: .End }) { mut v =>
+            for own in f.buttons { button(mut v, own, t, .None) }
+        }
+    }
+}
+
+priv fn button(mut v: ui.View<nf.page.Msg>, own: Button, t: nf.page.theme.Theme, wide: Option<f32>) {
+    let sp = t.space
+    let round = t.shape.control_at(sp.control)
+    let (skin, ink, pad) = match own.look {
+        .Plain => (nf.page.controls.Skin.outline(t, t.dialog, round), t.ink, sp.control_pad + 1.0),
+        .Primary => (nf.page.controls.Skin.primary(t, round), t.primary_ink, sp.control_pad),
+        .Destructive => (nf.page.controls.Skin.destructive(t, round), if t.dark { t.page } else { t.primary_ink }, sp.control_pad),
+    }
+    let natural = nf.page.controls.text_button_width(own.text, pad)
+    let w = wide ?? natural
+    nf.page.controls.pressable(mut v, own.text, own.text, w, sp.control, skin, own.msg.clone(), 0u8) { mut v =>
+        nf.page.controls.gap_w(mut v, "lead", (w - natural) / 2.0 + pad)
+        nf.page.controls.line(mut v, "text", own.text, nf.page.theme.TEXT.size, nf.page.metrics.MEDIUM, ink, nf.page.theme.TEXT.line)
+    }
+}
+
+/// The cross, centred on the title's line.
+priv fn close(mut v: ui.View<nf.page.Msg>, t: nf.page.theme.Theme, wide: f32) {
+    let sp = t.space
+    let side = sp.control
+    let y = sp.surface_pad + 1.0 + sp.title.size / 2.0 - side / 2.0
+    v.col("corner", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        nf.page.controls.gap_h(mut v, "y", y)
+        v.row("line", ui.Box { w: .Fill, h: .Fixed(side) }) { mut v =>
+            nf.page.controls.gap_w(mut v, "x", wide - 1.0 - (sp.surface_pad - sp.inline) - side)
+            nf.page.controls.icon_button(mut v, "close", "Close", nf.page.icon.X, side, t.quiet, nf.page.controls.Skin.ghost(t, t.dialog, t.shape.control_at(side)), .Close)
+        }
+    }
+}

@@ -4,6 +4,10 @@ namespace nf.page
 pub const WIDE: f32 = 768.0
 priv const TOUCH: f32 = 44.0
 priv const BOTTOM_BAR: f32 = 57.0
+
+pub fn band(mut v: ui.View<Msg>, sp: theme.Space) -> rows.Band {
+    rows.Band { top: sp.topbar(), bottom: v.height() - (if v.width() >= WIDE { 0.0 } else { BOTTOM_BAR }) }
+}
 priv const REGULAR: u8 = metrics.REGULAR
 priv const MEDIUM: u8 = metrics.MEDIUM
 
@@ -272,7 +276,8 @@ priv fn failed(mut v: ui.View<Msg>, t: theme.Theme, why: str, w: f32) {
     }
 }
 
-priv fn unported(mut v: ui.View<Msg>, t: theme.Theme, label: str) {
+/// A screen that is still to come.
+pub fn unported(mut v: ui.View<Msg>, t: theme.Theme, label: str) {
     v.col("unported", ui.Box { w: .Fill, h: .Hug, gap: t.space.group, style: v.style(ui.Style { pad: ui.Insets.all(t.space.section) }) }) { mut v =>
         controls.gap_h(mut v, "lift", 4.0)
         controls.heading(mut v, "title", label, t)
@@ -285,9 +290,14 @@ priv fn content(mut v: ui.View<Msg>, s: State, t: theme.Theme, w: f32) {
         .Waiting => loading(mut v, t, w),
         .Failed(why) => failed(mut v, t, why, w),
         .Ready => {
-            if !(s.screen is .Tasks) { unported(mut v, t, screen_label(s.screen)); return }
-            if s.board is .Some(board) {
-                v.scroll("main", ui.Box { w: .Fill, h: .Fill }) { mut v => tasks_page(mut v, s, board, t, w) }
+            let .Some(board) = s.board else { return }
+            let own = band(mut v, t.space)
+            let h = own.bottom - own.top
+            match s.screen {
+                .Tasks => v.scroll("main", ui.Box { w: .Fill, h: .Fill }) { mut v => tasks_page(mut v, s, board, t, w, h) },
+                .Inbox => inbox.draw(mut v, s, board, t, w, h),
+                .Git => git.draw(mut v, s, board, t, w, h),
+                .Telemetry => telemetry.draw(mut v, s, board, t, w, h),
             }
         }
     }
@@ -320,5 +330,6 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
             }
         }
         overlays(mut v, s, t, w, wide)
+        tips.draw(mut v, s.pieces.tip, t, w)
     }
 }

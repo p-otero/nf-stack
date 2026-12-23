@@ -11,8 +11,10 @@ priv struct Track {
     room: f32
 }
 
+priv const LABEL: f32 = 20.0
+
 priv fn label(mut v: ui.View<Msg>, key: str, text: str, t: theme.Theme) {
-    controls.line(mut v, key, text, 14.0, metrics.MEDIUM, t.ink, 20.0)
+    controls.line(mut v, key, text, 14.0, metrics.MEDIUM, t.ink, LABEL)
 }
 
 priv const VIEW_NAMES: [(TasksView, str); 3] = [(.Board, "Board"), (.Table, "Table"), (.Backlog, "Backlog")]
@@ -83,7 +85,8 @@ priv fn choice(mut v: ui.View<Msg>, s: State, c: Choice, t: theme.Theme, sp: the
     }
 }
 
-priv fn stages_row(mut v: ui.View<Msg>, s: State, list: Vec<model.StageChoice>, t: theme.Theme, sp: theme.Space, room: f32) {
+/// The width of each stage's button, and the ones that fit in each line.
+priv fn stage_lines(list: Vec<model.StageChoice>, sp: theme.Space, room: f32) -> (Vec<f32>, Vec<Vec<u64>>) {
     let lines: Vec<Vec<u64>> = [[]]
     let used: f32 = 0.0
     let widths: Vec<f32> = []
@@ -98,6 +101,11 @@ priv fn stages_row(mut v: ui.View<Msg>, s: State, list: Vec<model.StageChoice>, 
         used += w + sp.inline
         lines[lines.len() - 1u64].push(i)
     }
+    (move widths, move lines)
+}
+
+priv fn stages_row(mut v: ui.View<Msg>, s: State, list: Vec<model.StageChoice>, t: theme.Theme, sp: theme.Space, room: f32) {
+    let (widths, lines) = stage_lines(list, sp, room)
     v.col("stages", ui.Box { w: .Fill, h: .Hug, gap: sp.inline }) { mut v =>
         for at in 0..lines.len() {
             v.row_at("line", at, ui.Box { w: .Fill, h: .Fixed(sp.control_small), gap: sp.inline }) { mut v =>
@@ -131,7 +139,7 @@ priv fn is_picked(s: State, stage: str) -> bool {
     false
 }
 
-priv fn filters_row(mut v: ui.View<Msg>, s: State, board: model.BoardData, t: theme.Theme, sp: theme.Space, room: f32, size: f32) {
+priv fn choices_of(s: State, board: model.BoardData) -> Vec<Choice> {
     let project = model.name_of(board, s.project)
     let choices: Vec<Choice> = []
     let profiles = model.profiles(board, project)
@@ -142,10 +150,22 @@ priv fn filters_row(mut v: ui.View<Msg>, s: State, board: model.BoardData, t: th
     if !models.is_empty() {
         choices.push(Choice { name: "Model", anyone: "Any model", value: s.filters.model.clone(), options: move models, overlay: .Model })
     }
+    move choices
+}
+
+priv fn clear_width(s: State, sp: theme.Space) -> f32 { if s.filters.active() { controls.text_button_width("Clear filters", sp.control_pad) } else { 0.0 } }
+
+/// Whether the search, the selects and the button that clears them share one line.
+priv fn in_one_line(count: f32, clear: f32, sp: theme.Space, room: f32) -> bool {
+    224.0 + count * (160.0 + sp.items) + (if clear > 0.0 { clear + sp.items } else { 0.0 }) <= room
+}
+
+priv fn filters_row(mut v: ui.View<Msg>, s: State, board: model.BoardData, t: theme.Theme, sp: theme.Space, room: f32, size: f32) {
+    let choices = choices_of(s, board)
     let count = choices.len().to_f32()
-    let clear = if s.filters.active() { controls.text_button_width("Clear filters", sp.control_pad) } else { 0.0 }
+    let clear = clear_width(s, sp)
     let extra = if clear > 0.0 { clear + sp.items } else { 0.0 }
-    let together = 224.0 + count * (160.0 + sp.items) + extra <= room
+    let together = in_one_line(count, clear, sp, room)
     let share = if together { (room - extra - count * sp.items) / (2.0 + count) } else { (room - (count - 1.0).max(0.0) * sp.items) / count.max(1.0) }
     let search_w = if together { 2.0 * share } else { room }
     if together {
@@ -186,9 +206,15 @@ priv fn clear_button(mut v: ui.View<Msg>, t: theme.Theme, sp: theme.Space, w: f3
     controls.text_button(mut v, "clear", "Clear filters", "Clear filters", sp.control, sp.control_pad, t.ink, controls.Skin.ghost(t, t.page, t.shape.control_at(sp.control)), .ClearFilters)
 }
 
+priv fn stat_height(sp: theme.Space) -> f32 { 2.0 * sp.surface_pad + 22.0 + sp.inline + sp.title.line.max(sp.display.size) }
+
+/// How many figures share a line.
+priv fn stats_across(room: f32, sp: theme.Space) -> u64 {
+    if room >= 4.0 * 160.0 + 3.0 * sp.section { 4u64 } else if room >= 2.0 * 160.0 + sp.section { 2u64 } else { 1u64 }
+}
+
 priv fn stat(mut v: ui.View<Msg>, key: str, value: str, sentence: bool, w: f32, t: theme.Theme, sp: theme.Space) {
-    let tall = std.num.max(sp.title.line, sp.display.size)
-    let h = 2.0 * sp.surface_pad + 22.0 + sp.inline + tall
+    let h = stat_height(sp)
     let box = v.style(ui.Style {
         bg: .Some(t.stat), border_w: 1.0, border: .Some(t.edge_on(t.page)), radius: t.shape.surface_at(h)
         pad: ui.Insets.all(sp.surface_pad + 1.0)
@@ -204,7 +230,7 @@ priv fn stat(mut v: ui.View<Msg>, key: str, value: str, sentence: bool, w: f32, 
 }
 
 priv fn summary(mut v: ui.View<Msg>, sum: model.Summary, t: theme.Theme, sp: theme.Space, room: f32) {
-    let across: u64 = if room >= 4.0 * 160.0 + 3.0 * sp.section { 4u64 } else if room >= 2.0 * 160.0 + sp.section { 2u64 } else { 1u64 }
+    let across = stats_across(room, sp)
     let w = (room - (across - 1u64).to_f32() * sp.section) / across.to_f32()
     let rated = if sum.rated == 0u64 { "—" } else { "${sum.accepted} of ${sum.rated}" }
     let items: [(str, str, bool); 4] = [
@@ -387,7 +413,8 @@ priv fn draw_lane(mut v: ui.View<Msg>, s: State, board: model.BoardData, lane: L
     }
 }
 
-/// A sideways wheel, or a wheel with Shift, moves the board; the rest moves the page.
+/// A sideways wheel, or a wheel with Shift, moves the board; the rest moves the page. An input
+/// handler is a stop of the Tab key, so there the arrows move it too.
 priv fn slide(track: Track, pan: f32, event: ui.InputEvent) -> ui.Reply<Msg> {
     match event.kind {
         .Wheel { dx, dy, .. } => {
@@ -396,6 +423,8 @@ priv fn slide(track: Track, pan: f32, event: ui.InputEvent) -> ui.Reply<Msg> {
             if by == 0.0 || last == 0.0 { return .Pass }
             .Send(.Pan((pan + by).max(0.0).min(last)))
         }
+        .Key { key: .Left, .. } => .Send(.Pan((pan - scroller.STEP).max(0.0))),
+        .Key { key: .Right, .. } => .Send(.Pan((pan + scroller.STEP).min((track.width - track.room).max(0.0)))),
         _ => .Pass,
     }
 }
@@ -421,7 +450,7 @@ priv fn columns(mut v: ui.View<Msg>, s: State, board: model.BoardData, shown: Ve
             }
         }
     }
-    v.on_input { move event => slide(track, pan, event) }
+    if width > room { v.on_input { move event => slide(track, pan, event) } }
 }
 
 priv fn nothing(mut v: ui.View<Msg>, t: theme.Theme, filtered: bool, room: f32) {
@@ -434,25 +463,42 @@ priv fn nothing(mut v: ui.View<Msg>, t: theme.Theme, filtered: bool, room: f32) 
     }
 }
 
-pub fn tasks_page(mut v: ui.View<Msg>, s: State, board: model.BoardData, t: theme.Theme, w: f32) {
+/// How far under the page's top a view of Tasks starts.
+priv fn above(s: State, board: model.BoardData, stages: Vec<model.StageChoice>, inset: f32, sp: theme.Space, room: f32) -> f32 {
+    let count = choices_of(s, board).len()
+    let clear = clear_width(s, sp)
+    let select = if count > 0u64 { LABEL + sp.inline + sp.control } else { 0.0 }
+    let filters = if in_one_line(count.to_f32(), clear, sp, room) { select.max(sp.control) } else {
+        sp.control + sp.items + select + (if clear > 0.0 { sp.items + sp.control } else { 0.0 })
+    }
+    let (_, lines) = stage_lines(stages, sp, room)
+    let figures = (4u64 / stats_across(room, sp)).to_f32()
+    inset + sp.control + 2.0 * sp.items + filters + lines.len().to_f32() * (sp.control_small + sp.inline) - sp.inline
+        + sp.section + figures * (stat_height(sp) + sp.section)
+}
+
+pub fn tasks_page(mut v: ui.View<Msg>, s: State, board: model.BoardData, t: theme.Theme, w: f32, h: f32) {
     let inset = t.space.section
     let room = w - 2.0 * inset
     let sp = t.space.in_board(room)
     let narrow = v.width() < WIDE
     let project = model.name_of(board, s.project)
     let shown = model.shown(board, project, s.filters)
+    let stages = model.stage_choices(board, project, s.filters)
     let pad = v.style(ui.Style { pad: ui.Insets.all(inset) })
     v.col("tasks", ui.Box { w: .Fixed(w), h: .Hug, gap: sp.section, style: pad }) { mut v =>
         v.col("toolbar", ui.Box { w: .Fill, h: .Hug, gap: sp.items }) { mut v =>
             title_row(mut v, s, t, sp)
             filters_row(mut v, s, board, t, sp, room, if narrow { 16.0 } else { 14.0 })
-            stages_row(mut v, s, model.stage_choices(board, project, s.filters), t, sp, room)
+            stages_row(mut v, s, stages, t, sp, room)
         }
         summary(mut v, model.summarize(board, shown), t, sp, room)
-        if !(s.tasks_view is .Board) {
-            controls.line(mut v, "later", "This view is not in Blood yet.", 14.0, metrics.REGULAR, t.quiet, 20.0)
+        if s.tasks_view is .Backlog {
+            tasks_backlog.draw(mut v, s, board, shown, t, sp, room)
         } else if shown.is_empty() {
             nothing(mut v, t, s.filters.active(), room)
+        } else if s.tasks_view is .Table {
+            tasks_table.draw(mut v, s, board, shown, t, sp, room, h - above(s, board, stages, inset, sp, room) - inset)
         } else {
             columns(mut v, s, board, shown, t, sp, room, narrow)
         }

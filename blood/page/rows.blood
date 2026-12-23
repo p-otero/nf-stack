@@ -1,0 +1,70 @@
+/// The keyboard of rows one below the other: arrows, j and k, Home, End and the page keys.
+namespace nf.page.rows
+
+/// The rows and where they are. `scope` holds one node per name, whose press target is `hit`.
+/// `area` is the scroll area they move in; without one the page itself scrolls.
+pub struct Walk {
+    pub scope: ui.Id
+    pub names: Vec<str>
+    pub area: Option<nf.page.scroller.Area>
+    pub rows: nf.page.scroller.Rows
+    pub from: nf.page.scroller.Offset
+    pub page: u64
+    pub band: Band
+}
+
+priv fn target(w: Walk, at: u64, key: ui.KeyIn) -> Option<u64> {
+    let last = w.names.len() - 1u64
+    match key {
+        .Down | .Char { ch: 'j' } => .Some(std.num.min(at + 1u64, last)),
+        .Up | .Char { ch: 'k' } => .Some(if at > 0u64 { at - 1u64 } else { 0u64 }),
+        .Home => .Some(0u64),
+        .End => .Some(last),
+        .PageDown => .Some(std.num.min(at + w.page, last)),
+        .PageUp => .Some(if at > w.page { at - w.page } else { 0u64 }),
+        _ => .None,
+    }
+}
+
+/// A wheel goes only to the nearest input handler, so a row hands it to its area.
+pub fn answer(w: Walk, at: u64, event: ui.InputEvent) -> ui.Reply<nf.page.Msg> {
+    if event.kind is .Wheel { .. } && w.area is .Some(area) { return nf.page.scroller.wheel(area, w.from, event) }
+    let .Key { key, .. } = event.kind else { return .Pass }
+    if event.mods.cmd || event.mods.ctrl || event.mods.opt { return .Pass }
+    if w.area is .Some(area) {
+        let by: f32 = if key is .Left { 0.0 - nf.page.scroller.STEP } else if key is .Right { nf.page.scroller.STEP } else { 0.0 }
+        let to = area.within(nf.page.scroller.Offset { x: w.from.x + by, y: w.from.y })
+        if to != w.from { return .Send(.Piece(.Scroll("${area.name}", to))) }
+    }
+    let .Some(next) = target(w, at, key) else { return .Pass }
+    let to = nearest(w, at, next, event.rect.y)
+    if to == at { return .Pass }
+    let name = match w.area { .Some(area) => area.name.clone(), .None => "" }
+    .Send(.Piece(.Land(name, w.landing(to), w.scope.child(w.names[to]).child("hit"))))
+}
+
+priv fn Walk.landing(w: Walk, to: u64) -> nf.page.scroller.Offset {
+    match w.area { .Some(area) => area.reveal(w.from, w.rows.tops[to], w.rows.tops[to + 1u64]), .None => w.from }
+}
+
+/// The row at `next`, or the last one before it that the window shows. A control out of sight
+/// cannot take the keyboard and nothing brings it into view: focusing it would lose the focus.
+priv fn nearest(w: Walk, at: u64, next: u64, y: f32) -> u64 {
+    let to = next
+    while to != at {
+        let top = y + w.rows.tops[to] - w.rows.tops[at] - (w.landing(to).y - w.from.y)
+        if top < w.band.bottom - 1.0 && top + w.rows.tops[to + 1u64] - w.rows.tops[to] > w.band.top + 1.0 { return to }
+        to = if to > at { to - 1u64 } else { to + 1u64 }
+    }
+    at
+}
+
+/// The part of the window that the page has between its bars.
+@derive(Copy)
+pub struct Band {
+    pub top: f32
+    pub bottom: f32
+}
+
+/// How many rows a page key moves in `view` points: one is left in sight.
+pub fn page(view: f32, row: f32) -> u64 { std.num.max((view / row).floor().to_u64(), 2u64) - 1u64 }

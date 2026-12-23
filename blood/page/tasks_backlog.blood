@@ -1,0 +1,227 @@
+/// What waits before the board: proposals, and to-do tasks that another task holds back.
+namespace nf.page.tasks_backlog
+
+@derive(Eq, Show)
+pub struct Group {
+    pub title: str
+    pub tasks: Vec<u64>
+}
+
+pub fn groups(board: nf.page.model.BoardData, shown: Vec<u64>) -> Vec<Group> {
+    let proposed: Vec<u64> = []
+    let waiting: Vec<u64> = []
+    for at in shown {
+        let task = board.tasks[at].clone()
+        if task.status is .Proposed { proposed.push(at) }
+        if task.status is .Todo && !nf.page.model.is_ready(task) { waiting.push(at) }
+    }
+    let out: Vec<Group> = []
+    if !proposed.is_empty() { out.push(Group { title: "Proposed", tasks: move proposed }) }
+    if !waiting.is_empty() { out.push(Group { title: "Not ready", tasks: move waiting }) }
+    move out
+}
+
+priv const REGULAR: u8 = nf.page.metrics.REGULAR
+priv const MEDIUM: u8 = nf.page.metrics.MEDIUM
+priv const MARK: f32 = 16.0
+priv const LINE: f32 = 20.0
+priv const MAIN: f32 = 160.0
+priv const TITLE_ROOM: f32 = 128.0
+/// `letter-spacing` of the labels over a group, against their size.
+priv const TRACKING: f32 = 0.12
+
+/// A row measured, so that the box around the list knows its height.
+priv struct Plan {
+    task: u64
+    h: f32
+    top: f32
+    title: Vec<str>
+    main: f32
+    text: f32
+    stage_beside: bool
+    chips: Vec<(str, f32, u64)>
+    chip_lines: u64
+    trail: f32
+    command: str
+    below: bool
+}
+
+priv fn id_width(task: nf.contracts.TaskView, sp: nf.page.theme.Space) -> f32 {
+    MARK + sp.inline + nf.page.metrics.width(task.id, sp.caption.size, nf.page.metrics.MONO)
+}
+
+priv fn stage_of(board: nf.page.model.BoardData, task: nf.contracts.TaskView) -> Option<(str, nf.page.theme.Tone, Option<str>)> {
+    let .Some(location) = task.location else { return .None }
+    for stage in board.stages {
+        if stage.id == location.stage { return .Some(("${stage.label}", nf.page.theme.Tone.of(stage.tone ?? ""), location.href.clone())) }
+    }
+    .Some(("${location.stage}", .Neutral, location.href.clone()))
+}
+
+priv fn when(task: nf.contracts.TaskView, now_ms: i64) -> str { nf.page.model.ago(task.updatedAt, now_ms) }
+
+priv fn plan(s: nf.page.State, board: nf.page.model.BoardData, at: u64, room: f32, sp: nf.page.theme.Space) -> Plan {
+    let task = board.tasks[at].clone()
+    let trail = if task.attempts.is_empty() { nf.page.metrics.width(when(task, s.now_ms), sp.caption.size, REGULAR) } else { LINE }
+    let command = "nf task approve ${task.id}"
+    let actions = nf.page.marks.code_width(command, sp) + sp.inline + sp.control_small
+    let below = MAIN + sp.items + trail + sp.items + actions > room
+    let main = room - trail - sp.items - (if below { 0.0 } else { actions + sp.items })
+    let text = main - id_width(task, sp) - sp.items
+    let stage = match stage_of(board, task) { .Some((label, _, _)) => nf.page.marks.pill_width(label, true, sp), .None => 0.0 }
+    let beside = stage > 0.0 && TITLE_ROOM + sp.items + stage <= text
+    let title = nf.page.metrics.wrap(task.title, sp.body.size, MEDIUM, text - (if beside { stage + sp.items } else { 0.0 }), 2u64)
+    let chips: Vec<(str, f32, u64)> = []
+    let line: u64 = 0u64
+    let used: f32 = 0.0
+    if task.labels is .Some(labels) {
+        for label in labels {
+            let w = nf.page.marks.chip_width(label, sp).min(text)
+            if used > 0.0 && used + w > text + 0.01 { line += 1u64; used = 0.0 }
+            used += w + sp.inline
+            chips.push(("$label", w, line))
+        }
+    }
+    let chip_lines = if chips.is_empty() { 0u64 } else { line + 1u64 }
+    let top = title.len().to_f32() * sp.body.line
+    let words = top.max(if beside { nf.page.marks.PILL } else { 0.0 }) + (if stage > 0.0 && !beside { sp.inline + nf.page.marks.PILL } else { 0.0 })
+        + chip_lines.to_f32() * (sp.inline + nf.page.marks.CHIP)
+    let first = words.max(LINE).max(if below { 0.0 } else { sp.control_small })
+    let h = 2.0 * sp.item_pad_y + first + (if below { sp.items + sp.control_small } else { 0.0 })
+    Plan { task: at, h, top: first, title: move title, main, text, stage_beside: beside, chips: move chips, chip_lines, trail, command: move command, below }
+}
+
+pub fn draw(mut v: ui.View<nf.page.Msg>, s: nf.page.State, board: nf.page.model.BoardData, shown: Vec<u64>, t: nf.page.theme.Theme, sp: nf.page.theme.Space, room: f32) {
+    let groups = groups(board, shown)
+    if groups.is_empty() {
+        v.col("backlog-empty", ui.Box { w: .Fixed(room), h: .Fixed(LINE + 2.0 * sp.surface_pad), align: .Center, justify: .Center }) { mut v =>
+            nf.page.controls.line(mut v, "text", "Nothing in the backlog.", nf.page.theme.TEXT.size, REGULAR, t.quiet, LINE)
+        }
+        return
+    }
+    let inner = room - 2.0 - 2.0 * sp.inline
+    let plans: Vec<Vec<Plan>> = []
+    let names: Vec<str> = []
+    let tops: Vec<f32> = []
+    let h = 2.0 + 2.0 * sp.inline
+    for i in 0..groups.len() {
+        let own: Vec<Plan> = []
+        h += (if i > 0u64 { sp.inline + sp.group } else { 0.0 }) + nf.page.theme.META.line + sp.inline
+        for at in groups[i].tasks {
+            let row = plan(s, board, at, inner - 2.0 * sp.item_pad_x, sp)
+            tops.push(h)
+            h += row.h
+            names.push("${board.tasks[at].id}")
+            own.push(move row)
+        }
+        plans.push(move own)
+    }
+    tops.push(h)
+    let base = t.card_on(t.page)
+    let style = v.style(ui.Style { bg: .Some(base), border_w: 1.0, border: .Some(t.edge_on(t.page)), radius: t.shape.surface_at(h), pad: ui.Insets.all(sp.inline + 1.0) })
+    v.col("backlog", ui.Box { w: .Fixed(room), h: .Fixed(h), style }) { mut v =>
+        v.describe(0u8, "Backlog")
+        let page = nf.page.rows.page(v.height(), plans[0][0].h)
+        let walk = nf.page.rows.Walk { scope: v.scope_id(), names: names.clone(), area: .None, rows: nf.page.scroller.Rows { tops: move tops }, from: nf.page.scroller.Offset {}, page, band: nf.page.band(mut v, sp) }
+        let i: u64 = 0u64
+        for g in 0..groups.len() {
+            if g > 0u64 { nf.page.controls.gap_h(mut v, "apart$g", sp.inline + sp.group) }
+            label(mut v, "label$g", groups[g], t, sp)
+            nf.page.controls.gap_h(mut v, "under$g", sp.inline)
+            for own in plans[g] {
+                row(mut v, s, board, own, i, walk, inner, t, base, sp)
+                i += 1u64
+            }
+        }
+    }
+}
+
+priv fn label(mut v: ui.View<nf.page.Msg>, key: str, group: Group, t: nf.page.theme.Theme, sp: nf.page.theme.Space) {
+    let kind = nf.page.theme.META
+    let text = "${nf.domain.js_upper(group.title)} ${group.tasks.len()}"
+    v.row(key, ui.Box { w: .Fill, h: .Fixed(kind.line) }) { mut v =>
+        nf.page.controls.gap_w(mut v, "lead", sp.item_pad_x)
+        nf.page.controls.hidden(mut v, "name", "${group.title}, ${group.tasks.len()}")
+        v.row("letters", ui.Box { w: .Hug, h: .Fill, gap: TRACKING * kind.size }) { mut v =>
+            v.decorative()
+            for i in 0..text.len { nf.page.controls.line(mut v, "letter$i", text[i..i + 1u64], kind.size, MEDIUM, t.quiet, kind.line) }
+        }
+    }
+}
+
+priv fn row(
+    mut v: ui.View<nf.page.Msg>, s: nf.page.State, board: nf.page.model.BoardData, p: Plan, at: u64, walk: nf.page.rows.Walk
+    w: f32, t: nf.page.theme.Theme, base: ui.Color, sp: nf.page.theme.Space,
+) {
+    let task = board.tasks[p.task].clone()
+    v.stack(task.id, ui.Box { w: .Fixed(w), h: .Fixed(p.h) }) { mut v =>
+        let skin = nf.page.controls.Skin { fill: base, hover: nf.page.theme.over(base, t.muted, 0.6), radius: t.shape.control_at(p.h) }
+        v.button_box("hit", "Open ${task.id} ${task.title}", .Fill, .Fill, v.style(skin.style()), .Task("${task.id}"))
+        v.on_input { move event => nf.page.rows.answer(walk, at, event) }
+        let pad = v.style(ui.Style { pad: ui.Insets { left: sp.item_pad_x, right: sp.item_pad_x, top: sp.item_pad_y, bottom: sp.item_pad_y } })
+        v.col("face", ui.Box { w: .Fill, h: .Fill, gap: sp.items, style: pad }) { mut v =>
+            v.row("first", ui.Box { w: .Fill, h: .Fixed(p.top), gap: sp.items }) { mut v =>
+                body(mut v, board, task, p, t, base, sp)
+                v.row("trail", ui.Box { w: .Fixed(p.trail), h: .Fill, align: .Center }) { mut v =>
+                    if task.attempts.is_empty() {
+                        nf.page.controls.line(mut v, "when", when(task, s.now_ms), sp.caption.size, REGULAR, t.quiet, sp.caption.line)
+                    } else {
+                        nf.page.agent.avatar(mut v, t, base, match nf.page.model.active_attempt(task) { .Some(own) => .Some(task.attempts[own].clone()), .None => .None })
+                    }
+                }
+                if !p.below { v.col("actions", ui.Box { w: .Hug, h: .Fill, justify: .Center }) { mut v => copy(mut v, s, p.command, t, base, sp) } }
+            }
+            if p.below { copy(mut v, s, p.command, t, base, sp) }
+        }
+    }
+}
+
+priv fn body(mut v: ui.View<nf.page.Msg>, board: nf.page.model.BoardData, task: nf.contracts.TaskView, p: Plan, t: nf.page.theme.Theme, base: ui.Color, sp: nf.page.theme.Space) {
+    v.row("main", ui.Box { w: .Fixed(p.main), h: .Hug, gap: sp.items }) { mut v =>
+        v.row("id", ui.Box { w: .Fixed(id_width(task, sp)), h: .Fixed(LINE), align: .Center, gap: sp.inline }) { mut v =>
+            v.stack("mark", ui.Box { w: .Fixed(MARK), h: .Fixed(MARK) }) { mut v =>
+                nf.page.controls.glyph(mut v, "icon", nf.page.marks.status_mark(task.status), MARK, nf.page.marks.status_ink(t, task.status))
+                nf.page.controls.hidden(mut v, "name", nf.page.model.status_label(task.status))
+            }
+            nf.page.controls.line(mut v, "text", task.id, sp.caption.size, nf.page.metrics.MONO, t.quiet, sp.caption.line)
+        }
+        v.col("words", ui.Box { w: .Fixed(p.text), h: .Hug, gap: sp.inline }) { mut v =>
+            v.row("top", ui.Box { w: .Fill, h: .Hug, gap: sp.items }) { mut v =>
+                v.col("title", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                    v.decorative()
+                    for i in 0..p.title.len() { nf.page.controls.line(mut v, "line$i", p.title[i], sp.body.size, MEDIUM, t.ink, sp.body.line) }
+                }
+                if p.stage_beside { stage(mut v, board, task, t, sp) }
+            }
+            if !p.stage_beside { stage(mut v, board, task, t, sp) }
+            for line in 0..p.chip_lines {
+                v.row_at("chips", line, ui.Box { w: .Fill, h: .Fixed(nf.page.marks.CHIP), gap: sp.inline }) { mut v =>
+                    for i in 0..p.chips.len() {
+                        let (text, w, own) = p.chips[i].clone()
+                        if own == line { nf.page.marks.chip(mut v, "chip$i", w, text, t, base, sp) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn stage(mut v: ui.View<nf.page.Msg>, board: nf.page.model.BoardData, task: nf.contracts.TaskView, t: nf.page.theme.Theme, sp: nf.page.theme.Space) {
+    let .Some((label, tone, href)) = stage_of(board, task) else { return }
+    let w = nf.page.marks.pill_width(label, true, sp)
+    match href {
+        .Some(link) => nf.page.marks.link_pill(mut v, "stage", "$label: open", w, label, t.tint(tone), true, t, sp, .Link("$link")),
+        .None => nf.page.marks.pill(mut v, "stage", w, label, t.tint(tone), true, t, sp),
+    }
+}
+
+/// The command in a box and a button that copies it, which says so for a moment.
+priv fn copy(mut v: ui.View<nf.page.Msg>, s: nf.page.State, text: str, t: nf.page.theme.Theme, base: ui.Color, sp: nf.page.theme.Space) {
+    let side = sp.control_small
+    let done = s.pieces.copied == text
+    v.row("command", ui.Box { w: .Hug, h: .Fixed(side), align: .Center, gap: sp.inline }) { mut v =>
+        nf.page.marks.code(mut v, "code", nf.page.marks.code_width(text, sp), text, t, base, sp)
+        let skin = nf.page.controls.Skin.outline(t, base, t.shape.control_at(side))
+        nf.page.controls.icon_button(mut v, "copy", if done { "Copied $text" } else { "Copy $text" }, if done { nf.page.icon.CHECK } else { nf.page.icon.COPY }, side, if done { t.tint(.Success).solid } else { t.ink }, skin, .Piece(.Copy("$text")), 0u8, 14.0)
+    }
+}

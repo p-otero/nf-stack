@@ -1,0 +1,335 @@
+/// Text on several lines. `pkg/ui` edits one line only, so a real field takes the typing, the input
+/// methods and the clipboard, and this draws its text wrapped, with its own caret and selection.
+/// The field is a sliver at the caret: the browser writes in it whatever its colours say, and
+/// input methods open their list beside it. Inside the field a line break is `metrics.BREAK`, as a field keeps none.
+namespace nf.page.area
+
+pub struct Draft {
+    field: ui.TextField = ui.TextField {}
+    pub focused: bool = false
+    dragging: bool = false
+}
+
+@derive(Copy, Eq, Show)
+pub enum Operation { Select, Type, Commit, Paste, Backspace, Delete, Cut, Undo, Redo }
+
+/// One change as the field reports it.
+@derive(Eq, Show)
+pub struct Change {
+    pub operation: Operation
+    pub anchor: u64
+    pub caret: u64
+    pub text: str
+    pub time_ns: u64
+    pub basis: Option<u64>
+}
+
+@derive(Eq, Show)
+pub enum Act {
+    Edit(Change)
+    Place(u64, u64)
+    Grab(u64, u64, ui.Id)
+    Return(ui.Id)
+    Release
+    Break
+    Focus(bool)
+}
+
+priv fn change_of(change: ui.FieldChange) -> Change {
+    let operation: Operation = match change.operation {
+        .Select => .Select,
+        .Type => .Type,
+        .Commit => .Commit,
+        .Paste => .Paste,
+        .Backspace => .Backspace,
+        .ForwardDelete => .Delete,
+        .Cut => .Cut,
+        .Undo => .Undo,
+        .Redo => .Redo,
+    }
+    Change { operation, anchor: change.selection.anchor, caret: change.selection.caret, text: change.text.clone(), time_ns: change.time_ns, basis: change.basis }
+}
+
+priv fn Change.field(c: Change) -> ui.FieldChange {
+    let operation: ui.FieldOperation = match c.operation {
+        .Select => .Select,
+        .Type => .Type,
+        .Commit => .Commit,
+        .Paste => .Paste,
+        .Backspace => .Backspace,
+        .Delete => .ForwardDelete,
+        .Cut => .Cut,
+        .Undo => .Undo,
+        .Redo => .Redo,
+    }
+    ui.FieldChange { operation, selection: ui.FieldSelection { anchor: c.anchor, caret: c.caret }, text: held(c.text), time_ns: c.time_ns, basis: c.basis }
+}
+
+priv fn break_text() -> str { std.text.from_scalar(nf.page.metrics.BREAK) }
+
+/// `text` as the field holds it.
+priv fn held(text: str) -> str { text.replace("\r\n", "\n").replace("\n", break_text()) }
+
+pub fn Draft.of(text: str) -> Draft {
+    let out = Draft {}
+    out.field.set(held(text))
+    move out
+}
+
+priv fn Draft.text_between(d: Draft, from: u64, to: u64) -> str { d.field.value[from..to].clone() }
+
+pub fn Draft.selected(d: Draft) -> str {
+    let own = d.field.selection
+    let text = d.text_between(std.num.min(own.anchor, own.caret), std.num.max(own.anchor, own.caret))
+    text.replace(break_text(), "\n")
+}
+
+pub fn Draft.text(d: Draft) -> str { d.field.value.replace(break_text(), "\n") }
+
+pub fn Draft.on(mut d: Draft, move act: Act, mut cmds: ui.Cmds<nf.page.Msg>) {
+    match move act {
+        .Edit(change) => { let _ = d.field.apply_change(change.field()) }
+        .Place(anchor, caret) => d.field.select(anchor, caret),
+        .Grab(anchor, caret, field) => {
+            d.field.select(anchor, caret)
+            d.dragging = true
+            cmds.focus(field)
+        }
+        .Return(field) => cmds.focus(field),
+        .Release => d.dragging = false,
+        .Break => { let _ = d.field.paste(break_text()) }
+        .Focus(focused) => d.focused = focused,
+    }
+}
+
+/// How a text area looks and what it is called. `name` is where `pieces` keeps what is written.
+@derive(Eq, Show)
+pub struct Spec {
+    pub name: str
+    /// The control that the Tab key goes to from here.
+    pub after: ui.Id
+    pub label: str
+    pub hint: str
+    pub w: f32
+    pub least: f32 = 80.0
+    pub wrong: bool = false
+}
+
+priv const MOST_LINES: u64 = 10u64
+priv const FACE: u8 = nf.page.metrics.REGULAR
+
+priv fn room(spec: Spec, sp: nf.page.theme.Space) -> f32 { spec.w - 2.0 * sp.control_pad - 2.0 }
+
+priv fn lines_of(d: Option<u64>, s: nf.page.State, spec: Spec, sp: nf.page.theme.Space, kind: nf.page.theme.Type) -> Vec<nf.page.metrics.Span> {
+    match d {
+        .Some(at) => nf.page.metrics.lines(s.pieces.drafts[at].1.field.value, kind.size, FACE, room(spec, sp)),
+        .None => [nf.page.metrics.Span { from: 0u64, to: 0u64 }],
+    }
+}
+
+priv fn draft_of(s: nf.page.State, name: str) -> Option<u64> {
+    for i in 0..s.pieces.drafts.len() { if s.pieces.drafts[i].0 == name { return .Some(i) } }
+    .None
+}
+
+/// The area grows with its text up to ten lines, and then follows the caret.
+pub fn height(s: nf.page.State, spec: Spec, sp: nf.page.theme.Space, kind: nf.page.theme.Type) -> f32 {
+    let count = std.num.min(lines_of(draft_of(s, spec.name), s, spec, sp, kind).len(), MOST_LINES)
+    (count.to_f32() * kind.line + 2.0 * sp.item_pad_y + 2.0).max(spec.least)
+}
+
+pub fn field_id(scope: ui.Id, name: str) -> ui.Id { scope.child(name).child("seat").child("field") }
+
+/// What one frame of the area knows, for its keys and its pointer.
+priv struct Sight {
+    id: ui.Id
+    after: ui.Id
+    name: str
+    text: str
+    lines: Vec<nf.page.metrics.Span>
+    anchor: u64
+    caret: u64
+    first: u64
+    kind: nf.page.theme.Type
+    left: f32
+    top: f32
+}
+
+priv fn line_at(lines: Vec<nf.page.metrics.Span>, at: u64) -> u64 {
+    for back in 1u64..lines.len() + 1u64 {
+        let i = lines.len() - back
+        if lines[i].from <= at { return i }
+    }
+    0u64
+}
+
+priv fn Sight.x_of(g: Sight, at: u64) -> f32 {
+    let line = g.lines[line_at(g.lines, at)]
+    nf.page.metrics.width(g.text[line.from..std.num.min(at, line.to)], g.kind.size, FACE)
+}
+
+priv fn Sight.caret_at(g: Sight) -> (f32, f32) {
+    let row = line_at(g.lines, g.caret) - g.first
+    (g.left + g.x_of(g.caret), g.top + row.to_f32() * g.kind.line)
+}
+
+/// The place in line `i` nearest to `x`.
+priv fn Sight.near(g: Sight, i: u64, x: f32) -> u64 {
+    let line = g.lines[i]
+    let at = line.from
+    let before: f32 = 0.0
+    while at < line.to {
+        let next = g.text.next_grapheme(at)
+        let after = nf.page.metrics.width(g.text[line.from..next], g.kind.size, FACE)
+        if x < (before + after) / 2.0 { break }
+        before = after
+        at = next
+    }
+    at
+}
+
+priv fn Sight.pointed(g: Sight, x: f32, y: f32) -> u64 {
+    let row = ((y - g.top) / g.kind.line).floor().max(0.0).to_u64() + g.first
+    g.near(std.num.min(row, g.lines.len() - 1u64), x - g.left)
+}
+
+priv fn Sight.place(g: Sight, at: u64, extend: bool) -> ui.Reply<nf.page.Msg> {
+    .Send(.Piece(.Write("${g.name}", .Place(if extend { g.anchor } else { at }, at))))
+}
+
+/// The keys that depend on where lines break; the field answers the others.
+priv fn Sight.pressed(g: Sight, key: ui.KeyIn, mods: ui.Mods) -> ui.Reply<nf.page.Msg> {
+    let line = line_at(g.lines, g.caret)
+    let whole = mods.cmd || mods.ctrl
+    match key {
+        .Tab => if mods.shift || whole { .Pass } else { .Send(.Focus(g.after)) },
+        .Enter => if whole { .Pass } else { .Send(.Piece(.Write("${g.name}", .Break))) },
+        .Up => g.place(if line == 0u64 { 0u64 } else { g.near(line - 1u64, g.x_of(g.caret)) }, mods.shift),
+        .Down => g.place(if line + 1u64 == g.lines.len() { g.text.len } else { g.near(line + 1u64, g.x_of(g.caret)) }, mods.shift),
+        .Home => g.place(if whole { 0u64 } else { g.lines[line].from }, mods.shift),
+        .End => g.place(if whole { g.text.len } else { g.lines[line].to }, mods.shift),
+        _ => .Pass,
+    }
+}
+
+/// What hears the pointer is a stop of the Tab key too: the paper comes after its field and gives
+/// the keyboard back to it, and the field sends Tab past the paper.
+priv fn Sight.answer(g: Sight, held: bool, event: ui.InputEvent) -> ui.Reply<nf.page.Msg> {
+    match event.kind {
+        .Down { button: .Left, clicks } => {
+            let at = g.pointed(event.x, event.y)
+            let (from, to) = if clicks > 2u32 { line_around(g.text, at) } else if clicks == 2u32 { word_at(g.text, at) } else { (if event.mods.shift { g.anchor } else { at }, at) }
+            .Send(.Piece(.Write("${g.name}", .Grab(from, to, g.id))))
+        }
+        .Up { .. } | .Cancel => if held { .Send(.Piece(.Write("${g.name}", .Release))) } else { .Pass },
+        .Move => if held { g.place(g.pointed(event.x, event.y), true) } else { .Pass },
+        .Focus => .Send(.Piece(.Write("${g.name}", .Return(g.id)))),
+        _ => .Pass,
+    }
+}
+
+priv fn Sight.typed(g: Sight, event: ui.InputEvent) -> ui.Reply<nf.page.Msg> {
+    match event.kind {
+        .Key { key, .. } => g.pressed(key, event.mods),
+        .Focus => .Send(.Piece(.Write("${g.name}", .Focus(true)))),
+        .Blur => .Send(.Piece(.Write("${g.name}", .Focus(false)))),
+        _ => .Pass,
+    }
+}
+
+priv fn word_at(text: str, at: u64) -> (u64, u64) {
+    let from = at
+    let to = at
+    while from > 0u64 && text.byte(from - 1u64) != 32u8 && !broken_before(text, from) { from -= 1u64 }
+    while to < text.len && text.byte(to) != 32u8 && nf.page.metrics.break_at(text, to) == 0u64 { to += 1u64 }
+    (from, to)
+}
+
+priv fn line_around(text: str, at: u64) -> (u64, u64) {
+    let from = at
+    let to = at
+    while from > 0u64 && !broken_before(text, from) { from -= 1u64 }
+    while to < text.len && nf.page.metrics.break_at(text, to) == 0u64 { to += 1u64 }
+    (from, to)
+}
+
+priv fn broken_before(text: str, at: u64) -> bool { at >= 3u64 && nf.page.metrics.break_at(text, at - 3u64) == 3u64 }
+
+/// The text area. Its field, which takes the keyboard, is [[field_id]].
+pub fn draw(mut v: ui.View<nf.page.Msg>, s: nf.page.State, spec: Spec, t: nf.page.theme.Theme, kind: nf.page.theme.Type) {
+    let sp = t.space
+    let h = height(s, spec, sp, kind)
+    let empty = Draft {}
+    let id = field_id(v.scope_id(), spec.name)
+    let at = draft_of(s, spec.name)
+    let g = match at {
+        .Some(i) => sight(id, s.pieces.drafts[i].1, spec, sp, kind),
+        .None => sight(id, empty, spec, sp, kind),
+    }
+    let focused = at is .Some(i) && s.pieces.drafts[i].1.focused
+    let held = at is .Some(i) && s.pieces.drafts[i].1.dragging
+    let edge = if spec.wrong { t.tint(.Destructive).solid } else if focused { t.ring } else { t.input_on(t.dialog) }
+    v.stack(spec.name, ui.Box { w: .Fixed(spec.w), h: .Fixed(h) }) { mut v =>
+        let round = t.shape.choice_at(h)
+        v.rect("frame", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(t.field_on(t.dialog)), border_w: 1.0, border: .Some(edge), radius: round }) })
+        v.decorative()
+        let clear = v.style(ui.Style {
+            font: ui.Font.sized(kind.size, FACE), color: .Some(ui.Color.clear()), caret_ink: .Some(ui.Color.clear())
+            bg: .Some(ui.Color.clear()), radius: round, pad: ui.Insets.zero(), skip_text_measure: true
+        })
+        let (x, y) = g.caret_at()
+        v.col("seat", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { pad: ui.Insets { left: x, right: 0.0, top: y, bottom: 0.0 } }) }) { mut v =>
+            let field = ui.FieldSpec { w: .Fixed(1.0), h: .Fixed(kind.line), style: clear }
+            match at {
+                .Some(i) => v.text_field("field", spec.label, s.pieces.drafts[i].1.field, field) { move change => .Piece(.Write("${spec.name}", .Edit(change_of(change)))) },
+                .None => v.text_field("field", spec.label, empty.field, field) { move change => .Piece(.Write("${spec.name}", .Edit(change_of(change)))) },
+            }
+            v.on_input { move event => g.typed(event) }
+        }
+        face(mut v, g, spec.hint, t, focused)
+        v.on_input { move event => g.answer(held, event) }
+    }
+}
+
+priv fn sight(id: ui.Id, d: Draft, spec: Spec, sp: nf.page.theme.Space, kind: nf.page.theme.Type) -> Sight {
+    let lines = nf.page.metrics.lines(d.field.value, kind.size, FACE, room(spec, sp))
+    let row = line_at(lines, d.field.selection.caret)
+    Sight {
+        id, after: spec.after, name: "${spec.name}", text: d.field.value.clone(), first: if row >= MOST_LINES { row + 1u64 - MOST_LINES } else { 0u64 }, lines: move lines
+        anchor: d.field.selection.anchor, caret: d.field.selection.caret, kind, left: sp.control_pad + 1.0, top: sp.item_pad_y + 1.0
+    }
+}
+
+priv fn face(mut v: ui.View<nf.page.Msg>, g: Sight, hint: str, t: nf.page.theme.Theme, focused: bool) {
+    let pad = v.style(ui.Style { pad: ui.Insets { left: g.left, right: g.left, top: g.top, bottom: g.top } })
+    v.col("face", ui.Box { w: .Fill, h: .Fill, style: pad }) { mut v =>
+        v.decorative()
+        for i in g.first..std.num.min(g.lines.len(), g.first + MOST_LINES) {
+            written(mut v, g, i, hint, t, focused)
+        }
+    }
+}
+
+priv fn bar(mut v: ui.View<nf.page.Msg>, x: f32, w: f32, fill: ui.Color) {
+    nf.page.controls.gap_w(mut v, "before", x)
+    v.rect("bar", ui.Box { w: .Fixed(w), h: .Fill, style: v.style(ui.Style { bg: .Some(fill) }) })
+}
+
+priv fn written(mut v: ui.View<nf.page.Msg>, g: Sight, i: u64, hint: str, t: nf.page.theme.Theme, focused: bool) {
+    let line = g.lines[i]
+    let low = std.num.min(g.anchor, g.caret)
+    let high = std.num.max(g.anchor, g.caret)
+    let from = std.num.max(low, line.from)
+    let to = std.num.min(high, line.to)
+    v.stack_at("line", i, ui.Box { w: .Fill, h: .Fixed(g.kind.line) }) { mut v =>
+        if focused && from < to {
+            let across = nf.page.metrics.width(g.text[from..to], g.kind.size, FACE)
+            v.row("picked", ui.Box { w: .Fill, h: .Fill }) { mut v => bar(mut v, g.x_of(from), across, nf.page.theme.over(t.field_on(t.dialog), t.ink, 0.2)) }
+        }
+        if focused && line_at(g.lines, g.caret) == i {
+            v.row("caret", ui.Box { w: .Fill, h: .Fill }) { mut v => bar(mut v, g.x_of(g.caret), 1.0, t.ink) }
+        }
+        if g.text == "" { nf.page.controls.line(mut v, "hint", hint, g.kind.size, FACE, t.quiet, g.kind.line) }
+        else { nf.page.controls.line(mut v, "text", g.text[line.from..line.to], g.kind.size, FACE, t.ink, g.kind.line) }
+    }
+}
