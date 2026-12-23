@@ -184,11 +184,13 @@ Hora local del 2026-12-23. La espera se cuenta aparte.
 | 3j. Telemetry | 13:09 | 13:54 | 45 min | Un subagente Opus |
 | 3k. Peticiones de la página al servidor y ajustes guardados | 13:09 | 14:52 | 91 min | El agente de 3e. Sin contar una pausa de 12 min |
 | 3l. Unión de todo, cambios de Git en el detalle y sombras | 14:21 | 15:20 | 59 min | El coordinador |
+| 3m. Repaso final del front | 15:13 | 17:33 | 90 min | Un subagente Opus. Sin contar una pausa de 50 min |
 | 4. Tests y mediciones | | | | |
 
 ## Repaso final del front
 
-Hecho el 2026-12-23, comparando cada estado con React a 1440 y 390 px, en claro y en oscuro. Lo que falta está
+Hecho el 2026-12-23, comparando cada estado con React a 1440 y 390 px, en claro y en oscuro. De 358 puntos, 266
+están hechos, 58 no se aplican y 34 quedan abiertos. Lo que falta está
 sin marcar en [parity/ui.md](parity/ui.md), con su razón. Aquí queda lo que se nota al usarlo:
 
 - Ctrl+F en el navegador llega a las tarjetas fuera de la vista en tableros de hasta 1.000 tareas. Con más, el
