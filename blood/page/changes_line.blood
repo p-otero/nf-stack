@@ -49,6 +49,7 @@ pub fn Bit.width(b: Bit, g: nf.page.changes.State, face: u8, sp: nf.page.theme.S
 
 priv fn Bit.height(b: Bit, room: f32, sp: nf.page.theme.Space) -> f32 {
     match b {
+        .Way(_, _) => sp.caption.line.max(ICON),
         .Badge(_) => nf.page.marks.PILL,
         .Pull(_, _) => TEXT.line + 2.0 * sp.inline,
         .Nothing(text) => nf.page.prose.height(text, TEXT, REGULAR, room - ICON - sp.inline),
@@ -155,7 +156,7 @@ priv fn bit(mut v: ui.View<nf.page.Msg>, key: str, g: nf.page.changes.State, own
 
 priv fn way(mut v: ui.View<nf.page.Msg>, key: str, name: str, to: Option<str>, w: f32, t: nf.page.theme.Theme, base: ui.Color) {
     let sp = t.space
-    v.row(key, ui.Box { w: .Fixed(w), h: .Fixed(TEXT.line), gap: sp.inline, align: .Center }) { mut v =>
+    v.row(key, ui.Box { w: .Fixed(w), h: .Fixed(sp.caption.line.max(ICON)), gap: sp.inline, align: .Center }) { mut v =>
         let .Some(into) = to else { nf.page.git_marks.branch(mut v, "branch", name, w, t, base); return }
         let left = w - ICON - 2.0 * sp.inline
         let second = nf.page.git_marks.chip_width(into, sp).min((left - nf.page.git_marks.chip_width(name, sp)).max(left / 3.0))
