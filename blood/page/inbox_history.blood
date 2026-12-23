@@ -61,19 +61,22 @@ pub fn view_id(screen: ui.Id, past: bool) -> ui.Id { nf.page.inbox_top.view_id(p
 
 pub fn field_id(screen: ui.Id) -> ui.Id { page_id(screen).child("search").child("find").child("field") }
 
-pub fn draw(mut v: ui.View<nf.page.Msg>, s: nf.page.State, board: nf.page.model.BoardData, t: nf.page.theme.Theme, w: f32, h: f32) {
+pub fn draw(mut v: ui.View<nf.page.Msg>, s: nf.page.State, board: nf.page.model.BoardData, t: nf.page.theme.Theme, at: ui.Rect) {
     let sp = t.space
-    let p = plan(s, board, w - 2.0 * sp.surface_pad, v.width() >= nf.page.WIDE, sp)
+    let p = plan(s, board, at.w - 2.0 * sp.surface_pad, v.width() >= nf.page.WIDE, sp)
     let heights: Vec<f32> = [p.head]
     for line in p.lines { heights.push(line + sp.items) }
     heights.push(sp.surface_pad)
     let rows = nf.page.scroller.Rows.of(heights)
-    let area = nf.page.scroller.Area { name: "${nf.page.inbox.PAST}", label: "History", w, h, inner_w: w, inner_h: rows.height() }
-    let g = nf.page.inbox_parts.Sight { area: area.clone(), from: area.at(s), top: nf.page.band(mut v, sp).top }
+    let g = nf.page.inbox_parts.Sight.of(v, s, nf.page.inbox.PAST, "History", at, rows.height(), 0.0)
     let screen = v.scope_id()
-    nf.page.scroller.list(mut v, s, area, t, rows) { mut v, i =>
+    let first = view_id(screen, true)
+    let ends = nf.page.place.Ends { before: nf.page.last_of_bar(), first }
+    for (press, back) in [(ui.KeyIn.PageDown, false), (ui.KeyIn.PageUp, true)] { v.key(press, ui.Mods {}, .Piece(.Shift(g.place.leaf(back)))) }
+    nf.page.scroller.silent_list(mut v, s, g.area, t.scrolling(g.place), rows) { mut v, i =>
         if i == 0u64 { start(mut v, s, p, g, screen, t) } else if i <= p.lines.len() { line(mut v, p, i - 1u64, t) } else { v.spacer("end", .Fill, .Fixed(sp.surface_pad)) }
     }
+    v.on_input { move event => g.place.bare(ends, event) }
 }
 
 priv fn start(mut v: ui.View<nf.page.Msg>, s: nf.page.State, p: Plan, g: nf.page.inbox_parts.Sight, screen: ui.Id, t: nf.page.theme.Theme) {
@@ -93,7 +96,7 @@ priv fn start(mut v: ui.View<nf.page.Msg>, s: nf.page.State, p: Plan, g: nf.page
 
 priv fn loading(mut v: ui.View<nf.page.Msg>, t: nf.page.theme.Theme) {
     v.row("loading", ui.Box { w: .Hug, h: .Fixed(nf.page.inbox_parts.SPINNER) }) { mut v =>
-        nf.page.inbox_parts.spinner(mut v, "spinner", nf.page.inbox_parts.SPINNER, t.page, t.ink)
+        nf.page.marks.spinner(mut v, "spinner", nf.page.inbox_parts.SPINNER, t.ink, t.page, t)
         nf.page.controls.hidden(mut v, "name", "Loading history")
     }
 }

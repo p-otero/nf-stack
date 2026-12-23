@@ -47,7 +47,7 @@ priv fn overlay_ends(s: State) -> place.Ends {
             before: placed("appearance").child("Corners").child("choices").child("line").index(1u64).child("Full").child("hit")
         },
         .Drawer => place.Ends {
-            first: ui.key("nf").child("overlay").child("drawer").child("head").child("brand").child("hit")
+            first: ui.key("nf").child("overlay").child("drawer").child("head").child(if s.live { "brand" } else { "close" }).child("hit")
             before: ui.key("nf").child("overlay").child("drawer").child("nav").child("Insights").child("items").child("Telemetry").child("hit")
         },
         .Reject | .TaskDetail | .Screen => place.Ends { first: if s.pieces.first.is_none() { dialog.close_id() } else { s.pieces.first }, before: dialog.close_id() },

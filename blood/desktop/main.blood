@@ -202,9 +202,7 @@ priv fn show(place: Place, line: Line) needs { Links, Registry, Windows, Zones, 
     state.system_dark = windows_dark(theme_key)
     state.linear = true
     let live = !(place is .Picture(_))
-    state.inbox.live = live
-    state.telemetry.live = live
-    if !live { state.detail.channel = .None }
+    if !live { state.freeze() }
     state.zone = machine_zone(wall_ms())
     let feed = nf.words.feed.Feed.open(live)
     let look_at: u64 = 0u64
@@ -234,6 +232,7 @@ priv fn show(place: Place, line: Line) needs { Links, Registry, Windows, Zones, 
             pictures_out += 1u64
         }
         f.pictures.wanted.clear()
+        follow_focus(mut r, mut f)
         follow_copying(mut r, state, mut f.copying)
         let now_ms = wall_ms()
         while line.told.try_recv() is .Ok(own) {

@@ -83,7 +83,7 @@ priv fn delivery(mut v: ui.View<nf.page.Msg>, own: Sent, g: nf.page.inbox_parts.
 priv fn delivery_words(mut v: ui.View<nf.page.Msg>, own: Sent, ink: ui.Color, t: nf.page.theme.Theme) {
     v.row("words", ui.Box { w: .Hug, h: .Hug, align: .Center }) { mut v =>
         if own.delivery.is_waiting() {
-            nf.page.inbox_parts.spinner(mut v, "spinner", nf.page.inbox_parts.SPINNER_SMALL, t.page, ink)
+            nf.page.marks.spinner(mut v, "spinner", nf.page.inbox_parts.SPINNER_SMALL, ink, t.page, t)
             nf.page.controls.gap_w(mut v, "gap", t.space.inline)
         }
         prose(mut v, "text", own.delivery.text(), ink, own.said)

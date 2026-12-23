@@ -12,16 +12,72 @@ priv fn label(mut v: ui.View<Msg>, key: str, text: str, t: theme.Theme) {
 
 priv const VIEW_NAMES: [(TasksView, str); 3] = [(.Board, "Board"), (.Table, "Table"), (.Backlog, "Backlog")]
 
-priv fn title_row(mut v: ui.View<Msg>, s: State, t: theme.Theme, sp: theme.Space) {
-    let views: Vec<controls.Segment> = []
-    for (view, name) in VIEW_NAMES { views.push(controls.Segment { label: "$name", picked: s.tasks_view == view, msg: .Tasks(view) }) }
-    v.row("heading", ui.Box { w: .Fill, h: .Fixed(sp.control) }) { mut v =>
-        v.col("words", ui.Box { w: .Hug, h: .Fixed(sp.control) }) { mut v =>
-            controls.gap_h(mut v, "lift", 3.0)
-            controls.heading(mut v, "title", screen_label(.Tasks), t)
+priv fn views_of(s: State) -> Vec<controls.Segment> {
+    [controls.Segment { label: "$name", picked: s.tasks_view == view, msg: .Tasks(view) } for (view, name) in VIEW_NAMES]
+}
+
+/// When the picture of a board is from.
+priv fn taken(s: State, board: model.BoardData) -> str { "Snapshot · ${nf.view.format_instant(board.generatedAt, s.zone, s.zone)}" }
+
+priv const CLOCK: f32 = 16.0
+
+/// Whether that and the switch between views share a line.
+priv fn beside_views(s: State, board: model.BoardData, sp: theme.Space, room: f32) -> bool {
+    CLOCK + sp.inline + metrics.width(taken(s, board), 14.0, metrics.REGULAR) + sp.items + controls.segmented_width(views_of(s), sp) <= room
+}
+
+priv fn heading_height(s: State, board: model.BoardData, sp: theme.Space, room: f32) -> f32 {
+    if s.live { return sp.control }
+    sp.control + sp.group + (if beside_views(s, board, sp, room) { 0.0 } else { LABEL + sp.items }) + sp.control
+}
+
+/// The switch between views, the first control of the page.
+priv fn views_id(s: State) -> ui.Id {
+    let heading = tasks_id().child("toolbar").child("heading")
+    (if s.live { heading } else { heading.child("picture") }).child("view")
+}
+
+priv fn title(mut v: ui.View<Msg>, t: theme.Theme, sp: theme.Space) {
+    v.col("words", ui.Box { w: .Hug, h: .Fixed(sp.control) }) { mut v =>
+        controls.gap_h(mut v, "lift", 3.0)
+        controls.heading(mut v, "title", screen_label(.Tasks), t)
+    }
+}
+
+priv fn views_switch(mut v: ui.View<Msg>, s: State, t: theme.Theme, sp: theme.Space) {
+    controls.segmented(mut v, "view", t, t.page, sp.control, sp.control_pad, sp.control_inset(), .None, views_of(s))
+}
+
+priv fn title_row(mut v: ui.View<Msg>, s: State, board: model.BoardData, t: theme.Theme, sp: theme.Space, room: f32) {
+    if s.live {
+        v.row("heading", ui.Box { w: .Fill, h: .Fixed(sp.control) }) { mut v =>
+            title(mut v, t, sp)
+            v.spacer("rest", .Fill, .Fixed(1.0))
+            views_switch(mut v, s, t, sp)
         }
-        v.spacer("rest", .Fill, .Fixed(1.0))
-        controls.segmented(mut v, "view", t, t.page, sp.control, sp.control_pad, sp.control_inset(), .None, views)
+        return
+    }
+    v.col("heading", ui.Box { w: .Fill, h: .Hug, gap: sp.group }) { mut v =>
+        title(mut v, t, sp)
+        if beside_views(s, board, sp, room) {
+            v.row("picture", ui.Box { w: .Fill, h: .Fixed(sp.control), align: .Center }) { mut v =>
+                when_taken(mut v, s, board, t, sp)
+                v.spacer("rest", .Fill, .Fixed(1.0))
+                views_switch(mut v, s, t, sp)
+            }
+        } else {
+            v.col("picture", ui.Box { w: .Fill, h: .Hug, gap: sp.items, align: .End }) { mut v =>
+                v.row("top", ui.Box { w: .Fill, h: .Fixed(LABEL) }) { mut v => when_taken(mut v, s, board, t, sp) }
+                views_switch(mut v, s, t, sp)
+            }
+        }
+    }
+}
+
+priv fn when_taken(mut v: ui.View<Msg>, s: State, board: model.BoardData, t: theme.Theme, sp: theme.Space) {
+    v.row("taken", ui.Box { w: .Hug, h: .Fixed(LABEL), align: .Center, gap: sp.inline }) { mut v =>
+        controls.glyph(mut v, "icon", icon.CLOCK, CLOCK, t.quiet)
+        controls.line(mut v, "text", taken(s, board), 14.0, metrics.REGULAR, t.quiet, LABEL)
     }
 }
 
@@ -421,7 +477,7 @@ priv fn leave(s: State, board: model.BoardData, grid: grid.Grid, lane: u64, inne
 /// Goes to the last control of a card.
 priv fn to_end(s: State, board: model.BoardData, grid: grid.Grid, lane: u64, row: u64, inner: f32, sp: theme.Space) -> Msg {
     let task = grid.lanes[lane].cards[row].task
-    grid.jump(lane, row, card.last_stop(grid.card(lane, board.tasks[task].id), board.tasks[task], card.plan(s, board, task, inner, sp)))
+    grid.jump(lane, row, card.last_stop(s, grid.card(lane, board.tasks[task].id), board.tasks[task], card.plan(s, board, task, inner, sp)))
 }
 
 /// Goes to a card.
@@ -623,9 +679,12 @@ priv fn above(s: State, board: model.BoardData, stages: Vec<model.StageChoice>, 
     }
     let (_, lines) = stage_lines(stages, sp, room)
     let figures = (4u64 / stats_across(room, sp)).to_f32()
-    inset + sp.control + 2.0 * sp.items + filters + lines.len().to_f32() * (sp.control_small + sp.inline) - sp.inline
+    inset + heading_height(s, board, sp, room) + 2.0 * sp.items + filters + lines.len().to_f32() * (sp.control_small + sp.inline) - sp.inline
         + sp.section + figures * (stat_height(sp) + sp.section)
 }
+
+/// The control just before a screen, in the order of the Tab key.
+pub fn last_of_bar() -> ui.Id { ui.key("nf").child("shell").child("column").child("topbar").child("bar").child("appearance").child("hit") }
 
 /// The node that holds the page of Tasks.
 pub fn tasks_id() -> ui.Id { ui.key("nf").child("shell").child("column").child("content").child("main").child("down").child("tasks") }
@@ -664,10 +723,9 @@ pub fn tasks_page(mut v: ui.View<Msg>, s: State, board: model.BoardData, t: them
         let h = own.h
         (.Board(move own), h)
     }
-    let shell = ui.key("nf").child("shell").child("column")
     let ends = place.Ends {
-        before: shell.child("topbar").child("bar").child("appearance").child("hit")
-        first: tasks_id().child("toolbar").child("heading").child("view").child("line").index(0u64).child("Board").child("hit")
+        before: last_of_bar()
+        first: views_id(s).child("line").index(0u64).child("Board").child("hit")
     }
     let whole = place.on_page(v, s, "main", TASKS, at, start + h + inset)
     let y = at.y + start - (match whole.page { .Some(own) => own.from, .None => 0.0 })
@@ -699,7 +757,7 @@ priv fn tasks(
 
 /// `first` is for the controls at the page's top and `last` for the ones just over the view.
 priv fn toolbar(mut v: ui.View<Msg>, s: State, board: model.BoardData, stages: Vec<model.StageChoice>, first: theme.Theme, last: theme.Theme, sp: theme.Space, room: f32, size: f32) {
-    title_row(mut v, s, first, sp)
+    title_row(mut v, s, board, first, sp, room)
     filters_row(mut v, s, board, if stages.is_empty() { last } else { first }, sp, room, size)
     stages_row(mut v, s, stages, last, sp, room)
 }

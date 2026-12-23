@@ -125,18 +125,3 @@ pub fn dashed(mut v: ui.View<nf.page.Msg>, key: str, size: ui.Size, radius: f32,
     }
     v.decorative()
 }
-
-/// How much of its ink the ring under a spinner has.
-priv const TRAIL: f32 = 0.25
-
-/// A quarter of a ring that turns once a second over the whole of it.
-pub fn spinner(mut v: ui.View<nf.page.Msg>, key: str, size: f32, ink: ui.Color, base: ui.Color) {
-    v.canvas_static(key, ui.Size { w: size, h: size }) { mut c =>
-        let center = nf.page.drawing.at(size / 2.0, size / 2.0)
-        let thick = size * 2.5 / 24.0
-        nf.page.drawing.dot(mut c, center, size * 0.375 + thick / 2.0, nf.page.theme.over(base, ink, TRAIL), .Some(thick))
-        let turn = ui.canvas.StrokeStyle { width: thick, ink, caps: ui.CAP_ROUND, drift: .Spin { rad_per_s: std.f32.TAU } }
-        c.arc(center, size * 0.375, 0.0 - std.f32.PI / 2.0, 0.0, turn)
-    }
-    v.decorative()
-}

@@ -171,6 +171,12 @@ pub fn segment_width(s: Segment, pad: f32, gap: f32) -> f32 {
     text_button_width(s.label, pad) + (if s.mark is .Some(_) { 16.0 + gap } else { 0.0 })
 }
 
+pub fn segmented_width(options: Vec<Segment>, sp: nf.page.theme.Space) -> f32 {
+    let w = 2.0 * sp.control_inset() + 2.0
+    for option in options { w += segment_width(option, sp.control_pad, sp.inline) }
+    w
+}
+
 /// Options side by side in a track. `width` spreads them evenly; without it each takes its own.
 pub fn segmented(
     mut v: ui.View<nf.page.Msg>, key: str, t: nf.page.theme.Theme, base: ui.Color, h: f32, pad: f32,

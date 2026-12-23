@@ -94,6 +94,10 @@ pub enum Msg {
 }
 
 pub struct State {
+    /// The system asks for less motion.
+    pub calm: bool = false
+    /// Whether there is a server behind the board. The picture of a board writes nothing and stays in its project.
+    pub live: bool = true
     pub load: Load = .Waiting
     pub board: Option<model.BoardData> = .None
     pub now_ms: i64 = 0
@@ -129,6 +133,19 @@ pub struct State {
 
 pub fn State.open(project: Option<str>) -> State { State { project: project.clone() } }
 
+/// Shows the picture of a board, as `nf board` saves it.
+pub fn State.freeze(mut s: State) {
+    s.live = false
+    s.inbox.live = false
+    s.telemetry.live = false
+    s.detail.channel = .None
+    s.project = .None
+    if s.screen is .Git { s.screen = .Tasks }
+}
+
+/// Whether a screen can be shown: Git asks a server.
+pub fn State.offers(s: State, screen: Screen) -> bool { s.live || !(screen is .Git) }
+
 pub fn State.dark(s: State) -> bool {
     match s.scheme {
         .System => s.system_dark,
@@ -137,7 +154,7 @@ pub fn State.dark(s: State) -> bool {
     }
 }
 
-pub fn State.theme(s: State) -> theme.Theme { theme.Theme.of(s.dark(), theme.Space.of(s.density is .Compact), s.corners, s.linear) }
+pub fn State.theme(s: State) -> theme.Theme { theme.Theme { calm: s.calm, ..theme.Theme.of(s.dark(), theme.Space.of(s.density is .Compact), s.corners, s.linear) } }
 
 pub fn State.project_name(s: State) -> Option<str> {
     match s.board {
@@ -148,7 +165,7 @@ pub fn State.project_name(s: State) -> Option<str> {
 
 pub fn State.waiting(s: State) -> u64 {
     match s.board {
-        .Some(board) => model.waiting_questions(board, s.project),
+        .Some(board) => std.num.max<i64>(nf.view.waiting_count(board.inbox, s.project), 0).to_u64(),
         .None => 0u64,
     }
 }
@@ -327,6 +344,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.effects.push(.Reload)
         }
         .Go(screen) => {
+            if !s.offers(screen) { return }
             let came = s.screen != screen
             s.screen = screen
             s.pieces.scroll(TASKS, scroller.Offset {})
@@ -341,6 +359,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             }
         }
         .Project(project) => {
+            if !s.live { return }
             s.project = move project
             s.rewind()
             if !(s.overlay is .None) { close(mut s, mut cmds) }
@@ -452,11 +471,12 @@ pub fn commands(s: State) -> Vec<Command> {
     let wanted = nf.domain.js_lower(nf.domain.js_trim(s.find))
     let out: Vec<Command> = []
     for (screen, label, mark, words) in VIEWS {
-        if fits(wanted, label, words) {
+        if s.offers(screen) && fits(wanted, label, words) {
             out.push(Command { group: "Go to", label: "$label", icon: "$mark", msg: .Go(screen), current: s.screen == screen })
         }
     }
     let .Some(board) = s.board else { return move out }
+    if !s.live { return move out }
     if fits(wanted, "All projects", "project") {
         out.push(Command {
             group: "Switch project", label: "All projects", icon: icon.FOLDER, msg: .Project(.None), current: s.project is .None

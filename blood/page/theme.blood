@@ -53,6 +53,8 @@ pub struct Theme {
     pub space: Space
     /// Where the controls drawn with this theme scroll.
     pub place: nf.page.place.Place = nf.page.place.Place {}
+    /// Whoever looks at it asks for less motion.
+    pub calm: bool = false
 }
 
 pub fn Theme.scrolling(t: Theme, place: nf.page.place.Place) -> Theme { Theme { place, ..t } }

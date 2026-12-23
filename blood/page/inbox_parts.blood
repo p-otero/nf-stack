@@ -14,6 +14,14 @@ pub struct Sight {
     pub top: f32
     /// How much of the end of the window the bar of answers covers.
     pub under: f32 = 0.0
+    pub place: nf.page.place.Place
+}
+
+/// Where the screen in the box `at` of the window shows `inner` of its content.
+pub fn Sight.of(v: ui.View<nf.page.Msg>, s: nf.page.State, name: str, label: str, at: ui.Rect, inner: f32, under: f32) -> Sight {
+    let area = nf.page.scroller.Area { name: "$name", label: "$label", w: at.w, h: at.h, inner_w: at.w, inner_h: inner }
+    let around = at.h * AROUND
+    Sight { from: area.at(s), area, top: at.y, under, place: nf.page.place.on_page(v, s, name, name, at, inner).looking(around, around) }
 }
 
 /// How much of the page a control keeps in sight around itself, so that the next stop of the Tab
@@ -26,15 +34,8 @@ pub fn Sight.reveal(g: Sight, top: f32, bottom: f32) -> nf.page.scroller.Offset 
     g.area.reveal(g.from, top - around, bottom + around)
 }
 
-/// A press already sees its target: moving the page under the pointer would lose the press.
-pub fn Sight.heed(g: Sight, over: bool, event: ui.InputEvent) -> ui.Reply<nf.page.Msg> {
-    if event.kind is .Wheel { .. } { return nf.page.scroller.wheel(g.area, g.from, event) }
-    if !(event.kind is .Focus) || over { return .Pass }
-    let top = event.rect.y - g.top + g.from.y
-    let to = g.reveal(top, top + event.rect.h)
-    if to == g.from { return .Pass }
-    .Send(.Piece(.Scroll("${g.area.name}", to)))
-}
+/// What a button of the page that is under the pointer when `over` does with an event.
+pub fn Sight.heed(g: Sight, over: bool, event: ui.InputEvent) -> ui.Reply<nf.page.Msg> { g.place.answer(event, over) }
 
 /// What a button is, apart from its face.
 pub struct Press {
@@ -74,14 +75,14 @@ pub fn small_button(mut v: ui.View<nf.page.Msg>, g: Sight, key: str, name: str, 
     let skin = if edged { nf.page.controls.Skin.outline(t, base, round) } else { nf.page.controls.Skin.ghost(t, base, round) }
     let w = button_width(text, sp, edged)
     press(mut v, g, Press { key: "$key", name: "$name", about: if busy { "In progress" } else { "" }, w, h: sp.control_small, skin, msg: move msg }) { mut v =>
-        words_or_spinner(mut v, text, w, busy, base, t.ink)
+        words_or_spinner(mut v, text, w, busy, base, t.ink, t)
     }
 }
 
-pub fn words_or_spinner(mut v: ui.View<nf.page.Msg>, text: str, w: f32, busy: bool, base: ui.Color, ink: ui.Color) {
+pub fn words_or_spinner(mut v: ui.View<nf.page.Msg>, text: str, w: f32, busy: bool, base: ui.Color, ink: ui.Color, t: nf.page.theme.Theme) {
     if busy {
         nf.page.controls.gap_w(mut v, "lead", (w - SPINNER) / 2.0)
-        spinner(mut v, "spinner", SPINNER, base, ink)
+        nf.page.marks.spinner(mut v, "spinner", SPINNER, ink, base, t)
     } else {
         nf.page.controls.gap_w(mut v, "lead", (w - nf.page.metrics.width(text, TEXT.size, MEDIUM)) / 2.0)
         nf.page.controls.line(mut v, "text", text, TEXT.size, MEDIUM, ink, TEXT.line)
@@ -90,20 +91,6 @@ pub fn words_or_spinner(mut v: ui.View<nf.page.Msg>, text: str, w: f32, busy: bo
 
 pub const SPINNER: f32 = 16.0
 pub const SPINNER_SMALL: f32 = 12.0
-
-/// An arc on a quiet ring, over `base`. `pkg/ui` has nothing that turns.
-pub fn spinner(mut v: ui.View<nf.page.Msg>, key: str, size: f32, base: ui.Color, ink: ui.Color) {
-    let round = size * 20.5 / 24.0
-    let quiet = nf.page.theme.over(base, ink, 0.25)
-    let style = v.style(ui.Style { border_w: size * 2.5 / 24.0, border: .Some(quiet), radius: nf.page.theme.circle(round) })
-    v.stack(key, ui.Box { w: .Fixed(size), h: .Fixed(size) }) { mut v =>
-        v.decorative()
-        v.row("place", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
-            v.rect("ring", ui.Box { w: .Fixed(round), h: .Fixed(round), style })
-        }
-        nf.page.controls.glyph(mut v, "arc", nf.page.icon.LOADER, size, ink)
-    }
-}
 
 pub fn link_width(text: str) -> f32 { nf.page.metrics.width(text, TEXT.size, MEDIUM) }
 
