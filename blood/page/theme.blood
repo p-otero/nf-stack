@@ -42,6 +42,9 @@ pub struct Theme {
     pub primary_ink: ui.Color
     pub edge: ui.Color
     pub input: ui.Color
+    /// The edge of a choice that has no words of its own, as a radio.
+    pub input_strong: ui.Color
+    pub link: ui.Color
     pub ring: ui.Color
     pub scrim: ui.Color
     pub shape: Shape
@@ -63,7 +66,7 @@ priv fn light(shape: Shape, space: Space) -> Theme {
         popover: hex(0xFDFDFDu32), dialog: page, sidebar: panel, column: panel, stat: page
         field: over(page, hex(0xFAFAFAu32), 0.6)
         primary: hex(0x171717u32), primary_ink: hex(0xFAFAFAu32)
-        edge: hex(0xE5E5E5u32), input: hex(0xD7D7D7u32), ring: hex(0xA1A1A1u32)
+        edge: hex(0xE5E5E5u32), input: hex(0xD7D7D7u32), input_strong: hex(0x808080u32), link: hex(0x0559D2u32), ring: hex(0xA1A1A1u32)
         scrim: ui.Color.srgb(0u8, 0u8, 0u8, 0.5), shape, space
     }
 }
@@ -79,7 +82,7 @@ priv fn night(shape: Shape, space: Space) -> Theme {
         popover: hex(0x1C1C1Cu32), dialog: card, sidebar: panel, column: panel, stat: over(page, card, 0.6)
         field: over(page, white, 0.03)
         primary: hex(0xE5E5E5u32), primary_ink: hex(0x171717u32)
-        edge: over(page, white, 0.1), input: over(page, white, 0.15), ring: hex(0x737373u32)
+        edge: over(page, white, 0.1), input: over(page, white, 0.15), input_strong: hex(0x717171u32), link: hex(0x5AA7FFu32), ring: hex(0x737373u32)
         scrim: ui.Color.srgb(0u8, 0u8, 0u8, 0.7), shape, space
     }
 }
@@ -223,6 +226,7 @@ pub struct Space {
     pub floating_offset: f32
     pub caption: Type
     pub body: Type
+    pub title_small: Type
     pub title: Type
     pub display: Type
 }
@@ -233,7 +237,7 @@ priv const ROOMY: Space = Space {
     surface_pad: 24.0, chip_pad: 8.0, item_pad_x: 10.0, item_pad_y: 8.0
     column: 352.0, wash: 40.0, sidebar: 256.0, floating_offset: 16.0
     caption: Type { size: 12.0, line: 16.0 }, body: Type { size: 14.0, line: 20.0 }
-    title: Type { size: 18.0, line: 24.0 }, display: Type { size: 24.0, line: 28.0 }
+    title_small: Type { size: 15.0, line: 20.0 }, title: Type { size: 18.0, line: 24.0 }, display: Type { size: 24.0, line: 28.0 }
 }
 
 priv const COMPACT: Space = Space {
@@ -242,7 +246,7 @@ priv const COMPACT: Space = Space {
     surface_pad: 16.0, chip_pad: 6.0, item_pad_x: 8.0, item_pad_y: 6.0
     column: 288.0, wash: 34.0, sidebar: 224.0, floating_offset: 12.0
     caption: Type { size: 11.5, line: 15.0 }, body: Type { size: 13.0, line: 18.0 }
-    title: Type { size: 16.0, line: 22.0 }, display: Type { size: 20.0, line: 24.0 }
+    title_small: Type { size: 14.0, line: 18.0 }, title: Type { size: 16.0, line: 22.0 }, display: Type { size: 20.0, line: 24.0 }
 }
 
 /// Text in cards, tables and controls: the same in both densities.
@@ -258,7 +262,7 @@ pub fn Space.of(compact: bool) -> Space { if compact { COMPACT } else { ROOMY } 
 /// A board narrower than 75rem takes the compact spacing with the page's own type.
 pub fn Space.in_board(s: Space, room: f32) -> Space {
     if room > 1200.0 { return s }
-    Space { column: 240.0, caption: s.caption, body: s.body, title: s.title, display: s.display, sidebar: s.sidebar, ..COMPACT }
+    Space { column: 240.0, caption: s.caption, body: s.body, title_small: s.title_small, title: s.title, display: s.display, sidebar: s.sidebar, ..COMPACT }
 }
 
 pub fn Space.rail(s: Space) -> f32 { s.control + 16.0 }

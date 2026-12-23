@@ -1,0 +1,472 @@
+/// The Inbox on invented questions: answering, sending, what came back, the history and the keys.
+namespace nf.page.tests
+
+priv const PRICE: str = "\"id\":\"q1\",\"key\":\"TDW-Q1\",\"project\":\"TDW\",\"thread\":\"tdw\",\"title\":\"What happens to a booking when its season price changes?\",\"context\":\"A guest who paid in March may see a new price in June.\",\"options\":[{\"id\":\"keep\",\"label\":\"Keep the price\",\"detail\":\"Nothing changes\"},{\"id\":\"ask\",\"label\":\"Ask the guest\"}],\"recommended\":\"keep\",\"recommendationReason\":\"It never surprises anyone.\",\"blocks\":[{\"id\":\"TDW-012\"}],\"askedAt\":\"2026-12-22T14:42:29.000Z\""
+priv const BERTH: str = "\"id\":\"q2\",\"key\":\"TDW-Q2\",\"project\":\"TDW\",\"thread\":\"tdw\",\"title\":\"How long should a berth stay held?\",\"options\":[],\"blocks\":[],\"askedAt\":\"2026-12-22T16:42:29.000Z\""
+priv const LIMIT: str = "\"id\":\"q3\",\"key\":\"ORC-Q1\",\"project\":\"ORC\",\"thread\":\"orc\",\"title\":\"Which limit fits a free key?\",\"options\":[],\"blocks\":[],\"askedAt\":\"2026-12-22T12:42:29.000Z\""
+priv const LONG_ONE: str = "The office closes at six, but boats arrive until midnight in summer. The guard writes each arrival on paper, and someone types it in the next morning."
+
+priv fn waiting(question: str) -> str { "{$question,\"state\":\"waiting\"}" }
+
+priv fn over(question: str, more: str) -> str { "{$question,\"closedAt\":\"2026-12-22T19:42:29.000Z\",$more}" }
+
+priv fn box_of(questions: Vec<str>, messages: str, counts: str) -> str {
+    let list = std.text.join(questions, ",")
+    let inbox = "{\"questions\":[$list],\"messages\":[$messages],\"coordinators\":[{\"thread\":\"orc\",\"project\":\"ORC\",\"title\":\"Orchard coordinator\"},{\"thread\":\"tdw\",\"project\":\"TDW\",\"title\":\"Tidewater coordinator\",\"href\":\"http://127.0.0.1:9/tdw\"}],\"waiting\":{$counts}}"
+    "{\"tasks\":[],\"stages\":[],\"inbox\":$inbox,\"projects\":[{\"prefix\":\"ORC\",\"name\":\"Orchard\"},{\"prefix\":\"TDW\",\"name\":\"Tidewater\"}],\"generatedAt\":\"2026-12-22T20:42:29.000Z\"}"
+}
+
+priv fn both() -> str { box_of([waiting(PRICE), waiting(BERTH)], "", "\"TDW\":2,\"ORC\":1") }
+
+priv fn message(state: str, reason: str) -> str { "{\"id\":\"m1\",\"thread\":\"tdw\",\"state\":\"$state\",\"delivery\":null,\"reason\":$reason,\"createdAt\":\"2026-12-22T19:42:29.000Z\"}" }
+
+priv fn replied(state: str, reason: str) -> str {
+    box_of([over(PRICE, "\"state\":\"answered\",\"message\":\"m1\",\"answer\":{\"option\":\"keep\",\"text\":\"Tell them.\"}"), waiting(BERTH)], message(state, reason), "\"TDW\":1")
+}
+
+priv fn Desk.inbox(width: f32, height: f32, board: str) -> Desk {
+    let d = Desk.open(width, height)
+    d.send(.Load("$board"))
+    d.send(.Go(.Inbox))
+    let _ = d.s.take_effects()
+    let _ = d.s.take_asks()
+    move d
+}
+
+priv fn inbox_at() -> ui.Id { content().child("inbox") }
+
+priv fn section_at(project: str, thread: str) -> ui.Id { nf.page.inbox_waiting.section_id(inbox_at(), project, thread) }
+
+priv fn card_at(question: str) -> ui.Id { section_at("TDW", "tdw").child(question) }
+
+priv fn choice_at(question: str, at: u64) -> ui.Id { nf.page.inbox_card.option_id(card_at(question), at) }
+
+priv fn words_at(question: str) -> ui.Id { nf.page.inbox_card.field_id(card_at(question), question) }
+
+priv fn send_at() -> ui.Id { nf.page.inbox_waiting.send_id(inbox_at()) }
+
+priv fn retry_at() -> ui.Id { nf.page.inbox_past.retry_id(section_at("TDW", "tdw"), "m1") }
+
+priv fn tab_at(past: bool, on_history: bool) -> ui.Id {
+    if on_history { nf.page.inbox_history.view_id(inbox_at(), past) } else { nf.page.inbox_top.view_id(nf.page.inbox_waiting.page_id(inbox_at(), nf.page.inbox.PAGE), past) }
+}
+
+priv fn find_at() -> ui.Id { nf.page.inbox_history.field_id(inbox_at()) }
+
+priv fn Desk.picked(d: Desk, question: str) -> str {
+    match d.s.inbox.drafts.get(question) { .Some(draft) => draft.option ?? "", .None => "" }
+}
+
+priv fn Desk.said(d: Desk, question: str) -> str {
+    match d.s.inbox.drafts.get(question) { .Some(draft) => draft.text.clone(), .None => "" }
+}
+
+priv fn Desk.flags(d: Desk, id: ui.Id) -> u8 {
+    let .Some(at) = d.w.a11y.curr.find(id) else { return 0u8 }
+    d.w.a11y.curr.nodes[at].flags
+}
+
+/// Whether some words are on the page, for a reader and so for the eye.
+priv fn Desk.reads(d: Desk, words: str) -> bool { std.text.from_utf8_lossy(d.w.a11y.curr.bytes[0u64..d.w.a11y.curr.bytes.len()]).contains(words) }
+
+priv fn Desk.calls(mut d: Desk) -> Vec<nf.page.Ask> { [ask.clone() for ask in d.s.take_asks() if ask is .Call { .. }] }
+
+priv fn Desk.kept(mut d: Desk) -> str {
+    let last = ""
+    for ask in d.s.take_asks() { if ask is .Keep { key, value } { if key == nf.view.ANSWER_DRAFTS_KEY { last = "$value" } } }
+    last
+}
+
+priv fn Desk.comes(mut d: Desk, key: str, status: i64, body: str) { d.send(.Answered("inbox:$key", status, "$body")) }
+
+/// Whether all of the node at `id` shows in the page, above the bar of answers.
+priv fn Desk.shows(d: Desk, id: ui.Id) -> bool {
+    let .Some(r) = d.w.rect_of(id) else { return false }
+    let .Some(page) = d.w.rect_of(inbox_at()) else { return false }
+    r.y >= page.y - 0.5 && r.y + r.h <= page.y + page.h + 0.5
+}
+
+test "an option is picked with the mouse and moved with the arrows, and each change is kept" {
+    let d = Desk.inbox(1440.0, 900.0, both())
+    assert d.w.rect_of(send_at()) is .None
+    assert d.click(choice_at("q1", 1u64))
+    assert d.picked("q1") == "ask"
+    assert d.flags(choice_at("q1", 1u64)) & ui.SELECTED != 0u8
+    assert d.flags(choice_at("q1", 0u64)) & ui.SELECTED == 0u8
+    assert d.kept().contains("\"ask\"")
+    d.key(.Down, ui.Mods {})
+    assert d.picked("q1") == "keep"
+    assert d.w.focused() == choice_at("q1", 0u64)
+    d.key(.Up, ui.Mods {})
+    assert d.picked("q1") == "ask"
+    assert d.w.focused() == choice_at("q1", 1u64)
+    assert d.w.rect_of(send_at()) is .Some(_)
+    assert d.reads("1 answer ready")
+}
+
+test "words and an option go together, and Clear drops both and gives the keyboard to the question" {
+    let d = Desk.inbox(1440.0, 900.0, both())
+    d.send(.Focus(words_at("q1")))
+    d.act(.Commit { text: "Tell them." })
+    assert d.click(choice_at("q1", 0u64))
+    assert d.said("q1") == "Tell them."
+    assert d.picked("q1") == "keep"
+    assert d.kept().contains("Tell them.")
+    assert d.click(nf.page.inbox_card.clear_id(card_at("q1")))
+    assert d.s.inbox.drafts.questions.is_empty()
+    assert d.s.pieces.written(nf.page.inbox_card.field_name("q1")) == ""
+    assert d.w.focused() == choice_at("q1", 0u64)
+    assert !d.kept().contains("Tell them.")
+    assert d.w.rect_of(send_at()) is .None
+}
+
+test "answers stay while the person looks at other screens, and come back on the next visit" {
+    let d = Desk.inbox(1440.0, 900.0, both())
+    d.send(.Focus(words_at("q2")))
+    d.act(.Commit { text: "Three hours" })
+    d.key(.Enter, ui.Mods {})
+    d.act(.Commit { text: "and a call." })
+    assert d.click(choice_at("q1", 1u64))
+    let kept = d.kept()
+    d.send(.Go(.Tasks))
+    d.send(.Go(.Inbox))
+    assert d.said("q2") == "Three hours\nand a call."
+    assert d.reads("2 answers ready")
+    let next = Desk.open(1440.0, 900.0)
+    next.send(.Choose("${nf.view.ANSWER_DRAFTS_KEY}", kept.clone()))
+    next.send(.Load(both()))
+    next.send(.Go(.Inbox))
+    assert next.said("q2") == "Three hours\nand a call."
+    assert next.s.pieces.written(nf.page.inbox_card.field_name("q2")) == "Three hours\nand a call."
+    assert next.picked("q1") == "ask"
+    next.send(.Choose("${nf.view.ANSWER_DRAFTS_KEY}", "not json"))
+    assert next.s.inbox.drafts.questions.is_empty()
+}
+
+priv fn Desk.answering() -> Desk {
+    let d = Desk.inbox(1440.0, 900.0, both())
+    d.send(.Inbox(.Pick("q1", "keep")))
+    d.send(.Focus(words_at("q2")))
+    d.act(.Commit { text: "Three hours." })
+    let _ = d.s.take_asks()
+    move d
+}
+
+test "Send all posts every answer once, and what was sent leaves the drafts" {
+    let d = Desk.answering()
+    assert d.name(send_at()) == "Send all"
+    assert d.click(send_at())
+    let calls = d.calls()
+    assert calls.len() == 1u64
+    let .Call { key, method, path, body } = calls[0] else { assert false; return }
+    assert key == "inbox:answers"
+    assert method == "POST"
+    assert path == "/api/answers"
+    assert body == "{\"answers\":[{\"question\":\"q1\",\"option\":\"keep\"},{\"question\":\"q2\",\"text\":\"Three hours.\"}]}"
+    assert d.click(send_at())
+    assert d.calls().is_empty()
+    d.comes("answers", 200, "{\"answers\":[{\"question\":\"q1\",\"outcome\":\"answered\"},{\"question\":\"q2\",\"outcome\":\"answered\"}],\"messages\":[{\"id\":\"m1\"}]}")
+    assert d.s.take_effects() == [nf.page.Effect.Reload]
+    assert d.s.inbox.drafts.questions.is_empty()
+    assert d.s.pieces.written(nf.page.inbox_card.field_name("q2")) == ""
+    assert !d.kept().contains("Three")
+    assert d.w.rect_of(send_at()) is .None
+    d.send(.Load(replied("sending", "null")))
+    assert d.reads("Notifying coordinator…")
+    d.send(.Load(replied("sent", "null")))
+    assert d.reads("Coordinator notified")
+}
+
+test "a refused answer says why and stays, and the others go" {
+    let d = Desk.answering()
+    d.send(.Inbox(.Send))
+    d.comes("answers", 409, "{\"answers\":[{\"question\":\"q1\",\"outcome\":\"refused\",\"reason\":\"it is closed\"}]}")
+    assert d.reads("Not sent: it is closed")
+    assert d.picked("q1") == "keep"
+    assert !d.s.inbox.own.sending
+}
+
+test "a send that fails says why, keeps the answers and can be tried again" {
+    let d = Desk.answering()
+    for (status, body, words) in [(500i64, "{\"error\":\"the store is locked\"}", "the store is locked"), (0i64, "", "The board's server did not answer."), (0i64, "no route to the board", "no route to the board")] {
+        d.send(.Inbox(.Send))
+        assert d.calls().len() == 1u64
+        d.comes("answers", status, body)
+        assert d.reads(words)
+        assert d.said("q2") == "Three hours."
+        assert d.s.take_effects().is_empty()
+    }
+}
+
+test "answers that land after the person left still leave the drafts" {
+    let d = Desk.answering()
+    d.send(.Inbox(.Send))
+    d.send(.Go(.Tasks))
+    d.send(.Go(.Inbox))
+    assert d.s.inbox.own.sending
+    d.send(.Go(.Tasks))
+    d.comes("answers", 200, "{\"answers\":[{\"question\":\"q1\",\"outcome\":\"answered\"},{\"question\":\"q2\",\"outcome\":\"answered\"}]}")
+    assert d.s.inbox.drafts.questions.is_empty()
+    assert !d.s.inbox.own.sending
+}
+
+test "a message that was not delivered is sent again once, and says why it failed" {
+    let d = Desk.inbox(1440.0, 900.0, replied("failed", "\"T3 is closed\""))
+    assert d.reads("Not notified: ")
+    assert d.name(retry_at()) == "Notify again"
+    assert d.click(retry_at())
+    assert d.click(retry_at())
+    let calls = d.calls()
+    assert calls.len() == 1u64
+    let .Call { key, method, path, .. } = calls[0] else { assert false; return }
+    assert key == "inbox:retry:m1"
+    assert method == "POST"
+    assert path == "/api/messages/m1/retry"
+    d.comes("retry:m1", 502, "{\"error\":\"T3 is not running\"}")
+    assert d.reads("T3 is not running")
+    assert d.click(retry_at())
+    assert !d.reads("T3 is not running")
+    assert d.calls().len() == 1u64
+    d.comes("retry:m1", 200, "{\"message\":{\"id\":\"m1\",\"state\":\"sent\"}}")
+    assert d.s.take_effects() == [nf.page.Effect.Reload]
+}
+
+test "a question closed under an answer shows what was not sent, and leaves with the visit" {
+    let d = Desk.answering()
+    d.send(.Load(box_of([over(PRICE, "\"state\":\"withdrawn\",\"closeReason\":\"the price stays\""), waiting(BERTH)], "", "\"TDW\":1")))
+    assert d.reads("No longer needed: the price stays")
+    assert d.reads("Your answer was not sent: Keep the price")
+    assert d.reads("1 answer ready")
+    d.send(.Go(.Tasks))
+    d.send(.Go(.Inbox))
+    assert !d.reads("No longer needed")
+}
+
+test "all projects show every coordinator, one shows its own and counts the others" {
+    let d = Desk.inbox(1440.0, 900.0, box_of([waiting(LIMIT), waiting(PRICE), waiting(BERTH)], "", "\"TDW\":2,\"ORC\":1"))
+    assert d.w.rect_of(section_at("ORC", "orc")) is .None
+    assert d.reads("1 waiting in")
+    assert d.s.waiting() == 2u64
+    d.send(.Project(.None))
+    assert d.w.rect_of(section_at("ORC", "orc")) is .Some(_)
+    assert d.w.rect_of(section_at("TDW", "tdw")) is .Some(_)
+    assert d.reads("Coordinator · ORC")
+    assert !d.reads("1 waiting in")
+    assert d.s.waiting() == 3u64
+}
+
+test "the words about another project lead to it" {
+    let d = Desk.inbox(1440.0, 900.0, box_of([], "", "\"TDW\":0,\"ORC\":1"))
+    assert d.reads(nf.view.NOTHING_WAITING_TITLE)
+    d.send(.Focus(tab_at(false, false)))
+    d.key(.Tab, ui.Mods {})
+    d.key(.Tab, ui.Mods {})
+    assert d.name(d.w.focused()) == "1 waiting in ORC · Orchard"
+    d.key(.Enter, ui.Mods {})
+    assert d.s.project is .Some("ORC")
+}
+
+test "Open in T3 opens the coordinator's thread" {
+    let d = Desk.inbox(1440.0, 900.0, both())
+    let button = section_at("TDW", "tdw").child("head").child("open").child("hit")
+    assert d.name(button) == "Open Tidewater coordinator in T3"
+    assert d.click(button)
+    assert d.s.take_effects() == [nf.page.Effect.OpenLink("http://127.0.0.1:9/tdw")]
+}
+
+test "a long context is folded until it is asked for" {
+    let folded = LONG_ONE.repeat(3u64)
+    let question = PRICE.replace("A guest who paid in March may see a new price in June.", folded)
+    let d = Desk.inbox(1440.0, 900.0, box_of([waiting(question)], "", "\"TDW\":1"))
+    let more = nf.page.inbox_card.more_id(card_at("q1"))
+    let .Some(before) = d.w.rect_of(card_at("q1")) else { assert false; return }
+    assert d.flags(more) & ui.EXPANDED == 0u8
+    assert d.click(more)
+    let .Some(after) = d.w.rect_of(card_at("q1")) else { assert false; return }
+    assert after.h > before.h
+    assert d.flags(more) & ui.EXPANDED != 0u8
+    assert d.w.focused() == more
+    assert d.click(more)
+    assert d.w.rect_of(card_at("q1")) == .Some(before)
+}
+
+test "Tab goes from an answer to its Clear, to the next question and to Send, always in view" {
+    let d = Desk.inbox(390.0, 600.0, both())
+    d.send(.Focus(choice_at("q1", 0u64)))
+    d.key(.Down, ui.Mods {})
+    d.key(.Tab, ui.Mods {})
+    assert d.w.focused() == words_at("q1")
+    d.key(.Tab, ui.Mods {})
+    assert d.w.focused() == nf.page.inbox_card.clear_id(card_at("q1"))
+    assert d.shows(d.w.focused())
+    d.key(.Tab, ui.Mods {})
+    assert d.w.focused() == words_at("q2")
+    assert d.shows(d.w.focused())
+    d.act(.Commit { text: "Three hours." })
+    d.key(.Tab, ui.Mods {})
+    assert d.w.focused() == nf.page.inbox_card.clear_id(card_at("q2"))
+    for _ in 0u64..2u64 { if d.w.focused() != send_at() { d.key(.Tab, ui.Mods {}) } }
+    assert d.w.focused() == send_at()
+    d.key(.Enter, ui.Mods {})
+    assert d.s.inbox.own.sending
+}
+
+test "a wheel over a text area moves the page, and a press on the bar stays on the bar" {
+    let d = Desk.inbox(390.0, 600.0, both())
+    d.send(.Inbox(.Pick("q1", "ask")))
+    let before = d.s.pieces.offset(nf.page.inbox.PAGE).y
+    d.act(.Wheel { x: 200.0, y: 300.0, dy: 200.0, dx: 0.0 })
+    let moved = d.s.pieces.offset(nf.page.inbox.PAGE).y
+    assert moved > before
+    let .Some(field) = d.w.rect_of(card_at("q1").child("content").child(nf.page.inbox_card.field_name("q1"))) else { assert false; return }
+    d.act(.Wheel { x: field.x + 20.0, y: field.y + 10.0, dy: -60.0, dx: 0.0 })
+    assert d.s.pieces.offset(nf.page.inbox.PAGE).y < moved
+    let .Some(bar) = d.w.rect_of(inbox_at().child("ready").child("line").child("bar")) else { assert false; return }
+    let drafts = d.s.inbox.drafts.clone()
+    d.press((bar.x + 6.0, bar.y + 6.0))
+    assert d.s.inbox.drafts == drafts
+    assert d.shows(send_at())
+}
+
+test "the page follows the caret while a text area grows, and after a wheel took it away" {
+    let d = Desk.inbox(390.0, 600.0, both())
+    d.send(.Focus(choice_at("q1", 0u64)))
+    d.key(.Tab, ui.Mods {})
+    for word in ["One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight"] {
+        d.act(.Commit { text: word.clone() })
+        d.key(.Enter, ui.Mods {})
+        assert d.w.focused() == words_at("q1")
+        let .Some(bar) = d.w.rect_of(inbox_at().child("ready").child("line").child("bar")) else { assert false; return }
+        let .Some(caret) = d.w.rect_of(words_at("q1")) else { assert false; return }
+        assert caret.y + caret.h <= bar.y
+    }
+    assert d.said("q1") == "One\nTwo\nThree\nFour\nFive\nSix\nSeven\nEight\n"
+    d.act(.Wheel { x: 200.0, y: 300.0, dy: -2000.0, dx: 0.0 })
+    assert d.s.pieces.offset(nf.page.inbox.PAGE).y == 0.0
+    d.act(.Commit { text: "Nine" })
+    assert d.said("q1").ends_with("Nine")
+    assert d.shows(words_at("q1"))
+}
+
+test "every card is as high as it was planned" {
+    let asked = box_of([over(PRICE, "\"state\":\"answered\",\"message\":\"m1\",\"answer\":{\"option\":\"keep\",\"text\":\"Tell them.\"}"), waiting(PRICE.replace("\"q1\"", "\"q4\"")), waiting(BERTH)], message("failed", "\"T3 is closed\""), "\"TDW\":2")
+    for width in [1440.0f32, 390.0f32] {
+        for density in [nf.page.Density.Comfortable, nf.page.Density.Compact] {
+            let d = Desk.inbox(width, 3000.0, asked)
+            d.send(.Pack(density))
+            d.send(.Inbox(.Pick("q4", "keep")))
+            d.send(.Inbox(.Again("m1")))
+            d.comes("retry:m1", 502, "{\"error\":\"T3 is not running\"}")
+            let .Some(all) = d.w.rect_of(section_at("TDW", "tdw")) else { assert false; return }
+            let bottom = all.y
+            for key in ["m1", "q4", "q2"] {
+                let card = section_at("TDW", "tdw").child(key)
+                let .Some(r) = d.w.rect_of(card) else { assert false; return }
+                let .Some(inner) = d.w.rect_of(card.child("content")) else { assert false; return }
+                let pad = nf.page.theme.Space.of(density is .Compact).surface_pad + 1.0
+                assert (inner.y + inner.h + pad - r.y - r.h).abs() < 0.6
+                bottom = r.y + r.h
+            }
+            assert (all.y + all.h - bottom).abs() < 0.6
+        }
+    }
+}
+
+priv fn past_ones() -> str { "{\"questions\":[${over(PRICE, "\"state\":\"answered\",\"answer\":{\"option\":\"ask\"}")},${over(BERTH, "\"state\":\"answered_in_chat\",\"closeReason\":\"Two hours.\"")}]}" }
+
+test "the history asks for the closed questions of the project and searches them" {
+    let d = Desk.inbox(1440.0, 900.0, both())
+    assert d.click(tab_at(true, false))
+    assert d.s.inbox.past
+    assert d.w.focused() == tab_at(true, true)
+    let calls = d.calls()
+    assert calls.len() == 1u64
+    let .Call { key, method, path, .. } = calls[0] else { assert false; return }
+    assert key == "inbox:history:1"
+    assert method == "GET"
+    assert path.starts_with("/api/questions?")
+    assert path.contains("project=TDW")
+    assert d.reads("Loading history")
+    d.comes("history:1", 200, past_ones())
+    assert !d.reads("Loading history")
+    assert d.reads("Ask the guest")
+    assert d.reads("Answered in chat")
+    d.key(.Tab, ui.Mods {})
+    d.key(.Tab, ui.Mods {})
+    d.send(.Focus(find_at()))
+    d.act(.Commit { text: "tide" })
+    assert d.calls().is_empty()
+    d.key(.Enter, ui.Mods {})
+    let searched = d.calls()
+    assert searched.len() == 1u64
+    let .Call { key: second, path: with, .. } = searched[0] else { assert false; return }
+    assert second == "inbox:history:2"
+    assert with.contains("tide")
+    d.comes("history:1", 200, past_ones())
+    assert !d.reads("Ask the guest")
+    d.comes("history:2", 200, "{\"questions\":[]}")
+    assert d.reads(nf.view.NO_HISTORY_TITLE)
+    d.key(.Escape, ui.Mods {})
+    assert d.s.inbox.search.text == ""
+    assert d.w.focused() == find_at()
+}
+
+test "a history that fails says why, and another project asks again" {
+    let d = Desk.inbox(1440.0, 900.0, both())
+    d.send(.Inbox(.Show(true, tab_at(true, true))))
+    d.comes("history:1", 500, "{\"error\":\"the store is locked\"}")
+    assert d.reads("the store is locked")
+    let _ = d.calls()
+    d.send(.Project(.None))
+    let calls = d.calls()
+    assert calls.len() == 1u64
+    let .Call { key, path, .. } = calls[0] else { assert false; return }
+    assert key == "inbox:history:2"
+    assert !path.contains("project=")
+    assert !d.reads("the store is locked")
+    d.comes("history:2", 0, "")
+    assert d.reads("The board's server did not answer.")
+}
+
+test "the arrows change between what waits and the history" {
+    let d = Desk.inbox(1440.0, 900.0, both())
+    d.send(.Focus(tab_at(false, false)))
+    d.key(.Right, ui.Mods {})
+    assert d.s.inbox.past
+    assert d.w.focused() == tab_at(true, true)
+    d.key(.Left, ui.Mods {})
+    assert !d.s.inbox.past
+    assert d.w.focused() == tab_at(false, false)
+}
+
+test "a snapshot shows the questions and asks nothing" {
+    let d = Desk.inbox(1440.0, 900.0, both())
+    d.s.inbox.live = false
+    d.send(.Rail)
+    assert d.flags(card_at("q1").child("content").child("options").child("item0").child("name")) & ui.DISABLED != 0u8
+    assert d.name(card_at("q1").child("content").child("options").child("item0").child("name")) == "Keep the price"
+    assert d.w.rect_of(words_at("q1")) is .None
+    d.send(.Inbox(.Pick("q1", "keep")))
+    assert d.w.rect_of(send_at()) is .None
+    d.send(.Inbox(.Send))
+    d.send(.Inbox(.Show(true, ui.Id.none())))
+    assert d.calls().is_empty()
+    assert d.reads(nf.view.HISTORY_NEEDS_LIVE_TEXT)
+}
+
+test "every control of the Inbox has a name, wide and narrow" {
+    for width in [1440.0f32, 390.0f32] {
+        for own in [both(), replied("failed", "\"T3 is closed\""), box_of([], "", "\"ORC\":2")] {
+            let d = Desk.inbox(width, 844.0, own)
+            d.send(.Inbox(.Pick("q1", "keep")))
+            let (all, nameless) = controls_in(d.s, width, 844.0)
+            assert all > 4u64
+            assert nameless == 0u64
+            d.send(.Inbox(.Show(true, ui.Id.none())))
+            d.send(.Inbox(.Search("tide")))
+            let (past, unnamed) = controls_in(d.s, width, 844.0)
+            assert past > 4u64
+            assert unnamed == 0u64
+        }
+    }
+}
