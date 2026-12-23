@@ -33,18 +33,18 @@ priv fn brand_words(mut v: ui.View<Msg>, name: str, t: theme.Theme, room: f32) {
 
 /// The project switcher: NF's mark, the project's name, and the arrows that say it opens.
 pub fn brand(mut v: ui.View<Msg>, s: State, t: theme.Theme, base: ui.Color, w: f32, h: f32, small: bool, overlay: Overlay) {
-    let name = s.project_name() ?? "All projects"
+    let name = s.project_name() ?? s.project.clone() ?? "All projects"
     let hit = v.scope_id().child("brand").child("hit")
     let flags = if s.overlay == overlay { ui.EXPANDED } else { 0u8 }
     let round = if small { 17.5 } else { h / 2.0 }
-    let skin = controls.Skin.ghost(t, base, round)
+    let skin = if s.overlay == overlay { controls.Skin { fill: t.hover(base), hover: t.hover(base), radius: round } } else { controls.Skin.ghost(t, base, round) }
     controls.pressable(mut v, "brand", "Project: $name", w, h, skin, .Open(overlay, hit, projects_landing(s)), flags) { mut v =>
         controls.gap_w(mut v, "lead", if small { 1.5 } else { 6.0 })
         brand_mark(mut v, t)
         if !small {
             controls.gap_w(mut v, "gap", 8.0)
             brand_words(mut v, name, t, w - 76.0)
-            controls.glyph(mut v, "arrows", icon.CHEVRONS_UP_DOWN, 16.0, t.ink)
+            controls.glyph(mut v, "arrows", icon.CHEVRONS_UP_DOWN, 16.0, t.quiet)
             controls.gap_w(mut v, "trail", 6.0)
         }
     }
@@ -121,7 +121,7 @@ priv fn search_pill(mut v: ui.View<Msg>, t: theme.Theme, w: f32) {
     let hit = v.scope_id().child("search").child("hit")
     controls.pressable(mut v, "search", "Search", w, 36.0, controls.Skin.outline(t, t.page, 18.0), .Open(.Palette, hit, palette_field()), 0u8) { mut v =>
         controls.gap_w(mut v, "lead", 15.0)
-        controls.glyph(mut v, "icon", icon.SEARCH, 16.0, t.ink)
+        controls.glyph(mut v, "icon", icon.SEARCH, 16.0, t.quiet)
         controls.gap_w(mut v, "gap", 6.0)
         controls.line(mut v, "text", "Search", 14.0, MEDIUM, t.quiet, 20.0)
         v.spacer("rest", .Fill, .Fixed(1.0))
@@ -133,7 +133,12 @@ priv fn search_pill(mut v: ui.View<Msg>, t: theme.Theme, w: f32) {
 priv fn opener(mut v: ui.View<Msg>, s: State, t: theme.Theme, key: str, label: str, mark: str, overlay: Overlay, landing: ui.Id) {
     let hit = v.scope_id().child(key).child("hit")
     let flags = if s.overlay == overlay { ui.EXPANDED } else { 0u8 }
-    controls.icon_button(mut v, key, label, mark, 36.0, t.ink, controls.Skin.ghost(t, t.page, 18.0), .Open(overlay, hit, landing), flags)
+    let skin = if s.overlay == overlay {
+        controls.Skin { fill: t.hover(t.page), hover: t.hover(t.page), radius: 18.0 }
+    } else {
+        controls.Skin.ghost(t, t.page, 18.0)
+    }
+    controls.icon_button(mut v, key, label, mark, 36.0, t.ink, skin, .Open(overlay, hit, landing), flags)
 }
 
 priv fn topbar(mut v: ui.View<Msg>, s: State, t: theme.Theme, w: f32, wide: bool) {
@@ -223,9 +228,17 @@ priv fn skeleton(mut v: ui.View<Msg>, t: theme.Theme, key: str, w: ui.Sizing, h:
 
 priv fn loading(mut v: ui.View<Msg>, t: theme.Theme, w: f32) {
     let pad = v.style(ui.Style { pad: ui.Insets.all(24.0) })
-    v.col("loading", ui.Box { w: .Fill, h: .Hug, gap: 16.0, style: pad }) { mut v =>
-        v.text_box("busy", "Loading the board", .Fixed(1.0), .Fixed(1.0), v.style(ui.Style { color: .Some(ui.Color.clear()), skip_text_measure: true }))
-        skeleton(mut v, t, "title", .Fixed(208.0), 32.0, 16.0)
+    v.col("loading", ui.Box { w: .Fill, h: .Hug, gap: 24.0, style: pad }) { mut v =>
+        v.stack("top", ui.Box { w: .Fixed(208.0), h: .Fixed(32.0) }) { mut v =>
+            v.text_box("busy", "Loading the board", .Fixed(1.0), .Fixed(1.0), v.style(ui.Style { color: .Some(ui.Color.clear()), skip_text_measure: true }))
+            skeleton(mut v, t, "title", .Fixed(208.0), 32.0, 16.0)
+        }
+        skeleton_columns(mut v, t, w)
+    }
+}
+
+priv fn skeleton_columns(mut v: ui.View<Msg>, t: theme.Theme, w: f32) {
+    v.col("columns", ui.Box { w: .Fill, h: .Hug, gap: 16.0 }) { mut v =>
         let count: u64 = if w >= WIDE { 3u64 } else { 1u64 }
         let column = (w - 48.0 - 16.0 * (count - 1u64).to_f32()) / count.to_f32()
         for at in 0..3u64 / count {

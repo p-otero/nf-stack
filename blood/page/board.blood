@@ -27,7 +27,7 @@ priv fn title_row(mut v: ui.View<Msg>, s: State, t: theme.Theme, sp: theme.Space
     for (view, name) in VIEW_NAMES { views.push(controls.Segment { label: "$name", picked: s.tasks_view == view, msg: .Tasks(view) }) }
     v.row("heading", ui.Box { w: .Fill, h: .Fixed(sp.control) }) { mut v =>
         v.col("words", ui.Box { w: .Hug, h: .Fixed(sp.control) }) { mut v =>
-            controls.gap_h(mut v, "lift", 4.0)
+            controls.gap_h(mut v, "lift", 3.0)
             controls.line(mut v, "title", screen_label(.Tasks), 24.0, metrics.DISPLAY, t.ink, 28.0)
         }
         v.spacer("rest", .Fill, .Fixed(1.0))
@@ -92,7 +92,8 @@ priv fn stages_row(mut v: ui.View<Msg>, s: State, list: Vec<model.StageChoice>, 
     let used: f32 = 0.0
     let widths: Vec<f32> = []
     for i in 0..list.len() {
-        let w = 2.0 + 2.0 * sp.control_pad + 8.0 + 2.0 * sp.inline + metrics.width(list[i].label, 14.0, metrics.MEDIUM) + metrics.width("${list[i].count}", 12.0, metrics.REGULAR)
+        let words = metrics.width(list[i].label, 14.0, metrics.MEDIUM) + metrics.width("${list[i].count}", 12.0, metrics.REGULAR)
+        let w = (2.0 + 2.0 * sp.control_pad + 8.0 + 2.0 * sp.inline + words).round()
         widths.push(w)
         if used > 0.0 && used + w > room + 0.01 {
             lines.push([])
@@ -172,7 +173,7 @@ priv fn query(mut v: ui.View<Msg>, s: State, t: theme.Theme, sp: theme.Space, w:
     v.row("query", ui.Box { w: .Fixed(w), h: .Fixed(sp.control) }) { mut v =>
         v.stack("box", ui.Box { w: .Fixed(w), h: .Fixed(sp.control) }) { mut v =>
             let used = if s.filters.query == "" { 0.0 } else { 24.0 }
-            controls.search(mut v, "search", "Search tasks", "Search by ID, title or goal", s.filters.query, w, sp.control, sp.control_pad, size, t, true, used) { move text => .Query(move text) }
+            controls.search(mut v, "search", "Search by ID, title or goal", s.filters.query, w, sp.control, sp.control_pad, size, t, true, used, !(s.overlay is .None)) { move text => .Query(move text) }
             if used > 0.0 {
                 v.row("end", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
                     v.spacer("rest", .Fill, .Fixed(1.0))
@@ -236,7 +237,7 @@ priv struct Lane {
 priv const EMPTY_COLUMN: f32 = 20.0
 
 priv fn folded_height(column: model.Column, sp: theme.Space) -> f32 {
-    2.0 + sp.inline + sp.control + sp.inline + 8.0 + sp.inline + metrics.width(column.title, FOLDED_TITLE, metrics.SEMIBOLD) + sp.inline + 22.0 + sp.inline + sp.items + 1.0
+    2.0 + sp.inline + sp.control + sp.inline + 8.0 + sp.inline + metrics.width(column.title, FOLDED_TITLE, metrics.SEMIBOLD) + sp.inline + 22.0 + sp.items + 1.0
 }
 
 priv fn lanes_of(s: State, board: model.BoardData, columns: Vec<model.Column>, sp: theme.Space, w: f32) -> Vec<Lane> {
@@ -297,13 +298,13 @@ priv fn lane_surface(mut v: ui.View<Msg>, lane: Lane, t: theme.Theme, sp: theme.
     }
 }
 
-priv fn fold_button(mut v: ui.View<Msg>, lane: Lane, t: theme.Theme, h: f32, shown: bool) {
+priv fn fold_button(mut v: ui.View<Msg>, lane: Lane, t: theme.Theme, w: f32, h: f32, shown: bool) {
     let name = if lane.folded { "Expand ${lane.column.title}" } else { "Collapse ${lane.column.title}" }
     let mark = if lane.folded { icon.CIRCLE_PLUS } else { icon.CIRCLE_MINUS }
     let skin = controls.Skin { fill: ui.Color.clear(), hover: theme.over(t.column, t.ink, 0.06), radius: 14.0 }
     let flags = if lane.folded { 0u8 } else { ui.EXPANDED }
-    controls.pressable(mut v, "fold", name, 28.0, h, skin, .Fold("${lane.column.id}"), flags) { mut v =>
-        controls.gap_w(mut v, "lead", 6.0)
+    controls.pressable(mut v, "fold", name, w, h, skin, .Fold("${lane.column.id}"), flags) { mut v =>
+        controls.gap_w(mut v, "lead", (w - 16.0) / 2.0)
         controls.glyph(mut v, "icon", mark, 16.0, if shown { t.quiet } else { ui.Color.clear() })
     }
 }
@@ -311,7 +312,7 @@ priv fn fold_button(mut v: ui.View<Msg>, lane: Lane, t: theme.Theme, h: f32, sho
 priv fn folded_lane(mut v: ui.View<Msg>, lane: Lane, t: theme.Theme, sp: theme.Space) {
     v.col("head", ui.Box { w: .Fill, h: .Fill, align: .Center, gap: sp.inline }) { mut v =>
         controls.gap_h(mut v, "edge", 2.0)
-        fold_button(mut v, lane, t, sp.control, true)
+        fold_button(mut v, lane, t, sp.control_small, sp.control, true)
         controls.dot(mut v, "dot", 8.0, t.tint(lane.column.tone).solid)
         let length = metrics.width(lane.column.title, FOLDED_TITLE, metrics.SEMIBOLD)
         v.stack("title", ui.Box { w: .Fixed(20.0), h: .Fixed(length) }) { mut v =>
@@ -322,7 +323,7 @@ priv fn folded_lane(mut v: ui.View<Msg>, lane: Lane, t: theme.Theme, sp: theme.S
                 let turned = std.text.from_scalar(0xF000u32 + lane.column.title.byte(i).to_u32())
                 if letter != " " {
                     let _ = v.paint_text(turned, ui.PaintText {
-                        at: ui.Rect { x: 3.0, y: at, w: FOLDED_TITLE, h: advance }
+                        at: ui.Rect { x: 3.0, y: at, w: FOLDED_TITLE, h: FOLDED_TITLE }
                         color: t.ink, font: ui.Font.sized(FOLDED_TITLE, metrics.ICONS)
                     })
                 }
@@ -343,7 +344,7 @@ priv fn lane_head(mut v: ui.View<Msg>, lane: Lane, t: theme.Theme, sp: theme.Spa
         controls.line(mut v, "title", lane.column.title, 14.0, metrics.SEMIBOLD, t.ink, 20.0)
         v.spacer("rest", .Fill, .Fixed(1.0))
         controls.badge(mut v, "count", t, lane.column.count, sp.chip_pad)
-        fold_button(mut v, lane, t, sp.control, shown)
+        fold_button(mut v, lane, t, sp.control_small, sp.control, shown)
         controls.gap_w(mut v, "trail", sp.card_pad_x + 1.0 - sp.inline)
     }
 }

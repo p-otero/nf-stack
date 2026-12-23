@@ -152,7 +152,7 @@ priv fn palette(mut v: ui.View<Msg>, s: State, t: theme.Theme, w: f32, h: f32, w
         overlay: true, blocks_input: true, bg: .Some(t.dialog), border_w: 1.0, border: .Some(t.floating_edge()), radii: .Some(radii)
         pad: ui.Insets.all(1.0), shadow_blur: 40.0, shadow_dy: 16.0, shadow_alpha: 0.24, clip_children: true
     })
-    let y = if wide { ((h - PALETTE) / 2.0).max(8.0) } else { (h - PALETTE + 1.0).max(0.0) }
+    let y = if wide { ((h - PALETTE) / 2.0).round().max(8.0) } else { (h - PALETTE + 1.0).max(0.0) }
     at(mut v, (w - panel_w) / 2.0, y) { mut v => palette_panel(mut v, s, t, panel_w, style, if wide { 14.0 } else { 16.0 }) }
 }
 
@@ -162,7 +162,7 @@ priv fn palette_panel(mut v: ui.View<Msg>, s: State, t: theme.Theme, w: f32, sty
         palette_keys(mut v, s)
         let inner = w - 2.0
         v.stack("input", ui.Box { w: .Fixed(inner), h: .Fixed(40.0) }) { mut v =>
-            controls.search(mut v, "query", "Find a page or command", "Go to a view or switch project", s.find, inner, 40.0, 13.0, size, t, false, 26.0) { move text => .Find(move text) }
+            controls.search(mut v, "query", "Go to a view or switch project", s.find, inner, 40.0, 13.0, size, t, false, 26.0, false) { move text => .Find(move text) }
             v.row("end", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
                 v.spacer("rest", .Fill, .Fixed(1.0))
                 controls.icon_button(mut v, "close", "Close", icon.X, 32.0, t.quiet, controls.Skin.ghost(t, t.dialog, 16.0), .Close)
@@ -231,7 +231,7 @@ priv fn drawer(mut v: ui.View<Msg>, s: State, t: theme.Theme, h: f32) {
 /// A select's menu hangs from its trigger inside the page; this only catches the press outside it.
 pub fn select_backdrop(mut v: ui.View<Msg>, s: State) {
     if !(s.overlay is .Profile || s.overlay is .Model) { return }
-    let layer = v.style(ui.Style { overlay: true, blocks_input: true })
+    let layer = v.style(ui.Style { overlay: true, blocks_input: false })
     v.stack("outside", ui.Box { w: .Fill, h: .Fill, style: layer }) { mut v => backdrop(mut v, ui.Color.clear()) }
 }
 

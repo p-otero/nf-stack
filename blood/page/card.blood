@@ -4,7 +4,7 @@ namespace nf.page.card
 priv const REGULAR: u8 = nf.page.metrics.REGULAR
 priv const MEDIUM: u8 = nf.page.metrics.MEDIUM
 priv const CAPTION: f32 = 12.0
-priv const TITLE_LINE: f32 = 19.25
+priv const TITLE_LINE: f32 = 19.0
 priv const DEPENDENCY_ROOM: f32 = 192.0
 
 @derive(Eq)
@@ -157,7 +157,7 @@ priv fn chip_size(chip: Chip, sp: nf.page.theme.Space) -> (f32, f32) {
         .Blocker { lines, .. } => {
             let widest: f32 = 0.0
             for text in lines { widest = widest.max(text_width(text, REGULAR)) }
-            (widest + 12.0 + sp.inline + around, 16.0 * lines.len().to_f32() + 6.0)
+            (if lines.len() > 1u64 { 4000.0 } else { widest + 12.0 + sp.inline + around }, 16.0 * lines.len().to_f32() + 6.0)
         }
         .Cost(text) => (text_width(text, REGULAR) + around, 20.0),
         .Files(count) => (12.0 + sp.inline + text_width("$count", REGULAR) + around, 20.0),
@@ -172,7 +172,7 @@ priv fn chip_lines(chips: Vec<Chip>, sp: nf.page.theme.Space, room: f32) -> Vec<
     let tall: f32 = 0.0
     for chip in chips {
         let (natural, h) = chip_size(chip, sp)
-        let w = natural.min(room)
+        let w = natural.round().min(room)
         if !open.is_empty() && used + sp.items + w > room + 0.01 {
             out.push(ChipLine { chips: move open, h: tall })
             open = []
@@ -486,6 +486,11 @@ priv fn avatar(mut v: ui.View<nf.page.Msg>, t: nf.page.theme.Theme, base: ui.Col
     }
 }
 
+priv fn status_ink(t: nf.page.theme.Theme, status: nf.contracts.TaskStatus) -> ui.Color {
+    let tone = nf.page.model.status_tone(status)
+    if tone is .Neutral { t.quiet } else { t.tint(tone).solid }
+}
+
 priv fn status_mark(status: nf.contracts.TaskStatus) -> str {
     match status {
         .Proposed => nf.page.icon.STATUS_PROPOSED,
@@ -573,12 +578,13 @@ pub fn draw(mut v: ui.View<nf.page.Msg>, s: nf.page.State, task: nf.contracts.Ta
             }
             v.row("title", ui.Box { w: .Fill, h: .Fixed((TITLE_LINE * p.title.len().to_f32()).max(20.0)), gap: sp.inline }) { mut v =>
                 v.col("mark", ui.Box { w: .Fixed(14.0), h: .Fixed(20.0), justify: .Center }) { mut v =>
-                    nf.page.controls.glyph(mut v, "icon", status_mark(task.status), 14.0, t.tint(nf.page.model.status_tone(task.status)).solid)
+                    nf.page.controls.glyph(mut v, "icon", status_mark(task.status), 14.0, status_ink(t, task.status))
                     hidden(mut v, "name", nf.page.model.status_label(task.status))
                 }
                 v.col("lines", ui.Box { w: .Fill, h: .Hug }) { mut v =>
                     v.decorative()
-                    for i in 0..p.title.len() { nf.page.controls.line(mut v, "line$i", p.title[i], 14.0, MEDIUM, t.ink, TITLE_LINE) }
+                    for i in 0..p.title.len() { nf.page.controls.line(mut v, "line$i", p.title[i], 14.0, MEDIUM, t.ink, TITLE_LINE - 1.0)
+                        nf.page.controls.gap_h(mut v, "under$i", 1.0) }
                 }
             }
             if !p.chips.is_empty() {
