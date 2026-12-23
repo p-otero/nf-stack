@@ -1,0 +1,84 @@
+namespace nf.usage
+
+/// Rules keep the gate's order; unknown ones follow alphabetically, `no_decision` last.
+priv fn rule_rank(rule: str) -> u64 {
+    let order = nf.contracts.texts<nf.contracts.ReviewRule>()
+    if rule == nf.contracts.NO_REVIEW_DECISION { return order.len() + 1 }
+    for at in 0..order.len() { if order[at] == rule { return at } }
+    order.len()
+}
+
+/// The tasks of one rule that the review ran for, or skipped.
+@derive(Eq, Copy, Show)
+struct BranchTally {
+    priv tasks: i64 = 0,
+    priv repairs: i64 = 0,
+    priv n: i64 = 0,
+    priv first_pass: i64 = 0,
+}
+
+fn BranchTally.add(mut branch: BranchTally, repairs: i64, verdict: Option<i64>) {
+    branch.tasks += 1
+    branch.repairs += repairs
+    let .Some(first_pass) = verdict else { return }
+    branch.n += 1
+    branch.first_pass += first_pass
+}
+
+fn BranchTally.outcome(branch: BranchTally) -> nf.contracts.ReviewBranchOutcome {
+    nf.contracts.ReviewBranchOutcome {
+        repairs: branch.repairs,
+        n: branch.n,
+        first_pass: branch.first_pass,
+        first_pass_rate: pass_rate(branch.first_pass, branch.n),
+    }
+}
+
+@derive(Eq, Show)
+struct RuleTally {
+    priv decisions: i64 = 0,
+    priv reviewed: BranchTally = BranchTally {},
+    priv skipped: BranchTally = BranchTally {},
+}
+
+priv fn decision_of(note: Option<str>) -> Option<nf.contracts.ReviewDecision> {
+    let .Some(text) = note else { return .None }
+    let .Some(value) = nf.contracts.parse_json(text) else { return .None }
+    (try nf.contracts.ReviewDecision.read(value)).ok()
+}
+
+/// Compare the review gate's rules: the tasks each one decided, how often it ran or skipped the
+/// review, and what the tasks' repair attempts and accepted first-pass verdicts say about it. Only
+/// a task's latest `review_decision` event counts, so re-deciding a task moves it between rules;
+/// tasks never decided form the `no_decision` row and stay out of both branches.
+pub fn review_stats(options: StatsOptions) -> nf.contracts.ReviewStats needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let project = stats_project(options)?
+    let scope = scope_of(project)
+    let repairs: Map<str, i64> = Map.new()
+    for row in nf.store.select_task_repairs(scope)? { repairs.insert(row.task_id.clone(), row.repairs) }
+    let rules: Map<str, RuleTally> = Map.new()
+    for row in nf.store.select_review_decisions(scope)? {
+        let decision = decision_of(row.note)
+        let rule = if decision is .Some(made) { made.rule.clone() } else { nf.contracts.NO_REVIEW_DECISION }
+        let tally = rules.lookup(rule) ?? RuleTally {}
+        tally.decisions += 1
+        if decision is .Some(made) {
+            let count = repairs.lookup(row.task_id) ?? 0
+            if made.review { tally.reviewed.add(count, row.accepted_first_pass) } else { tally.skipped.add(count, row.accepted_first_pass) }
+        }
+        rules.insert(rule, tally)
+    }
+    let rows = [nf.contracts.ReviewStatsRow {
+        rule: rule.clone(),
+        decisions: tally.decisions,
+        reviewed: tally.reviewed.tasks,
+        skipped: tally.skipped.tasks,
+        reviewed_outcome: tally.reviewed.outcome(),
+        skipped_outcome: tally.skipped.outcome(),
+    } for (rule, tally) in rules.entries()]
+    rows.sort_by { a, b =>
+        let order = rule_rank(a.rule).cmp(rule_rank(b.rule))
+        if order is .Equal { nf.domain.locale_compare(a.rule, b.rule) } else { order }
+    }
+    nf.contracts.ReviewStats { by: nf.contracts.REVIEW_GROUP, all_projects: options.all_projects, project, rows }
+}
