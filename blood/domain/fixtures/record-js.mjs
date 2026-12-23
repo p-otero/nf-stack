@@ -64,4 +64,4 @@ const out = [
   `priv fn reprinted(text: str) -> str {\n    if nf.contracts.parse_json(text) is .Some(value) { nf.contracts.encode(value) } else { "invalid" }\n}\n\ntest "JSON documents are read and written like Node" {\n${documents.map((d) => { let r; try { r = JSON.stringify(JSON.parse(d)); } catch { r = "invalid"; } return `    assert reprinted(${text(d)}) == ${text(r)}`; }).join("\n")}\n}\n`,
   table("GLOBS", "GlobCase", "glob: str, matches: str", globRows, `test "globs match like node:path on Windows" {\n    let paths: Vec<str> = [${paths.map(text).join(", ")}]\n    let wrong = ""\n    for row in GLOBS {\n        let found = ""\n        for path in paths { found.push(if matches_glob(path, row.glob, true) { "1" } else { "0" }) }\n        wrong.push(differs(row.glob, found, row.matches))\n    }\n    assert wrong == ""\n}`),
 ];
-writeFileSync(new URL("../js_semantics_tests.blood", import.meta.url), out.join("\n"));
+writeFileSync(new URL("../javascript/js_semantics_tests.blood", import.meta.url), out.join("\n"));

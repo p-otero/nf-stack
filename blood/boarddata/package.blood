@@ -20,8 +20,4 @@ Package {
         Dep { name: "nf.contracts", source: .Path { path: "../contracts" }, caps: [] }
         Dep { name: "nf.domain", source: .Path { path: "../domain" }, caps: [] }
     ]
-    batches: [
-        Batch { name: "nf.boarddata", include: ["blood/boarddata/*.blood"], exclude: ["blood/boarddata/*_tests.blood"] }
-        Batch { name: "tests", marks: [.Test, .Leaf], include: ["blood/boarddata/*_tests.blood"] }
-    ]
 }

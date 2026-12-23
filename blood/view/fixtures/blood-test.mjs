@@ -1,4 +1,5 @@
 import { writeFileSync } from "node:fs";
+import { sourceFile } from "../../domain/fixtures/source-file.mjs";
 
 // The page is English whatever the machine that records speaks.
 for (const name of ["NumberFormat", "DateTimeFormat", "Collator", "RelativeTimeFormat", "ListFormat", "DurationFormat"]) {
@@ -53,7 +54,7 @@ export function suite(module) {
     },
     write(helpers = []) {
       writeFileSync(
-        `blood/view/${module}_tests.blood`,
+        sourceFile("blood/view", `${module}_tests.blood`),
         `namespace nf.view\n\n${[...helpers.map((helper) => `${helper}\n`), ...tests].join("\n")}`,
       );
     },

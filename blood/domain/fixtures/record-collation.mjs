@@ -35,6 +35,6 @@ const expansions = chars.flatMap((c) => {
   return text === undefined ? [] : [`        ${c.codePointAt(0)} => "${text}",`];
 });
 writeFileSync(
-  new URL("../collation_table.blood", import.meta.url),
+  new URL("../javascript/collation_table.blood", import.meta.url),
   `namespace nf.domain\n\n/// Primary, accent and case rank of each character, packed as \`primary << 16 | accent << 8 | case\`; 0 is ignored.\n${tables.join("\n")}\n/// Characters that sort as two letters.\npriv fn expansion(c: u32) -> str {\n    match c {\n${expansions.join("\n")}\n        _ => "",\n    }\n}\n`,
 );

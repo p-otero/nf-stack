@@ -9,8 +9,4 @@ Package {
         Dep { name: "regex", source: .Blood }
         Dep { name: "syntax", source: .Blood }
     ]
-    batches: [
-        Batch { name: "nf.view", include: ["blood/view/*.blood"], exclude: ["blood/view/*_tests.blood"] }
-        Batch { name: "tests", marks: [.Test, .Leaf], include: ["blood/view/*_tests.blood"] }
-    ]
 }

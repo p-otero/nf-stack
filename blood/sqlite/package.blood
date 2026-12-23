@@ -13,8 +13,4 @@ Package {
         symbols: ["sqlite3_*", "RtlMoveMemory"]
         windows: Link { libs: ["winsqlite3", "kernel32"] }
     }
-    batches: [
-        Batch { name: "nf.sqlite", include: ["blood/sqlite/*.blood"], exclude: ["blood/sqlite/*_tests.blood"] }
-        Batch { name: "tests", marks: [.Test, .Leaf], include: ["blood/sqlite/*_tests.blood"] }
-    ]
 }

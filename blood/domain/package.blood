@@ -7,8 +7,4 @@ Package {
         Dep { name: "nf.contracts", source: .Path { path: "../contracts" } }
         Dep { name: "regex", source: .Blood }
     ]
-    batches: [
-        Batch { name: "nf.domain", include: ["blood/domain/*.blood"], exclude: ["blood/domain/*_tests.blood"] }
-        Batch { name: "tests", marks: [.Test, .Leaf], include: ["blood/domain/*_tests.blood"] }
-    ]
 }

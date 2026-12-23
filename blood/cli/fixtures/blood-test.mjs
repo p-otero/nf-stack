@@ -1,7 +1,9 @@
 // What the recorders share: the TS modules of the CLI and one Blood test file out of their answers.
 import { writeFileSync } from "node:fs";
 import { registerHooks } from "node:module";
+import { fileURLToPath } from "node:url";
 import { coreImport, list, lit, opt, variant } from "../../domain/fixtures/blood-test.mjs";
+import { sourceFile } from "../../domain/fixtures/source-file.mjs";
 
 export { coreImport, list, lit, opt, variant };
 export const cliImport = (file) => import(new URL(`../../../packages/cli/src/${file}`, import.meta.url).href);
@@ -16,7 +18,7 @@ export function suite(module) {
       tests.push(`test ${JSON.stringify(name)} {\n    let wrong = ""\n${lines.join("\n")}\n    assert wrong == ""\n}\n`);
     },
     write(helpers = []) {
-      writeFileSync(new URL(`../${module}_tests.blood`, import.meta.url), `namespace nf\n\n${[...helpers.map((helper) => `${helper}\n`), ...tests].join("\n")}`);
+      writeFileSync(sourceFile(fileURLToPath(new URL("..", import.meta.url)), `${module}_tests.blood`), `namespace nf\n\n${[...helpers.map((helper) => `${helper}\n`), ...tests].join("\n")}`);
     },
   };
 }

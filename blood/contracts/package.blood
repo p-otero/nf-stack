@@ -3,8 +3,4 @@ Package {
     name: "nf.contracts"
     src: "."
     caps: []
-    batches: [
-        Batch { name: "nf.contracts", include: ["blood/contracts/*.blood"], exclude: ["blood/contracts/*_tests.blood"] }
-        Batch { name: "tests", marks: [.Test, .Leaf], include: ["blood/contracts/*_tests.blood"] }
-    ]
 }

@@ -1,7 +1,8 @@
 // Writes one Blood test file from the answers the TS functions give.
 import { writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { sourceFile } from "./source-file.mjs";
 
 const core = new URL("../../../packages/core/", import.meta.url);
 const { resolve } = createRequire(new URL("package.json", core));
@@ -44,7 +45,7 @@ export function suite(module) {
     },
     write(helpers = []) {
       writeFileSync(
-        new URL(`../${module}_tests.blood`, import.meta.url),
+        sourceFile(fileURLToPath(new URL("..", import.meta.url)), `${module}_tests.blood`),
         `namespace nf.domain\n\n${[...helpers.map((helper) => `${helper}\n`), ...tests].join("\n")}`,
       );
     },
