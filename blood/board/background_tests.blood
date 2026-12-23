@@ -62,6 +62,22 @@ test "the launched server loses the session's variables and gets absolute paths"
     assert kept == ["t3code_cli_path=kept", "T3CODE_HOME=kept", "AI_AGENTS=kept", "NF_HOME=${child_path(cwd, "home")}", "NF_PRICES=", "PATH=bin"]
 }
 
+test "without PowerShell the server is started directly, and an absent program is not" {
+    provide { Service } {
+        let dir = std.r#test.TempDir.with_prefix("nf-launch")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let home = dir.path()
+        let harmless = if is_windows() { "C:\\Windows\\System32\\where.exe" } else { "/bin/echo" }
+        for (program, starts) in [(harmless, true), (child_path(home, "absent.exe"), false)] {
+            let caller = Caller { program: program.clone(), env: [EnvEntry { name: "SystemRoot", value: child_path(home, "no-windows") }], ..caller_in(home) }
+            provide { Launcher.Processes(caller) } {
+                let pid = Launcher.server(home, 1)
+                assert (pid is .Some(id) && id > 0) == starts
+            }
+        }
+    }
+}
+
 test "a background server leaves when it is stopped, replaced, updated or uninstalled" {
     provide { Service } {
         let dir = std.r#test.TempDir.with_prefix("nf-watch-")?
