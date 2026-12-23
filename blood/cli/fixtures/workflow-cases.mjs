@@ -1,9 +1,10 @@
 // Command lines the project's tests do not reach: whole workflows, options, refusals, stores and T3
 // states with odd rows, and a random walk. Nothing is expected here: `mirror-nf.mjs` compares every line.
 import { execFileSync } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { describe, test } from "bun:test";
 import { fakeT3 } from "../../../packages/core/test/fake-t3.ts";
@@ -398,6 +399,170 @@ describe("whole workflows", () => {
   };
   test("in words", () => workflow(false));
   test("in JSON", () => workflow(true));
+});
+
+/** Writes in a store what no command writes. */
+const inStore = (home, ...statements) => {
+  const db = new DatabaseSync(join(home, "nf.db"));
+  for (const sql of statements) db.exec(sql);
+  db.close();
+};
+
+describe("corners", () => {
+  test("projects by id, path, remote and derived prefix", async () => {
+    const { home, repo, nf, both } = await lab();
+    const rows = () => { const db = new DatabaseSync(join(home, "nf.db")); const found = db.prepare("SELECT id FROM projects ORDER BY name").all(); db.close(); return found.map(({ id }) => id); };
+    await each(both, ["task list", "task list --full", "task next", "stats", "stats --by strategy", "stats --by context", "stats --by coordinator", "stats --by review", "stats --by profile", "stats --all-projects", "stats --all-projects --by strategy", "stats --all-projects --by context", "stats --all-projects --by coordinator", "stats --all-projects --by coordinator --profile-breakdown", "stats --all-projects --by review", "stats --all-projects --by month", "stats --profile-breakdown", "stats nope", "stats task", "stats task T-001 --by model", "stats task T-001 --all-projects", "stats task T-001 --profile-breakdown", "stats --by review --profile-breakdown", "stats --by strategy --profile-breakdown", "stats --by nope", "sync --source nope", "init --prefix Ñ", "init --prefix TOOLONGPREFIX", "project set --prefix TOOLONGPREFIX", ["project", "set", "--prefix", " lm "], "project set --prefix T"]);
+    for (const name of ["lamp one", "lamp only", "lamp old", "Lamp of", "ñandú", "a b c d", "x", "9 lives", "lamp-ola", "LampOne", "---"]) {
+      const cwd = repository("house", null);
+      await both(["init", "--name", name], { cwd });
+      await both("status", { cwd });
+    }
+    const inner = (base) => { const cwd = join(folder(base), "same"); mkdirSync(cwd); git(cwd, "init", "-q", "-b", "main"); return cwd; };
+    for (const cwd of [inner("first-"), inner("second-")]) await both("init", { cwd });
+    await each(both, [["status", "--project", rows()[0]], ["status", "--project", repo], ["status", "--project", repo.replaceAll("\\", "/")], ["status", "--project", repo.toUpperCase()]]);
+    inStore(home, "UPDATE projects SET name = 'twin' WHERE name IN ('lamp one', 'lamp old')");
+    await each(both, ["status --project twin", "task list --project twin"]);
+  });
+
+  test("links that wait on each other", async () => {
+    const { nf, both, home } = await lab();
+    for (const name of ["a", "b", "c", "d", "e", "f"]) await add(nf, name);
+    await each(both, ["task depend T-002 --on T-001 --kind parent", "task depend T-002 --on T-003", "task depend T-003 --on T-001", "task depend T-001 --on T-004", "task depend T-004 --on T-002", "task depend T-003 --on T-001 --kind parent", "task show T-001", "task next", "task depend T-005 --on T-001 --kind parent", "task depend T-005 --on T-006 --kind parent"]);
+    for (const n of [1, 2, 6]) for (const item of [1, 2]) await nf(`task check T-00${n} --item ${item} --result pass --evidence cmd:ok`);
+    for (const n of [1, 6]) for (const status of ["working", "review"]) await nf(`task set T-00${n} --status ${status}`);
+    await each(both, ["task accept T-001", "task accept T-006", "task accept T-001 --override"]);
+    inStore(home, "INSERT OR IGNORE INTO task_deps (task_id, depends_on_task_id, kind) SELECT a.id, b.id, 'needs' FROM tasks a, tasks b WHERE (a.key, b.key) IN (('T-003', 'T-001'), ('T-002', 'T-003'))");
+    await each(both, ["task accept T-001", "task accept T-006", "task next", "task depend T-004 --on T-006", "task depend T-001 --on T-004"]);
+    inStore(home, "DELETE FROM task_deps", "INSERT INTO task_deps (task_id, depends_on_task_id, kind) SELECT a.id, b.id, 'parent' FROM tasks a, tasks b WHERE (a.key, b.key) IN (('T-002', 'T-001'), ('T-003', 'T-002'), ('T-001', 'T-003'))");
+    await each(both, ["task accept T-001", "task accept T-001 --override --reason x"]);
+  });
+
+  test("reviews one after another", async () => {
+    const { nf, both } = await lab();
+    const [one, two] = ["1111111aaaa", "2222222bbbb"];
+    const review = (key, n, verdict, ...more) => [["attempt", "start", key, "--kind", "review", ...START.slice(2)], ["attempt", "finish", `${key}-A${n}`, "--status", "succeeded", "--outcome", "read", "--verdict", verdict, ...more]];
+    const integrate = (key, ...more) => ["attempt", "start", key, "--kind", "integration", ...START.slice(2), "--branch", "main", ...more];
+    const passed = async (key) => { for (const item of [1, 2]) await nf(`task check ${key} --item ${item} --result pass`); };
+    for (const name of ["a", "b", "c", "d"]) await add(nf, name);
+    await each(both, [integrate("T-001"), ...review("T-001", 1, "changes"), integrate("T-001"), "task accept T-001", ["attempt", "start", "T-001", ...START], integrate("T-001"), "attempt finish T-001-A2 --status succeeded", integrate("T-001"), `attempt update T-001-A2 --add-commit ${one}`, integrate("T-001"), ...review("T-001", 3, "accept"), integrate("T-001"), "task accept T-001", ...review("T-001", 4, "changes", "--reviewed-head", one), integrate("T-001"), "task accept T-001", "task set T-001 --status review", "task accept T-001", ...review("T-001", 5, "accept", "--reviewed-head", one), integrate("T-001", "--override", "--reason", "x"), "attempt finish T-001-A6 --status cancelled"]);
+    await passed("T-001");
+    await each(both, ["task set T-001 --status review", "task accept T-001", "task accept T-001 --reason fine"]);
+    await nf(["attempt", "start", "T-002", ...START]);
+    await passed("T-002");
+    await each(both, [`attempt update T-002-A1 --add-commit ${one}`, "attempt finish T-002-A1 --status succeeded", ...review("T-002", 2, "changes", "--reviewed-head", one), "task accept T-002", integrate("T-002"), ...review("T-002", 3, "accept", "--reviewed-head", two), "task accept T-002", integrate("T-002"), `attempt update T-002-A1 --add-commit ${two}`, integrate("T-002"), "task accept T-002", "stats --by review"]);
+    await each(both, [["attempt", "start", "T-003", ...START], ["attempt", "update", "T-003-A1", "--add-commit", one, "--add-commit", two, "--branch", "x"], "attempt finish T-003-A1 --status succeeded --override --reason now", ...review("T-003", 2, "accept", "--reviewed-head", one), integrate("T-003"), "attempt show T-003-A2", ...review("T-003", 3, "changes", "--reviewed-head", two), "task accept T-003 --override --reason now", "task show T-003 --events"]);
+  });
+
+  test("attempts that do not fit", async () => {
+    const { nf, both, home, repo } = await lab();
+    for (const name of ["a", "b", "c", "d"]) await add(nf, name);
+    const start = (key, ...more) => ["attempt", "start", key, ...START, ...more];
+    await each(both, [["attempt", "start", "T-001", "--kind", "implementation", "--mechanism", "delegate_task", "--override", "--reason", "no route"], "attempt update T-001-A1 --thread-id thread-1", "attempt finish T-001-A1 --status failed", "attempt start T-001 --kind implementation --mechanism send_thread --context-mode reuse --source-thread thread-1 --provider pi", "attempt start T-001 --kind implementation --mechanism send_thread --context-mode reuse --source-thread thread-1"]);
+    inStore(home, "UPDATE attempts SET model = 'other' WHERE key = 'T-001-A1'");
+    await each(both, [start("T-001", "--context-mode", "reuse", "--source-thread", "thread-1"), start("T-002", "--context-mode", "reuse", "--source-thread", "thread-1"), start("T-002", "--context-mode", "reuse", "--source-thread", "nobody"), start("T-002", "--context-mode", "reuse")]);
+    await each(both, [start("T-002", "--repair-of", "T-001-A1"), start("T-002", "--repair-of", "T-001-A9"), start("T-002", "--repair-of", "T-002-A1", "--override", "--reason", "x"), "attempt start T-002 --repair-of T-001-A1", "attempt start T-002 --repair-of nope", "task set T-003 --status cancelled", start("T-003"), "attempt start T-003 --kind review --mechanism delegate_task --provider pi --model small/model", "attempt start T-003 --kind research --mechanism delegate_task --provider pi --model small/model"]);
+    await nf(start("T-004"));
+    inStore(home, "UPDATE attempts SET fallbacks = '{}' WHERE key = 'T-004-A1'");
+    await each(both, ["attempt show T-004-A1", ["attempt", "update", "T-004-A1", "--add-fallback", '{"agent":{"provider":"pi","model":"m"},"reason":"quota"}'], ["attempt", "update", "T-004-A1", "--add-check", "{no"], ["attempt", "update", "T-004-A1", "--add-check", '{"command":"x"}'], ["attempt", "update", "T-004-A1", "--add-check", '{"command":" ","result":"pass"}'], ["attempt", "update", "T-004-A1", "--add-fallback", "{no"], ["attempt", "update", "T-004-A1", "--pr", ""], "attempt show T-004-A1"]);
+    writeFileSync(join(repo, "long.txt"), "ñ".repeat(256 * 1024));
+    writeFileSync(join(repo, "longer.txt"), `${"ñ".repeat(256 * 1024)}x`);
+    await each(nf, ["attempt report T-004-A1 --kind result --file longer.txt", "attempt report T-004-A1 --kind result --file long.txt", "attempt report T-004-A1 --kind result --file absent.txt", "attempt report T-004-A1 --kind nope --file long.txt", "attempt report T-004-A1 --kind result"]);
+    await each(both, ["task check T-004 --item 1 --result pass --evidence cmd:ok", "task check T-004 --item 2 --result fail", "attempt finish T-004-A1 --status failed", start("T-004"), "task show T-004", "task set T-004 --status review", "attempt finish T-004-A2 --status succeeded", "task accept T-004", "task check T-004 --item 1 --result pass --evidence cmd:again", "task show T-004", "task list --full", ["task", "set", "T-004", "--source", "", "--design-ref", ""], ["task", "set", "T-004", "--kind", ""], ["task", "set", "T-004", "--strategy", "", "--analysis-mode", ""], "task check T-004 --result pass", ["task", "set", "T-004", "--superseded-by", ""]]);
+  });
+
+  test("questions by words", async () => {
+    const { nf, both } = await lab();
+    const ask = (title, context, ...more) => both(["question", "ask", "--thread", "thread-1", "--title", title, "--context", context, ...more]);
+    await ask("100% or 50_%?", "a\\b ÑANDÚ", "--option", "All :: every one", "--option", "Half::no", "--recommend", "1", "--why", "round");
+    await ask("Plain", "nothing here", "--option", " :: only detail", "--option", "b");
+    for (const search of ["100%", "%", "_", "\\", "ñandú", "ÑANDÚ", "or 50", "OR plain", " "]) await both(["question", "list", "--all", "--search", search]);
+    await each(both, ["question list --all --state waiting", ["question", "ask", "--title", "t", "--context", "c"], [["question", "ask", "--title", "t", "--context", "c"], { env: { T3CODE_THREAD_ID: "thread-7" } }], "question withdraw Q1 --reason x", "question withdraw t-q1 --reason x", "question withdraw q2 --reason x", "question withdraw 1 --reason x", "question withdraw X-Q1 --reason x", "question list --all"].map((one) => (Array.isArray(one) && typeof one[0] === "string" ? [one] : one)));
+    await nf("task add --title x --goal g --acceptance a");
+    await both("task next");
+  });
+
+  test("files to import", async () => {
+    const { nf, both, repo, home } = await lab();
+    const file = (name, tasks, more = {}) => writeFileSync(join(repo, name), JSON.stringify({ schema_version: 2, tasks, ...more }));
+    const task = (id, more = {}) => ({ id, title: `task ${id}`, goal: "g", acceptance: ["a"], ...more });
+    const attempt = (more = {}) => task("T-001", { attempts: [more] });
+    file("full.json", [
+      task("T-001", { goal: " ", description: [], status: "done", kind: "feature", analysis_mode: "review", strategy: "plan", accepted_first_pass: true, human_interventions: "3", source: ["a", { b: 1 }], evidence: { log: "x" }, blocker: "stuck", profile: "bounded", attempts: [{ mechanism: "teleport", status: "failed", worktree: "/tmp/x" }, { status: "succeeded", mechanism: "direct", fallbacks: [{ y: 1 }] }, { status: "failed", routing: { mode: "fork", considered: [{ x: 1 }] }, commits: [1, "abc"], failure: { class: "quota", evidence: ["one", 2] }, started_at: "2026-01-02T03:04:05Z", ended_at: "2026-01-02T04:04:05Z" }, { status: "failed", repair_of: "T-001-A1", failure: { class: "auth", detail: { a: 1 } }, checks: [{ command: "x", result: "pass" }] }, { status: "cancelled", repair_of: "T-001-A44" }] }),
+      task("t-2", { superseded_by: "T-001", accepted_first_pass: false, human_interventions: -2, depends_on: ["T-001", "t3"], acceptance: [{ text: "one", result: "pass", evidence: "seen" }, { check: "two", result: "fail" }, { description: "three" }], decision_needed: "which?", blocker: { class: "external" } }),
+      task("T3", { superseded_by: "T-404", human_interventions: "many", acceptance: [], authorization: { push: false }, blocker: [], depends_on: "T-001" }),
+      task("T-004", { status: 7 }),
+    ].slice(0, 3), { coordinator: { environment_id: "local", thread_id: "thread-1", thread_link: "t3-thread://v2/local/thread-1" } });
+    const wrong = {
+      "no-tasks.json": undefined, "string-task.json": ["x"], "no-id.json": [{ title: "x" }], "zero.json": [task("T-000")], "number.json": [task(3)], "other-prefix.json": [task("LAMPS-1")], "no-title.json": [{ id: "T-001" }], "status.json": [task("T-004", { status: 7 })], "mode.json": [task("T-004", { analysis_mode: "x" })], "acceptance.json": [task("T-004", { acceptance: ["a", {}] })], "result.json": [task("T-004", { acceptance: [{ text: "a", result: "x" }] })], "unknown-need.json": [task("T-004", { depends_on: ["T-099"] })], "self.json": [task("T-004", { depends_on: ["T-004"] })], "text-attempt.json": [attempt("x")], "foreign.json": [attempt({ id: "T-002-A1" })], "attempt-key.json": [attempt({ id: "x" })], "attempt-kind.json": [attempt({ kind: "x" })], "attempt-status.json": [attempt({ status: "x" })],
+    };
+    for (const [name, tasks] of Object.entries(wrong)) file(name, tasks);
+    writeFileSync(join(repo, "version.json"), '{"schema_version":3,"tasks":[]}');
+    for (const name of [...Object.keys(wrong), "version.json"]) await nf(["import", name]);
+    await each(both, ["import full.json", "import full.json", "task show T-001 --events", "task show T-002", "task show T-003", "attempt show T-001-A1", "attempt show T-001-A2", "attempt show T-001-A3", "attempt show T-001-A4", "status", "task list --full", "stats", "stats --by strategy"]);
+    await add(nf, "later");
+    await each(both, ["import full.json", "task list"]);
+    inStore(home, "UPDATE tasks SET blocker = '{no', source = '[1]'");
+    await each(both, ["task show T-001", "task list", "status"]);
+  });
+
+  test("a policy with every cap and a catalog that is not one", async () => {
+    const { nf, both, home, repo, base } = await lab();
+    for (const name of ["a", "b", "c"]) await add(nf, name);
+    const policy = (gate, limits = "") => writeFileSync(join(home, "policy.yaml"), POLICY.replace("review_gate: { default: always }", `review_gate: ${gate}`) + limits);
+    policy("{ default: sample, sample_rate: 0.5 }", "limits: { max_writers: 1, max_reviews: 1, per_route: { 'pi:small/model': 1 } }\n");
+    await nf("policy check", { input: CATALOG });
+    const review = (key) => ["attempt", "start", key, "--kind", "review", ...START.slice(2)];
+    await each(both, ["policy show", ["attempt", "start", "T-001", ...START], ["attempt", "start", "T-002", ...START], ["attempt", "start", "T-002", "--kind", "implementation", "--mechanism", "delegate_task", "--profile", "bounded"], review("T-001"), review("T-002"), ["attempt", "start", "T-002", "--kind", "research", ...START.slice(2)], ["attempt", "start", "T-002", ...START, "--override", "--reason", "x"], "task show T-002 --events", "attempt show T-001-A1"]);
+    writeFileSync(join(repo, "package.json"), '{"dependencies":{"a":"1"}}');
+    const head = commit(repo, "b.txt");
+    for (const gate of ["{ default: sample, sample_rate: 0.5 }", "{ default: sample }", "{ default: sample, sample_rate: 1 }", "{ default: never }", "{}", "{ default: never, always_when: { kinds: [ design ] } }", "{ default: never, always_when: { strategy: [ plan ] } }", "{ default: never, always_when: { manifest_changed: any } }", "{ default: never, always_when: { manifest_changed: non_registry } }", "{ default: never, always_when: { unverified_acceptance: true } }", "{ default: always, never_when: { all_acceptance_by_command: true } }", "{ default: always, never_when: { diff_lines_under: 500 } }", "{ default: never, always_when: { paths: [ '*.json' ] } }", "{ default: never, always_when: { diff_lines_over: 0 } }"]) {
+      policy(gate);
+      for (const key of ["T-003", "T-002"]) await nf(["review", "decide", key, "--base", base, "--head", head]);
+      if (gate === "{}") await each(nf, ["task check T-003 --item 1 --result pass --evidence cmd:ok", "task check T-003 --item 2 --result pass --evidence cmd:ok", "task set T-003 --kind design --strategy plan"]);
+    }
+    inStore(home, "UPDATE attempts SET branch = 'gone' WHERE key = 'T-001-A1'");
+    await each(both, ["review decide T-001", "review decide T-003", "review decide T-001 --head gone"]);
+    const odd = JSON.parse(CATALOG);
+    odd.providers[0].canRunCrossProviderChildTask = false;
+    odd.providers[0].canRunChildTask = false;
+    odd.providers[1].models[0].options = [{ id: "reasoningEffort", values: ["low"] }, { id: "reasoningEffort", values: ["low", "max"] }];
+    await each(both, [[["policy", "check"], { input: JSON.stringify(odd) }], "policy resolve bounded", "policy status", "policy show"]);
+    odd.providers[1].models[0].options = [];
+    await each(both, [[["policy", "check"], { input: JSON.stringify(odd) }], "policy resolve bounded", "policy status"]);
+    inStore(home, "UPDATE catalog_snapshots SET providers = '{no'");
+    await each(both, ["policy show", "policy status", "policy resolve bounded", "attempt start T-003 --kind implementation --mechanism delegate_task --profile bounded", "policy propose"]);
+    await each(both, [[["policy", "check"], { input: CATALOG }], "policy resolve bounded"]);
+  });
+
+  test("what cannot be deleted, and only worktrees to list", async () => {
+    const { home, repo, nf, both } = await lab();
+    const trees = folder("trees-");
+    const [kept, lost] = ["kept", "lost"].map((name) => join(trees, name).replaceAll("\\", "/"));
+    for (const [name, path] of [["one", kept], ["two", lost]]) git(repo, "worktree", "add", "-q", "-b", name, path);
+    git(repo, "worktree", "lock", kept);
+    rmSync(join(lost, ".git"));
+    writeFileSync(join(lost, ".git"), "gitdir: nowhere\n");
+    git(repo, "worktree", "prune", "--expire", "now");
+    await each(both, ["clean", "clean --yes"]);
+    await add(nf, "a");
+    await nf(["attempt", "start", "T-001", ...START]);
+    for (const path of [kept, join(folder("elsewhere-"), "gone"), folder("plain-")]) await nf(["attempt", "update", "T-001-A1", "--worktree", path]);
+    await each(both, ["clean", "clean --yes"]);
+    mkdirSync(join(home, "boards", "lamp-20260110T000000Z.html"), { recursive: true });
+    writeFileSync(join(home, "boards", "lamp-20260111T000000Z.html"), "x");
+    writeFileSync(join(home, "boards", "lamp-20260111T000000Z.json"), "{}");
+    writeFileSync(join(home, "boards", "other board.html"), "x");
+    await each(both, ["clean --keep-boards 0", "clean --keep-boards 0 --yes", "clean --keep-boards 0 --yes", "clean --keep-backups 0", "clean --older-than 0 --keep-boards x"]);
+  });
+
+  test("the board of a project with everything", async () => {
+    const { nf, repo, base, home } = await lab();
+    for (const name of ["a", "b", "c"]) await add(nf, name);
+    await each(nf, ["task depend T-002 --on T-001", "task depend T-003 --on T-001 --kind parent", ["attempt", "start", "T-001", ...START, "--base-commit", base], ["attempt", "update", "T-001-A1", "--add-commit", base, "--add-check", '{"command":"bun test","result":"pass"}', "--thread-id", "thread-1"], "attempt finish T-001-A1 --status failed --failure-class tool", ["attempt", "start", "T-001", ...START, "--repair-of", "T-001-A1", "--base-commit", base], ["attempt", "report", "T-001-A2", "--kind", "result", "--file", "start.txt"], "question ask --thread thread-1 --title q --context c --blocks T-002", "board --out here.html", "board --json", "board --format json", "board --out here.json --format json", "board --format nope", "board --all-projects --format json --out all.json"]);
+    inStore(home, "DELETE FROM tasks WHERE key = 'T-404'");
+    await nf(["board", "--out", join(repo, "absent", "deep", "here.html")]);
+  });
 });
 
 describe("a random walk", () => {
