@@ -39,7 +39,8 @@ const kept = Object.fromEntries(
   Object.entries(process.env).filter(([name]) => !/^(NF_|T3CODE_|T3_|GIT_|NODE_)/i.test(name)),
 );
 const envOf = (home, more = {}) => ({
-  ...kept, HOME: user, USERPROFILE: user, NF_HOME: home, NF_OFFLINE: "1", ...more,
+  ...kept, HOME: user, USERPROFILE: user, NF_HOME: home, NF_OFFLINE: "1",
+  NF_T3_STATE: join(user, "statev2.sqlite"), NF_PRICES: join(user, "prices.json"), NF_PI_SESSIONS: join(user, "sessions"), NF_T3_CLI: join(user, "no-t3.cmd"), ...more,
 });
 
 const run = (command, args, { env, input }) =>
@@ -60,7 +61,7 @@ const files = { "source.md": "Do it.\nNever touch the port.\n", "same.md": "- Ne
 for (const [name, text] of Object.entries(files)) writeFileSync(join(repo, name), text);
 writeFileSync(join(repo, "bad.md"), Buffer.from([0x4e, 0x65, 0x76, 0x65, 0x72, 0x20, 0xff, 0xfe, 0x0a]));
 
-/** Command lines both must answer alike. `pending` ones only prove that nothing else is wrong first. */
+/** Command lines both must answer alike. */
 const cases = [];
 const add = (args, options = {}) => cases.push({ args, ...options });
 const paths = dispatchedPaths();
@@ -161,6 +162,7 @@ for (const args of [["init", "--prefix", "HV", "--name", "havana"], ["task", "ad
   const done = await runTs({ args });
   if (done.code !== 0) throw new Error(`nf ${args.join(" ")}: ${done.err}`);
 }
+for (const name of readdirSync(homes.ts)) copyFileSync(join(homes.ts, name), join(homes.blood, name));
 
 /** The temporary folders are the only thing a run may name that changes between runs. */
 const settled = (result, home) => {
@@ -261,7 +263,7 @@ for (const { args, wanted: ts, found } of real.slice(0, 40)) {
   for (const part of ["code", "out", "err"]) if (ts[part] !== found[part]) console.log(`  ${part}\n    ts    ${shown(String(ts[part]))}\n    blood ${shown(String(found[part]))}`);
 }
 for (const { name, ts, blood, known } of storeDifferences) console.log(`\nstore: ${name}${known === undefined ? "" : ` (known: ${known})`}\n    ts    ${shown(JSON.stringify(ts))}\n    blood ${shown(JSON.stringify(blood))}`);
-console.log(`\n${wanted.length} command lines: ${wanted.length - differences.length} identical, ${real.length} different, ${waiting.length} reach a command without data`);
+console.log(`\n${wanted.length} command lines: ${wanted.length - differences.length} identical, ${real.length} different, ${waiting.length} wait for the board server`);
 for (const { args } of waiting) console.log(`  waiting: nf ${args.map((arg) => JSON.stringify(arg)).join(" ")}`);
 const unknown = storeDifferences.filter(({ known }) => known === undefined).length;
 console.log(`${stored} stores: ${stored - storeDifferences.length} identical, ${unknown} different, ${storeDifferences.length - unknown} with a known difference`);

@@ -344,6 +344,26 @@ describe("the care of a home", () => {
 });
 
 describe("whole workflows", () => {
+  test("every change says who made it", async () => {
+    const { nf, repo, base } = await lab();
+    const file = join(repo, "shot.png");
+    writeFileSync(file, "png");
+    writeFileSync(join(repo, "worker.md"), "Never touch the port.\n");
+    for (const [n, role] of ["user", "worker", "reviewer", "system"].entries()) {
+      const key = `T-00${2 * n + 1}`;
+      const other = `T-00${2 * n + 2}`;
+      const lines = [
+        ["task", "add", "--title", "one", "--goal", "g", "--acceptance", "a", "--status", "proposed"], ["task", "add", "--title", "two", "--goal", "g", "--acceptance", "a"],
+        ["task", "approve", key], ["task", "depend", key, "--on", other], ["task", "set", other, "--title", "renamed"], ["task", "check", other, "--item", "1", "--result", "pass"],
+        ["attempt", "start", other, ...START, "--base-commit", base], ["attempt", "update", `${other}-A1`, "--branch", "main", "--thread-id", `thread-${n}`], ["attempt", "report", `${other}-A1`, "--kind", "result", "--check", "1=seen"], ["attempt", "attach", `${other}-A1`, "--file", file, "--kind", "file"], ["brief", "lint", "--source", "start.txt", "worker.md", "--attempt", `${other}-A1`], ["attempt", "detach", `${other}-A1`, "shot"],
+        ["review", "decide", other, "--base", "main", "--head", "main"], ["task", "deliver", other, "--pass", "all"], ["attempt", "finish", `${other}-A1`, "--status", "succeeded", "--outcome", "ok"], ["attempt", "start", other, "--repair-of", `${other}-A1`, "--base-commit", base],
+        ["task", "set", other, "--status", "blocked"], ["task", "set", other, "--status", "todo"], ["task", "set", other, "--status", "working"], ["task", "check", other, "--item", "1", "--result", "pass"], ["attempt", "finish", `${other}-A2`, "--status", "cancelled"], ["task", "set", other, "--status", "review"], ["task", "reject", other, "--comment", "no"], ["task", "intervene", other, "--note", "help"], ["task", "check", other, "--item", "1", "--result", "pass"], ["task", "set", other, "--status", "review"], ["task", "accept", other],
+        ["question", "ask", "--thread", "thread-1", "--title", "q", "--context", "c"], ["question", "answered", `T-Q${2 * n + 1}`, "--text", "yes"], ["question", "ask", "--thread", "thread-1", "--title", "q", "--context", "c"], ["question", "withdraw", `T-Q${2 * n + 2}`, "--reason", "no"], ["task", "show", other, "--events"],
+      ];
+      for (const words of lines) await nf([...words, "--actor", role], { input: "done" });
+    }
+  });
+
   const workflow = async (json) => {
     const t3 = fakeT3();
     t3.configure({ json: { ok: true, messageId: "m-1" } });

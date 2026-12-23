@@ -1,5 +1,6 @@
 // node compare-tests.mjs <nf.exe>: runs the project's own CLI tests with the Blood executable in place
-// of `nf`, and compares each of its answers with the TypeScript CLI's. `ONLY` picks files by name.
+// of `nf`, and compares each of its answers with the TypeScript CLI's. `ONLY` picks files
+// by name and `TESTS` tests of the workflow cases.
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { availableParallelism, tmpdir } from "node:os";
@@ -40,7 +41,7 @@ const FILES = [
 const only = new RegExp(process.env.ONLY ?? "");
 const share = (name, file, of, names) => Array.from({ length: of }, (_, runner) => ({ name, file, runner, of, names }));
 const jobs = [
-  ...share("workflow-cases", join(here, "workflow-cases.mjs"), 13, ""),
+  ...share("workflow-cases", join(here, "workflow-cases.mjs"), 13, process.env.TESTS ?? ""),
   ...share("workflow-json", join(here, "workflow-cases.mjs"), 7, "^(?:projects|tasks|attempts|questions|policy)"),
   ...FILES.flatMap(([name, of, names = ""]) => share(name, join(tests, `${name}.test.ts`), of, names)),
 ].filter(({ name }) => only.test(name));
