@@ -7,12 +7,13 @@ Cómo se porta: [porting.md](porting.md).
 
 El detalle está en cinco ficheros, uno por área, para que varios subagentes puedan marcar a la vez.
 Un punto se marca cuando el comportamiento está portado **y** lo comprueba un test o una comparación
-con la versión TS. Las cifras son casillas marcadas / totales.
+con la versión TS. Las cifras son casillas marcadas / totales. Un punto
+que no se marca lleva al lado «no aplica» o «sin marcar», con el motivo.
 
 | Área | Fichero | Casillas |
 |---|---|---|
-| Store, dominio, intentos y coordinación | [parity/store.md](parity/store.md) | 0 / 660 |
-| CLI `nf` | [parity/cli.md](parity/cli.md) | 0 / 424 |
+| Store, dominio, intentos y coordinación | [parity/store.md](parity/store.md) | 677 / 687. 7 no aplican y 3 siguen sin marcar |
+| CLI `nf` | [parity/cli.md](parity/cli.md) | 409 / 424. 11 no aplican y 4 siguen sin marcar |
 | T3, consumo, política, git y sistema | [parity/integrations.md](parity/integrations.md) | 0 / 504 |
 | Servidor del tablero | [parity/server.md](parity/server.md) | 0 / 528 |
 | UI del tablero | [parity/ui.md](parity/ui.md) | 0 / 358 |
@@ -116,6 +117,9 @@ ejecutarlo aquí.
 | 45 | Los atajos de `v.key` valen para toda la ventana mientras el nodo exista | Uno puesto en un botón se come la tecla en todas partes | `v.on_key`, que es del nodo | Resuelto |
 | 46 | `pkg/ui` ignora los márgenes interiores negativos | Ninguno | Calcular la posición | Resuelto |
 | 47 | En el navegador, un rectángulo pintado sobre texto anterior copia la ventana entera a otra textura | Más tiempo por fotograma en diffs largos | Pintar primero los fondos de las filas y después el texto | Resuelto |
+| 48 | El JSON y el YAML mal escritos se rechazan en el mismo sitio que en la TS, pero con otras palabras | Mensajes de `policy.yaml`, `config.yaml` y ficheros JSON inválidos | Aceptar la diferencia: esos textos son de V8 y del lector de YAML | Probado |
+| 49 | `Fs.write` escribe otro fichero y lo renombra encima | `t3.json`, `policy.yaml` y `nf board --out`: sustituía un fichero de solo lectura y rompía los enlaces | `nf.sources.write_file` escribe sobre el propio fichero | Resuelto |
+| 50 | Un binario nativo no tiene pila de JavaScript | `NF_DEBUG` | Una línea más, `store_failed: <mensaje>`, sin pila | Resuelto en parte |
 
 Dos puntos no son huecos de Blood, pero cambian con un binario nativo:
 

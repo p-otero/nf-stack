@@ -49,6 +49,18 @@ Las dependencias van solo en ese sentido. `nf.page` no puede depender de nada qu
 - **Semántica de JavaScript** (`toFixed`, `Date.parse`, `localeCompare`, `JSON.stringify`): vive una sola vez
   en `nf.domain` y se compara con resultados grabados de Node.
 
+## Saber qué ha comprobado una comparación
+
+Que una comparación salga igual no dice qué líneas de la TS ha ejecutado. Con `NF_COVER=<carpeta>`, los
+comparadores de `blood/cli/fixtures` y `blood/work/fixtures` guardan las líneas que ejecutó cada operación
+igual y los textos que salieron. Después:
+
+- `node blood/work/fixtures/cover-report.mjs <carpeta> docs/blood-port/parity/store.md` dice, punto por punto, si
+  se ejecutaron las líneas que cita y si se oyeron los textos que copia.
+- El mismo programa con `--missing` lista lo que nunca se ejecutó.
+
+`run` quiere decir ejecutado y comparado, no leído: quien marca la casilla mira el punto.
+
 ## Lo que el compilador enseña
 
 Comprobado con `blood 0.0.19` en Windows:
@@ -92,6 +104,8 @@ Comprobado con `blood 0.0.19` en Windows:
 - `try` solo da un `Result` con un único tipo de fallo; con más, `catch`.
 - En un texto, `$` se escribe `$$`. `"${method}"` da `Get`: usa `http.method_name`.
 - En Windows, quita del entorno las entradas que empiezan por `=` antes de `Command.env`.
+- `Fs.write` y `write_text` escriben otro fichero y lo renombran encima: sustituyen un fichero de solo lectura y
+  rompen los enlaces. Para escribir como Node, `nf.sources.write_file`.
 - `blood test --dev` compila más rápido. Úsalo mientras trabajas, desde una ruta corta.
 
 - Cortar un `str` en mitad de un carácter y desbordar un entero paran el programa. Compara bytes y resta los
