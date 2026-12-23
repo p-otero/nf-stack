@@ -1,0 +1,256 @@
+/// The diff by itself, driven by keys, the mouse and messages.
+namespace nf.page.tests
+
+priv const DIFF: str = "own"
+
+priv fn diff_page(s: nf.page.State, mut v: ui.View<nf.page.Msg>) {
+    v.col("page", ui.Box { w: .Fill, h: .Fill }) { mut v => nf.page.diff.draw(mut v, s, DIFF, s.theme(), v.width(), v.height(), v.width() < 760.0, .Own) }
+}
+
+priv struct Bench {
+    w: ui.Scene<nf.page.Msg>
+    s: nf.page.State
+    sh: ui.FakeShell
+}
+
+priv fn Bench.open(width: f32, height: f32, move source: nf.page.diff.Source) -> Bench {
+    let b = Bench { w: ui.Scene.open<nf.page.Msg>(4096u64, width, height), s: nf.page.State.open(.None), sh: ui.FakeShell {} }
+    b.w.prefer(.Instant)
+    b.s.pieces.show_diff(DIFF, move source)
+    b.look()
+    move b
+}
+
+priv fn Bench.look(mut b: Bench) { let _ = b.w.step_with(b.s, mut b.sh, ui.OutlineText {}, diff_page) }
+
+priv fn Bench.send(mut b: Bench, move act: nf.page.diff.Act) {
+    ui.dispatch_with(mut b.w, mut b.s, .Piece(.Diff("$DIFF", act)), diff_page, on)
+    b.look()
+}
+
+priv fn Bench.act(mut b: Bench, ev: ui.Input) {
+    b.w.input_with(mut b.s, ev, diff_page, on)
+    b.look()
+}
+
+priv fn Bench.key(mut b: Bench, key: ui.KeyIn, mods: ui.Mods) { b.act(.Key { key, mods }) }
+
+priv fn Bench.press(mut b: Bench, x: f32, y: f32) {
+    b.act(.Move { x, y })
+    b.act(.Down { x, y })
+    b.act(.Up { x, y })
+}
+
+priv fn Bench.click(mut b: Bench, id: ui.Id) -> bool {
+    let .Some(r) = b.w.rect_of(id) else { return false }
+    b.press(r.x + r.w / 2.0, r.y + r.h / 2.0)
+    true
+}
+
+priv fn Bench.focus(mut b: Bench, id: ui.Id) {
+    ui.dispatch_with(mut b.w, mut b.s, .Focus(id), diff_page, on)
+    b.look()
+}
+
+priv fn Bench.name(b: Bench, id: ui.Id) -> str {
+    let .Some(at) = b.w.a11y.curr.find(id) else { return "" }
+    let own = b.w.a11y.curr.nodes[at]
+    let from = own.label_at.to_u64()
+    std.text.from_utf8_lossy(b.w.a11y.curr.bytes[from..from + own.label_len.to_u64()])
+}
+
+/// What a screen reader adds to the node at `id`.
+priv fn Bench.said(b: Bench, id: ui.Id) -> str {
+    let .Some(at) = b.w.a11y.curr.find(id) else { return "" }
+    let own = b.w.a11y.curr.nodes[at]
+    let from = own.value_at.to_u64()
+    std.text.from_utf8_lossy(b.w.a11y.curr.bytes[from..from + own.value_len.to_u64()])
+}
+
+priv fn Bench.diff(b: Bench) -> view nf.page.diff.State from { b } { b.s.pieces.diffs[0].1 }
+
+priv fn Bench.cell(b: Bench) -> (u64, u64) {
+    match b.diff().active { .Some(cell) => (cell.row, cell.col), .None => (9999u64, 9999u64) }
+}
+
+priv fn whole() -> ui.Id { ui.key("page").child(DIFF) }
+
+priv fn box_id() -> ui.Id { whole().child("body").child("box").child(DIFF) }
+
+priv fn line_id(row: str) -> ui.Id { box_id().child("across").child("rows").child(row) }
+
+priv fn file_part(file: u64, part: str) -> ui.Id { line_id("file$file").child("line").child("parts").child(part) }
+
+priv fn leaf_id(key: str) -> ui.Id { whole().child("body").child("$DIFF:files").child("across").child("rows").child(key).child("hit") }
+
+priv const TWO: str = "diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1,4 +1,5 @@\n const one = 1\n-const two = 2\n+const two = 3\n+const three = 3\n export {}\n // end\n@@ -20,3 +21,3 @@ function last() {\n   go()\n-  stop()\n+  halt()\n }\ndiff --git a/docs/old.md b/docs/new.md\nsimilarity index 90%\nrename from docs/old.md\nrename to docs/new.md\n--- a/docs/old.md\n+++ b/docs/new.md\n@@ -1,2 +1,2 @@\n # Title\n-text\n+words\ndiff --git a/logo.png b/logo.png\nindex 1..2 100644\nBinary files a/logo.png and b/logo.png differ\n"
+
+priv fn two() -> nf.page.diff.Source { nf.page.diff.Source.of("two", "Changes", TWO) }
+
+/// A patch of one file with `count` lines, one in three changed.
+priv fn long_patch(count: u64) -> str {
+    let out = ""
+    out.push("diff --git a/src/long.ts b/src/long.ts\n--- a/src/long.ts\n+++ b/src/long.ts\n@@ -1,${count * 2u64 / 3u64} +1,${count * 2u64 / 3u64} @@\n")
+    for i in 0..count / 3u64 {
+        out.push(" const value$i = read(\"berth $i\", { nights: $i })\n-const total$i = value$i.sum(1, \"day\")\n+const total$i = value$i.sum(2, \"night\")\n")
+    }
+    move out
+}
+
+test "a line is one text to copy, named by what happened to it" {
+    let b = Bench.open(1000.0, 700.0, two())
+    assert b.said(line_id("line2")) == "Line 1"
+    assert b.name(line_id("line2").child("code0")) == "const one = 1"
+    assert b.said(line_id("line3")) == "Removed, line 2"
+    assert b.said(line_id("line4")) == "Added, line 2"
+    assert b.name(file_part(0u64, "fold").child("hit")) == "Show changes in src/a.ts"
+    assert b.said(file_part(1u64, "path")) == "docs/new.md, renamed from docs/old.md"
+}
+
+test "a pair of lines stands side by side and an empty side is no stop" {
+    let b = Bench.open(1000.0, 700.0, two())
+    b.send(.Layout(.Split))
+    assert b.said(line_id("line3").child("old")) == "Removed, line 2"
+    assert b.said(line_id("line3").child("new")) == "Added, line 2"
+    b.focus(box_id())
+    b.key(.Down, ui.Mods {})
+    b.key(.Down, ui.Mods {})
+    assert b.cell() == (3u64, 0u64)
+    b.key(.Down, ui.Mods {})
+    assert b.cell() == (4u64, 1u64)
+    b.key(.Left, ui.Mods {})
+    assert b.cell() == (4u64, 1u64)
+    b.key(.Up, ui.Mods {})
+    b.key(.Left, ui.Mods {})
+    assert b.cell() == (3u64, 0u64)
+}
+
+test "the keys walk lines, hunks and files" {
+    let b = Bench.open(1000.0, 300.0, two())
+    b.focus(box_id())
+    b.key(.Down, ui.Mods {})
+    assert b.cell() == (2u64, 0u64)
+    b.key(.Char { ch: 'j' }, ui.Mods {})
+    let first = b.cell()
+    assert first == (3u64, 0u64)
+    b.key(.Char { ch: 'j' }, ui.Mods {})
+    assert b.cell() == (10u64, 0u64)
+    b.key(.Char { ch: 'k' }, ui.Mods {})
+    assert b.cell() == first
+    b.key(.Char { ch: 'n' }, ui.Mods {})
+    assert b.diff().doc.rows[b.cell().0].file == 1u64
+    b.key(.Char { ch: 'p' }, ui.Mods {})
+    assert b.diff().doc.rows[b.cell().0].file == 0u64
+    b.key(.End, ui.Mods { cmd: true })
+    let last = b.cell().0
+    assert last == b.diff().doc.rows.len() - 3u64
+    assert b.s.pieces.offset(DIFF).y > 0.0
+    b.key(.Down, ui.Mods {})
+    assert b.cell().0 == last
+    b.key(.Home, ui.Mods { cmd: true })
+    assert b.cell() == (1u64, 0u64)
+    b.key(.PageDown, ui.Mods {})
+    assert b.cell().0 > 4u64
+}
+
+test "Space picks a line, Shift extends inside the file and Escape lets go" {
+    let b = Bench.open(1000.0, 700.0, two())
+    b.focus(box_id())
+    b.key(.Down, ui.Mods {})
+    b.key(.Char { ch: ' ' }, ui.Mods {})
+    b.key(.Down, ui.Mods { shift: true })
+    b.key(.Down, ui.Mods { shift: true })
+    let texts: Vec<str> = [line.text.clone() for line in b.diff().picked_lines()]
+    assert texts == ["const one = 1", "const two = 2", "const two = 3"]
+    b.key(.Char { ch: 'n' }, ui.Mods {})
+    b.key(.Up, ui.Mods { shift: true })
+    assert b.diff().picked_lines().len() == 3u64
+    b.key(.Escape, ui.Mods {})
+    assert b.diff().picked_lines().is_empty()
+}
+
+test "a press left of the code picks the line and one on the code only moves there" {
+    let b = Bench.open(1000.0, 700.0, two())
+    let .Some(row) = b.w.rect_of(line_id("line3")) else { assert false; return }
+    b.press(row.x + 12.0, row.y + 6.0)
+    assert b.diff().picked_lines().len() == 1u64
+    assert !b.diff().ring
+    let .Some(next) = b.w.rect_of(line_id("line5")) else { assert false; return }
+    b.press(next.x + 200.0, next.y + 6.0)
+    assert b.cell() == (5u64, 0u64)
+    assert b.diff().picked_lines().len() == 1u64
+    b.send(.Touch { cell: nf.page.diff.Cell { row: 5u64, col: 0u64 }, left: true, extend: true })
+    assert b.diff().picked_lines().len() == 3u64
+}
+
+test "a file closes when it is seen and keeps so while the patch is the same one" {
+    let b = Bench.open(1000.0, 700.0, two())
+    let all = b.diff().doc.rows.len()
+    assert b.click(file_part(0u64, "viewed").child("hit"))
+    assert b.diff().viewed[0]
+    assert b.diff().doc.is_closed(0u64)
+    assert b.diff().doc.rows.len() < all
+    b.s.pieces.show_diff(DIFF, nf.page.diff.Source.of("two", "Changes", "$TWO\n"))
+    assert b.diff().viewed[0] && b.diff().doc.is_closed(0u64)
+    b.s.pieces.show_diff(DIFF, nf.page.diff.Source.of("other", "Changes", TWO))
+    b.look()
+    assert !b.diff().viewed[0]
+    assert b.click(file_part(0u64, "fold").child("hit"))
+    assert b.diff().doc.is_closed(0u64) && !b.diff().viewed[0]
+}
+
+test "the path of a file is copied whole" {
+    let b = Bench.open(1000.0, 700.0, two())
+    assert b.name(file_part(1u64, "copy").child("hit")) == "Copy path docs/new.md"
+    assert b.click(file_part(1u64, "copy").child("hit"))
+    assert b.s.asks == [nf.page.Ask.Copy("docs/new.md")]
+}
+
+test "the tree leads to a file, folds with the arrows and follows the diff" {
+    let b = Bench.open(1000.0, 240.0, two())
+    assert b.name(leaf_id("docs/new.md")) == "new.md, Renamed, 1 addition, 1 deletion"
+    assert b.name(leaf_id("logo.png")) == "logo.png, Modified, Binary"
+    assert b.click(leaf_id("docs/new.md"))
+    assert b.s.pieces.offset(DIFF).y > 100.0
+    b.focus(leaf_id("docs/new.md"))
+    b.key(.Left, ui.Mods {})
+    assert b.w.focused() == leaf_id("docs")
+    b.key(.Left, ui.Mods {})
+    assert b.w.rect_of(leaf_id("docs/new.md")) is .None
+    b.key(.Right, ui.Mods {})
+    b.key(.Right, ui.Mods {})
+    assert b.w.focused() == leaf_id("docs/new.md")
+    assert b.click(whole().child("bar").child("first").child("tree").child("hit"))
+    assert b.w.rect_of(leaf_id("docs/new.md")) is .None
+}
+
+test "long lines break at a space, and a long word anywhere" {
+    let lines = "diff --git a/a.txt b/a.txt\nnew file mode 100644\n--- /dev/null\n+++ b/a.txt\n@@ -0,0 +1,2 @@\n+${"harbour ".repeat(30u64)}\n+${"x".repeat(200u64)}\n"
+    let b = Bench.open(500.0, 500.0, nf.page.diff.Source.of("w", "Changes", lines))
+    let plain = b.w.rect_of(line_id("line2"))
+    b.send(.Wrap)
+    let .Some(wrapped) = b.w.rect_of(line_id("line2")) else { assert false; return }
+    let .Some(before) = plain else { assert false; return }
+    assert wrapped.h > 3.0 * before.h
+    assert b.name(line_id("line2").child("code0")).ends_with("harbour ")
+    let .Some(second) = b.w.rect_of(line_id("line3")) else { assert false; return }
+    assert second.h > 3.0 * before.h
+}
+
+test "a patch that shows no line says why" {
+    let b = Bench.open(1000.0, 700.0, two())
+    assert b.name(line_id("notice2").child("text")) == "Binary file not shown"
+    let none = Bench.open(1000.0, 700.0, nf.page.diff.Source.of("none", "Changes", ""))
+    assert none.name(whole().child("body").child("box").child("empty").child("text")) == "No changes"
+}
+
+test "five thousand lines cost what a screen of them does" {
+    let b = Bench.open(1200.0, 860.0, nf.page.diff.Source.of("long", "Changes", long_patch(5000u64)))
+    assert b.diff().doc.rows.len() > 4900u64
+    for layout in [nf.view.DiffLayout.Unified, nf.view.DiffLayout.Split] {
+        b.send(.Layout(layout))
+        b.s.pieces.scroll(DIFF, nf.page.scroller.Offset { x: 0.0, y: 40000.0 })
+        b.look()
+        assert b.w.a11y.curr.nodes.len() < 400u64
+    }
+}

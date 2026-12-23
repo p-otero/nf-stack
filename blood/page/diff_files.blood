@@ -1,0 +1,505 @@
+/// The files of a diff: the tree that leads to them, the bar over them and the line of each one.
+namespace nf.page.diff
+
+priv const TREE: f32 = 208.0
+/// The most a tree takes over the diff on a narrow screen.
+priv const TREE_OVER: f32 = 192.0
+priv const MARK: f32 = 14.0
+priv const ICON: f32 = 16.0
+priv const SQUARE: f32 = 8.0
+priv const APART: f32 = 1.0
+priv const COPY: f32 = 24.0
+/// A path shorter than this says nothing: the line drops its bar and its group first.
+priv const LEAST_PATH: f32 = 80.0
+
+/// The scroll area of the tree of the diff called `name`.
+pub fn tree_name(name: str) -> str { "$name:files" }
+
+/// Where the files of a diff are listed.
+@derive(Copy, Eq, Show)
+pub enum Files {
+    /// Beside the diff, with a button that hides them, or over it on a narrow screen.
+    Own
+    /// The screen lists them itself, with `open`.
+    Elsewhere
+}
+
+/// The diff called `name` in a box `w` by `h`: what was left out, its bar, its files and its lines.
+pub fn draw(mut v: ui.View<nf.page.Msg>, s: nf.page.State, name: str, t: nf.page.theme.Theme, w: f32, h: f32, narrow: bool, files: Files) {
+    let at = s.pieces.diff(name) ?? return
+    let d = s.pieces.diffs[at].1
+    let sp = t.space
+    let listed = files is .Own && (d.doc.files.len() > 1u64 || d.source.named)
+    let left = h
+    v.col(name, ui.Box { w: .Fixed(w), h: .Fixed(h), gap: sp.items }) { mut v =>
+        for i in 0..d.source.cuts.len() {
+            let tall = cut_height(d.source.cuts[i], w, sp)
+            cut(mut v, "cut$i", d.source.cuts[i], w, tall, t)
+            left -= tall + sp.items
+        }
+        let beside = !narrow && listed && d.beside
+        let p = d.plan(t, box_width(sp, w, beside) - 2.0)
+        if narrow && listed {
+            let tall = files_height(d, sp)
+            files_card(mut v, s, name, d, p, t, w, tall)
+            left -= tall + sp.items
+        }
+        let own = Bar.of(d, w, !narrow && listed, sp)
+        toolbar(mut v, name, d, own, t, w)
+        left -= own.height(sp) + sp.items
+        body(mut v, s, name, d, p, t, w, left.max(0.0), beside)
+    }
+}
+
+priv fn body(mut v: ui.View<nf.page.Msg>, s: nf.page.State, name: str, d: State, p: Plan, t: nf.page.theme.Theme, w: f32, h: f32, beside: bool) {
+    let sp = t.space
+    let own = box_width(sp, w, beside)
+    v.row("body", ui.Box { w: .Fixed(w), h: .Fixed(h), gap: sp.group }) { mut v =>
+        if beside { tree(mut v, s, name, d, p, t, TREE, h) }
+        box(mut v, s, name, d, p, t, own, h)
+    }
+}
+
+priv fn box_width(sp: nf.page.theme.Space, w: f32, beside: bool) -> f32 { if beside { w - TREE - sp.group } else { w } }
+
+priv fn box(mut v: ui.View<nf.page.Msg>, s: nf.page.State, name: str, d: State, p: Plan, t: nf.page.theme.Theme, w: f32, h: f32) {
+    let sp = t.space
+    let style = v.style(ui.Style { bg: .Some(t.page), border_w: 1.0, border: .Some(t.edge_on(t.page)), radius: t.shape.surface_at(h), pad: ui.Insets.all(1.0), clip_children: true })
+    v.col("box", ui.Box { w: .Fixed(w), h: .Fixed(h), style }) { mut v =>
+        if d.doc.files.is_empty() {
+            nf.page.controls.gap_h(mut v, "above", sp.surface_pad)
+            v.row("empty", ui.Box { w: .Fill, h: .Fixed(sp.dense().line) }) { mut v =>
+                nf.page.controls.gap_w(mut v, "lead", sp.surface_pad)
+                nf.page.controls.line(mut v, "text", "No changes", sp.dense().size, REGULAR, t.quiet, sp.dense().line)
+            }
+            return
+        }
+        lines(mut v, s, name, d, p, t, h - 2.0)
+    }
+}
+
+/// What shows the file at `path` in the diff called `name`, for a list of files outside it. `w` is
+/// the width of the diff, drawn with its files `Elsewhere`.
+pub fn open(s: nf.page.State, name: str, t: nf.page.theme.Theme, w: f32, path: str) -> Option<nf.page.Msg> {
+    let at = s.pieces.diff(name) ?? return .None
+    let d = s.pieces.diffs[at].1
+    let file = d.doc.file_at(path) ?? return .None
+    let p = d.plan(t, w - 2.0)
+    .Some(.Piece(.Diff("$name", .Open { file, y: p.rows.tops[d.doc.file_start[file]] })))
+}
+
+/// The path of the file at the top of the diff called `name`, for a list of files outside it.
+pub fn shown(s: nf.page.State, name: str, t: nf.page.theme.Theme, w: f32) -> Option<str> {
+    let at = s.pieces.diff(name) ?? return .None
+    let d = s.pieces.diffs[at].1
+    let file = d.current(d.plan(t, w - 2.0).rows, s.pieces.offset(name).y) ?? return .None
+    .Some("${d.doc.files[file].path}")
+}
+
+priv fn cut_rooms(sp: nf.page.theme.Space, w: f32) -> (f32, f32) {
+    let inner = w - 2.0 * sp.item_pad_x - 2.0
+    (inner - ICON - sp.inline, inner)
+}
+
+priv fn cut_height(own: (str, str), w: f32, sp: nf.page.theme.Space) -> f32 {
+    let (title, text) = cut_rooms(sp, w)
+    let below = if own.1 == "" { 0.0 } else { sp.inline + nf.page.prose.height(own.1, nf.page.theme.SMALL, REGULAR, text) }
+    2.0 * CUT_PAD + 2.0 + nf.page.prose.height(own.0, nf.page.theme.TEXT, MEDIUM, title) + below
+}
+
+priv const CUT_PAD: f32 = 2.0
+
+/// What the server left out of the patch because of its size.
+priv fn cut(mut v: ui.View<nf.page.Msg>, key: str, own: (str, str), w: f32, h: f32, t: nf.page.theme.Theme) {
+    let sp = t.space
+    let tint = t.tint(.Warning)
+    let (title, text) = cut_rooms(sp, w)
+    let pad = ui.Insets { left: sp.item_pad_x + 1.0, right: 0.0, top: CUT_PAD + 1.0, bottom: 0.0 }
+    let style = v.style(ui.Style { bg: .Some(tint.soft), border_w: 1.0, border: .Some(nf.page.theme.over(tint.soft, tint.solid, 0.4)), radius: t.shape.control_at(h), pad })
+    v.col(key, ui.Box { w: .Fixed(w), h: .Fixed(h), gap: sp.inline, style }) { mut v =>
+        v.row("first", ui.Box { w: .Fill, h: .Hug, gap: sp.inline, align: .Center }) { mut v =>
+            nf.page.controls.glyph(mut v, "icon", nf.page.icon.TRIANGLE_ALERT, ICON, tint.ink)
+            nf.page.prose.draw(mut v, "title", own.0, nf.page.theme.TEXT, MEDIUM, tint.ink, title)
+        }
+        if own.1 != "" { nf.page.prose.draw(mut v, "text", own.1, nf.page.theme.SMALL, REGULAR, tint.ink, text) }
+    }
+}
+
+/// Lines added and removed, with five squares of their share when `bar`.
+pub fn stat_width(added: str, removed: str, bar: bool, sp: nf.page.theme.Space) -> f32 {
+    let face = nf.page.metrics.MONO
+    nf.page.metrics.width(added, sp.caption.size, face) + sp.inline + nf.page.metrics.width(removed, sp.caption.size, face) + (if bar { sp.inline + 5.0 * SQUARE + 4.0 * APART } else { 0.0 })
+}
+
+pub fn stat(mut v: ui.View<nf.page.Msg>, key: str, added: str, removed: str, spoken: str, bar: Option<nf.view.ChangeBar>, t: nf.page.theme.Theme) {
+    let sp = t.space
+    let (plus, minus) = (t.added().ink, t.removed().ink)
+    v.row(key, ui.Box { w: .Hug, h: .Fixed(sp.caption.line), gap: sp.inline, align: .Center }) { mut v =>
+        nf.page.controls.line(mut v, "added", added, sp.caption.size, MONO, plus, sp.caption.line)
+        v.describe(0u8, spoken)
+        nf.page.controls.line(mut v, "removed", removed, sp.caption.size, MONO, minus, sp.caption.line)
+        v.decorative()
+        if bar is .Some(own) {
+            v.row("bar", ui.Box { w: .Fixed(5.0 * SQUARE + 4.0 * APART), h: .Fixed(SQUARE) }) { mut v =>
+                for i in 0i64..5i64 {
+                    let fill = if i < own.added { plus } else if i < own.added + own.removed { minus } else { t.edge_on(t.page) }
+                    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(i.to_f32() * (SQUARE + APART), 0.0, SQUARE, SQUARE), fill, radius: nf.page.theme.TINY_ROUND })
+                }
+                v.spacer("fill", .Fill, .Fill)
+            }
+            v.decorative()
+        }
+    }
+}
+
+/// How the bar over a diff lays out: in one line, or its controls under its counts.
+@derive(Copy)
+priv struct Bar {
+    toggle: bool
+    two: bool
+}
+
+priv fn Bar.of(d: State, w: f32, toggle: bool, sp: nf.page.theme.Space) -> Bar {
+    let (plus, minus) = totals(d)
+    let first = (if toggle { sp.control + sp.items } else { 0.0 }) + stat_width("+$plus", "−$minus", true, sp)
+    let choices: f32 = 2.0 * sp.control_inset() + 2.0
+    for option in layouts("", d) { choices += nf.page.controls.segment_width(option, sp.control_pad, sp.inline) }
+    Bar { toggle, two: first + sp.items + choices + sp.items + wrap_width(sp) > w }
+}
+
+priv fn Bar.height(b: Bar, sp: nf.page.theme.Space) -> f32 {
+    if !b.two { return sp.control }
+    (if b.toggle { sp.control } else { sp.caption.line }) + sp.items + sp.control
+}
+
+priv fn totals(d: State) -> (i64, i64) { nf.view.change_totals(d.doc.files) }
+
+priv fn wrap_width(sp: nf.page.theme.Space) -> f32 { nf.page.controls.text_button_width("Wrap lines", sp.control_pad) + ICON + sp.inline + 2.0 }
+
+priv fn layouts(name: str, d: State) -> Vec<nf.page.controls.Segment> {
+    [
+        nf.page.controls.Segment { label: "Unified", mark: .Some(nf.page.icon.ROWS), picked: d.doc.layout is .Unified, msg: .Piece(.Diff("$name", .Layout(.Unified))) }
+        nf.page.controls.Segment { label: "Split", mark: .Some(nf.page.icon.COLUMNS), picked: d.doc.layout is .Split, msg: .Piece(.Diff("$name", .Layout(.Split))) }
+    ]
+}
+
+/// A button that stays pressed.
+pub fn toggle(
+    mut v: ui.View<nf.page.Msg>, key: str, label: str, w: f32, h: f32, on: bool, t: nf.page.theme.Theme, move msg: nf.page.Msg,
+    face: |mut ui.View<nf.page.Msg>, ui.Color| -> (),
+) {
+    let round = t.shape.control_at(h)
+    let skin = if on { nf.page.controls.Skin.primary(t, round) } else { nf.page.controls.Skin.outline(t, t.page, round) }
+    v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
+        v.button_box("hit", label, .Fill, .Fill, v.style(skin.style()), move msg)
+        v.describe_switch(on)
+        v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+            v.decorative()
+            face(mut v, if on { t.primary_ink } else { t.ink })
+        }
+    }
+}
+
+priv fn toolbar(mut v: ui.View<nf.page.Msg>, name: str, d: State, own: Bar, t: nf.page.theme.Theme, w: f32) {
+    let sp = t.space
+    v.col("bar", ui.Box { w: .Fixed(w), h: .Fixed(own.height(sp)), gap: sp.items }) { mut v =>
+        v.row("first", ui.Box { w: .Fill, h: .Fixed(if own.toggle || !own.two { sp.control } else { sp.caption.line }), gap: sp.items, align: .Center }) { mut v =>
+            if own.toggle {
+                toggle(mut v, "tree", "Changed files", sp.control, sp.control, d.beside, t, .Piece(.Diff("$name", .Beside))) { mut v, ink =>
+                    nf.page.controls.gap_w(mut v, "lead", (sp.control - ICON) / 2.0)
+                    nf.page.controls.glyph(mut v, "icon", nf.page.icon.PANEL_LEFT, ICON, ink)
+                }
+            }
+            let (plus, minus) = totals(d)
+            stat(mut v, "stat", "+$plus", "−$minus", nf.view.changes_spoken(plus, minus), .Some(nf.view.ChangeBar.of(plus, minus)), t)
+            if !own.two { options(mut v, name, d, t) }
+        }
+        if own.two { v.row("second", ui.Box { w: .Fill, h: .Fixed(sp.control) }) { mut v => options(mut v, name, d, t) } }
+    }
+}
+
+priv fn options(mut v: ui.View<nf.page.Msg>, name: str, d: State, t: nf.page.theme.Theme) {
+    let sp = t.space
+    v.row("options", ui.Box { w: .Fill, h: .Fixed(sp.control), gap: sp.items, justify: .End }) { mut v =>
+        nf.page.controls.segmented(mut v, "layout", t, t.page, sp.control, sp.control_pad, sp.control_inset(), .None, layouts(name, d))
+        v.describe(0u8, "Layout")
+        toggle(mut v, "wrap", "Wrap lines", wrap_width(sp), sp.control, d.wrap, t, .Piece(.Diff("$name", .Wrap))) { mut v, ink =>
+            nf.page.controls.gap_w(mut v, "lead", sp.control_pad + 1.0)
+            nf.page.controls.glyph(mut v, "icon", nf.page.icon.WRAP_TEXT, ICON, ink)
+            nf.page.controls.gap_w(mut v, "gap", sp.inline)
+            nf.page.controls.line(mut v, "text", "Wrap lines", nf.page.theme.TEXT.size, MEDIUM, ink, nf.page.theme.TEXT.line)
+        }
+    }
+}
+
+/// The rows of the tree that are not inside a closed one.
+priv fn State.open_rows(d: State) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let at: u64 = 0u64
+    while at < d.tree.len() {
+        out.push(at)
+        at = if d.folded[at] { d.tree[at].end } else { at + 1u64 }
+    }
+    move out
+}
+
+priv fn tree_row(sp: nf.page.theme.Space) -> f32 { sp.dense().line + 2.0 * sp.item_pad_y }
+
+priv fn tree(mut v: ui.View<nf.page.Msg>, s: nf.page.State, name: str, d: State, p: Plan, t: nf.page.theme.Theme, w: f32, h: f32) {
+    let sp = t.space
+    let tall = tree_row(sp)
+    let open = d.open_rows()
+    let rows = nf.page.scroller.Rows.same(open.len(), tall)
+    let area = nf.page.scroller.Area { name: tree_name(name), label: "Changed files", w, h, inner_w: w, inner_h: rows.height() }
+    let from = area.at(s)
+    let walk = nf.page.rows.Walk {
+        scope: v.scope_id().child(area.name).child("across").child("rows"), names: [d.tree[at].key.clone() for at in open]
+        area: .Some(area.clone()), rows: nf.page.scroller.Rows.same(open.len(), tall), from, page: nf.page.rows.page(h, tall), band: nf.page.band(mut v, sp)
+    }
+    let own = Leaves { open, walk: move walk, current: d.current(p.rows, s.pieces.offset(name).y), tall, w }
+    nf.page.scroller.list(mut v, s, area, t, rows) { mut v, i => leaf(mut v, name, d, p, own, i, t) }
+}
+
+/// What every row of a tree shares.
+priv struct Leaves {
+    open: Vec<u64>
+    walk: nf.page.rows.Walk
+    current: Option<u64>
+    tall: f32
+    w: f32
+}
+
+priv fn leaf(mut v: ui.View<nf.page.Msg>, name: str, d: State, p: Plan, all: Leaves, i: u64, t: nf.page.theme.Theme) {
+    let at = all.open[i]
+    let own = d.tree[at]
+    let is_file = own.file >= 0
+    let file: u64 = if is_file { own.file.to_u64() } else { 0u64 }
+    let here = is_file && all.current == .Some(file)
+    let skin = nf.page.controls.Skin { fill: if here { t.muted } else { t.page }, hover: t.muted, radius: t.shape.control_at(all.tall) }
+    let msg: Act = if is_file { .Open { file, y: p.rows.tops[d.doc.file_start[file]] } } else { .Fold(at) }
+    let flags = if is_file { ui.SELECTABLE | (if here { ui.SELECTED } else { 0u8 }) } else if d.folded[at] { 0u8 } else { ui.EXPANDED }
+    v.stack(own.key, ui.Box { w: .Fixed(all.w), h: .Fixed(all.tall) }) { mut v =>
+        v.button_box("hit", d.leaf_name(at), .Fill, .Fill, v.style(skin.style()), .Piece(.Diff("$name", msg)))
+        if flags != 0u8 { v.describe(flags, "") }
+        v.on_input { move event => leaf_key(name, d, all, i, event) }
+        v.row("face", ui.Box { w: .Fill, h: .Fill, gap: t.space.inline, align: .Center }) { mut v =>
+            v.decorative()
+            if own.count >= 0 { section(mut v, d, at, t, all.w) } else { node(mut v, d, at, t, all.w) }
+        }
+    }
+}
+
+priv fn State.leaf_name(d: State, at: u64) -> str {
+    let own = d.tree[at]
+    if own.count >= 0 { return "${own.label}, ${nf.view.files_text(own.count)}" }
+    if own.file < 0 { return "${own.label}" }
+    let diff = d.doc.files[own.file.to_u64()].diff
+    let change = nf.view.ChangeSummary.of(diff)
+    let said = if change.binary { ", Binary" } else if change.counted { ", ${change.spoken}" } else { "" }
+    let mode = if change.mode_spoken != "" { ", ${change.mode_spoken}" } else { "" }
+    "${own.label}, ${diff.status.title()}$mode$said"
+}
+
+/// Left closes a folder or goes to the one it is in; Right opens it or goes to its first row.
+priv fn leaf_key(name: str, d: State, all: Leaves, i: u64, event: ui.InputEvent) -> ui.Reply<nf.page.Msg> {
+    let .Key { key, .. } = event.kind else { return nf.page.rows.answer(all.walk, i, event) }
+    if event.mods.cmd || event.mods.ctrl || event.mods.opt { return .Pass }
+    let at = all.open[i]
+    let folder = d.tree[at].file < 0
+    match key {
+        .Left => {
+            if folder && !d.folded[at] { return .Send(.Piece(.Diff("$name", .Fold(at)))) }
+            let up = i
+            while up > 0u64 && d.tree[all.open[up]].level >= d.tree[at].level { up -= 1u64 }
+            if up == i || d.tree[all.open[up]].level >= d.tree[at].level { return .Take }
+            all.walk.land(up)
+        }
+        .Right => {
+            if !folder { return .Take }
+            if d.folded[at] { return .Send(.Piece(.Diff("$name", .Fold(at)))) }
+            if i + 1u64 < all.open.len() { all.walk.land(i + 1u64) } else { .Take }
+        }
+        _ => nf.page.rows.answer(all.walk, i, event),
+    }
+}
+
+priv fn section(mut v: ui.View<nf.page.Msg>, d: State, at: u64, t: nf.page.theme.Theme, w: f32) {
+    let sp = t.space
+    let own = d.tree[at]
+    let count = nf.view.files_text(own.count)
+    let tail = nf.page.metrics.width(count, sp.caption.size, REGULAR)
+    v.spacer("lead", .Fixed(0.0), .Fixed(1.0))
+    nf.page.controls.glyph(mut v, "chevron", if d.folded[at] { nf.page.icon.CHEVRON_RIGHT } else { nf.page.icon.CHEVRON_DOWN }, MARK, t.ink)
+    nf.page.controls.clipped(mut v, "label", own.label, sp.dense().size, MEDIUM, t.ink, sp.dense().line, w - 5.0 * sp.inline - MARK - tail)
+    v.spacer("rest", .Fill, .Fixed(1.0))
+    nf.page.controls.line(mut v, "count", count, sp.caption.size, REGULAR, t.quiet, sp.caption.line)
+    v.spacer("trail", .Fixed(0.0), .Fixed(1.0))
+}
+
+pub fn status_mark(status: nf.view.FileChangeKind) -> str {
+    match status {
+        .Added => nf.page.icon.FILE_PLUS,
+        .Deleted => nf.page.icon.FILE_MINUS,
+        .Modified => nf.page.icon.FILE_DIFF,
+        .Renamed | .Copied => nf.page.icon.FILE_SYMLINK,
+    }
+}
+
+pub fn status_ink(status: nf.view.FileChangeKind, t: nf.page.theme.Theme) -> ui.Color {
+    match status {
+        .Added => t.added().ink,
+        .Deleted => t.removed().ink,
+        _ => t.quiet,
+    }
+}
+
+priv fn node(mut v: ui.View<nf.page.Msg>, d: State, at: u64, t: nf.page.theme.Theme, w: f32) {
+    let sp = t.space
+    let own = d.tree[at]
+    let lead = own.level.to_f32() * sp.group - sp.inline
+    nf.page.controls.gap_w(mut v, "lead", lead - sp.inline)
+    let room = w - lead - MARK - 2.0 * sp.inline
+    if own.file < 0 {
+        nf.page.controls.glyph(mut v, "chevron", if d.folded[at] { nf.page.icon.CHEVRON_RIGHT } else { nf.page.icon.CHEVRON_DOWN }, MARK, t.ink)
+        nf.page.controls.glyph(mut v, "icon", nf.page.icon.FOLDER, MARK, t.quiet)
+        nf.page.controls.clipped(mut v, "label", own.label, sp.dense().size, REGULAR, t.ink, sp.dense().line, room - MARK - sp.inline)
+        return
+    }
+    let diff = d.doc.files[own.file.to_u64()].diff
+    let change = nf.view.ChangeSummary.of(diff)
+    let tail = change_width(change, false, sp)
+    nf.page.controls.glyph(mut v, "icon", status_mark(diff.status), MARK, status_ink(diff.status, t))
+    let left = room - (if tail > 0.0 { tail + sp.inline } else { 0.0 })
+    v.row("name", ui.Box { w: .Fixed(left), h: .Fixed(sp.dense().line) }) { mut v => nf.page.controls.clipped(mut v, "label", own.label, sp.dense().size, REGULAR, t.ink, sp.dense().line, left) }
+    change_marks(mut v, change, false, t)
+    v.spacer("trail", .Fixed(0.0), .Fixed(1.0))
+}
+
+/// What a change says beside a file's name: a new mode, its counts, or that it is binary.
+priv fn change_width(own: nf.view.ChangeSummary, bar: bool, sp: nf.page.theme.Space) -> f32 {
+    if own.binary { return nf.page.metrics.width("Binary", sp.caption.size, REGULAR) }
+    let mode = if own.mode != "" { nf.page.metrics.width(own.mode, sp.caption.size, MONO) } else { 0.0 }
+    let counts = if own.counted { stat_width(own.additions, own.deletions, bar, sp) } else { 0.0 }
+    mode + counts + (if mode > 0.0 && counts > 0.0 { sp.inline } else { 0.0 })
+}
+
+priv fn change_marks(mut v: ui.View<nf.page.Msg>, own: nf.view.ChangeSummary, bar: bool, t: nf.page.theme.Theme) {
+    let sp = t.space
+    if own.binary { nf.page.controls.line(mut v, "binary", "Binary", sp.caption.size, REGULAR, t.quiet, sp.caption.line); return }
+    if own.mode != "" {
+        nf.page.controls.line(mut v, "mode", own.mode, sp.caption.size, MONO, t.quiet, sp.caption.line)
+        v.describe(0u8, own.mode_spoken)
+    }
+    if own.counted { stat(mut v, "stat", own.additions, own.deletions, own.spoken, if bar { .Some(own.bar) } else { .None }, t) }
+}
+
+priv fn files_height(d: State, sp: nf.page.theme.Space) -> f32 {
+    let list = if d.over { (d.open_rows().len().to_f32() * tree_row(sp)).min(TREE_OVER) } else { 0.0 }
+    sp.control + 2.0 + list
+}
+
+/// The files over the diff, for a screen without room beside it.
+priv fn files_card(mut v: ui.View<nf.page.Msg>, s: nf.page.State, name: str, d: State, p: Plan, t: nf.page.theme.Theme, w: f32, h: f32) {
+    let sp = t.space
+    let base = t.card
+    let style = v.style(ui.Style { bg: .Some(base), border_w: 1.0, border: .Some(t.edge_on(t.page)), radius: t.shape.surface_at(h), pad: ui.Insets.all(1.0), clip_children: true })
+    v.col("files", ui.Box { w: .Fixed(w), h: .Fixed(h), style }) { mut v =>
+        let count = nf.view.files_text(d.doc.files.len().to_i64())
+        let skin = nf.page.controls.Skin.ghost(t, base, t.shape.control_at(sp.control))
+        nf.page.controls.pressable(mut v, "trigger", "Changed files, $count", w - 2.0, sp.control, skin, .Piece(.Diff("$name", .Over)), if d.over { ui.EXPANDED } else { 0u8 }) { mut v =>
+            nf.page.controls.gap_w(mut v, "lead", sp.item_pad_x)
+            nf.page.controls.glyph(mut v, "icon", nf.page.icon.PANEL_LEFT, ICON, t.quiet)
+            nf.page.controls.gap_w(mut v, "gap", sp.inline)
+            nf.page.controls.line(mut v, "text", "Changed files", nf.page.theme.TEXT.size, MEDIUM, t.ink, nf.page.theme.TEXT.line)
+            nf.page.controls.gap_w(mut v, "gap2", sp.inline)
+            nf.page.controls.line(mut v, "count", count, sp.caption.size, REGULAR, t.quiet, sp.caption.line)
+            v.spacer("rest", .Fill, .Fixed(1.0))
+            nf.page.controls.glyph(mut v, "chevron", if d.over { nf.page.icon.CHEVRON_UP } else { nf.page.icon.CHEVRON_DOWN }, ICON, t.quiet)
+            nf.page.controls.gap_w(mut v, "trail", sp.item_pad_x)
+        }
+        if d.over { tree(mut v, s, name, d, p, t, w - 2.0, h - 2.0 - sp.control) }
+    }
+}
+
+priv const VIEWED: str = "Viewed"
+
+/// The line of a file: what happened to it, its path, its counts and whether it was seen.
+priv fn header(mut v: ui.View<nf.page.Msg>, s: nf.page.State, name: str, d: State, p: Plan, t: nf.page.theme.Theme, x: f32, file: u64, h: f32) {
+    let sp = t.space
+    let own = d.doc.files[file]
+    let head = nf.view.DiffFileHeader.of(own)
+    let closed = d.doc.is_closed(file)
+    v.col("file$file", ui.Box { w: .Fixed(p.inner), h: .Fixed(h) }) { mut v =>
+        paint(mut v, 0.0, sp.items, p.inner, h - sp.items, t.card)
+        paint(mut v, 0.0, sp.items, p.inner, 1.0, t.edge_on(t.page))
+        paint(mut v, 0.0, h - 1.0, p.inner, 1.0, t.edge_on(t.page))
+        nf.page.controls.gap_h(mut v, "above", sp.items)
+        v.row("line", ui.Box { w: .Fixed(p.inner), h: .Fixed(h - sp.items), align: .Center }) { mut v =>
+            v.describe(0u8, "Changes in ${own.path}")
+            nf.page.controls.gap_w(mut v, "scrolled", x + sp.inline)
+            v.row("parts", ui.Box { w: .Fixed(p.w - 2.0 * sp.inline), h: .Fixed(sp.control), gap: sp.inline, align: .Center }) { mut v =>
+                let skin = nf.page.controls.Skin.ghost(t, t.card, t.shape.control_at(sp.control))
+                nf.page.controls.pressable(mut v, "fold", "Show changes in ${own.path}", sp.control, sp.control, skin, .Piece(.Diff("$name", .Toggle(file))), if closed { 0u8 } else { ui.EXPANDED }) { mut v =>
+                    nf.page.controls.gap_w(mut v, "lead", (sp.control - ICON) / 2.0)
+                    nf.page.controls.glyph(mut v, "icon", if closed { nf.page.icon.CHEVRON_RIGHT } else { nf.page.icon.CHEVRON_DOWN }, ICON, t.ink)
+                }
+                title(mut v, s, name, d, head, t, p.w - 2.0 * sp.inline - sp.control - sp.inline, file)
+            }
+        }
+    }
+}
+
+priv fn viewed_width(sp: nf.page.theme.Space) -> f32 { ICON + sp.inline + nf.page.metrics.width(VIEWED, sp.dense().size, REGULAR) }
+
+priv fn title(mut v: ui.View<nf.page.Msg>, s: nf.page.State, name: str, d: State, head: nf.view.DiffFileHeader, t: nf.page.theme.Theme, w: f32, file: u64) {
+    let sp = t.space
+    let kind = sp.dense()
+    let status = nf.page.marks.pill_width(head.status, false, sp)
+    let group = if head.group == "" { 0.0 } else { nf.page.marks.pill_width(head.group, false, sp) + sp.inline }
+    let bare = w - status - sp.inline - COPY - sp.inline - viewed_width(sp) - sp.inline
+    let (full, short) = (change_width(head.change, true, sp) + sp.inline, change_width(head.change, false, sp) + sp.inline)
+    let wanted = nf.page.metrics.width(head.path, kind.size, MONO).min(LEAST_PATH)
+    let bar = bare - group - full >= wanted
+    let tail = if bar { full } else { short }
+    let grouped = group > 0.0 && bare - group - tail >= wanted
+    let room = bare - tail - (if grouped { group } else { 0.0 })
+    nf.page.marks.pill(mut v, "status", status, head.status, t.badge(head.tone, t.card), false, t, sp)
+    if grouped {
+        nf.page.marks.pill(mut v, "group", group - sp.inline, head.group, t.badge(.Outline, t.card), false, t, sp)
+        v.decorative()
+    }
+    nf.page.controls.clipped(mut v, "path", head.path, kind.size, MONO, t.ink, kind.line, room.max(0.0))
+    v.describe(0u8, head.spoken)
+    copy(mut v, s, t, d.doc.files[file].diff.path())
+    change_marks(mut v, head.change, bar, t)
+    v.spacer("rest", .Fill, .Fixed(1.0))
+    seen(mut v, name, d, t, file)
+}
+
+priv fn copy(mut v: ui.View<nf.page.Msg>, s: nf.page.State, t: nf.page.theme.Theme, path: str) {
+    let done = s.pieces.copied == path
+    let skin = nf.page.controls.Skin.ghost(t, t.card, t.shape.control_at(COPY))
+    nf.page.controls.pressable(mut v, "copy", if done { "Copied $path" } else { "Copy path $path" }, COPY, COPY, skin, .Piece(.Copy("$path")), 0u8) { mut v =>
+        nf.page.controls.gap_w(mut v, "lead", (COPY - MARK) / 2.0)
+        nf.page.controls.glyph(mut v, "icon", if done { nf.page.icon.CHECK } else { nf.page.icon.COPY }, MARK, t.quiet)
+    }
+}
+
+priv fn seen(mut v: ui.View<nf.page.Msg>, name: str, d: State, t: nf.page.theme.Theme, file: u64) {
+    let sp = t.space
+    let on = d.viewed[file]
+    let skin = nf.page.controls.Skin { fill: t.card, hover: t.card, radius: t.shape.choice_at(ICON) }
+    v.stack("viewed", ui.Box { w: .Fixed(viewed_width(sp)), h: .Fixed(sp.control) }) { mut v =>
+        v.button_box("hit", "$VIEWED ${d.doc.files[file].path}", .Fill, .Fill, v.style(skin.style()), .Piece(.Diff("$name", .View(file))))
+        v.describe_switch(on)
+        v.row("face", ui.Box { w: .Fill, h: .Fill, gap: sp.inline, align: .Center }) { mut v =>
+            v.decorative()
+            let edge = if on { t.primary } else { t.quiet }
+            let style = v.style(ui.Style { bg: .Some(if on { t.primary } else { t.page }), border_w: 1.0, border: .Some(edge), radius: t.shape.choice_at(ICON) })
+            v.row("check", ui.Box { w: .Fixed(ICON), h: .Fixed(ICON), align: .Center, justify: .Center, style }) { mut v =>
+                if on { nf.page.controls.glyph(mut v, "icon", nf.page.icon.CHECK, 12.0, t.primary_ink) } else { v.spacer("none", .Fill, .Fill) }
+            }
+            nf.page.controls.line(mut v, "text", VIEWED, sp.dense().size, REGULAR, t.ink, sp.dense().line)
+        }
+    }
+}

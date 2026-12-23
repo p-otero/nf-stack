@@ -6,6 +6,7 @@ pub struct State {
     pub drafts: Vec<(str, nf.page.area.Draft)> = []
     pub sorts: Vec<(str, nf.page.table.Sort)> = []
     pub offsets: Vec<(str, nf.page.scroller.Offset)> = []
+    pub diffs: Vec<(str, nf.page.diff.State)> = []
     pub held: Option<nf.page.scroller.Hold> = .None
     pub tip: nf.page.tips.State = nf.page.tips.State {}
     pub copied: str = ""
@@ -21,6 +22,7 @@ pub enum Act {
     /// Brings a row into view and gives it the keyboard.
     Land(str, nf.page.scroller.Offset, ui.Id)
     Tip(nf.page.tips.Act)
+    Diff(str, nf.page.diff.Act)
     Copy(str)
     CopyShown(u64)
 }
@@ -66,6 +68,22 @@ pub fn State.scroll(mut s: State, name: str, to: nf.page.scroller.Offset) {
     s.offsets.push(("$name", to))
 }
 
+/// Puts a patch in the diff called `name`; another `key` starts at the top.
+pub fn State.show_diff(mut s: State, name: str, move source: nf.page.diff.Source) {
+    let at = s.diffs.len()
+    for i in 0..s.diffs.len() { if s.diffs[i].0 == name { at = i } }
+    if at == s.diffs.len() { s.diffs.push(("$name", nf.page.diff.State {})) }
+    if s.diffs[at].1.show(move source) {
+        s.scroll(name, nf.page.scroller.Offset {})
+        s.scroll(nf.page.diff.tree_name(name), nf.page.scroller.Offset {})
+    }
+}
+
+pub fn State.diff(s: State, name: str) -> Option<u64> {
+    for i in 0..s.diffs.len() { if s.diffs[i].0 == name { return .Some(i) } }
+    .None
+}
+
 pub fn on(mut s: nf.page.State, move act: Act, mut cmds: ui.Cmds<nf.page.Msg>) {
     match move act {
         .Write(name, change) => {
@@ -85,6 +103,10 @@ pub fn on(mut s: nf.page.State, move act: Act, mut cmds: ui.Cmds<nf.page.Msg>) {
             cmds.focus(row)
         }
         .Tip(change) => s.pieces.tip.on(move change, mut cmds),
+        .Diff(name, change) => {
+            let at = s.pieces.diff(name) ?? return
+            if s.pieces.diffs[at].1.on(change) is .Some(to) { s.pieces.scroll(name, to) }
+        }
         .Copy(text) => {
             s.pieces.copied = "$text"
             s.pieces.copies += 1u64
