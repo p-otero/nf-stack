@@ -132,7 +132,7 @@ pub fn InboxState.groups(state: InboxState, inbox: nf.contracts.InboxView) -> Ve
         let at = group_at(mut groups, inbox, questions[0].project, message.thread)
         groups[at].sent.push(SentGroup { message: message.clone(), questions })
     }
-    for i in 0..groups.len() { groups[i].waiting.sort_by(|a, b| -> std.Ordering { by_urgency(a, b) }) }
+    for group in mut groups { group.waiting.sort_by(|a, b| -> std.Ordering { by_urgency(a, b) }) }
     groups.sort_by(|a, b| -> std.Ordering {
         if a.waiting.is_empty() || b.waiting.is_empty() {
             if a.waiting.len() == b.waiting.len() { .Equal } else if a.waiting.is_empty() { .Greater } else { .Less }

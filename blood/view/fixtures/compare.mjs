@@ -167,7 +167,10 @@ const report = {
     console.log(`patch of ${(patch.length / 1e6).toFixed(1)} MB, ${files.length} files`);
     console.log(`  ts     parse ${best(() => toViewFiles(parsePatch(patch)))} unified ${best(() => build("unified"))} split ${best(() => build("split"))} rows ${build("split").rows.length}`);
     console.log(`  blood  ${blood("time-patch", [save("big.patch", patch)])[0]}`);
-    for (const [name, list] of [["straight", chain(5000)], ["branching", history(5, 5000, { lines: 14, most: 4 })]]) {
+    let seed = 1;
+    const branching = () => history(seed, 5000, { lines: 14, most: 4, linear: 5 });
+    while (branching().length < 5000) seed += 1;
+    for (const [name, list] of [["straight", chain(5000)], ["branching", branching()]]) {
       const rows = () => {
         const graph = createCommitGraph(list);
         return [graph, visibleRows(graph, new Set(mergeIds(graph)))];

@@ -19,6 +19,8 @@ const PRIVATE = {
   "components/ui/repository-select.tsx": ["RepositoryState"],
   "components/nf/git/checkout-status.tsx": ["upstreamText"],
   "components/nf/git/worktree-select.tsx": ["labelOf"],
+  "components/nf/inbox/inbox-history.tsx": ["answerOf", "HistoryRow"],
+  "components/nf/inbox/inbox-tab.tsx": ["ReadyBar"],
   "components/ui/diff-stat.tsx": ["barBlocks"],
   "components/ui/diff-view-rows.tsx": ["splitAtToneAndHighlightBoundaries", "srLabel"],
   "components/ui/diff-file-header.tsx": ["FilePath"],
