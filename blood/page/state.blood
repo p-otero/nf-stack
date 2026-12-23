@@ -16,6 +16,8 @@ pub enum Density { Comfortable, Compact }
 @derive(Copy, Eq, Show)
 pub enum Overlay {
     None, Projects, Palette, Appearance, Drawer, Profile, Model
+    /// A list that the screen in view hangs from one of its own buttons.
+    Menu
     /// The dialogs: rejecting a review, a task's detail, and whatever the screen in view opens.
     Reject, TaskDetail, Screen
 }
