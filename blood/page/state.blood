@@ -52,6 +52,21 @@ pub fn Ask.line(ask: Ask) -> str { std.json.encode(ask) }
 @derive(Eq, Show)
 pub enum Load { Waiting, Failed(str), Ready }
 
+/// The task as the person saw it: the server refuses a decision on anything newer.
+@derive(std.Json, Eq, Show)
+pub struct Revision { pub attempt: Option<str>, pub commit: Option<str>, pub updatedAt: str }
+
+/// What became of a decision or of a notice sent again.
+@derive(Eq, Show)
+pub enum Sent {
+    Waiting
+    /// Recorded; the next board shows it, and this goes.
+    Done
+    Refused(str)
+    /// The task had changed since the page showed it, so nothing was recorded.
+    Changed
+}
+
 /// `board` is the scope the cards hang from and `room` the width they show in, both known to `draw`.
 @derive(Eq, Show)
 pub struct Step {
@@ -100,7 +115,7 @@ pub enum Msg {
     All(Vec<Msg>)
     /// A choice kept on an earlier visit, by the names `Ask.Keep` used.
     Choose(str, str)
-    /// The server's answer to `Ask.Call`: its key, its status and its body.
+    /// The server's answer to `Ask.Call`: its key, its status and its body. Status 0 is a server that did not answer.
     Answered(str, i64, str)
     Inbox(inbox.Msg)
     Git(git.Msg)
@@ -131,6 +146,11 @@ pub struct State {
     pub asks: Vec<Ask> = []
     pub pieces: pieces.State = pieces.State {}
     pub reject: reject.State = reject.State {}
+    /// By `accept:TDW-005`, `reject:TDW-005` or `notice:` and the notice's id.
+    pub sent: Vec<(str, Sent)> = []
+    /// The task whose rejection is being written, as it was when its dialog opened.
+    pub rejecting: Option<Revision> = .None
+    pub reject_drafts: std.Map<str, str> = std.Map.new()
     pub inbox: inbox.State = inbox.State {}
     pub git: git.State = git.State {}
     pub telemetry: telemetry.State = telemetry.State {}
@@ -185,6 +205,62 @@ pub fn State.take_asks(mut s: State) -> Vec<Ask> {
     move out
 }
 
+pub fn State.revision(s: State, id: str) -> Option<Revision> {
+    let .Some(board) = s.board else { return .None }
+    for task in board.tasks {
+        if task.id != id { continue }
+        let commit: Option<str> = .None
+        for attempt in task.attempts {
+            if attempt.commits is .Some(commits) && !commits.is_empty() { commit = .Some("${commits[commits.len() - 1u64]}") }
+        }
+        let last = task.attempts.len()
+        return .Some(Revision { attempt: if last == 0u64 { .None } else { .Some("${task.attempts[last - 1u64].id}") }, commit, updatedAt: "${task.updatedAt}" })
+    }
+    .None
+}
+
+pub fn State.sent_of(s: State, key: str) -> Option<Sent> {
+    for (own, sent) in s.sent { if own == key { return .Some(sent.clone()) } }
+    .None
+}
+
+priv fn State.mark(mut s: State, key: str, sent: Option<Sent>) {
+    let kept: Vec<(str, Sent)> = []
+    for (own, was) in s.sent { if own != key { kept.push(("$own", was.clone())) } }
+    if sent is .Some(now) { kept.push(("$key", now.clone())) }
+    s.sent = move kept
+}
+
+@derive(std.Json)
+struct Refusal {
+    @std.Json(omit_empty: true) error: Option<str> = .None
+    @std.Json(omit_empty: true) code: Option<str> = .None
+}
+
+/// The server's word on a decision or a notice; `key` is the one in `State.sent`.
+priv fn reviewed(mut s: State, key: str, status: i64, body: str) {
+    if status >= 200 && status < 300 {
+        if key.starts_with("reject:") { draft_rejection(mut s, key[7u64..key.len], "") }
+        s.mark(key, .Some(.Done))
+        return
+    }
+    let said = (try std.json.decode<Refusal>(body)).ok() ?? Refusal {}
+    let what = if key.starts_with("notice:") { "notice retry" } else { "review action" }
+    s.mark(key, .Some(if said.code is .Some(code) && code == "task_changed" { .Changed } else { .Refused(said.error ?? (if status == 0 { "$body" } else { "the $what answered $status" })) }))
+}
+
+pub const REJECT_DRAFTS_KEY: str = "nf-board.reject-drafts"
+
+priv fn draft_rejection(mut s: State, task: str, text: str) {
+    if (s.reject_draft(task)) == text { return }
+    let _ = s.reject_drafts.shift_remove("$task")
+    if text != "" { s.reject_drafts.insert("$task", "$text") }
+    keep(mut s, REJECT_DRAFTS_KEY, std.json.encode(s.reject_drafts))
+}
+
+/// The comment written for a task and not sent yet.
+pub fn State.reject_draft(s: State, task: str) -> str { s.reject_drafts.lookup_str(task) ?? "" }
+
 pub const SCHEMES: [(Scheme, str); 3] = [(.System, "system"), (.Light, "light"), (.Dark, "dark")]
 pub const DENSITIES: [(Density, str); 2] = [(.Comfortable, "default"), (.Compact, "compact")]
 pub const RADII: [(theme.Corners, str); 6] = [(.Default, "default"), (.None, "none"), (.Small, "sm"), (.Medium, "md"), (.Large, "lg"), (.Full, "full")]
@@ -199,6 +275,7 @@ priv fn keep(mut s: State, key: str, value: str) { s.asks.push(.Keep { key: "$ke
 priv fn choose(mut s: State, key: str, value: str) {
     if key == SCHEME_KEY { for (own, name) in SCHEMES { if name == value { s.scheme = own } } }
     if key == DENSITY_KEY { for (own, name) in DENSITIES { if name == value { s.density = own } } }
+    if key == REJECT_DRAFTS_KEY && (try std.json.decode<std.Map<str, str>>(value)).ok() is .Some(drafts) { s.reject_drafts = drafts.clone() }
     if key == RADIUS_KEY { for (own, name) in RADII { if name == value { s.corners = own } } }
 }
 
@@ -210,6 +287,7 @@ priv fn answered(mut s: State, key: str, status: i64, body: str, mut cmds: ui.Cm
         "inbox" => inbox.on(mut s, .Answered("$rest", status, "$body"), mut cmds),
         "git" => git.on(mut s, .Answered("$rest", status, "$body"), mut cmds),
         "telemetry" => telemetry.on(mut s, .Answered("$rest", status, "$body"), mut cmds),
+        "review" => reviewed(mut s, "$rest", status, body),
         "task" => detail.on(mut s, .Answered("$rest", status, "$body"), mut cmds),
         _ => {},
     }
@@ -223,6 +301,7 @@ priv fn toggle(mut list: Vec<str>, value: str) {
 }
 
 priv fn close(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    if s.overlay is .Reject && !(s.sent_of("reject:${s.reject.task}") is .Some(_)) { draft_rejection(mut s, "${s.reject.task}", "") }
     s.overlay = .None
     s.find = ""
     s.picked = 0u64
@@ -326,6 +405,9 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                     s.now_ms = nf.domain.date_ms(board.generatedAt) ?? 0
                     s.board = .Some(move board)
                     s.load = .Ready
+                    let kept: Vec<(str, Sent)> = []
+                    for (own, was) in s.sent { if !(was is .Done) { kept.push(("$own", was.clone())) } }
+                    s.sent = move kept
                 }
                 .None => s.load = .Failed("The board's answer is not in a form this page reads."),
             }
@@ -382,16 +464,30 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .ClearFilters => { s.filters = model.Filters {}; s.pan = 0.0 }
         .Fold(column) => toggle(mut s.folded, column),
         .Task(id) => s.effects.push(.OpenTask(move id)),
-        .Approve(id) => s.effects.push(.Approve(move id)),
+        .Approve(id) => {
+            s.mark("accept:$id", .Some(.Waiting))
+            s.effects.push(.Approve(move id))
+        }
         .Reject(id, opener) => {
+            let written = s.reject_draft(id)
+            s.rejecting = s.revision(id)
+            s.mark("reject:$id", .None)
             reject.open(mut s, move id)
+            s.pieces.write(reject.DRAFT, written)
+            s.pieces.enter(reject.DRAFT)
             s.overlay = .Reject
             s.opener = opener
             cmds.focus(reject.comment_id())
         }
-        .SendBack => if reject.send(mut s, mut cmds) { close(mut s, mut cmds) },
+        .SendBack => if reject.send(mut s, mut cmds) {
+            s.mark("reject:${s.reject.task}", .Some(.Waiting))
+            close(mut s, mut cmds)
+        },
         .Link(href) => s.effects.push(.OpenLink(move href)),
-        .NotifyAgain(id) => s.effects.push(.NotifyAgain(move id)),
+        .NotifyAgain(id) => {
+            s.mark("notice:$id", .Some(.Waiting))
+            s.effects.push(.NotifyAgain(move id))
+        }
         .Find(text) => { s.find = move text; s.picked = 0u64 }
         .Pick(by) => {
             let count = commands(s).len().to_i64()
@@ -403,7 +499,10 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Move(step) => move_card(mut s, step, mut cmds),
         .Pan(to) => s.pan = to.max(0.0),
-        .Piece(act) => pieces.on(mut s, move act, mut cmds),
+        .Piece(act) => {
+            pieces.on(mut s, move act, mut cmds)
+            if s.overlay is .Reject { draft_rejection(mut s, "${s.reject.task}", s.pieces.written(reject.DRAFT)) }
+        }
         .All(list) => for own in list { on(mut s, own.clone(), mut cmds) },
         .Choose(key, value) => choose(mut s, key, value),
         .Answered(key, status, body) => answered(mut s, key, status, body, mut cmds),
