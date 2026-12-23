@@ -22,17 +22,18 @@ Algunas reglas salen en más de una lista, así que los totales no se pueden sum
 
 ### Skills, npm y CI
 
-- [ ] Las cinco skills `nf-*` siguen igual: `nf-autoconfigure`, `nf-direct`, `nf-meta`, `nf-review`, `nf-worker` (`skills/`)
-- [ ] `nf skills link` las enlaza en `~/.agents/skills` y `~/.claude/skills`
-- [ ] El paquete lleva `model-traits.yaml`, la página del tablero, las skills, `LICENSE`, `THIRD-PARTY-NOTICES.md` y `README.md` (`packages/nf/scripts/build.mjs`)
-- [ ] `npm i -g @p.otero/nf-stack` deja `nf` en el `PATH`
-- [ ] La instalación limpia pasa las comprobaciones de `packages/nf/scripts/clean-install.mjs`
-- [ ] `sharp` deja de ser dependencia
+- [x] Las cinco skills `nf-*` siguen igual: `nf-autoconfigure`, `nf-direct`, `nf-meta`, `nf-review`, `nf-worker` (`skills/`)
+- [x] `nf skills link` las enlaza en `~/.agents/skills` y `~/.claude/skills`
+- [x] El paquete lleva `model-traits.yaml`, la página del tablero, las skills, `LICENSE`, `THIRD-PARTY-NOTICES.md` y `README.md` (`packages/nf/scripts/build.mjs`)
+- [x] `npm i -g @p.otero/nf-stack` deja `nf` en el `PATH`, también con el tablero en marcha, que pasa solo a la versión nueva
+- [x] La instalación limpia pasa las comprobaciones de `packages/nf/scripts/clean-install.mjs`
+- [x] `sharp` deja de ser dependencia
 - [ ] Desde un checkout, un solo comando compila, enlaza `nf` y ejecuta `nf setup` (hoy `bun run setup`, `scripts/setup.mjs`)
 - [ ] CI comprueba y pasa los tests en Linux (`.github/workflows/ci.yml`)
 - [ ] La etiqueta de la release coincide con la versión publicada (`.github/workflows/release.yml`)
 - [ ] La publicación en npm conserva la procedencia (`--provenance`)
-- [ ] Avisos de terceros actualizados: sin React ni UI SDK; con Blood y las fuentes Geist
+- [x] Avisos de terceros actualizados: sin React ni UI SDK; con Blood y las fuentes Geist
+- [ ] README, `docs/` y CHANGELOG cuentan los requisitos nuevos: Windows de 64 bits, sin Node ni Bun
 
 ## Decisiones
 
@@ -119,7 +120,10 @@ ejecutarlo aquí.
 
 Dos puntos no son huecos de Blood, pero cambian con un binario nativo:
 
-- **npm:** hoy el lanzador es JavaScript. Hay que ver si `bin` puede apuntar al ejecutable de cada plataforma.
+- **npm:** `bin` apunta a `bin/nf.exe`, así que `nf` ya no necesita Node. El paquete declara `os: win32` y `cpu: x64`: en
+  macOS y Linux npm se niega a instalarlo, y allí hay que quedarse en la última versión TS.
+- **CI:** no hay compilador de Blood para Windows que descargar (hueco 2), así que la versión se compila en esta máquina.
+  npm solo firma la procedencia desde CI: por decidir al publicar.
 - **Convivencia:** el servidor TS y el de Blood comparten `server.json` y comparan versiones. Uno de Blood con
   versión igual o menor reutilizaría el antiguo en vez de sustituirlo ([parity/server.md](parity/server.md), 1.9).
   La primera versión publicada en Blood tiene que llevar un número mayor que la última TS.

@@ -29,7 +29,7 @@ priv fn board_text(cache: nf.boarddata.BoardCache, options: nf.boarddata.BoardOp
         return (views.len(), "${nf.contracts.encode_pretty(views)}\n")
     }
     let data = nf.boarddata.board_data(cache, options)?
-    (data.tasks.len(), nf.sources.render_board_snapshot(board_template()?, data))
+    (data.tasks.len(), nf.sources.render_board_snapshot(board_template("snapshot.html")?, data))
 }
 
 /// `nf board`: one page with the data of now inside, or only its tasks with `--json-only`.

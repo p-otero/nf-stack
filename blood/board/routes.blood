@@ -21,7 +21,7 @@ pub struct Site {
     pub token: str,
     pub page: str,
     /// The folder of the page made in Blood.
-    pub blood_page: str = "",
+    pub page_folder: str = "",
     pub health: Health,
 }
 
@@ -388,17 +388,13 @@ priv fn message_retry_reply(ask: Ask, id: str) -> Reply needs { BoardSource, Err
 
 priv fn read_reply(ask: Ask, site: Site, target: Target) -> Reply needs { BoardSource, std.sys.Fs } fails { SourceError } {
     if target.path == "/" {
-        return Reply {
-            status: 200,
-            headers: [header("Content-Type", "text/html; charset=utf-8"), header("Cache-Control", "no-store")],
-            body: text_bytes(site.page),
-        }
+        return page_reply(site)
     }
     if target.path == HEALTH_API { return reply_json(ask, 200, site.health) }
     if target.path == BOARD_API { return board_reply(ask, target.param("project"))? }
     if target.path == QUESTIONS_PATH { return questions_reply(ask, target)? }
     if git_reply(ask, target) is .Some(reply) { return move reply }
-    if blood_reply(ask, site, target.path) is .Some(reply) { return move reply }
+    if page_file_reply(ask, site, target.path) is .Some(reply) { return move reply }
     if target.path.starts_with("$ARTIFACT_BASE/") {
         let id = "${target.path[ARTIFACT_BASE.len() + 1..]}"
         if is_word(id) { return artifact_reply(ask, site.home, id)? }

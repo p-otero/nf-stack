@@ -94,10 +94,12 @@ function checkTarball(name) {
   const entries = listTarball(name);
   for (const path of [
     "package/package.json",
-    "package/bin/nf.js",
-    "package/dist/main.js",
+    "package/bin/nf.exe",
     "package/dist/model-traits.yaml",
     "package/dist/board/index.html",
+    "package/dist/board/snapshot.html",
+    "package/dist/board/surface.wasm",
+    "package/dist/notices/BLOOD-LICENSE.txt",
     "package/skills/nf-meta/SKILL.md",
     "package/LICENSE",
     "package/THIRD-PARTY-NOTICES.md",
@@ -114,6 +116,7 @@ function checkTarball(name) {
   assertAbsent(entries, /(^|\/)\.claude\//, "linked skills");
   assertAbsent(entries, /(^|\/)node_modules\//, "dependencies");
   assertAbsent(entries, /(^|\/)scripts\//, "build scripts");
+  assertAbsent(entries, /board\.json$/, "an invented board");
   return entries;
 }
 
@@ -128,8 +131,8 @@ function readHealth(origin) {
 
 function checkServe(installedBin) {
   return new Promise((resume, reject) => {
-    // Node, not the launcher: killing a `cmd.exe` wrapper would leave the server behind on Windows.
-    const child = spawn(process.execPath, [installedBin, "serve", "--port", "0"], {
+    // The program, not its `.cmd`: killing that one would leave the server behind.
+    const child = spawn(installedBin, ["serve", "--port", "0"], {
       cwd: REPO,
       env,
       stdio: ["ignore", "pipe", "pipe"],
@@ -140,9 +143,11 @@ function checkServe(installedBin) {
       if (done) return;
       done = true;
       clearTimeout(deadline);
+      // Windows keeps the program's file until it has ended.
+      const settle = () => (error === null ? resume() : reject(error));
+      if (child.exitCode !== null || child.pid === undefined) return settle();
+      child.once("exit", settle);
       child.kill();
-      if (error === null) resume();
-      else reject(error);
     };
     const deadline = setTimeout(
       () => finish(new Error("nf serve did not start within 30s")),
@@ -170,7 +175,6 @@ function checkServe(installedBin) {
         ),
       ]).then(([health, page]) => {
         const html = page.html;
-        child.kill();
         try {
           check(health.app === "nf", `/api/health answered for '${String(health.app)}'`);
           check(
@@ -220,7 +224,7 @@ async function main() {
     join(PREFIX, "node_modules", "@p.otero", "nf-stack"),
   ].find((dir) => existsSync(dir));
   check(installed !== undefined, `npm installed no @p.otero/nf-stack under ${PREFIX}`);
-  const installedBin = join(installed, "bin", "nf.js");
+  const installedBin = join(installed, "bin", "nf.exe");
 
   out("");
   out("run");

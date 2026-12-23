@@ -1,125 +1,56 @@
 #!/usr/bin/env node
+// From a checkout to a working nf: builds the package, puts `nf` on the PATH and runs `nf setup`.
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { delimiter, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 
 const ROOT = resolve(import.meta.dirname, "..");
-const CLI_DIR = join(ROOT, "packages", "cli");
-const NF_BIN = join(CLI_DIR, "bin", "nf.js");
+const PACKAGE = join(ROOT, "packages", "nf");
+const NF = join(PACKAGE, "bin", "nf.exe");
+const BLOOD = process.env.BLOOD ?? "blood";
 
 const out = (text = "") => process.stdout.write(`${text}\n`);
-
-const fail = (message) => {
-  process.stderr.write(`nf setup: ${message}\n`);
-  process.exit(1);
-};
-
 const report = (label, text) => out(`  ${label.padEnd(12)}${text}`);
 
-const manifest = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8"));
-const REQUIRED_NODE = parseVersion(manifest.engines?.node ?? ">=24");
-
-const bunBin = join(
-  process.env.BUN_INSTALL && process.env.BUN_INSTALL.length > 0
-    ? process.env.BUN_INSTALL
-    : join(homedir(), ".bun"),
-  "bin",
-);
-
-function parseVersion(text) {
-  const match = /(\d+)\.(\d+)(?:\.(\d+))?/.exec(text);
-  if (match === null) return [0, 0, 0];
-  return [Number(match[1]), Number(match[2]), Number(match[3] ?? 0)];
+function fail(message) {
+  process.stderr.write(`nf setup: ${message}\n`);
+  process.exit(1);
 }
 
-function atLeast(found, required) {
-  for (let index = 0; index < required.length; index += 1) {
-    if (found[index] > required[index]) return true;
-    if (found[index] < required[index]) return false;
-  }
-  return true;
+function printed(command, args) {
+  const result = spawnSync(command, args, { cwd: ROOT, encoding: "utf8" });
+  return result.status === 0 ? result.stdout.trim() : null;
 }
 
-function capture(command, args, cwd = ROOT) {
-  return spawnSync(command, args, { cwd, encoding: "utf8", env: process.env });
-}
-
-const PATH_EXTENSIONS = process.platform === "win32" ? [".exe", ".cmd", ".bat", ""] : [""];
-
-function findOnPath(name) {
-  for (const entry of (process.env.PATH ?? "").split(delimiter)) {
-    const dir = entry.replace(/^"|"$/g, "");
-    if (dir === "") continue;
-    for (const extension of PATH_EXTENSIONS) {
-      const candidate = join(dir, name + extension);
-      if (existsSync(candidate)) return candidate;
-    }
-  }
-  return null;
-}
-
-function runStep(title, command, args, cwd = ROOT) {
+function runStep(title, command, args, options = {}) {
   out("");
   out(title);
-  const result = spawnSync(command, args, { cwd, stdio: "inherit", env: process.env });
+  const result = spawnSync(command, args, { cwd: ROOT, stdio: "inherit", ...options });
   if (result.error !== undefined) fail(`${title} failed: ${result.error.message}`);
   if (result.status !== 0) fail(`${title} failed with exit code ${String(result.status)}`);
 }
 
-/** The tools only a checkout needs: Bun builds the board and links `nf`, and there is a git repo. */
-function checkBuildTools() {
-  out("prerequisites");
-  const node = parseVersion(process.versions.node);
-  if (!atLeast(node, REQUIRED_NODE))
-    fail(
-      `Node ${REQUIRED_NODE.join(".")} or newer is required (found ${process.versions.node}); install it from https://nodejs.org and open a new terminal`,
-    );
+out(`nf setup from a checkout  ${ROOT}`);
+if (process.platform !== "win32") fail("nf only builds on Windows for now");
+out("");
+out("prerequisites");
+const blood = printed(BLOOD, ["--version"]);
+if (blood === null)
+  fail("the Blood compiler is required; put `blood` on PATH or its file in BLOOD");
+report("blood", blood);
+const git = printed("git", ["--version"]);
+if (git === null)
+  fail("git is required; install it from https://git-scm.com and open a new terminal");
+if (printed("git", ["rev-parse", "--show-toplevel"]) === null)
+  fail("this directory is not a Git checkout; clone nf-stack with git and rerun setup");
+report("git", git.replace(/^git version /, ""));
 
-  const bun = capture("bun", ["--version"]);
-  if (bun.error !== undefined || bun.status !== 0)
-    fail(
-      "Bun is required to build and link a checkout; install it from https://bun.sh and open a new terminal",
-    );
-  report("bun", `${bun.stdout.trim()}  (required to build and link this checkout)`);
+runStep("nf package", process.execPath, [join(PACKAGE, "scripts", "build.mjs")]);
+// npm is a `.cmd` on Windows, which only a shell runs.
+runStep("link nf (npm link in packages/nf)", "npm link --no-audit --no-fund", [], {
+  cwd: PACKAGE,
+  shell: true,
+});
+runStep("nf setup (skills, store, live board)", NF, ["setup"]);
 
-  const git = capture("git", ["--version"]);
-  if (git.error !== undefined || git.status !== 0)
-    fail("git is required; install it from https://git-scm.com and open a new terminal");
-  if (capture("git", ["rev-parse", "--show-toplevel"]).status !== 0)
-    fail("this directory is not a Git checkout; clone nf-stack with git and rerun setup");
-  report(
-    "checkout",
-    `${ROOT}  (a Git checkout, ${git.stdout.trim().replace(/^git version /, "")})`,
-  );
-}
-
-async function main() {
-  out(`bun run setup  ${ROOT}`);
-  out("");
-  checkBuildTools();
-
-  runStep("bun install", "bun", ["install"]);
-  runStep("board bundle", "bun", ["run", "board:build"]);
-  runStep("link nf (bun link in packages/cli)", "bun", ["link"], CLI_DIR);
-
-  const linked = findOnPath("nf");
-  out("");
-  report(
-    "nf",
-    linked === null
-      ? `not on PATH: add ${bunBin} to PATH and open a new terminal`
-      : `on PATH: ${linked}`,
-  );
-
-  const nf =
-    linked === null ? { command: process.execPath, args: [NF_BIN] } : { command: linked, args: [] };
-
-  // Everything a checkout and an npm install must both pass lives in `nf setup`.
-  runStep("nf setup (skills, store, live board)", nf.command, [...nf.args, "setup"]);
-
-  out("");
-  out("bun run setup: done");
-}
-
-await main();
+out("");
+out("done: open a new terminal if `nf` is not found");

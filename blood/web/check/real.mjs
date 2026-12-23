@@ -1,9 +1,11 @@
 // node blood/web/check/real.mjs FOLDER NF_EXE HOME_FOLDER [--browser chrome|edge] [--only WORD] [--shots FOLDER] : the built page against `nf serve`,
 // each case with its own copy of the invented home, made in HOME_FOLDER the first time. FOLDER is where `nf serve` reads the Blood page from.
+import { execFileSync } from "node:child_process"
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { createServer } from "node:net"
 import { join, resolve } from "node:path"
 import { DatabaseSync } from "node:sqlite"
+import { pathToFileURL } from "node:url"
 import { copyHome, dataHome } from "../../board/fixtures/data-home.mjs"
 import { start, stopAll } from "../../board/fixtures/servers.mjs"
 import { until } from "./browser.mjs"
@@ -37,7 +39,7 @@ const decide = async (page, name) => {
 }
 
 const CASES = {
-  "is served with its files and its rules, beside the React page": async (open, { url, root }) => {
+  "is served with its files and its rules": async (_open, { url }) => {
     const page = await fetch(url)
     same([page.status, page.headers.get("content-type"), page.headers.get("cache-control")], [200, "text/html; charset=utf-8", "no-store"], "the page")
     assert(/script-src 'self' 'wasm-unsafe-eval'/.test(page.headers.get("content-security-policy")), "its policy")
@@ -46,9 +48,6 @@ const CASES = {
     same([wasm.status, wasm.headers.get("content-type"), wasm.headers.get("content-encoding")], [200, "application/wasm", "gzip"], "the program")
     same((await fetch(`${url}surface.wasm`, { headers: { "If-None-Match": etag } })).status, 304, "the program again")
     for (const path of ["..%2fnf.db", "index.html", "fonts/", "nope.js"]) assert((await fetch(url + path)).status >= 400, path)
-    const react = await fetch(root)
-    assert(react.status === 200 && !(await react.text()).includes("surface.wasm"), "the React page")
-    same((await fetch(url.slice(0, -1), { redirect: "manual" })).headers.get("location"), "/blood/", "its address without the bar")
   },
   "approves in the task and tells its coordinator again": async (open, { home, logs }, shot) => {
     const page = await review(open, "BX-012")
@@ -129,6 +128,14 @@ const CASES = {
     await press(detail, "Branch history")
     await until("the branch in Git", () => detail.evaluate("location.search.includes('view=git') && location.search.includes('branch=')"), 6000)
   },
+  "saves the board as one file that opens from the disk": async (open, { home, env }, shot) => {
+    const file = join(home, "saved.html")
+    execFileSync(resolve(nf), ["board", "--project", rows(home, "SELECT name FROM projects WHERE prefix = 'BX'")[0].name, "--out", file], { cwd: home, env })
+    const page = await open({ at: pathToFileURL(file).href, query: "" })
+    await shows(page, "Branch that is gone")
+    assert(await page.evaluate("performance.getEntriesByType('resource').every(({ name }) => name.startsWith('data:'))"), "it asks nobody for anything", await page.evaluate("performance.getEntriesByType('resource').map(({ name }) => name.slice(0, 60))"))
+    await shot(page, "real-saved")
+  },
   "refreshes telemetry": async (open, _server, shot) => {
     const page = await open({ query: "?project=BX&view=telemetry" })
     await shows(page, "Refresh")
@@ -157,5 +164,5 @@ await runCases(CASES, async () => {
   if (port === 4646) throw Error("4646 is the person's own board")
   const env = { ...own.env, USERPROFILE: join(dir, "nobody"), HOME: join(dir, "nobody") }
   const root = `http://127.0.0.1:${await start(resolve(nf), ["serve", "--port", String(port)], { cwd: own.home, env })}/`
-  return { url: `${root}blood/`, extra: [{ ...own, url: `${root}blood/`, root }] }
+  return { url: root, extra: [{ ...own, env, url: root, root }] }
 })
