@@ -12,7 +12,7 @@ struct State {
 @export("open_surface")
 pub fn open_surface(width: f32, height: f32, reduced: bool) -> u64 {
     std.hot.box_new<State>(State {
-        model: nf.page.State.open(.Some("TDW"))
+        model: nf.page.State.open(.None)
         surface: ui.web.Surface.open<nf.page.Msg>(width, height, reduced)
         text: nf.words.TextFrame.empty()
         feed: nf.words.feed.Feed.open(true)
@@ -84,6 +84,16 @@ pub fn choose_page(handle: u64, kept: [u8]) -> bool {
     true
 }
 
+/// Goes to the place an address names, as JSON.
+@export("visit_page")
+pub fn visit_page(handle: u64, place: [u8]) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let .Some(wanted) = (try std.json.decode<nf.words.place.Place>(std.text.from_utf8_lossy(place))).ok() else { return false }
+    for msg in wanted.way(s.model) { s.tell(msg.clone()) }
+    true
+}
+
 /// Whether the page is in view, and whether to read the board at once, as when the connection is back.
 @export("see_page")
 pub fn see_page(handle: u64, seen: bool, hurry: bool) -> bool {
@@ -107,8 +117,8 @@ pub fn answer_page(handle: u64, id: u32, status: u32, now_ms: f64, body: [u8]) -
 }
 
 /// What the page around the canvas needs, by lines: `dark` or `light`, the window's title, the
-/// milliseconds until the next turn, 0 when a frame is due or nothing when it can sleep, and then what the page asks for as JSON. Returns the
-/// bytes it takes: a text longer than `out` waits for a call with more room.
+/// milliseconds until the next turn, 0 when a frame is due or nothing when it can sleep, the place its
+/// address names, and then what the page asks for, these as JSON. Returns the bytes it takes: a text longer than `out` waits for a call with more room.
 @export("turn_page")
 pub fn turn_page(handle: u64, now_ms: f64, mut out: [u8]) -> u32 {
     let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
@@ -120,7 +130,7 @@ pub fn turn_page(handle: u64, now_ms: f64, mut out: [u8]) -> u32 {
         let stirred = s.feed.stirs()
         if stirred { s.surface.win.invalidate() }
         let rest = if stirred { "0" } else { match s.feed.rest_ms(now_ms.to_i64()) { .Some(ms) => "$ms", .None => "" } }
-        let lines: Vec<str> = [if s.model.dark() { "dark" } else { "light" }, s.model.title(), move rest]
+        let lines: Vec<str> = [if s.model.dark() { "dark" } else { "light" }, s.model.title(), move rest, std.json.encode(nf.words.place.Place.of(s.model))]
         for own in asked { lines.push("$own") }
         s.said = std.text.join(lines, "\n")
     }

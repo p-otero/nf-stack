@@ -1,0 +1,31 @@
+/// Going to an address and reading it back.
+namespace nf.words.place.tests
+
+priv fn visit(mut s: nf.page.State, project: str, view: str) -> nf.words.place.Place {
+    let none = ui.Cmds.new<nf.page.Msg>()
+    for msg in (nf.words.place.Place { project: "$project", view: "$view", task: "" }).way(s) { nf.page.on(mut s, msg.clone(), mut none) }
+    nf.words.place.Place.of(s)
+}
+
+test "every view comes back from its address" {
+    let s = nf.page.State.open(.None)
+    for view in ["inbox", "table", "git", "backlog", "telemetry", ""] {
+        let place = visit(mut s, "TDW", view)
+        assert place == (nf.words.place.Place { project: "TDW", view: "$view", task: "" })
+        assert place.way(s).is_empty()
+    }
+    assert (visit(mut s, "", "table")).project == ""
+    assert s.project is .None
+}
+
+test "a view that does not exist is the board of the tasks" {
+    let s = nf.page.State.open(.None)
+    s.screen = .Git
+    assert (visit(mut s, "", "liquid")).view == ""
+}
+
+test "a task opens after the page moved" {
+    let s = nf.page.State.open(.None)
+    let way = (nf.words.place.Place { project: "TDW", view: "inbox", task: "TDW-005" }).way(s)
+    assert way == [nf.page.Msg.Project(.Some("TDW")), .Go(.Inbox), .Task("TDW-005")]
+}

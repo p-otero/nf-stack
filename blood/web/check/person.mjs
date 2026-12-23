@@ -42,7 +42,7 @@ export const runCases = async (cases, site) => {
   let wrong = 0
   const run = async ([name, body]) => {
     const pages = [], start = Date.now(), { url, extra = [], close } = await site()
-    const open = async ({ query = "", ...options } = {}) => {
+    const open = async ({ query = "?project=TDW", ...options } = {}) => {
       const page = await browser.open(url + query, { ...options, before: `${helpers};${options.before ?? ""}` })
       pages.push(page)
       await browser.send("Browser.grantPermissions", { browserContextId: page.context, origin: new URL(url).origin, permissions: ["clipboardReadWrite", "clipboardSanitizedWrite"] })

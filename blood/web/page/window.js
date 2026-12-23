@@ -2,6 +2,7 @@ import { openWindow as openSurface } from './surface.js'
 import { EV } from './abi.js'
 import { contrasted, onContrast } from './contrast.js'
 import { boardServer } from './server.js'
+import { address } from './address.js'
 import { shapes } from './shapes.js'
 import { textLayer } from './text.js'
 
@@ -138,6 +139,7 @@ export async function openWindow(bytes, width, height, reduced) {
     relay()
   }
   const choose = choices => withText(JSON.stringify(choices), (ptr, len) => blood.choose_page(handle, ptr, len))
+  const place = address(named => withText(named, (ptr, len) => blood.visit_page(handle, ptr, len)))
   const errands = {
     Send: ({ request: { id, method, path, body } }) => server.ask(method, path, body).then(({ status, text }) => answer(id, status, text)),
     Copy: ({ text }) => navigator.clipboard?.writeText(text).catch(() => {}),
@@ -155,11 +157,12 @@ export async function openWindow(bytes, width, height, reduced) {
       page = room(length)
       length = take()
     }
-    const [scheme, title, rest, ...asked] = decoder.decode(new Uint8Array(blood.memory.buffer, page.ptr, length)).split('\n')
+    const [scheme, title, rest, named, ...asked] = decoder.decode(new Uint8Array(blood.memory.buffer, page.ptr, length)).split('\n')
     if (rest === '0') relay()
     else if (rest) alarm = setTimeout(settle, Number(rest))
     if (document.documentElement.dataset.scheme !== scheme) document.documentElement.dataset.scheme = scheme
     if (document.title !== title) document.title = title
+    place.follow(named)
     for (const line of asked) {
       const [[name, value]] = Object.entries(JSON.parse(line))
       errands[name]?.(value)
@@ -220,6 +223,11 @@ export async function openWindow(bytes, width, height, reduced) {
   })
   blood.system_dark(handle, dark.matches)
   choose(kept())
+  place.visit()
+  window.addEventListener('popstate', () => {
+    place.visit()
+    relay()
+  })
   blood.see_page(handle, !document.hidden, false)
   if (!server.live) blood.still_page(handle)
   settle()
