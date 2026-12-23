@@ -1,0 +1,53 @@
+namespace nf.board
+
+@derive(Eq, Copy, Show)
+pub struct Release {
+    pub major: u64,
+    pub minor: u64,
+    pub patch: u64,
+}
+
+priv fn digits_from(raw: [u8], at: u64) -> u64 {
+    let end = at
+    while end < raw.len && raw[end] >= '0' && raw[end] <= '9' { end += 1 }
+    end
+}
+
+priv fn number_in(text: str, from: u64, to: u64) -> u64 {
+    let n: Option<u64> = try std.num.parse_u64(text[from..to])
+    n ?? 0
+}
+
+/// The first `1.2` or `1.2.3` in the text; `0.0.0` when it has none.
+pub fn read_release(text: str) -> Release {
+    let raw: [u8] = text
+    let at: u64 = 0
+    while at < raw.len {
+        let major_end = digits_from(raw, at)
+        if major_end == at {
+            at += 1
+            continue
+        }
+        if major_end < raw.len && raw[major_end] == '.' {
+            let minor_end = digits_from(raw, major_end + 1)
+            if minor_end > major_end + 1 {
+                let patch: u64 = 0
+                if minor_end < raw.len && raw[minor_end] == '.' {
+                    let patch_end = digits_from(raw, minor_end + 1)
+                    if patch_end > minor_end + 1 { patch = number_in(text, minor_end + 1, patch_end) }
+                }
+                return Release { major: number_in(text, at, major_end), minor: number_in(text, major_end + 1, minor_end), patch }
+            }
+        }
+        at = major_end
+    }
+    Release { major: 0, minor: 0, patch: 0 }
+}
+
+pub fn is_older(found: str, current: str) -> bool {
+    let a = read_release(found)
+    let b = read_release(current)
+    if a.major != b.major { return a.major < b.major }
+    if a.minor != b.minor { return a.minor < b.minor }
+    a.patch < b.patch
+}
