@@ -103,9 +103,13 @@ Hora local del 2026-12-23. La espera se cuenta aparte.
 | Parada por el límite de uso de Claude | 03:58 | 06:20 | | No cuenta como trabajo |
 | 1a. Motor del store: abrir, copiar y migrar | 06:20 | 06:38 | 18 min | Un subagente Opus. 26 de 27 casos iguales a la TS; el otro cambia el texto de un error |
 | 1b. Tipos y reglas | 06:20 | 06:54 | 34 min | Un subagente Opus, a la vez que 1a. Los tests comparan con respuestas grabadas de la TS |
-| 1c. Consultas del store | | | | |
-| 2. CLI | | | | |
-| 3. Tablero | | | | |
+| 1c. Consultas del store | 07:00 | | | Un subagente Opus |
+| 1d. Git, T3, política y sistema | 07:00 | | | Un subagente Opus |
+| 2a. Base de la CLI: argumentos, ayuda y textos | 07:05 | 07:43 | 38 min | Un subagente Opus. Los comandos que necesitan datos se conectan después |
+| 2b. Comandos con datos | | | | |
+| 3a. Servidor HTTP del tablero | 07:05 | | | Un subagente Opus |
+| 3b. Front: marco y Tasks | 07:00 | | | Un subagente Opus |
+| 3c. Datos del tablero y demás pantallas | | | | |
 | 4. Tests y mediciones | | | | |
 
 ## Mediciones frente a la 0.7.1

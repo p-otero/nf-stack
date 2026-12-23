@@ -77,6 +77,10 @@ Comprobado con `blood 0.0.19` en Windows:
 - Un `///` vacío es un error de sintaxis y esconde los demás. Usa `check --all-errors`.
 - Un clon limpio necesita `blood pkg fetch` antes de `blood test`.
 - Dos procesos de `blood` no pueden compartir el mismo `--db`.
+- Un struct lleva un solo `@derive` con toda la lista.
+- Los nombres de primer nivel son comunes a todo el paquete, tests incluidos. Un método `priv` solo se ve en su fichero; una función `priv`, en todo el paquete.
+- `check` y `lint` a la vez en el mismo workspace se cancelan. Varios `test --dev` a la vez, no.
+- `**/` en un patrón no incluye los ficheros de la propia carpeta.
 - `blood test --dev` compila más rápido. Úsalo mientras trabajas, desde una ruta corta.
 
 ## Front
