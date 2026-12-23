@@ -112,7 +112,7 @@ priv fn Feed.send(mut f: Feed, key: Option<str>, method: str, path: str, body: s
 /// What was being read when a write ended may miss it.
 priv fn Feed.wrote(mut f: Feed) {
     f.forget() { own => own.key is .None }
-    for i in 0u64..f.flights.len() { f.flights[i].old = f.flights[i].method == "GET" }
+    for own in mut f.flights { own.old = own.method == "GET" }
     f.due_ms = .Some(0)
 }
 
