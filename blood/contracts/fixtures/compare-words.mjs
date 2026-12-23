@@ -35,7 +35,8 @@ for (const [name, list] of enums) if (!told.has(name)) console.log(`only in Bloo
 const root = join(here, "../../..");
 const typescript = ["core", "cli"].flatMap((name) => readdirSync(join(root, "packages", name, "src"), { recursive: true }).filter((file) => file.endsWith(".ts")).map((file) => readFileSync(join(root, "packages", name, "src", file), "utf8"))).join("\n");
 const codes = new Set([...typescript.matchAll(/\bcode: "([a-z_0-9]+)"|\b(?:fail|refuse|refused)\(\s*"([a-z_0-9]+)"/g)].map(([, own, thrown]) => own ?? thrown));
-const absent = [...codes].filter((word) => !code.includes(`"${word}"`));
+// The page of Blood is built by `blood/web/build.mjs`, never by nf.
+const absent = [...codes].filter((word) => word !== "board_build_failed" && !code.includes(`"${word}"`));
 console.log(`${codes.size} error codes, ${absent.length} not in Blood ${absent.join(" ")}`);
 missing += absent.length;
 process.exitCode = missing === 0 ? 0 : 1;

@@ -227,7 +227,7 @@ Hora local del 2026-12-23. La espera se cuenta aparte.
 | 3m. Repaso final del front | 15:13 | 17:33 | 90 min | Un subagente Opus. Sin contar una pausa de 50 min |
 | 3n. Repaso línea a línea de integraciones y servidor | 15:14 | 18:00 | 113 min | Un subagente Opus. Sin contar una pausa de 53 min |
 | 3ñ. Store y CLI: listas línea a línea y cambio de versión | 15:13 | 18:05 | 120 min | Un subagente Opus. Sin contar la pausa de 15:28 a 16:20 |
-| 4. Tests y mediciones | | | | |
+| 4. Unión, comparaciones y mediciones | 18:06 | 18:27 | 21 min | El coordinador |
 
 ## Repaso final del front
 
@@ -250,23 +250,31 @@ sin marcar en [parity/ui.md](parity/ui.md), con su razón. Aquí queda lo que se
 
 ## Mediciones frente a la 0.7.1
 
-Comandos: medianas de 25 ejecuciones contra el paquete de npm, con el PC al 30-36 %. Servidor: copia de la base
-real, por turnos, con el PC al 80-86 %. Se repetirá todo con el PC libre.
+Contra el paquete de npm, con el PC libre (del 5 al 10 % de CPU) y las dos versiones por turnos. Comandos: medianas de
+30 ejecuciones. Servidor: copia de la base real. Página: Chrome sin ventana, 11 cargas sobre datos inventados.
 
 | Medida | TypeScript | Blood |
 |---|---|---|
-| Arranque de `nf --version` | 80 ms | 9 ms |
-| `nf status`, datos inventados | 120 ms | 23 ms |
-| `nf task list` | 104 ms | 14 ms |
-| `nf task show` | 124 ms | 15 ms |
-| `nf stats` | 140 ms | 26 ms |
-| `nf status` con la copia de la base real | | |
-| Ejecutable, con el servidor | | 10,5 MB |
-| Tamaño instalado | | |
-| `nf serve` hasta la primera respuesta | 740 ms | 36 ms |
-| `GET /api/board`, primera vez | 1.688 ms | 1.464 ms |
-| `GET /api/board`, siguientes | 101 ms | 41 ms |
-| `GET /api/board` sin cambios (304) | 69 ms | 27 ms |
-| Página del tablero | | |
-| Memoria de `nf serve` en reposo (en uso / privada) | 125 / 95 MiB | 18 / 48 MiB |
-| Memoria tras unas 1.250 peticiones | 271 / 246 MiB | 69 / 146 MiB |
+| Arranque de `nf --version` | 77 ms | 9 ms |
+| `nf status`, datos inventados | 114 ms | 22 ms |
+| `nf status`, copia de la base real | 91 ms | 12 ms |
+| `nf task list` | 93 ms | 13 ms |
+| `nf task show` | 89 ms | 11 ms |
+| `nf stats` | 117 ms | 23 ms |
+| `nf task check` | 99 ms | 15 ms |
+| `nf serve` hasta la primera respuesta | 118 ms | 21 ms |
+| `GET /api/board`, primera vez | 1.321 ms | 1.031 ms |
+| `GET /api/board`, siguientes | 32 ms | 16 ms |
+| `GET /api/board` sin cambios (304) | 27 ms | 13 ms |
+| Página del tablero hasta ver las tareas, navegador nuevo | 208 ms | 242 ms |
+| La misma, con sus ficheros ya guardados | 205 ms | 233 ms |
+| Página del tablero, lo que se descarga | 2,3 MB | 1,9 MB |
+| Memoria de `nf serve` en reposo (en uso / privada) | 69 / 55 MiB | 14 / 41 MiB |
+| Memoria tras unas 250 peticiones | 86 / 59 MiB | 56 / 116 MiB |
+| Memoria tras unas 1.250 peticiones | 235 / 210 MiB | 65 / 130 MiB |
+| Ejecutable, con el servidor | | 10,6 MB |
+| Tamaño instalado, sin contar Node | 34 MB | 18,8 MB |
+| Descarga de npm, sin las dependencias de la TS | 1,2 MB | 8,9 MB |
+
+Se repiten con `blood/cli/fixtures/time-cli.mjs`, `blood/board/fixtures/measure-home.mjs` (con `NF_TS_LAUNCHER` en el
+paquete) y `blood/web/check/time-load.mjs`.

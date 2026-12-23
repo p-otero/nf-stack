@@ -77,6 +77,8 @@ const settle = (lines, { known, homes, since }) => {
         const at = Date.parse(text.replace(/^(....)(..)(..)T(..)(..)(..)Z.*$/, "$1-$2-$3T$4:$5:$6Z"));
         return at >= since - 1000 ? "<stamp>" : text;
       })
+      // Each version puts its own page around the same data.
+      .replaceAll(/(?<=\.html","tasks":\d+,"bytes":)\d+/g, "<bytes>")
       .replaceAll(/"age_ms":\d+/g, '"age_ms":<ms>'),
   );
 };
