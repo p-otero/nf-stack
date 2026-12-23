@@ -64,11 +64,6 @@ priv fn sync(cli: Cli, input: Input) needs { Work } fails { nf.contracts.NfError
     emit(cli, result, sync_text(result))
 }
 
-priv fn board(argv: Vec<str>) fails { UsageError, nf.contracts.NfError } {
-    let _ = parse(argv, "board", 1)?
-    fail not_ported("board")
-}
-
 priv fn script_port(a: Args) -> i64 fails { UsageError } { port_value(a.text("port"), DEFAULT_BOARD_PORT, 1)? }
 
 priv fn t3_init_input(argv: Vec<str>) -> Input fails { UsageError } {

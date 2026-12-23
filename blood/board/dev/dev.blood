@@ -115,10 +115,15 @@ priv fn run(caller: nf.board.Caller, words: Vec<str>) -> Option<nf.board.Printed
     .None
 }
 
-priv fn run_commands(caller: nf.board.Caller, words: Vec<str>) -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
+priv fn run_commands(caller: nf.board.Caller, words: Vec<str>) -> u8 needs { nf.board.ErrorStream, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
     let options = Options { words: words.clone() }
     let json = options.has("--json")
     let background = options.has("--${nf.board.BACKGROUND_SERVER_FLAG}")
+    if background {
+        nf.board.keep_crashes(caller.home)
+        // Stands for a fault of Blood's own while the server starts.
+        if nf.board.env_value(caller.env, "NF_DEV_CRASH") is .Some(at) { std.sys.Stdio.eprintln(at[at.len() + 1..]) }
+    }
     let done: Result<Option<nf.board.Printed>, nf.contracts.NfError> = provide { nf.board.Launcher.Processes(caller) } {
         if background {
             provide { nf.board.Announcer.Log(caller.home) } { try run(caller, words) }
@@ -141,7 +146,7 @@ priv fn run_commands(caller: nf.board.Caller, words: Vec<str>) -> u8 needs { std
 
 /// Never the person's own home or Tailscale: both have to be named.
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.tasks.PoolTasks, nf.board.ErrorStream } {
         let env = nf.board.read_env()
         let home = nf.board.env_value(env, "NF_HOME") ?? ""
         if home.is_empty() || (nf.board.env_value(env, "NF_TAILSCALE_CLI") ?? "").is_empty() {

@@ -1,0 +1,160 @@
+namespace nf.boarddata
+
+/// How long answered questions and delivered messages stay on the board's payload.
+priv const RECENT_MS: i64 = 86_400_000
+
+struct InboxOptions {
+    /// The project shown, or none for every project.
+    project_id: Option<str>,
+    projects: Vec<nf.contracts.Project>,
+    at: str,
+    /// T3 Code's `statev2.sqlite`, read-only, for the asking threads' titles.
+    t3_state: str,
+    /// Task titles by key, for the tasks a question blocks.
+    task_titles: Map<str, str>,
+    /// Projects whose config turned T3 deep links off.
+    no_deep_links: Set<str>,
+}
+
+/// A stored question as the board shows it, under its project's prefix.
+fn question_view(question: nf.contracts.Question, prefix: str, task_titles: Map<str, str>) -> nf.contracts.QuestionView {
+    let answer: Option<nf.contracts.QuestionAnswerView> = .None
+    if question.answer_option is .Some(_) || question.answer_text is .Some(_) {
+        answer = .Some(nf.contracts.QuestionAnswerView { option: question.answer_option.clone(), text: question.answer_text.clone() })
+    }
+    nf.contracts.QuestionView {
+        id: question.id.clone(),
+        key: question.key.clone(),
+        project: prefix.clone(),
+        thread: question.thread_id.clone(),
+        title: question.title.clone(),
+        context: question.context.clone(),
+        options: [nf.contracts.QuestionOptionView { id: option.id.clone(), label: option.label.clone(), detail: option.detail.clone() } for option in question.options],
+        recommended: question.recommended.clone(),
+        recommendationReason: question.recommendation_reason.clone(),
+        blocks: [nf.contracts.QuestionBlockView { id: key.clone(), title: task_titles.lookup(key) } for key in question.blocks],
+        state: question.state,
+        answer,
+        closeReason: question.close_reason.clone(),
+        message: question.message_id.clone(),
+        askedAt: question.asked_at.clone(),
+        closedAt: question.closed_at.clone(),
+    }
+}
+
+priv const MONTHS: [str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sept", "Oct", "Nov", "Dec"]
+
+/// The day and month of an instant where the machine is, as `en-GB` writes them.
+priv fn day_of(iso: str) -> str needs { std.sys.Clock } {
+    let ms = nf.usage.instant_ms(iso) ?? return iso.clone()
+    let offset: Result<i64, std.sys.IoError> = try std.sys.Clock.zone_offset(std.time.Timestamp { ns: ms * 1_000_000 })
+    let local = nf.domain.iso_text(ms + (offset.ok() ?? 0) * 1000)
+    let month = std.num.parse_u64(local[5..7]) ?? 1
+    let day = std.num.parse_u64(local[8..10]) ?? 1
+    "$day ${MONTHS[month - 1]}"
+}
+
+/// The thread's name: T3's title now, else the one kept when it asked, else when it opened.
+priv fn coordinator_title(thread: str, live: Option<nf.sources.T3ThreadTitle>, asked: Vec<nf.contracts.Question>) -> str needs { std.sys.Clock } {
+    let opened: Option<str> = .None
+    if live is .Some(known) {
+        if known.title is .Some(title) { return title.clone() }
+        opened = known.created_at.clone()
+    }
+    let kept: Option<str> = .None
+    for question in asked { if question.thread_title is .Some(_) { kept = question.thread_title.clone() } }
+    if kept is .Some(title) { return title.clone() }
+    if opened is .Some(at) { return "Coordinator, opened ${day_of(at)}" }
+    if asked.is_empty() { "Coordinator $thread" } else { "Coordinator, asked ${day_of(asked[0].asked_at)}" }
+}
+
+priv fn titles_of(t3_state: str, threads: Vec<str>) -> Map<str, nf.sources.T3ThreadTitle> needs { nf.work.T3State } {
+    if threads.is_empty() { return Map.new() }
+    let read: Result<Map<str, nf.sources.T3ThreadTitle>, nf.contracts.NfError> = try nf.sources.read_thread_titles(t3_state, threads)
+    read.ok() ?? Map.new()
+}
+
+@derive(Eq, Show)
+priv struct Owner {
+    project_id: str,
+    thread: str,
+}
+
+/// Every asking thread once, in the order its questions and messages come.
+priv fn owners_of(questions: Vec<nf.contracts.Question>, messages: Vec<nf.contracts.CoordinatorMessage>) -> Vec<Owner> {
+    let all: Vec<Owner> = [Owner { project_id: question.project_id.clone(), thread: question.thread_id.clone() } for question in questions]
+    for message in messages { all.push(Owner { project_id: message.project_id.clone(), thread: message.thread_id.clone() }) }
+    let seen: Set<str> = Set.new()
+    let out: Vec<Owner> = []
+    for owner in all { if seen.insert("${owner.project_id}\u{0}${owner.thread}") { out.push(owner.clone()) } }
+    out
+}
+
+priv fn coordinator_view(owner: Owner, project: nf.contracts.Project, questions: Vec<nf.contracts.Question>, live: Option<nf.sources.T3ThreadTitle>, linked: bool) -> nf.contracts.CoordinatorView needs { std.sys.Clock } {
+    let asked: Vec<nf.contracts.Question> = [question.clone() for question in questions if question.project_id == owner.project_id && question.thread_id == owner.thread]
+    let environment = project.coordinator_environment_id.clone()
+    for question in asked {
+        if question.environment_id is .Some(_) { environment = question.environment_id.clone(); break }
+    }
+    let href: Option<str> = if linked && environment is .Some(name) { .Some(deep_link(name, owner.thread)) } else { .None }
+    nf.contracts.CoordinatorView { thread: owner.thread.clone(), project: project.prefix.clone(), title: coordinator_title(owner.thread, live, asked), href }
+}
+
+/// What waits in each project across the store: open questions and messages a person can retry.
+priv fn waiting_by_project(projects: Vec<nf.contracts.Project>, at: str) -> Map<str, i64> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let counts = nf.store.count_waiting_questions()?
+    for message in nf.store.list_recent_messages(.None, at)? {
+        if !(message.state is .Failed) || message.error_kind is .Some(.ThreadNotFound) { continue }
+        counts.insert(message.project_id.clone(), (counts.lookup(message.project_id) ?? 0) + 1)
+    }
+    let out: Map<str, i64> = Map.new()
+    for project in projects {
+        let total = counts.lookup(project.id) ?? 0
+        if total > 0 { out.insert(project.prefix.clone(), total) }
+    }
+    out
+}
+
+/// What the Inbox tab shows: the questions that wait and those closed in the last day, the messages
+/// that carried answers, each asking thread named as T3 names it, and what waits per project.
+fn inbox_view(options: InboxOptions) -> nf.contracts.InboxView needs { sql.Db, nf.sqlite.Info, nf.work.T3State } fails { nf.contracts.NfError } {
+    let since = nf.domain.iso_text((nf.domain.date_ms(options.at) ?? 0) - RECENT_MS)
+    let questions = nf.store.list_questions(nf.store.QuestionQuery { project_id: options.project_id.clone(), states: .Some([.Waiting]) })?
+    let recent = nf.store.list_questions(nf.store.QuestionQuery {
+        project_id: options.project_id.clone(),
+        states: .Some([.Answered, .AnsweredInChat, .Withdrawn]),
+        closed_since: .Some(since.clone()),
+    })?
+    for question in recent { questions.push(question.clone()) }
+    let messages = nf.store.list_recent_messages(options.project_id, since)?
+    let owners = owners_of(questions, messages)
+    let threads: Vec<str> = []
+    let named: Set<str> = Set.new()
+    for owner in owners { if named.insert(owner.thread.clone()) { threads.push(owner.thread.clone()) } }
+    let titles = titles_of(options.t3_state, threads)
+    let places: Map<str, u64> = Map.new()
+    for at in 0..options.projects.len() { places.insert(options.projects[at].id.clone(), at) }
+    let coordinators: Vec<nf.contracts.CoordinatorView> = []
+    for owner in owners {
+        let .Some(at) = places.lookup(owner.project_id) else { continue }
+        coordinators.push(coordinator_view(owner, options.projects[at], questions, titles.lookup(owner.thread), !options.no_deep_links.contains(owner.project_id)))
+    }
+    let shown: Vec<nf.contracts.QuestionView> = []
+    for question in questions {
+        let .Some(at) = places.lookup(question.project_id) else { continue }
+        shown.push(question_view(question, options.projects[at].prefix, options.task_titles))
+    }
+    nf.contracts.InboxView {
+        questions: shown,
+        messages: [nf.contracts.MessageView {
+            id: message.id.clone(),
+            thread: message.thread_id.clone(),
+            state: message.state,
+            delivery: message.delivery,
+            reason: message.reason.clone(),
+            createdAt: message.created_at.clone(),
+        } for message in messages],
+        coordinators,
+        waiting: waiting_by_project(options.projects, options.at)?,
+    }
+}

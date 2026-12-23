@@ -240,9 +240,12 @@ pub fn log_line(home: str, text: str) needs { std.sys.Fs, std.sys.Clock } {
 
 pub fn read_log(home: str) -> str needs { std.sys.Fs } { read_file(log_file(home)) ?? "" }
 
+/// The last thing the log says; for a crash, its cause and not its backtrace.
 pub fn last_log_line(home: str) -> str needs { std.sys.Fs } {
     let lines = trim_end(read_log(home)).split("\n")
-    "${lines[lines.len() - 1]}"
+    let at = lines.len() - 1
+    while at > 0 && is_backtrace(lines[at]) { at -= 1 }
+    "${lines[at]}"
 }
 
 priv fn pause_ms(ms: i64) needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.Duration { ns: ms * 1_000_000 }) }

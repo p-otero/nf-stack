@@ -1,0 +1,112 @@
+/// The start of the Inbox: its title, Waiting or History, and what waits in the other projects.
+namespace nf.page.inbox_top
+
+priv const TEXT: nf.page.theme.Type = nf.page.theme.TEXT
+priv const REGULAR: u8 = nf.page.metrics.REGULAR
+priv const VIEWS: [str; 2] = ["Waiting", "History"]
+
+/// A project where something waits too.
+priv struct Other {
+    prefix: str
+    label: str
+    words: str
+    words_w: f32
+    label_w: f32
+}
+
+pub struct Top {
+    others: Vec<Other>
+    room: f32
+    switch: f32
+    line: nf.page.inbox_parts.Flow
+    notes: nf.page.inbox_parts.Flow
+    pub h: f32
+}
+
+pub fn plan(s: nf.page.State, board: nf.page.model.BoardData, room: f32, sp: nf.page.theme.Space) -> Top {
+    let others: Vec<Other> = []
+    for (prefix, count) in nf.view.waiting_elsewhere(board.inbox, s.project) {
+        let name = nf.page.model.name_of(board, .Some("$prefix"))
+        let label = if name is .Some(own) { "$prefix · $own" } else { "$prefix" }
+        let words = "$count waiting in"
+        let words_w = nf.page.metrics.width(words, TEXT.size, REGULAR)
+        let label_w = nf.page.inbox_parts.link_width(label).min(room - words_w - sp.inline)
+        others.push(Other { prefix: "$prefix", label, words, words_w, label_w })
+    }
+    let switch = 2.0 * sp.control_inset() + 2.0
+    for name in VIEWS { switch += nf.page.controls.text_button_width(name, sp.control_pad) }
+    let sizes: Vec<(f32, f32)> = [(switch, sp.control)]
+    let wide = [own.words_w + sp.inline + own.label_w for own in others]
+    let natural: f32 = 0.0
+    for w in wide { natural += w + (if natural > 0.0 { sp.inline } else { 0.0 }) }
+    let notes = nf.page.inbox_parts.Flow.of([(w, TEXT.line) for w in wide], sp.inline, sp.inline, room)
+    if !others.is_empty() { sizes.push((natural.min(room), notes.h)) }
+    let line = nf.page.inbox_parts.Flow.of(sizes, sp.group, sp.group, room)
+    let h = sp.control + sp.group + line.h
+    Top { others: move others, room, switch, line, notes, h }
+}
+
+/// Where the button of a view is, in the page whose content is `page`.
+pub fn view_id(page: ui.Id, past: bool) -> ui.Id {
+    page.child("top").child("tools").child("switch").child("line").child("view").child(if past { "item1" } else { "item0" }).child("hit")
+}
+
+pub fn draw(mut v: ui.View<nf.page.Msg>, s: nf.page.State, own: Top, g: nf.page.inbox_parts.Sight, there: ui.Id, t: nf.page.theme.Theme) {
+    let sp = t.space
+    v.col("top", ui.Box { w: .Fixed(own.room), h: .Fixed(own.h), gap: sp.group }) { mut v =>
+        v.row("title", ui.Box { w: .Fill, h: .Fixed(sp.control), align: .Center }) { mut v => nf.page.controls.heading(mut v, "text", "Inbox", t) }
+        v.stack("tools", ui.Box { w: .Fixed(own.room), h: .Fixed(own.line.h) }) { mut v =>
+            nf.page.inbox_parts.place(mut v, "switch", own.line.spots[0]) { mut v => views(mut v, s, own, g, there, t) }
+            if !own.others.is_empty() { nf.page.inbox_parts.place(mut v, "others", own.line.spots[1]) { mut v => others(mut v, own, g, t) } }
+        }
+    }
+}
+
+priv fn views(mut v: ui.View<nf.page.Msg>, s: nf.page.State, own: Top, g: nf.page.inbox_parts.Sight, there: ui.Id, t: nf.page.theme.Theme) {
+    let sp = t.space
+    let track = nf.page.theme.over(t.page, t.muted, 0.6)
+    let inset = sp.control_inset() + 1.0
+    let style = v.style(ui.Style { bg: .Some(track), border_w: 1.0, border: .Some(t.edge), radius: t.shape.control_at(sp.control), pad: ui.Insets.all(inset) })
+    v.row("view", ui.Box { w: .Fixed(own.switch), h: .Fixed(sp.control), style }) { mut v =>
+        v.describe(0u8, "Inbox view")
+        for i in 0u64..2u64 { view(mut v, i, s.inbox.past == (i == 1u64), g, there, track, sp.control - 2.0 * inset, t) }
+    }
+}
+
+priv fn view(mut v: ui.View<nf.page.Msg>, i: u64, picked: bool, g: nf.page.inbox_parts.Sight, there: ui.Id, track: ui.Color, h: f32, t: nf.page.theme.Theme) {
+    let text = "${VIEWS[i]}"
+    let w = nf.page.controls.text_button_width(text, t.space.control_pad)
+    let round = t.shape.control_at(h)
+    let skin = if picked { nf.page.controls.Skin.primary(t, round) } else { nf.page.controls.Skin.ghost(t, track, round) }
+    let flags = ui.SELECTABLE | (if picked { ui.SELECTED } else { 0u8 })
+    let here = v.scope_id().child("item$i").child("hit")
+    let msg = nf.page.Msg.Inbox(.Show(i == 1u64, if picked { here } else { there }))
+    let other = nf.page.Msg.Inbox(.Show(i == 0u64, there))
+    v.stack("item$i", ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
+        let over = v.hover_within(v.scope_id())
+        v.button_box("hit", text, .Fill, .Fill, v.style(skin.style()), msg.clone())
+        v.describe(flags, "")
+        if picked { for key in [ui.KeyIn.Right, ui.KeyIn.Left, ui.KeyIn.Down, ui.KeyIn.Up] { v.on_key(key, ui.Mods {}, other.clone()) } }
+        v.on_input { move event => g.heed(over, event) }
+        v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+            v.decorative()
+            nf.page.controls.gap_w(mut v, "lead", t.space.control_pad)
+            nf.page.controls.line(mut v, "text", text, TEXT.size, nf.page.metrics.MEDIUM, if picked { t.primary_ink } else { t.quiet }, TEXT.line)
+        }
+    }
+}
+
+priv fn others(mut v: ui.View<nf.page.Msg>, own: Top, g: nf.page.inbox_parts.Sight, t: nf.page.theme.Theme) {
+    v.stack("notes", ui.Box { w: .Fixed(own.room), h: .Fixed(own.notes.h) }) { mut v =>
+        for i in 0..own.others.len() {
+            nf.page.inbox_parts.place(mut v, own.others[i].prefix, own.notes.spots[i]) { mut v => note(mut v, own.others[i], g, t) }
+        }
+    }
+}
+
+priv fn note(mut v: ui.View<nf.page.Msg>, own: Other, g: nf.page.inbox_parts.Sight, t: nf.page.theme.Theme) {
+    v.row("note", ui.Box { w: .Hug, h: .Fixed(TEXT.line), gap: t.space.inline }) { mut v =>
+        nf.page.controls.line(mut v, "words", own.words, TEXT.size, REGULAR, t.quiet, TEXT.line)
+        nf.page.inbox_parts.link(mut v, g, "project", "${own.words} ${own.label}", own.label, own.label_w, t.page, t, .Project(.Some("${own.prefix}")), 0u8)
+    }
+}

@@ -1,0 +1,372 @@
+/// A chart as one stop of the Tab key: what it points at follows the mouse or the arrows, a tooltip
+/// says it, and a table nobody sees has the same data for assistive tools.
+namespace nf.page.chart
+
+/// What a chart points at. The mouse and the keyboard each keep their own place; the mouse wins.
+@derive(Copy, Eq, Show)
+pub struct Focus {
+    pub over: Option<u64> = .None
+    /// Where the pointer is on the chart.
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub at: Option<u64> = .None
+    pub lit: bool = false
+}
+
+@derive(Copy, Eq, Show)
+pub enum Act {
+    Over(u64, f32, f32)
+    Out
+    Focused
+    Blurred
+    /// Moves the keyboard's place among `count`; it stops at the ends.
+    Step { by: i64, count: u64 }
+    /// Hides the tooltip of the keyboard, or shows it again.
+    Toggle
+}
+
+pub fn Focus.on(mut f: Focus, act: Act) {
+    match act {
+        .Over(at, x, y) => {
+            f.over = .Some(at)
+            f.x = x
+            f.y = y
+            f.lit = false
+        }
+        .Out => f.over = .None,
+        .Focused => if f.at is .None { f.at = .Some(0u64); f.lit = true },
+        .Blurred => f.lit = false,
+        .Step { by, count } => {
+            if count == 0u64 { return }
+            let next = std.num.min(f.at ?? 0u64, count - 1u64).to_i64() + by
+            if next < 0 || next >= count.to_i64() { return }
+            f.at = .Some(next.to_u64())
+            f.lit = true
+        }
+        .Toggle => if f.at is .Some(_) { f.lit = !f.lit },
+    }
+}
+
+/// The place that shows its tooltip, of `count`, and whether the mouse chose it.
+pub fn Focus.shown(f: Focus, count: u64) -> Option<(u64, bool)> {
+    if count == 0u64 { return .None }
+    if f.over is .Some(at) { if at < count { return .Some((at, true)) } }
+    if f.lit && f.at is .Some(at) { return .Some((std.num.min(at, count - 1u64), false)) }
+    .None
+}
+
+/// The charts of a page by name.
+pub fn focus_of(all: Vec<(str, Focus)>, name: str) -> Focus {
+    for (own, focus) in all { if own == name { return focus } }
+    Focus {}
+}
+
+pub fn act_on(mut all: Vec<(str, Focus)>, name: str, act: Act) {
+    for i in 0..all.len() { if all[i].0 == name { all[i].1.on(act); return } }
+    let fresh = Focus {}
+    fresh.on(act)
+    all.push(("$name", fresh))
+}
+
+/// A chart as the mouse and the keyboard know it.
+pub struct Surface {
+    pub name: str
+    pub label: str
+    pub w: f32
+    pub h: f32
+    pub count: u64
+    /// Where Right goes: 1 for the next place, -1 for the one before.
+    pub right: i64 = 1
+    /// The area it scrolls in, which gets its wheel.
+    pub area: Option<nf.page.scroller.Area> = .None
+    pub from: nf.page.scroller.Offset = nf.page.scroller.Offset {}
+}
+
+priv const NAMED: f32 = 1.0
+
+/// What the ring of the keyboard takes around a control.
+priv const RING: f32 = 4.0
+
+/// Draws a chart with `body` and lets `hit` say which place is under a point of it.
+/// `said` is its tooltip in words.
+pub fn surface(
+    mut v: ui.View<nf.page.Msg>, own: Surface, f: Focus, said: str, t: nf.page.theme.Theme,
+    hit: |f32, f32| -> Option<u64>, body: |mut ui.View<nf.page.Msg>| -> (),
+) {
+    let id = v.scope_id().child(own.name).child("hit")
+    // An area cuts what leaves it, so there the ring goes inside.
+    let inset = if own.area is .Some(_) { RING } else { 0.0 }
+    v.stack(own.name, ui.Box { w: .Fixed(own.w), h: .Fixed(own.h) }) { mut v =>
+        v.stack("face", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.decorative()
+            body(mut v)
+        }
+        ring(mut v, id, inset, t.shape.card_at(own.h))
+        let clear = v.style(ui.Style { font: ui.Font.sized(NAMED, nf.page.metrics.REGULAR), color: .Some(ui.Color.clear()), skip_text_measure: true })
+        v.text_box("hit", own.label, .Fill, .Fill, clear)
+        v.describe(0u8, said)
+        v.on_input { move event => answer(own, f, event, hit) }
+    }
+}
+
+/// Where the ring of the keyboard goes: a control that is no button has none of its own.
+priv fn ring(mut v: ui.View<nf.page.Msg>, id: ui.Id, inset: f32, radius: f32) {
+    let frame = v.style(ui.Style { pad: ui.Insets.all(inset) })
+    let edge = v.style(ui.Style { radius, focus_for: id })
+    v.row("frame", ui.Box { w: .Fill, h: .Fill, style: frame }) { mut v =>
+        v.rect("ring", ui.Box { w: .Fill, h: .Fill, style: edge })
+        v.decorative()
+    }
+}
+
+priv fn say(own: Surface, act: Act) -> ui.Reply<nf.page.Msg> { .Send(.Telemetry(.Chart("${own.name}", act))) }
+
+priv fn answer(own: Surface, f: Focus, event: ui.InputEvent, hit: |f32, f32| -> Option<u64>) -> ui.Reply<nf.page.Msg> {
+    match event.kind {
+        .Move | .Down { .. } => {
+            if hit(event.x, event.y) is .Some(at) { return say(own, .Over(at, event.x, event.y)) }
+            if f.over is .Some(_) { say(own, .Out) } else { .Pass }
+        }
+        .Leave | .Cancel => if f.over is .Some(_) { say(own, .Out) } else { .Pass },
+        .Focus => say(own, .Focused),
+        .Blur => say(own, .Blurred),
+        .Wheel { .. } => match own.area {
+            .Some(area) => nf.page.scroller.wheel(area, own.from, event),
+            .None => .Pass,
+        },
+        .Key { key, .. } => {
+            if event.mods.cmd || event.mods.ctrl || event.mods.opt { return .Pass }
+            match key {
+                .Right => say(own, .Step { by: own.right, count: own.count }),
+                .Left => say(own, .Step { by: 0 - own.right, count: own.count }),
+                .Enter => say(own, .Toggle),
+                _ => .Pass,
+            }
+        }
+        _ => .Pass,
+    }
+}
+
+/// Opens a place whose corner is at `x`, `y` of the stack it is in; `v.end` closes it.
+pub fn open(mut v: ui.View<nf.page.Msg>, key: str, x: f32, y: f32) -> ui.Group {
+    let pad = v.style(ui.Style { pad: ui.Insets { left: x, right: 0.0, top: y, bottom: 0.0 } })
+    v.open_row(key, ui.Box { w: .Fill, h: .Fill, style: pad })
+}
+
+/// Words for assistive tools that take no room in a column.
+pub fn unseen(mut v: ui.View<nf.page.Msg>, key: str, text: str) {
+    v.stack(key, ui.Box { w: .Fixed(nf.page.controls.SPECK), h: .Fixed(nf.page.controls.SPECK) }) { mut v => nf.page.controls.hidden(mut v, "text", text) }
+}
+
+/// What a table reader gets from a chart: `rows` says each line whole.
+pub fn table(mut v: ui.View<nf.page.Msg>, label: str, rows: Vec<str>) {
+    v.stack("table", ui.Box { w: .Fixed(nf.page.controls.SPECK), h: .Fixed(nf.page.controls.SPECK) }) { mut v =>
+        nf.page.controls.hidden(mut v, "name", label)
+        for i in 0..rows.len() { nf.page.controls.hidden(mut v, "row$i", rows[i]) }
+    }
+}
+
+priv const TEXT: nf.page.theme.Type = nf.page.theme.SMALL
+
+/// The React board omits the labels that would touch by their size at the body's type.
+priv const MEASURED: nf.page.theme.Type = nf.page.theme.Type { size: 16.0, line: 24.0 }
+priv const REGULAR: u8 = nf.page.metrics.REGULAR
+
+/// Between the plot and the words at its left.
+priv const BESIDE: f32 = 8.0
+
+/// The values under a plot whose words fit: only they have a line across it.
+pub fn across(ticks: Vec<nf.view.Tick>, width: f64) -> Vec<f64> {
+    let sizes: Vec<f64> = [nf.page.metrics.width(tick.text, MEASURED.size, REGULAR).to_f64() for tick in ticks]
+    [ticks[label.index].at for label in nf.view.visible_labels([tick.at for tick in ticks], sizes, 0.0, width)]
+}
+
+/// The same for the values beside it.
+pub fn along(ticks: Vec<nf.view.Tick>, height: f64) -> Vec<f64> {
+    let sizes: Vec<f64> = [MEASURED.line.to_f64() for _ in ticks]
+    [ticks[label.index].at for label in nf.view.visible_labels([tick.at for tick in ticks], sizes, 0.0, height)]
+}
+
+/// The words under a plot: `drop` is how far they start below it.
+pub fn under(mut v: ui.View<nf.page.Msg>, texts: Vec<str>, centres: Vec<f64>, width: f64, y: f32, t: nf.page.theme.Theme) {
+    let sizes: Vec<f64> = [nf.page.metrics.width(text, MEASURED.size, REGULAR).to_f64() for text in texts]
+    for label in nf.view.visible_labels(centres, sizes, 0.0, width) {
+        let text = texts[label.index].clone()
+        let w = nf.page.metrics.width(text, TEXT.size, REGULAR)
+        let spot = open(mut v, "under${label.index}", label.at.to_f32() - w / 2.0, y)
+        nf.page.controls.line(mut v, "text", text, TEXT.size, REGULAR, t.quiet, TEXT.line)
+        v.end(move spot)
+    }
+}
+
+/// The values at the left of a plot, the ones that fit.
+pub fn beside(mut v: ui.View<nf.page.Msg>, ticks: Vec<nf.view.Tick>, right: f64, height: f64, t: nf.page.theme.Theme) {
+    let centres: Vec<f64> = [tick.at for tick in ticks]
+    let sizes: Vec<f64> = [MEASURED.line.to_f64() for _ in ticks]
+    for label in nf.view.visible_labels(centres, sizes, 0.0, height) {
+        aside(mut v, label.index, ticks[label.index].text, right, label.at, t)
+    }
+}
+
+/// Words that end at the plot's left edge; a long one loses its start, as in the React board.
+pub fn aside(mut v: ui.View<nf.page.Msg>, i: u64, text: str, right: f64, at: f64, t: nf.page.theme.Theme) {
+    let room = right.to_f32() - BESIDE
+    let spot = open(mut v, "aside$i", 0.0, at.to_f32() - TEXT.line / 2.0)
+    let clip = v.style(ui.Style { clip_children: true })
+    v.row("line", ui.Box { w: .Fixed(room), h: .Fixed(TEXT.line), justify: .End, style: clip }) { mut v =>
+        nf.page.controls.line(mut v, "text", text, TEXT.size, REGULAR, t.quiet, TEXT.line)
+    }
+    v.end(move spot)
+}
+
+/// Lines across the plot at `ys` and down it at `xs`.
+pub fn grid(mut v: ui.View<nf.page.Msg>, key: str, size: ui.Size, plot: nf.view.Rect, xs: Vec<f64>, ys: Vec<f64>, ink: ui.Color) {
+    v.canvas_static(key, size) { mut c =>
+        let pen = nf.page.drawing.Pen { ink, width: 1.0 }
+        let left = plot.x.to_f32()
+        let top = plot.y.to_f32()
+        let right = left + plot.width.to_f32()
+        let floor = top + plot.height.to_f32()
+        for x in xs { nf.page.drawing.line(mut c, nf.page.drawing.at(crisp(x), top), nf.page.drawing.at(crisp(x), floor), pen) }
+        for y in ys { nf.page.drawing.line(mut c, nf.page.drawing.at(left, crisp(y)), nf.page.drawing.at(right, crisp(y)), pen) }
+    }
+    v.decorative()
+}
+
+/// The middle of a pixel, where a line of one point stays sharp.
+priv fn crisp(x: f64) -> f32 { x.to_f32().floor() + 0.5 }
+
+pub fn block(mut v: ui.View<nf.page.Msg>, key: str, r: nf.view.Rect, radii: ui.CornerRadii, fill: ui.Color) {
+    let spot = open(mut v, key, r.x.to_f32(), r.y.to_f32())
+    let style = v.style(ui.Style { bg: .Some(fill), radii: .Some(radii) })
+    v.rect("fill", ui.Box { w: .Fixed(r.width.to_f32()), h: .Fixed(r.height.to_f32()), style })
+    v.end(move spot)
+}
+
+/// Which end of a bar is round.
+@derive(Copy, Eq)
+pub enum Grows { Right, Up }
+
+/// The most bars that are boxes; more of them are strokes, which cost one node per hundred.
+priv const BOXES: u64 = 240u64
+priv const STROKES: u64 = 120u64
+
+/// The bars of a chart, each in the ink `ink` gives to its row and its series.
+pub fn bars(mut v: ui.View<nf.page.Msg>, chart: nf.view.BarChart, grows: Grows, ink: |u64, u64| -> ui.Color) {
+    if chart.bars.len() > BOXES && grows is .Up {
+        strokes(mut v, chart, ink)
+        return
+    }
+    for i in 0..chart.bars.len() {
+        let bar = chart.bars[i]
+        let r = bar.radius.to_f32()
+        let radii = if grows is .Up { ui.CornerRadii.new(r, r, 0.0, 0.0) } else { ui.CornerRadii.new(0.0, r, r, 0.0) }
+        block(mut v, "bar$i", bar.rect, radii, ink(bar.row, bar.series))
+    }
+}
+
+priv fn strokes(mut v: ui.View<nf.page.Msg>, chart: nf.view.BarChart, ink: |u64, u64| -> ui.Color) {
+    let size = ui.Size { w: chart.width.to_f32(), h: chart.height.to_f32() }
+    for part in 0..(chart.bars.len() + STROKES - 1u64) / STROKES {
+        let from = part * STROKES
+        v.canvas_static("bars$part", size) { mut c =>
+            for i in from..std.num.min(from + STROKES, chart.bars.len()) { standing(mut c, chart.bars[i], ink(chart.bars[i].row, chart.bars[i].series)) }
+        }
+        v.decorative()
+    }
+}
+
+/// A bar as a stroke, with a dot for its round end when the bar is as narrow as its corners.
+priv fn standing(mut c: ui.canvas.Ctx, bar: nf.view.Bar, ink: ui.Color) {
+    let w = bar.rect.width.to_f32()
+    let x = bar.rect.x.to_f32() + w / 2.0
+    let top = bar.rect.y.to_f32()
+    let floor = top + bar.rect.height.to_f32()
+    let r = bar.radius.to_f32()
+    c.line(nf.page.drawing.at(x, floor), nf.page.drawing.at(x, top + r), ui.canvas.StrokeStyle { width: w, ink })
+    if r > 0.0 { nf.page.drawing.dot(mut c, nf.page.drawing.at(x, top + r), r, ink) }
+}
+
+/// One line of a tooltip: its series, with its ink, and its value.
+@derive(Eq)
+pub struct Entry {
+    pub ink: ui.Color
+    pub name: str
+    pub value: str
+}
+
+priv const SWATCH: f32 = 10.0
+priv const ROW: f32 = 12.0
+priv const LEAST: f32 = 128.0
+priv const APART: f32 = 10.0
+
+fn entry_width(e: Entry, sp: nf.page.theme.Space) -> f32 {
+    SWATCH + sp.inline + nf.page.metrics.width(e.name, TEXT.size, REGULAR) + sp.items + nf.page.metrics.width(e.value, TEXT.size, nf.page.metrics.MONO)
+}
+
+/// The tooltip of a bar: its row and what each part of it is.
+pub fn entries_tip(mut v: ui.View<nf.page.Msg>, plot: nf.view.Rect, x: f32, y: f32, title: str, entries: Vec<Entry>, t: nf.page.theme.Theme) {
+    let sp = t.space
+    let room = nf.page.metrics.width(title, TEXT.size, nf.page.metrics.MEDIUM)
+    for entry in entries { room = room.max(entry_width(entry, sp)) }
+    let w = (room + 2.0 * sp.item_pad_x + 2.0).ceil().max(LEAST)
+    let h = TEXT.line + entries.len().to_f32() * (sp.inline + ROW) + 2.0 * sp.item_pad_y + 2.0
+    let spot = open(mut v, "tip", beyond(x, w, plot.x, plot.width), beyond(y, h, plot.y, plot.height))
+    v.col("bubble", ui.Box { w: .Fixed(w), h: .Fixed(h), gap: sp.inline, style: bubble(mut v, h, t) }) { mut v =>
+        nf.page.controls.line(mut v, "title", title, TEXT.size, nf.page.metrics.MEDIUM, t.ink, TEXT.line)
+        for i in 0..entries.len() { entry(mut v, i, entries[i], t) }
+    }
+    v.end(move spot)
+}
+
+priv fn entry(mut v: ui.View<nf.page.Msg>, i: u64, e: Entry, t: nf.page.theme.Theme) {
+    v.row_at("entry", i, ui.Box { w: .Fill, h: .Fixed(ROW), align: .Center }) { mut v =>
+        swatch(mut v, "mark", e.ink, t)
+        nf.page.controls.gap_w(mut v, "gap", t.space.inline)
+        nf.page.controls.line(mut v, "name", e.name, TEXT.size, REGULAR, t.quiet, TEXT.line)
+        v.spacer("rest", .Fill, .Fixed(1.0))
+        nf.page.controls.line(mut v, "value", e.value, TEXT.size, nf.page.metrics.MONO, t.ink, TEXT.line)
+    }
+}
+
+/// The square that stands for a series or an entity.
+pub fn swatch(mut v: ui.View<nf.page.Msg>, key: str, ink: ui.Color, t: nf.page.theme.Theme) {
+    v.rect(key, ui.Box { w: .Fixed(SWATCH), h: .Fixed(SWATCH), style: v.style(ui.Style { bg: .Some(ink), radius: t.shape.choice.min(SWATCH / 5.0) }) })
+    v.decorative()
+}
+
+priv const WIDE: f32 = 160.0
+priv const GAP: f32 = 4.0
+
+/// The tooltip of a point: its name and what is said of it, the last line quieter.
+pub fn lines_tip(mut v: ui.View<nf.page.Msg>, plot: nf.view.Rect, x: f32, y: f32, title: str, lines: Vec<str>, t: nf.page.theme.Theme) {
+    let sp = t.space
+    let room = nf.page.metrics.width(title, TEXT.size, nf.page.metrics.MEDIUM)
+    for line in lines { room = room.max(nf.page.metrics.width(line, TEXT.size, REGULAR)) }
+    let w = (room + 2.0 * sp.item_pad_x + 2.0).ceil().max(WIDE)
+    let h = TEXT.line + lines.len().to_f32() * (GAP + TEXT.line) + 2.0 * sp.item_pad_y + 2.0
+    let spot = open(mut v, "tip", beyond(x, w, plot.x, plot.width), beyond(y, h, plot.y, plot.height))
+    v.col("bubble", ui.Box { w: .Fixed(w), h: .Fixed(h), gap: GAP, style: bubble(mut v, h, t) }) { mut v =>
+        nf.page.controls.line(mut v, "title", title, TEXT.size, nf.page.metrics.MEDIUM, t.ink, TEXT.line)
+        for i in 0..lines.len() {
+            nf.page.controls.line(mut v, "line$i", lines[i], TEXT.size, REGULAR, if i + 1u64 == lines.len() { t.quiet } else { t.ink }, TEXT.line)
+        }
+    }
+    v.end(move spot)
+}
+
+/// After the point it speaks of, or before it where it would leave the plot.
+priv fn beyond(at: f32, size: f32, from: f64, length: f64) -> f32 {
+    let start = from.to_f32()
+    let after = at + APART
+    (if after + size > start + length.to_f32() { at - size - APART } else { after }).max(start)
+}
+
+priv fn bubble(mut v: ui.View<nf.page.Msg>, h: f32, t: nf.page.theme.Theme) -> ui.StyleId {
+    let sp = t.space
+    v.style(ui.Style {
+        bg: .Some(t.popover), border_w: 1.0, border: .Some(t.floating_edge()), radius: t.shape.card_at(h)
+        shadow_blur: 36.0, shadow_dy: 16.0, shadow_alpha: 0.14
+        pad: ui.Insets { left: sp.item_pad_x + 1.0, right: sp.item_pad_x + 1.0, top: sp.item_pad_y + 1.0, bottom: sp.item_pad_y + 1.0 }
+    })
+}

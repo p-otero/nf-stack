@@ -1,0 +1,79 @@
+namespace nf.boarddata
+
+priv fn accepted(project: str, task: str, reason: Option<str>) -> BoardDecision needs { nf.store.Store } fails { nf.contracts.NfError } {
+    accept_task_on_board(project, task, BoardAccept { reason: reason.clone(), approved_by_user: true }, .None)?
+}
+
+priv fn attributed(task: str, thread: str) needs { sql.Db } fails { sql.Error } {
+    let key = "$task-A1"
+    let _ = sql"UPDATE attempts SET coordinator_thread_id = $thread WHERE key = $key".exec()?
+}
+
+test "a decision writes its event and the text that wakes the coordinator" {
+    provide { std.sys.Host, nf.sqlite.Sys, nf.store.Notice.Silent } {
+        provide { nf.sqlite.Open(":memory:", nf.store.connection()), nf.store.Records.Live("m") } {
+            provide { nf.store.Migrated(nf.store.Options { home: "unused" }) } {
+                let project = new_project("C:/work/demo")?
+                let _ = nf.store.register_coordinator_thread(project, "thread-meta")?
+                let plain = accepted(project, reviewed_task(project, false)?, .Some("  "))?
+                assert plain.task.status is .Done && plain.notice.text == "T-001 approved on the board." && plain.notice.state is .Pending
+                assert plain.notice.thread_id == .Some("thread-meta")
+                assert accepted(project, reviewed_task(project, false)?, .Some("it settles it"))?.notice.text == "T-002 approved on the board: it settles it"
+                let third = reviewed_task(project, false)?
+                assert said(try reject_review_on_board(project, third, " ", .None)).starts_with("invalid_value")
+                let rejected = reject_review_on_board(project, third, "it still flickers", .None)?
+                assert rejected.task.status is .Working && rejected.notice.text == "T-003 rejected on the board: it still flickers"
+                let events = nf.store.list_events(project, third)?
+                let last = events[events.len() - 1].clone()
+                assert last.kind == "review_rejected" && last.note == .Some("it still flickers") && last.actor_role is .User
+                assert last.id == rejected.notice.task_event_id
+            }
+        }
+    }
+}
+
+test "the notice goes to the attempt's coordinator while it is registered, else to the newest" {
+    provide { std.sys.Host, nf.sqlite.Sys, nf.store.Notice.Silent } {
+        provide { nf.sqlite.Open(":memory:", nf.store.connection()), nf.store.Records.Live("m") } {
+            provide { nf.store.Migrated(nf.store.Options { home: "unused" }) } {
+                let project = new_project("C:/work/demo")?
+                let alone = accepted(project, reviewed_task(project, false)?, .None)?
+                assert alone.notice.thread_id is .None && alone.notice.state is .NoCoordinator
+                assert nf.store.list_drainable_notices()?.is_empty()
+                let _ = sql"UPDATE projects SET coordinator_thread_id = 'thread-legacy'".exec()?
+                assert accepted(project, reviewed_task(project, false)?, .None)?.notice.thread_id == .Some("thread-legacy")
+                for (thread, at) in [("thread-old", "2026-01-01T00:00:00.000Z"), ("thread-new", "2026-01-02T00:00:00.000Z")] {
+                    let _ = nf.store.register_coordinator_thread(project, thread)?
+                    let _ = sql"UPDATE coordinator_threads SET created_at = $at WHERE thread_id = $thread".exec()?
+                }
+                for (thread, expected) in [("thread-old", "thread-old"), ("thread-gone", "thread-new")] {
+                    let task = reviewed_task(project, false)?
+                    attributed(task, thread)?
+                    assert accepted(project, task, .None)?.notice.thread_id == .Some(expected.clone())
+                }
+            }
+        }
+    }
+}
+
+test "a decision on a task that changed, or whose notice cannot be written, records nothing" {
+    provide { std.sys.Host, nf.sqlite.Sys, nf.store.Notice.Silent } {
+        provide { nf.sqlite.Open(":memory:", nf.store.connection()), nf.store.Records.Live("m") } {
+            provide { nf.store.Migrated(nf.store.Options { home: "unused" }) } {
+                let project = new_project("C:/work/demo")?
+                let task = reviewed_task(project, false)?
+                let updated = nf.store.get_task(project, task)?.updated_at.clone()
+                let right = nf.board.Shown { attempt: .Some("$task-A1"), commit: .None, updatedAt: updated }
+                for wrong in [nf.board.Shown { attempt: .None, ..right.clone() }, nf.board.Shown { commit: .Some("abc"), ..right.clone() }, nf.board.Shown { updatedAt: "earlier", ..right.clone() }] {
+                    assert said(try reject_review_on_board(project, task, "no", .Some(wrong.clone()))) == "task_changed: $task changed after the board showed it; nothing was recorded, look at it again"
+                }
+                let _ = sql.exec("CREATE TRIGGER refuse_notice BEFORE INSERT ON coordinator_notices BEGIN SELECT RAISE(ABORT, 'no notices'); END", [])?
+                assert said(try accept_task_on_board(project, task, BoardAccept {}, .Some(right.clone()))) != "accepted"
+                assert nf.store.get_task(project, task)?.status is .Review
+                assert [event.kind.clone() for event in nf.store.list_events(project, task)? if event.kind == "accept"].is_empty()
+                let _ = sql.exec("DROP TRIGGER refuse_notice", [])?
+                assert accept_task_on_board(project, task, BoardAccept {}, .Some(right))?.task.status is .Done
+            }
+        }
+    }
+}

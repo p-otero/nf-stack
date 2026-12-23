@@ -1,0 +1,150 @@
+namespace nf.boarddata
+
+/// Where a git read finds the projects' folders.
+pub struct GitPlaces {
+    pub home: str,
+    /// T3 Code's `statev2.sqlite`, where a project's workspace root is recorded.
+    pub t3_state: str,
+}
+
+pub bundle GitReads = { nf.store.Store, nf.work.T3State, nf.sources.Git, Located, std.tasks.Tasks }
+
+priv fn not_found(message: str) -> nf.contracts.NfError { nf.contracts.NfError { code: "not_found", message: message.clone() } }
+
+priv struct Workspace {
+    project: nf.contracts.Project,
+    root: str,
+}
+
+priv fn project_by_prefix(prefix: str) -> nf.contracts.Project needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let projects = nf.store.list_projects()?
+    let wanted = nf.domain.js_upper(prefix)
+    for project in projects { if project.prefix == wanted { return project.clone() } }
+    let known = if projects.is_empty() { "none" } else { std.text.join([project.prefix.clone() for project in projects], ", ") }
+    fail not_found("project '$prefix' is not registered (known: $known)")
+}
+
+priv fn workspace_of(places: GitPlaces, project: nf.contracts.Project) -> Workspace needs { nf.work.T3State } {
+    Workspace { project: project.clone(), root: nf.sources.workspace_root_of(project.root_path, nf.sources.t3_workspace_roots(places.t3_state)) }
+}
+
+priv struct Repo {
+    workspace: Workspace,
+    path: str,
+}
+
+priv fn repo_of(places: GitPlaces, prefix: str, repo: str) -> Repo needs { GitReads } fails { nf.contracts.NfError } {
+    let workspace = workspace_of(places, project_by_prefix(prefix)?)
+    let path = nf.sources.resolve_repo(workspace.root, repo)?
+    Repo { workspace, path }
+}
+
+priv fn task_by_key(key: str) -> nf.contracts.Task needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    nf.store.find_task_by_key(key)? ?? fail not_found("task '$key' is not recorded")
+}
+
+/// The latest attempt that recorded a branch or worktree, writing attempts first.
+priv fn code_attempt(task: nf.contracts.Task) -> Option<nf.contracts.Attempt> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let writing: Option<nf.contracts.Attempt> = .None
+    let latest: Option<nf.contracts.Attempt> = .None
+    for attempt in nf.store.list_attempts(task.project_id, task.key)? {
+        if attempt.branch is .None && attempt.worktree is .None { continue }
+        latest = .Some(attempt.clone())
+        if attempt.kind.is_writing() { writing = .Some(attempt.clone()) }
+    }
+    if writing is .Some(_) { writing } else { latest }
+}
+
+priv struct Checkout {
+    workspace: Workspace,
+    attempt: nf.contracts.Attempt,
+    /// The repository folder, the primary checkout.
+    repo: str,
+    /// The attempt's worktree when it still exists.
+    worktree: Option<str>,
+}
+
+priv fn task_checkout(places: GitPlaces, task: nf.contracts.Task) -> Option<Checkout> needs { GitReads } fails { nf.contracts.NfError } {
+    let workspace = workspace_of(places, nf.store.get_project(task.project_id)?)
+    let .Some(attempt) = code_attempt(task)? else { return .None }
+    let worktree: Option<str> = .None
+    if attempt.worktree is .Some(path) && nf.sources.path_exists(path) { worktree = .Some(path.clone()) }
+    let repo = if worktree is .Some(path) {
+        nf.sources.worktree_repository(workspace.root, path)?
+    } else {
+        nf.sources.resolve_repo(workspace.root, workspace.project.root_path)?
+    }
+    .Some(Checkout { workspace, attempt: attempt.clone(), repo, worktree })
+}
+
+/// Uncommitted changes of a workspace repository, or of a task attempt's worktree.
+priv fn git_worktree(places: GitPlaces, project: Option<str>, repo: Option<str>, task: Option<str>, worktree: Option<str>) -> nf.contracts.GitWorktree needs { GitReads } fails { nf.contracts.NfError } {
+    if task is .Some(key) {
+        let found = task_checkout(places, task_by_key(key)?)?
+        if found is .Some(checkout) && checkout.worktree is .Some(path) {
+            return nf.sources.worktree_changes(nf.sources.repo_id(checkout.workspace.root, checkout.repo), path)?
+        }
+        fail not_found("task '$key' has no worktree on this machine")
+    }
+    let .Some(prefix) = project else { fail nf.contracts.NfError { code: "invalid_value", message: "pass project and repo, or task" } }
+    let .Some(name) = repo else { fail nf.contracts.NfError { code: "invalid_value", message: "pass project and repo, or task" } }
+    let own = repo_of(places, prefix, name)?
+    let path = nf.sources.worktree_at(own.path, worktree)?
+    nf.sources.worktree_changes(nf.sources.repo_id(own.workspace.root, own.path), path)?
+}
+
+priv fn pull_request_of(attempt: nf.contracts.Attempt, remote_url: Option<str>, branch: str) -> Option<nf.contracts.TaskPullRequest> needs { Located } {
+    let repository = nf.domain.github_repository(remote_url)
+    let url: Option<str> = attempt.pr_url.clone() ?? .None
+    let fact = if url is .Some(href) { Located.pull_request(.Href { repository, href: href.clone() }) } else { Located.pull_request(.Head { repository, branch: branch.clone() }) }
+    let state: Option<str> = .None
+    if fact is .Some(found) {
+        if url is .None { url = .Some(found.href.clone()) }
+        state = .Some(nf.contracts.Literal.text(found.state))
+    }
+    let .Some(href) = url else { return .None }
+    .Some(nf.contracts.TaskPullRequest { url: href.clone(), number: nf.domain.pull_request_number(href), state })
+}
+
+/// The task's branch: its distance from the base and upstream, its commits and its worktree.
+priv fn task_branch_of(places: GitPlaces, key: str) -> Option<nf.contracts.TaskBranch> needs { GitReads } fails { nf.contracts.NfError } {
+    let task = task_by_key(key)?
+    let .Some(checkout) = task_checkout(places, task)? else { return .None }
+    let config = nf.sources.load_project_config(places.home, checkout.workspace.project.prefix)?
+    let .Some(facts) = nf.sources.task_branch(nf.sources.TaskCheckout {
+        task: task.key.clone(),
+        attempt: checkout.attempt.key.clone(),
+        workspace_root: checkout.workspace.root.clone(),
+        branch: checkout.attempt.branch.clone(),
+        repo: checkout.repo.clone(),
+        worktree: checkout.worktree.clone(),
+    }, config.default_branch)? else { return .None }
+    let branch = facts.branch.clone()
+    branch.pullRequest = pull_request_of(checkout.attempt, facts.remote_url, branch.name)
+    .Some(branch)
+}
+
+/// What a read-only git route answers with.
+pub fn git_answer(places: GitPlaces, read: nf.board.GitRead) -> nf.board.GitAnswer needs { GitReads } fails { nf.contracts.NfError } {
+    match read {
+        .Repos { project } => {
+            let workspace = workspace_of(places, project_by_prefix(project)?)
+            .Repos(nf.sources.list_repos(workspace.root))
+        }
+        .Worktrees { project, repo } => .Worktrees(nf.sources.list_worktrees(repo_of(places, project, repo)?.path)?),
+        .Branches { project, repo, worktree } => {
+            let own = repo_of(places, project, repo)?
+            let cwd = nf.sources.worktree_at(own.path, worktree)?
+            let config = nf.sources.load_project_config(places.home, own.workspace.project.prefix)?
+            .Branches(nf.sources.list_branches(cwd, config.default_branch, .None)?)
+        }
+        .Log { project, repo, worktree, branch, all, cursor, limit } => {
+            let cwd = nf.sources.worktree_at(repo_of(places, project, repo)?.path, worktree)?
+            .Log(nf.sources.commit_log(cwd, nf.sources.LogQuery { branch: branch.clone(), all, cursor: cursor.clone(), limit: limit.clone() })?)
+        }
+        .Commit { project, repo, sha } => .Commit(nf.sources.commit_detail(repo_of(places, project, repo)?.path, sha)?),
+        .Compare { project, repo, base, head } => .Compare(nf.sources.compare_refs(repo_of(places, project, repo)?.path, base, head)?),
+        .Worktree { project, repo, task, worktree } => .Worktree(git_worktree(places, project, repo, task, worktree)?),
+        .TaskBranch { task } => .TaskBranch(task_branch_of(places, task)?),
+    }
+}

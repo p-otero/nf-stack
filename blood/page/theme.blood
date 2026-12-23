@@ -42,8 +42,10 @@ pub struct Theme {
     pub primary_ink: ui.Color
     pub edge: ui.Color
     pub input: ui.Color
-    pub ring: ui.Color
+    /// The edge of a choice that has no words of its own, as a radio.
+    pub input_strong: ui.Color
     pub link: ui.Color
+    pub ring: ui.Color
     pub scrim: ui.Color
     pub shape: Shape
     pub space: Space
@@ -64,7 +66,7 @@ priv fn light(shape: Shape, space: Space) -> Theme {
         popover: hex(0xFDFDFDu32), dialog: page, sidebar: panel, column: panel, stat: page
         field: over(page, hex(0xFAFAFAu32), 0.6)
         primary: hex(0x171717u32), primary_ink: hex(0xFAFAFAu32)
-        edge: hex(0xE5E5E5u32), input: hex(0xD7D7D7u32), ring: hex(0x737373u32), link: hex(0x0559D2u32)
+        edge: hex(0xE5E5E5u32), input: hex(0xD7D7D7u32), input_strong: hex(0x808080u32), link: hex(0x0559D2u32), ring: hex(0x737373u32)
         scrim: ui.Color.srgb(0u8, 0u8, 0u8, 0.5), shape, space
     }
 }
@@ -80,7 +82,7 @@ priv fn night(shape: Shape, space: Space) -> Theme {
         popover: hex(0x1C1C1Cu32), dialog: card, sidebar: panel, column: panel, stat: over(page, card, 0.6)
         field: over(page, white, 0.03)
         primary: hex(0xE5E5E5u32), primary_ink: hex(0x171717u32)
-        edge: over(page, white, 0.1), input: over(page, white, 0.15), ring: hex(0xA1A1A1u32), link: hex(0x5AA7FFu32)
+        edge: over(page, white, 0.1), input: over(page, white, 0.15), input_strong: hex(0x717171u32), link: hex(0x5AA7FFu32), ring: hex(0xA1A1A1u32)
         scrim: ui.Color.srgb(0u8, 0u8, 0u8, 0.7), shape, space
     }
 }
@@ -226,7 +228,6 @@ pub struct Space {
     pub body: Type
     /// Between `caption` and `body`: a file's name, a picture's caption.
     pub body_small: Type
-    /// The title of a panel that fills the window.
     pub title_small: Type
     pub title: Type
     pub display: Type

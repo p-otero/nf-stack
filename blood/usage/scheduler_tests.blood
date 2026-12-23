@@ -73,9 +73,11 @@ test "the interval repeats, and a slow pass holds off the next one" {
         provide { SyncWork.Slow(passes, 60) } {
             scope {
                 let running = fork { scheduler.run_interval(5, stopping) }
-                rest(30)
-                during = scheduler.running()
-                rest(300)
+                for _ in 0..1000 {
+                    if scheduler.running() { during = true }
+                    if during && counted(passes).runs > 1 { break }
+                    rest(5)
+                }
                 stopping.close()
                 let _ = std.tasks.Task.join(move running)
             }

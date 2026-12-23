@@ -1,0 +1,111 @@
+namespace nf.boarddata
+
+@derive(std.Json, Eq)
+pub struct BoardTelemetry {
+    pub strategy: nf.contracts.TelemetryView,
+    pub model: nf.contracts.TelemetryView,
+    pub coordinator: nf.contracts.TelemetryView,
+}
+
+priv struct TelemetryEntry {
+    generation: str,
+    models: Vec<str>,
+    rates: str,
+    at: str,
+    views: BoardTelemetry,
+}
+
+priv struct RecordsEntry {
+    project_id: str,
+    generation: str,
+    records: std.sync.Shared<ProjectRecords>,
+}
+
+/// What a polling board keeps between builds while the store has not changed.
+pub struct BoardCache {
+    /// Per project id, or "" for every project.
+    priv telemetry: std.sync.Shared<std.sync.Mutex<Map<str, TelemetryEntry>>>,
+    priv records: std.sync.Shared<std.sync.Mutex<Vec<RecordsEntry>>>,
+}
+
+pub fn BoardCache.new() -> BoardCache {
+    let telemetry: Map<str, TelemetryEntry> = Map.new()
+    let records: Vec<RecordsEntry> = []
+    BoardCache { telemetry: std.sync.Shared.new_mutex(move telemetry), records: std.sync.Shared.new_mutex(move records) }
+}
+
+fn drop_records(move records: std.sync.Shared<ProjectRecords>) { std.sync.Shared.release(move records) }
+
+priv fn drop_entries(move entries: Vec<RecordsEntry>) {
+    for entry in move entries {
+        let RecordsEntry { records, .. } = move entry
+        drop_records(move records)
+    }
+}
+
+pub fn BoardCache.release(move cache: BoardCache) {
+    let BoardCache { telemetry, records } = move cache
+    std.sync.Shared.release_mutex(move telemetry)
+    std.sync.Shared.release_mutex_with(move records, |move entries: Vec<RecordsEntry>| -> () { drop_entries(move entries) })
+}
+
+/// The project's records, reused while the store generation holds. The caller releases them.
+fn BoardCache.project_records(cache: BoardCache, project_id: str, generation: str) -> std.sync.Shared<ProjectRecords> needs { sql.Db, nf.sqlite.Info, std.sys.Clock } fails { nf.contracts.NfError } {
+    let known = cache.records.with_mutex(|mut entries: Vec<RecordsEntry>| -> Option<std.sync.Shared<ProjectRecords>> {
+        for at in 0..entries.len() {
+            if entries[at].project_id == project_id && entries[at].generation == generation { return .Some(entries[at].records.share()) }
+        }
+        .None
+    })
+    match move known {
+        .Some(records) => return records,
+        .None => (),
+    }
+    let fresh = std.sync.Shared.new(load_project_records(project_id)?)
+    cache.records.with_mutex(|mut entries: Vec<RecordsEntry>| -> () {
+        let entry = RecordsEntry { project_id: project_id.clone(), generation: generation.clone(), records: fresh.share() }
+        for at in 0..entries.len() {
+            if entries[at].project_id != project_id { continue }
+            let RecordsEntry { records, .. } = std.mem.replace(mut entries[at], move entry)
+            drop_records(move records)
+            return
+        }
+        entries.push(move entry)
+    })
+    fresh
+}
+
+/// Telemetry reads prices only through the rates of the models its events used.
+priv fn rates_of(prices: nf.sources.PriceBook, models: Vec<str>) -> str {
+    let out = ""
+    for model in models { out.push("$model\u{0}${prices.rates(model)}\u{0}") }
+    out
+}
+
+/// A view whose range has no width may be the fallback to the build's own time.
+priv fn dated_by_build(views: BoardTelemetry) -> bool {
+    views.strategy.range.from == views.strategy.range.to
+        || views.model.range.from == views.model.range.to
+        || views.coordinator.range.from == views.coordinator.range.to
+}
+
+/// The board's three telemetry groupings from one read of the store, reused while the store
+/// generation, the rates its models are priced at and, for an empty range, the build time hold.
+fn BoardCache.telemetry(cache: BoardCache, project_id: Option<str>, at: str, prices: nf.sources.PriceBook, generation: str) -> BoardTelemetry needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let key = project_id.clone() ?? ""
+    let known = cache.telemetry.with_mutex(|mut kept: Map<str, TelemetryEntry>| -> Option<TelemetryEntry> { kept.lookup(key) })
+    if known is .Some(entry) && entry.generation == generation && entry.rates == rates_of(prices, entry.models) && (entry.at == at || !dated_by_build(entry.views)) {
+        return entry.views.clone()
+    }
+    let inputs = nf.usage.telemetry_inputs(project_id, [.Strategy, .Model, .Coordinator])?
+    let seen: Set<str> = Set.new()
+    let models: Vec<str> = []
+    for event in inputs.events {
+        if event.model is .Some(model) && seen.insert(model.clone()) { models.push(model.clone()) }
+    }
+    let grouped = nf.usage.telemetry_groupings(move inputs, at, .Some(prices.clone()))
+    let views = BoardTelemetry { strategy: grouped.view(.Strategy), model: grouped.view(.Model), coordinator: grouped.view(.Coordinator) }
+    let entry = TelemetryEntry { generation: generation.clone(), rates: rates_of(prices, models), models, at: at.clone(), views: views.clone() }
+    cache.telemetry.with_mutex(|mut kept: Map<str, TelemetryEntry>| -> () { kept.insert(key.clone(), entry.clone()) })
+    views
+}

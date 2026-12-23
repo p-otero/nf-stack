@@ -1,0 +1,22 @@
+namespace nf.boarddata
+
+/// The ICU that ships with Windows, which names the machine's zone as JavaScript does.
+pub shareable extern service Icu {
+    priv fn default_zone(@ptr mut name: [u16], capacity: i32, @ptr mut status: [i32]) -> i32 = "ucal_getDefaultTimeZone";
+}
+
+priv const ZONE_UNITS: u64 = 128
+
+/// The machine's IANA zone: the page computes every relative time the way the machine reads a clock.
+pub fn machine_time_zone() -> str needs { Icu } {
+    let units: Vec<u16> = Vec.filled(ZONE_UNITS, 0)
+    let status: Vec<i32> = [0]
+    let written = Icu.default_zone(mut units.slice_mut(0, ZONE_UNITS), ZONE_UNITS.to_i32(), mut status.slice_mut(0, 1))
+    if status[0] > 0 || written <= 0 || written.to_u64() >= ZONE_UNITS { return "UTC" }
+    let name: Vec<u8> = []
+    for at in 0..written.to_u64() {
+        if units[at] == 0 || units[at] > 127 { return "UTC" }
+        name.push(units[at].to_u8())
+    }
+    std.text.from_utf8_lossy(name.view_of())
+}

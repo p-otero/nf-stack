@@ -1,0 +1,10 @@
+namespace nf
+
+/// The board page: the one an install carries in `dist/board`, else the checkout's own, built again
+/// first when it is older than its sources.
+priv fn board_template() -> str needs { std.sys.Fs, std.sys.Process } fails { nf.contracts.NfError } {
+    let root = package_root()
+    let shipped = child_path(child_path(child_path(root, "dist"), "board"), "index.html")
+    if nf.sources.path_exists(shipped) { return nf.sources.shipped_board_page(shipped)? }
+    nf.sources.checkout_board_page(root, child_path(child_path(root, "packages"), "board"))?
+}

@@ -97,10 +97,10 @@ test "corners and spacing are the stylesheet's, whichever are put together" {
                     ("--item-padding-x", sp.item_pad_x), ("--item-padding-y", sp.item_pad_y), ("--board-column-max-width", sp.column)
                     ("--sidebar-width", sp.sidebar), ("--floating-offset", sp.floating_offset), ("--type-caption-size", sp.caption.size)
                     ("--type-caption-leading", sp.caption.line), ("--type-body-size", sp.body.size), ("--type-body-leading", sp.body.line)
+                    ("--type-title-sm-size", sp.title_small.size), ("--type-title-sm-leading", sp.title_small.line)
                     ("--type-title-size", sp.title.size), ("--type-title-leading", sp.title.line), ("--type-display-sm-size", sp.display.size)
                     ("--type-display-sm-leading", sp.display.line), ("--type-body-sm-size", sp.body_small.size)
-                    ("--type-body-sm-leading", sp.body_small.line), ("--type-title-sm-size", sp.title_small.size)
-                    ("--type-title-sm-leading", sp.title_small.line)
+                    ("--type-body-sm-leading", sp.body_small.line)
                 ]
                 let wrong: Vec<str> = []
                 for (name, own) in ours {

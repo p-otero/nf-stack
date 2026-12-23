@@ -37,6 +37,16 @@ function value(ast, name, full) {
   }
 }
 
+/** The board adds a task's notice to its finished view, so it is written last. */
+function asWritten(node) {
+  if (Array.isArray(node)) return node.map(asWritten);
+  if (node === null || typeof node !== "object") return node;
+  const out = Object.fromEntries(Object.entries(node).map(([key, own]) => [key, asWritten(own)]));
+  if (!("notice" in out && "updatedAt" in out && "acceptance" in out)) return out;
+  const { notice, ...rest } = out;
+  return { ...rest, notice };
+}
+
 let out = "namespace nf.contracts\n\npriv fn round_trip<T: std.Json>(json: str) -> str fails { std.json.Bad } { encode(std.json.decode<T>(json)?) }\n";
 for (const file of modules) {
   const contracts = await import(new URL(`packages/contracts/src/${file}.ts`, root).href);
@@ -44,7 +54,7 @@ for (const file of modules) {
   for (const [name, schema] of Object.entries(contracts)) {
     if (schema?.ast?._tag !== "Objects" || schema.ast.indexSignatures.length > 0) continue;
     for (const full of [true, false]) {
-      const json = JSON.stringify(Schema.decodeUnknownSync(schema)(value(schema.ast, name, full)));
+      const json = JSON.stringify(asWritten(Schema.decodeUnknownSync(schema)(value(schema.ast, name, full))));
       if (lines.at(-1)?.includes(`<${name}>(r##"${json}"##)`)) continue;
       lines.push(`    assert round_trip<${name}>(r##"${json}"##)? == r##"${json}"##`);
     }

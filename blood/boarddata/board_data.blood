@@ -1,0 +1,202 @@
+namespace nf.boarddata
+
+@derive(std.Json, Eq, Show)
+pub struct BoardProject {
+    pub prefix: str,
+    pub name: str,
+}
+
+/// Everything the board page shows, for one project or every project in the store.
+@derive(std.Json, Eq)
+pub struct BoardPage {
+    pub tasks: Vec<nf.contracts.TaskView>,
+    pub stages: Vec<nf.contracts.TaskStage>,
+    pub telemetry: BoardTelemetry,
+    pub sync: nf.contracts.SyncView,
+    pub inbox: nf.contracts.InboxView,
+    pub project: Option<str>,
+    pub projects: Vec<BoardProject>,
+    pub generatedAt: str,
+    pub timeZone: str,
+}
+
+pub struct BoardOptions {
+    /// The project to show, or none for every project in the store.
+    pub project_id: Option<str>,
+    /// The views' "now": it dates liveness, telemetry and the banner.
+    pub at: str,
+    pub home: str,
+    /// T3 Code's `statev2.sqlite`, for T3's own liveness of live attempts.
+    pub t3_state: str,
+    /// URL prefix the page reads attachment bytes from; without it images are inlined.
+    pub artifact_base: Option<str> = .None,
+    /// The machine's price chain, for the cache savings.
+    pub prices: nf.sources.PriceBook,
+    /// What a server's sync schedule last did; a snapshot has no schedule.
+    pub sync: nf.usage.SyncReport = nf.usage.SyncReport { running: false, error: .None, skipped: .None },
+}
+
+/// What a board is read with.
+pub bundle BoardReads = {
+    nf.store.Store, nf.store.Connection, nf.work.T3State, nf.sources.Git, Located, Icu, std.tasks.Tasks,
+}
+
+/// One project with its records, which are shared with the cache.
+priv struct OpenBoard {
+    records: std.sync.Shared<ProjectRecords>,
+    board: ProjectBoard,
+}
+
+priv fn close_boards(move boards: Vec<OpenBoard>) {
+    for open in move boards {
+        let OpenBoard { records, .. } = move open
+        drop_records(move records)
+    }
+}
+
+priv fn open_board(cache: BoardCache, project: nf.contracts.Project, options: BoardOptions, now_ms: i64, generation: str) -> OpenBoard needs { BoardReads } fails { nf.contracts.NfError } {
+    let records = cache.project_records(project.id, generation)?
+    let made = records.with(|own: ProjectRecords| -> Result<ProjectBoard, nf.contracts.NfError> { try project_board(project, own, options.home, options.t3_state, now_ms) })
+    match move made {
+        .Ok(board) => OpenBoard { records: move records, board: move board },
+        .Err(e) => {
+            drop_records(move records)
+            fail e
+        }
+    }
+}
+
+/// Every project's records, config and liveness; one that fails closes the rest.
+priv fn open_boards(cache: BoardCache, projects: Vec<nf.contracts.Project>, options: BoardOptions, now_ms: i64, generation: str) -> Vec<OpenBoard> needs { BoardReads } fails { nf.contracts.NfError } {
+    let out: Vec<OpenBoard> = []
+    let failed: Option<nf.contracts.NfError> = .None
+    for project in projects {
+        let opened: Result<OpenBoard, nf.contracts.NfError> = try open_board(cache, project, options, now_ms, generation)
+        match move opened {
+            .Ok(open) => out.push(move open),
+            .Err(e) => {
+                failed = .Some(e)
+                break
+            }
+        }
+    }
+    if failed is .Some(e) {
+        close_boards(move out)
+        fail e.clone()
+    }
+    out
+}
+
+/// One task whose code is looked up.
+@derive(Eq, Copy, Show)
+priv struct Job {
+    board: u64,
+    task: u64,
+}
+
+/// Every task of every project, the projects taking turns so a slow repository holds up only itself.
+priv fn jobs_of(sizes: Vec<u64>) -> Vec<Job> {
+    let out: Vec<Job> = []
+    let longest: u64 = 0
+    for size in sizes { longest = std.num.max<u64>(longest, size) }
+    for task in 0..longest {
+        for board in 0..sizes.len() { if task < sizes[board] { out.push(Job { board, task }) } }
+    }
+    out
+}
+
+/// Git and GitHub answers for every task, by project and task place.
+priv fn codes_of(boards: Vec<OpenBoard>, sizes: Vec<u64>) -> Vec<Map<u64, TaskCode>> needs { Located, nf.sources.Git, std.tasks.Tasks } {
+    let places: Vec<u64> = [at for at in 0..boards.len()]
+    let contexts = std.tasks.par_map_dynamic(places.view_of(), 1, |at: u64| -> LocationContext {
+        location_context(boards[at].board.project.root_path, boards[at].board.project.remote_url, boards[at].board.config)
+    })
+    let jobs = jobs_of(sizes)
+    let found = std.tasks.par_map_dynamic(jobs.view_of(), 1, |job: Job| -> TaskCode {
+        boards[job.board].records.with(|records: ProjectRecords| -> TaskCode { task_code(boards[job.board].board, records, job.task, contexts[job.board]) })
+    })
+    let out: Vec<Map<u64, TaskCode>> = [Map.new() for _size in sizes]
+    for at in 0..jobs.len() { out[jobs[at].board].insert(jobs[at].task, found[at].clone()) }
+    out
+}
+
+/// The views of one project and what is left of the thumbnails' budget.
+priv fn project_views(open: OpenBoard, codes: Map<u64, TaskCode>, now_ms: i64, base: Option<str>, remaining: u64) -> (Vec<nf.contracts.TaskView>, u64) needs { std.sys.Clock, std.sys.Fs } {
+    open.records.with(|records: ProjectRecords| -> (Vec<nf.contracts.TaskView>, u64) {
+        let left = remaining
+        let views: Vec<nf.contracts.TaskView> = []
+        for at in 0..records.records.tasks.len() {
+            views.push(task_view(open.board, records, at, codes.lookup(at) ?? TaskCode {}, now_ms, base, mut left))
+        }
+        (views, left)
+    })
+}
+
+priv fn all_views(boards: Vec<OpenBoard>, now_ms: i64, base: Option<str>) -> Vec<nf.contracts.TaskView> needs { std.sys.Clock, std.sys.Fs, Located, nf.sources.Git, std.tasks.Tasks } {
+    let sizes: Vec<u64> = [open.records.with(|records: ProjectRecords| -> u64 { records.records.tasks.len() }) for open in boards]
+    let codes = codes_of(boards, sizes)
+    let out: Vec<nf.contracts.TaskView> = []
+    for at in 0..boards.len() {
+        let (views, _) = project_views(boards[at], codes[at], now_ms, base, MAX_THUMBNAILS_BYTES)
+        for view in views { out.push(view.clone()) }
+    }
+    out
+}
+
+/// The stages of the projects on the page, in order, one per id: a stage two share appears once.
+priv fn stage_union(boards: Vec<OpenBoard>) -> Vec<nf.contracts.TaskStage> {
+    let seen: Set<str> = Set.new()
+    let out: Vec<nf.contracts.TaskStage> = []
+    for open in boards {
+        for own in board_stages(open.board.config) { if seen.insert(own.id.clone()) { out.push(own.clone()) } }
+    }
+    out
+}
+
+/// The tasks of the selected projects, without the page around them nor the notices of their decisions.
+pub fn board_views(cache: BoardCache, options: BoardOptions) -> Vec<nf.contracts.TaskView> needs { BoardReads } fails { nf.contracts.NfError } {
+    let tasks = board_data(cache, options)?.tasks
+    for task in mut tasks { task.notice = .None }
+    tasks
+}
+
+priv fn snapshot_ms(at: str) -> i64 needs { std.sys.Clock } fails { nf.contracts.NfError } {
+    let .Some(ms) = nf.usage.instant_ms(at) else { fail nf.contracts.NfError { code: "invalid_value", message: "invalid snapshot time '$at'" } }
+    ms
+}
+
+/// Everything the board page shows. `nf board` embeds it in a snapshot and `nf serve` answers it per
+/// request, so both render the same page.
+pub fn board_data(cache: BoardCache, options: BoardOptions) -> BoardPage needs { BoardReads } fails { nf.contracts.NfError } {
+    let now_ms = snapshot_ms(options.at)?
+    let projects = nf.store.list_projects()?
+    let selected: Option<nf.contracts.Project> = if options.project_id is .Some(id) { .Some(nf.store.get_project(id)?) } else { .None }
+    let included: Vec<nf.contracts.Project> = if selected is .Some(project) { [project.clone()] } else { projects.clone() }
+    let generation = nf.store.generation()?
+    let boards = open_boards(cache, included, options, now_ms, generation)?
+    let tasks = all_views(boards, now_ms, options.artifact_base)
+    let stages = stage_union(boards)
+    let no_deep_links: Set<str> = Set.new()
+    for open in boards { if !open.board.config.t3_deep_links { no_deep_links.insert(open.board.project.id.clone()) } }
+    close_boards(move boards)
+    let task_titles: Map<str, str> = Map.new()
+    for task in tasks { task_titles.insert(task.id.clone(), task.title.clone()) }
+    BoardPage {
+        telemetry: cache.telemetry(options.project_id, options.at, options.prices, generation)?,
+        inbox: inbox_view(InboxOptions {
+            project_id: options.project_id.clone(),
+            projects: projects.clone(),
+            at: options.at.clone(),
+            t3_state: options.t3_state.clone(),
+            task_titles,
+            no_deep_links,
+        })?,
+        sync: nf.usage.sync_view(options.sync)?,
+        tasks,
+        stages,
+        project: if selected is .Some(project) { .Some(project.prefix.clone()) } else { .None },
+        projects: [BoardProject { prefix: project.prefix.clone(), name: project.name.clone() } for project in projects],
+        generatedAt: options.at.clone(),
+        timeZone: machine_time_zone(),
+    }
+}

@@ -113,6 +113,49 @@ pub struct Spec {
     pub w: f32
     pub least: f32 = 80.0
     pub wrong: bool = false
+    /// What the Tab key sends when bringing `after` into view takes more than the focus.
+    pub leave: Option<nf.page.Msg> = .None
+    pub within: Option<Within> = .None
+}
+
+/// Where a text area sits in a page that scrolls: a wheel over the text moves the page, and the
+/// page follows the caret.
+@derive(Eq, Show)
+pub struct Within {
+    pub area: nf.page.scroller.Area
+    pub from: nf.page.scroller.Offset
+    /// Where the text area starts in the page.
+    pub top: f32
+    /// How much of the end of the window something else covers.
+    pub under: f32
+}
+
+/// What it takes to bring the caret into view after a change.
+@derive(Eq, Show)
+pub struct Follow {
+    within: Within
+    room: f32
+    pad: f32
+    kind: nf.page.theme.Type
+}
+
+/// Moves the page as little as it takes to show the line of the caret in the text area `name`.
+pub fn follow(mut s: nf.page.State, name: str, own: Follow) {
+    let .Some(at) = draft_of(s, name) else { return }
+    let field = s.pieces.drafts[at].1.field.clone()
+    let lines = nf.page.metrics.lines(field.value, own.kind.size, FACE, own.room)
+    let row = std.num.min(line_at(lines, field.selection.caret), MOST_LINES - 1u64).to_f32()
+    let to = own.within
+    let area = nf.page.scroller.Area { inner_h: to.area.inner_h + MOST_LINES.to_f32() * own.kind.line, ..to.area.clone() }
+    let top = to.top + row * own.kind.line
+    s.pieces.scroll(area.name, area.reveal(area.at(s), top, top + own.kind.line + 2.0 * own.pad + to.under))
+}
+
+priv fn written_msg(name: str, follow: Option<Follow>, move act: Act) -> nf.page.Msg {
+    match follow {
+        .Some(own) => .All([.Piece(.Write("$name", move act)), .Piece(.Follow("$name", own.clone()))]),
+        .None => .Piece(.Write("$name", move act)),
+    }
 }
 
 priv const MOST_LINES: u64 = 10u64
@@ -143,7 +186,8 @@ pub fn field_id(scope: ui.Id, name: str) -> ui.Id { scope.child(name).child("sea
 /// What one frame of the area knows, for its keys and its pointer.
 priv struct Sight {
     id: ui.Id
-    after: ui.Id
+    leave: nf.page.Msg
+    follow: Option<Follow>
     name: str
     text: str
     lines: Vec<nf.page.metrics.Span>
@@ -197,17 +241,22 @@ priv fn Sight.place(g: Sight, at: u64, extend: bool) -> ui.Reply<nf.page.Msg> {
     .Send(.Piece(.Write("${g.name}", .Place(if extend { g.anchor } else { at }, at))))
 }
 
+/// `Sight.place` by a key, which the page follows.
+priv fn Sight.go(g: Sight, at: u64, extend: bool) -> ui.Reply<nf.page.Msg> {
+    .Send(written_msg(g.name, g.follow, .Place(if extend { g.anchor } else { at }, at)))
+}
+
 /// The keys that depend on where lines break; the field answers the others.
 priv fn Sight.pressed(g: Sight, key: ui.KeyIn, mods: ui.Mods) -> ui.Reply<nf.page.Msg> {
     let line = line_at(g.lines, g.caret)
     let whole = mods.cmd || mods.ctrl
     match key {
-        .Tab => if mods.shift || whole { .Pass } else { .Send(.Focus(g.after)) },
-        .Enter => if whole { .Pass } else { .Send(.Piece(.Write("${g.name}", .Break))) },
-        .Up => g.place(if line == 0u64 { 0u64 } else { g.near(line - 1u64, g.x_of(g.caret)) }, mods.shift),
-        .Down => g.place(if line + 1u64 == g.lines.len() { g.text.len } else { g.near(line + 1u64, g.x_of(g.caret)) }, mods.shift),
-        .Home => g.place(if whole { 0u64 } else { g.lines[line].from }, mods.shift),
-        .End => g.place(if whole { g.text.len } else { g.lines[line].to }, mods.shift),
+        .Tab => if mods.shift || whole { .Pass } else { .Send(g.leave.clone()) },
+        .Enter => if whole { .Pass } else { .Send(written_msg(g.name, g.follow, .Break)) },
+        .Up => g.go(if line == 0u64 { 0u64 } else { g.near(line - 1u64, g.x_of(g.caret)) }, mods.shift),
+        .Down => g.go(if line + 1u64 == g.lines.len() { g.text.len } else { g.near(line + 1u64, g.x_of(g.caret)) }, mods.shift),
+        .Home => g.go(if whole { 0u64 } else { g.lines[line].from }, mods.shift),
+        .End => g.go(if whole { g.text.len } else { g.lines[line].to }, mods.shift),
         _ => .Pass,
     }
 }
@@ -224,6 +273,7 @@ priv fn Sight.answer(g: Sight, held: bool, event: ui.InputEvent) -> ui.Reply<nf.
         .Up { .. } | .Cancel => if held { .Send(.Piece(.Write("${g.name}", .Release))) } else { .Pass },
         .Move => if held { g.place(g.pointed(event.x, event.y), true) } else { .Pass },
         .Focus => .Send(.Piece(.Write("${g.name}", .Return(g.id)))),
+        .Wheel { .. } => match g.follow { .Some(own) => nf.page.scroller.wheel(own.within.area, own.within.from, event), .None => .Pass },
         _ => .Pass,
     }
 }
@@ -281,8 +331,8 @@ pub fn draw(mut v: ui.View<nf.page.Msg>, s: nf.page.State, spec: Spec, t: nf.pag
         v.col("seat", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { pad: ui.Insets { left: x, right: 0.0, top: y, bottom: 0.0 } }) }) { mut v =>
             let field = ui.FieldSpec { w: .Fixed(1.0), h: .Fixed(kind.line), style: clear }
             match at {
-                .Some(i) => v.text_field("field", spec.label, s.pieces.drafts[i].1.field, field) { move change => .Piece(.Write("${spec.name}", .Edit(change_of(change)))) },
-                .None => v.text_field("field", spec.label, empty.field, field) { move change => .Piece(.Write("${spec.name}", .Edit(change_of(change)))) },
+                .Some(i) => v.text_field("field", spec.label, s.pieces.drafts[i].1.field, field) { move change => written_msg(g.name, g.follow, .Edit(change_of(change))) },
+                .None => v.text_field("field", spec.label, empty.field, field) { move change => written_msg(g.name, g.follow, .Edit(change_of(change))) },
             }
             v.on_input { move event => g.typed(event) }
         }
@@ -294,8 +344,12 @@ pub fn draw(mut v: ui.View<nf.page.Msg>, s: nf.page.State, spec: Spec, t: nf.pag
 priv fn sight(id: ui.Id, d: Draft, spec: Spec, sp: nf.page.theme.Space, kind: nf.page.theme.Type) -> Sight {
     let lines = nf.page.metrics.lines(d.field.value, kind.size, FACE, room(spec, sp))
     let row = line_at(lines, d.field.selection.caret)
+    let follow: Option<Follow> = match spec.within {
+        .Some(own) => .Some(Follow { within: own.clone(), room: room(spec, sp), pad: sp.item_pad_y + 1.0, kind }),
+        .None => .None,
+    }
     Sight {
-        id, after: spec.after, name: "${spec.name}", text: d.field.value.clone(), first: if row >= MOST_LINES { row + 1u64 - MOST_LINES } else { 0u64 }, lines: move lines
+        id, leave: spec.leave.clone() ?? nf.page.Msg.Focus(spec.after), follow, name: "${spec.name}", text: d.field.value.clone(), first: if row >= MOST_LINES { row + 1u64 - MOST_LINES } else { 0u64 }, lines: move lines
         anchor: d.field.selection.anchor, caret: d.field.selection.caret, kind, left: sp.control_pad + 1.0, top: sp.item_pad_y + 1.0
     }
 }
