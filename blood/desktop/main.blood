@@ -1,0 +1,85 @@
+/// NF's board in a native window. `--board`, `--fonts` and `--scheme light|dark` replace the defaults.
+namespace nf.desktop
+
+@derive(Copy, Eq, Show)
+struct Win {}
+
+priv const FONTS: [(u8, str); 6] = [
+    (16u8, "geist-400.ttf"), (17u8, "geist-500.ttf"), (18u8, "geist-600.ttf"),
+    (19u8, "geist-650.ttf"), (20u8, "geist-mono-400.ttf"), (21u8, "nf-icons.ttf"),
+]
+
+/// Values of the command line's `--name value` pairs.
+priv fn option(name: str) -> Option<str> needs { std.sys.Env } {
+    let at: u64 = 0u64
+    while std.sys.Env.arg(at) is .Some(own) {
+        if own == name { return std.sys.Env.arg(at + 1u64) }
+        at += 1u64
+    }
+    .None
+}
+
+/// A file beside the program, or the same one in the repository when run from there.
+priv fn beside(own: str, repository: str) -> str needs { std.sys.Fs, std.sys.Process } {
+    let folder = match (try std.sys.Process.self_path()).ok() {
+        .Some(path) => (try std.path.parent_in(.Windows, path)).ok() ?? ".",
+        .None => ".",
+    }
+    let path = "$folder/$own"
+    if (try std.sys.Fs.exists(path)).ok() ?? false { path } else { "$repository" }
+}
+
+priv fn board_message(path: str) -> nf.page.Msg needs { std.sys.Fs } {
+    let .Some(bytes) = (try std.sys.Fs.read(path)).ok() else { return .Fail("$path cannot be read.") }
+    match (try std.text.from_utf8(bytes)).ok() {
+        .Some(text) => .Load(move text),
+        .None => .Fail("$path is not UTF-8 text."),
+    }
+}
+
+fn scheme_named(name: str) -> nf.page.Scheme {
+    match name {
+        "light" => .Light,
+        "dark" => .Dark,
+        _ => .System,
+    }
+}
+
+priv fn window(title: str, w: f32, h: f32, dark: bool, mut sh: ui.app.Shell<Win, nf.page.Msg>) {
+    sh.window_with(Win {}, title, ui.app.WindowSpec {
+        kind: .Standard { initial_size: ui.app.Size.new(w, h), min: .Some(ui.app.Size.new(360.0, 480.0)) }
+        theme: if dark { .Dark } else { .Light }
+        capacity: 4096u64
+    })
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let board = option("--board") ?? beside("board.json", "blood/page/fixtures/board.json")
+    let fonts = option("--fonts") ?? beside("fonts", "blood/assets/fonts")
+    if option("--shots") is .Some(list) {
+        let good = false
+        provide { ui.WindowHost } { good = shots(list, board, fonts) }
+        return if good { 0u8 } else { 1u8 }
+    }
+    let state = nf.page.State.open(.Some("TDW"))
+    state.scheme = scheme_named(option("--scheme") ?? "")
+    let loaded = false
+    provide { ui.WindowHost } {
+        let r = ui.app.Runner.open<Win, nf.page.Msg>()
+        defer r.close()
+        for (face, file) in FONTS { r.font(face, "$fonts/$file") }
+        while r.next(mut state,
+            |s, mut sh| window(s.title(), 1440.0, 900.0, s.dark(), mut sh),
+            |_id, s, mut v| nf.page.draw(s, mut v),
+            nf.page.on) {
+            if !loaded {
+                loaded = true
+                let _ = r.send(mut state, Win {}, board_message(board), nf.page.on)
+            }
+            for effect in state.take_effects() {
+                if effect is .Reload { let _ = r.send(mut state, Win {}, board_message(board), nf.page.on) }
+            }
+        }
+    }
+    0u8
+}

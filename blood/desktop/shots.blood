@@ -1,0 +1,79 @@
+/// Offscreen pictures of the page through the native renderer. Each line of the file `--shots` names says
+/// `out.png width height scheme` and then what to do: `rail`, `compact`, `projects`, `query:text`…
+namespace nf.desktop
+
+priv fn after(word: str, prefix: str) -> Option<str> {
+    if word.starts_with(prefix) { .Some("${word[prefix.len..word.len]}") } else { .None }
+}
+
+priv fn number(text: str, otherwise: i64) -> f32 { ((try std.num.parse_i64(text)).ok() ?? otherwise).to_f32() }
+
+priv fn first_choice(name: str) -> ui.Id {
+    let filters = ui.key("nf").child("shell").child("column").child("content").child("main").child("tasks").child("toolbar").child("filters")
+    nf.page.item_id(filters.child(name).child("select").child("drop").child("menu"), 0u64)
+}
+
+priv fn step_message(word: str) -> Option<nf.page.Msg> {
+    let none = ui.Id.none()
+    if after(word, "query:") is .Some(text) { return .Some(.Query("$text")) }
+    if after(word, "find:") is .Some(text) { return .Some(.Find("$text")) }
+    if after(word, "fold:") is .Some(column) { return .Some(.Fold("$column")) }
+    if after(word, "stage:") is .Some(stage) { return .Some(.Stage("$stage")) }
+    if after(word, "project:") is .Some(prefix) { return .Some(.Project(if prefix == "all" { .None } else { .Some("$prefix") })) }
+    if after(word, "fail:") is .Some(why) { return .Some(.Fail(why.replace("_", " "))) }
+    if after(word, "pan:") is .Some(by) { return .Some(.Pan(number(by, 0))) }
+    match word {
+        "rail" => .Some(.Rail),
+        "compact" => .Some(.Pack(.Compact)),
+        "projects" => .Some(.Open(.Projects, none, none)),
+        "palette" => .Some(.Open(.Palette, none, nf.page.palette_field())),
+        "appearance" => .Some(.Open(.Appearance, none, none)),
+        "drawer" => .Some(.Open(.Drawer, none, none)),
+        "profile" => .Some(.Open(.Profile, none, first_choice("Profile"))),
+        "model" => .Some(.Open(.Model, none, first_choice("Model"))),
+        "table" => .Some(.Tasks(.Table)),
+        "inbox" => .Some(.Go(.Inbox)),
+        _ => .None,
+    }
+}
+
+priv fn shot(line: str, board: str, fonts: str) -> bool needs { ui.WindowHost, std.sys.Fs } {
+    let words: Vec<str> = []
+    for word in line.split(" ") { if word != "" { words.push("$word") } }
+    if words.len() < 4u64 { return true }
+    let w = number(words[1], 1440)
+    let h = number(words[2], 900)
+    let state = nf.page.State.open(.Some("TDW"))
+    state.scheme = scheme_named(words[3])
+    let steps: Vec<nf.page.Msg> = []
+    if !line.contains(" loading") { steps.push(board_message(board)) }
+    for i in 4u64..words.len() {
+        if step_message(words[i]) is .Some(msg) { steps.push(move msg) }
+    }
+    let r = ui.app.Runner.open_headless<Win, nf.page.Msg>(ui.BackingScale.Scale1x)
+    defer r.close()
+    r.set_idle_wait_ms(0)
+    for (face, file) in FONTS { r.font(face, "$fonts/$file") }
+    let turns: u64 = 0u64
+    while turns < steps.len() + 3u64 {
+        let going = r.next(mut state,
+            |s, mut sh| window(s.title(), w, h, s.dark(), mut sh),
+            |_id, s, mut v| nf.page.draw(s, mut v),
+            nf.page.on)
+        if !going { break }
+        if turns < steps.len() { let _ = r.send(mut state, Win {}, steps[turns].clone(), nf.page.on) }
+        turns += 1u64
+    }
+    let saved = false
+    let _ = r.with_window(Win {}) { mut own => saved = own.screenshot(words[0]) }
+    saved
+}
+
+fn shots(list: str, board: str, fonts: str) -> bool needs { ui.WindowHost, std.sys.Fs } {
+    let .Some(bytes) = (try std.sys.Fs.read(list)).ok() else { return false }
+    let good = true
+    for line in std.text.from_utf8_lossy(bytes).split("\n") {
+        if !shot(line.trim(), board, fonts) { good = false }
+    }
+    good
+}
