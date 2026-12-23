@@ -61,6 +61,10 @@ export async function run(file, args = []) {
 }
 
 if (import.meta.main) {
-  const runs = await Promise.allSettled(process.argv.slice(2).map((name) => run(`record-${name}.mjs`)));
-  for (const { reason } of runs) if (reason) throw reason;
+  const names = process.argv.slice(2);
+  if (names[0] === "compare") await run("compare.mjs", names.slice(1));
+  else {
+    const runs = await Promise.allSettled(names.map((name) => run(`record-${name}.mjs`)));
+    for (const { reason } of runs) if (reason) throw reason;
+  }
 }

@@ -1,0 +1,177 @@
+namespace nf.view
+
+/// What the words of a script mean from where they stand, which the lexer leaves out: the keys of an
+/// object, the tags of JSX and the code inside a template string.
+priv struct ScriptContext {
+    tags: bool,
+    types: bool,
+    /// The open brackets, with `<` for a tag being written.
+    open: Vec<u8> = [],
+    last: str = "",
+    /// Inside a template string that goes on over several lines.
+    template: bool = false,
+    /// Inside the names of an `import` or an `export`.
+    names: bool = false,
+}
+
+priv fn is_word_byte(c: u8) -> bool {
+    c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '$' || c >= 0x80
+}
+
+priv fn is_letter(c: u8) -> bool { is_word_byte(c) && !(c >= '0' && c <= '9') }
+
+priv fn is_type_word(word: str) -> bool {
+    match word {
+        "string" => true,
+        "number" => true,
+        "boolean" => true,
+        "unknown" => true,
+        "never" => true,
+        "any" => true,
+        "bigint" => true,
+        "symbol" => true,
+        "object" => true,
+        _ => false,
+    }
+}
+
+priv fn ScriptContext.within(context: ScriptContext) -> u8 {
+    if context.open.is_empty() { 0 } else { context.open[context.open.len() - 1] }
+}
+
+/// A name with a colon after it, where an object, a type or a class writes its keys.
+priv fn ScriptContext.is_key(context: ScriptContext, line: str, end: u64) -> bool {
+    if context.within() != '{' { return false }
+    let at = if end < line.len() && line.byte(end) == '?' { end + 1 } else { end }
+    if at >= line.len() || line.byte(at) != ':' { return false }
+    match context.last {
+        "{" => true,
+        "," => true,
+        ";" => true,
+        "}" => true,
+        "readonly" => true,
+        "private" => true,
+        "public" => true,
+        "static" => true,
+        _ => context.last.is_empty(),
+    }
+}
+
+priv fn ScriptContext.word(context: ScriptContext, line: str, span: syntax.Span) -> Option<CodeTone> {
+    let word = "${line[span.start..span.end]}"
+    if context.within() == '<' {
+        if context.last == "<" || context.last == "</" || context.last == "<." { return .Some(.Tag) }
+        return .Some(.Property)
+    }
+    if context.is_key(line, span.end) { return .Some(.Property) }
+    if context.last == "new" { return .Some(.Type) }
+    if span.tone == .Constant && (word == "true" || word == "false" || word == "null") { return .Some(.Keyword) }
+    if span.tone == .Keyword && context.types && is_type_word(word) { return .Some(.Type) }
+    if span.tone == .Type {
+        let made = context.last == "new" || context.last == "class" || context.last == "interface" || context.last == "enum"
+        let declared = context.last == "const" || context.last == "let" || context.last == "function"
+        if context.names || declared || (span.end < line.len() && line.byte(span.end) == '.') || (!context.types && !made) { return .None }
+    }
+    tone_of(span.tone)
+}
+
+/// The brackets of a mark, one byte at a time, since the lexer joins several.
+priv fn ScriptContext.mark(mut context: ScriptContext, line: str, at: u64, mut spans: Vec<CodeSpan>) {
+    let c = line.byte(at)
+    let next: u8 = if at + 1 < line.len() { line.byte(at + 1) } else { 0 }
+    let tone = CodeTone.Punctuation
+    let within = context.within()
+    if within == '<' && (c == '>' || c == '/' && next == '>' || c == '/' && context.last == "<") {
+        tone = .Tag
+        if c == '>' { context.open.truncate(context.open.len() - 1) }
+    } else if c == '<' && context.tags && (is_letter(next) || next == '/' || next == '>') && (at == 0 || !is_word_byte(line.byte(at - 1))) {
+        tone = .Tag
+        context.open.push('<')
+    } else if c == '{' || c == '(' || c == '[' {
+        context.open.push(c)
+    } else if c == '}' || c == ')' || c == ']' {
+        if within != 0 && within != '<' { context.open.truncate(context.open.len() - 1) }
+        if c == '}' { context.names = false }
+    }
+    if c == ';' { context.names = false }
+    context.last = if c == '/' && context.last == "<" { "</" } else if c == '.' && within == '<' { "<." } else { "${line[at..at + 1]}" }
+    if c != '?' || next != ':' { push_span(mut spans, at, at + 1, .Some(tone)) }
+}
+
+/// The text of a template string is a string; what `${…}` holds is code again.
+priv fn ScriptContext.template_text(context: ScriptContext, line: str, span: syntax.Span, mut spans: Vec<CodeSpan>) {
+    let from = span.start
+    let at = span.start
+    while at < span.end {
+        if line.byte(at) == '\\' {
+            at += 2
+            continue
+        }
+        if line.byte(at) != '$' || at + 1 >= span.end || line.byte(at + 1) != '{' {
+            at += 1
+            continue
+        }
+        let end = at + 2
+        let depth: u64 = 1
+        while end < span.end {
+            if line.byte(end) == '{' { depth += 1 }
+            if line.byte(end) == '}' { depth -= 1 }
+            if depth == 0 { break }
+            end += 1
+        }
+        push_span(mut spans, from, at, .Some(.String))
+        push_span(mut spans, at, at + 2, .Some(.Punctuation))
+        let inner = "${line[at + 2..end]}"
+        let lexer = syntax.start("ts")
+        let found: Vec<syntax.Span> = []
+        syntax.lex_line(mut lexer, inner, mut found)
+        let code = ScriptContext { tags: false, types: context.types }
+        let held: Vec<CodeSpan> = []
+        colour_script(mut code, inner, found, mut held)
+        for piece in held { push_span(mut spans, piece.from + at + 2, piece.to + at + 2, .Some(piece.tone)) }
+        from = end
+        if end < span.end {
+            push_span(mut spans, end, end + 1, .Some(.Punctuation))
+            from = end + 1
+        }
+        at = from
+    }
+    push_span(mut spans, from, if span.end < line.len() { span.end } else { line.len() }, .Some(.String))
+}
+
+priv fn colour_script(mut context: ScriptContext, line: str, found: Vec<syntax.Span>, mut spans: Vec<CodeSpan>) {
+    for span in found {
+        if span.end <= span.start || span.tone == .Space { continue }
+        if span.tone == .Comment {
+            push_span(mut spans, span.start, span.end, .Some(.Comment))
+            continue
+        }
+        let first = line.byte(span.start)
+        if span.tone == .StringLit {
+            if first == '`' || context.template {
+                context.template_text(line, span, mut spans)
+                let ends = span.end - span.start > (if context.template { 0 } else { 1 }) && line.byte(span.end - 1) == '`'
+                context.template = !ends
+            } else { push_span(mut spans, span.start, span.end, .Some(.String)) }
+            context.last = "\""
+            continue
+        }
+        if is_letter(first) {
+            push_span(mut spans, span.start, span.end, context.word(line, span))
+            context.last = "${line[span.start..span.end]}"
+            if context.last == "import" || context.last == "export" {
+                let rest = nf.domain.js_trim("${line[span.end..]}")
+                context.names = context.last == "import" || rest.starts_with("{") || rest.starts_with("type {")
+            }
+            continue
+        }
+        if span.tone == .Operator || span.tone == .Punctuation || span.tone == .Plain {
+            for at in span.start..span.end {
+                if line.byte(at) > ' ' && line.byte(at) < 0x80 { ScriptContext.mark(mut context, line, at, mut spans) }
+            }
+            continue
+        }
+        push_span(mut spans, span.start, span.end, tone_of(span.tone))
+        context.last = "${line[span.start..span.end]}"
+    }
+}

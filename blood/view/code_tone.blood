@@ -91,7 +91,7 @@ priv fn CodeLanguage.lexer_name(language: CodeLanguage) -> Option<str> {
     }
 }
 
-priv fn tone_of(tone: syntax.Tone, text: view str) -> Option<CodeTone> {
+priv fn tone_of(tone: syntax.Tone) -> Option<CodeTone> {
     match tone {
         .Keyword => .Some(.Keyword),
         .StringLit => .Some(.String),
@@ -102,15 +102,23 @@ priv fn tone_of(tone: syntax.Tone, text: view str) -> Option<CodeTone> {
         .Property => .Some(.Property),
         .Operator => .Some(.Punctuation),
         .Punctuation => .Some(.Punctuation),
-        .Constant => if text == "true" || text == "false" || text == "null" { .Some(.Keyword) } else { .None },
         _ => .None,
     }
+}
+
+priv fn push_span(mut spans: Vec<CodeSpan>, from: u64, to: u64, tone: Option<CodeTone>) {
+    let .Some(found) = tone else { return }
+    let top = spans.len()
+    if top > 0 && spans[top - 1].to == from && spans[top - 1].tone == found {
+        spans[top - 1].to = to
+    } else if to > from { spans.push(CodeSpan { from, to, tone: found }) }
 }
 
 /// The colours of each line of a text. A line over 2,000 characters is left plain.
 pub fn code_colours(lines: Vec<str>, language: CodeLanguage) -> Vec<Vec<CodeSpan>> {
     let .Some(name) = language.lexer_name() else { return [[] for _ in 0..lines.len()] }
     let lexer = syntax.start(name)
+    let script = ScriptContext { tags: language == .Tsx || language == .Jsx, types: language == .Ts || language == .Tsx }
     let found: Vec<syntax.Span> = []
     let out: Vec<Vec<CodeSpan>> = []
     for line in lines {
@@ -118,15 +126,9 @@ pub fn code_colours(lines: Vec<str>, language: CodeLanguage) -> Vec<Vec<CodeSpan
         syntax.lex_line(mut lexer, line, mut found)
         let spans: Vec<CodeSpan> = []
         if line.len() <= 2000 || nf.domain.utf16_len(line) <= 2000 {
-            for span in found {
-                let .Some(tone) = tone_of(span.tone, line[span.start..span.end]) else { continue }
-                let top = spans.len()
-                if top > 0 && spans[top - 1].to == span.start && spans[top - 1].tone == tone {
-                    spans[top - 1].to = span.end
-                } else {
-                    spans.push(CodeSpan { from: span.start, to: span.end, tone })
-                }
-            }
+            if language == .Json {
+                for span in found { push_span(mut spans, span.start, span.end, if span.tone == .Constant { .Some(.Keyword) } else { tone_of(span.tone) }) }
+            } else { colour_script(mut script, line, found, mut spans) }
         }
         out.push(spans)
     }
