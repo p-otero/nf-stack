@@ -1,17 +1,17 @@
 namespace nf
 
-/// The board page: the one an install carries in `dist/board`, else the checkout's own, built again
-/// first when it is older than its sources.
-priv fn board_template() -> str needs { std.sys.Fs, std.sys.Process } fails { nf.contracts.NfError } {
-    let root = package_root()
-    let shipped = child_path(child_path(child_path(root, "dist"), "board"), "index.html")
-    if nf.sources.path_exists(shipped) { return nf.sources.shipped_board_page(shipped)? }
-    nf.sources.checkout_board_page(root, child_path(child_path(root, "packages"), "board"))?
+/// The board's page: the one an install carries in `dist/board`, else what `node blood/web/build.mjs`
+/// leaves in the checkout.
+priv fn page_folder() -> str needs { std.sys.Fs, std.sys.Process } {
+    let shipped = shipped_page_folder()
+    if nf.sources.path_exists(shipped) { shipped } else { child_path(child_path(package_root(), "target"), "web") }
 }
 
-/// The page made in Blood: the one an install carries in `dist/blood`, else what `node blood/web/build.mjs` leaves in the checkout.
-priv fn blood_page_folder() -> str needs { std.sys.Fs, std.sys.Process } {
-    let root = package_root()
-    let shipped = child_path(child_path(root, "dist"), "blood")
-    if nf.sources.path_exists(shipped) { shipped } else { child_path(child_path(root, "target"), "web") }
+priv fn shipped_page_folder() -> str needs { std.sys.Fs, std.sys.Process } { child_path(child_path(package_root(), "dist"), "board") }
+
+/// `index.html` is the page a server gives, and `snapshot.html` the whole page in one file.
+priv fn board_template(name: str) -> str needs { std.sys.Fs, std.sys.Process } fails { nf.contracts.NfError } {
+    let folder = page_folder()
+    let remedy = if folder == shipped_page_folder() { "reinstall @p.otero/nf-stack" } else { "run 'node blood/web/build.mjs' in the NF checkout" }
+    nf.sources.read_board_page(child_path(folder, name), remedy)?
 }

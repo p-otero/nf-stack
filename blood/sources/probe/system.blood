@@ -90,7 +90,7 @@ priv fn system_answer(a: Vec<str>) -> str needs { std.sys.Env, std.sys.Fs, std.s
     if ask == "link" { return linked(a) }
     if ask == "skills" { return skill_names(a[1]) }
     if ask == "front" { return front(a[1]) }
-    if ask == "page" { return shown(try nf.sources.shipped_board_page(a[1])) }
+    if ask == "page" { return shown(try nf.sources.read_board_page(a[1], "reinstall @p.otero/nf-stack")) }
     if ask == "embed" { return nf.contracts.encode(nf.sources.render_board_snapshot(a[1], a[2])) }
     if ask == "t3" { return shown(try nf.sources.init_board_script(nf.sources.BoardScriptOptions { root: a[1].clone(), command: a[2].clone(), port: (std.num.parse_u64(a[3]) ?? 0).to_u16(), prefix: a[4].clone() })) }
     if ask == "text" { return file_text(a[1]) }

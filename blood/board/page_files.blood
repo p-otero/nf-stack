@@ -1,9 +1,6 @@
-/// The board's page made in Blood, beside the one made with React: a folder of files that is read at each
-/// request, so a page built again needs no other server.
+/// The board's page: a folder of files that is read at each request, so a page built again needs no
+/// other server. Its first file goes with the server's token, so it is read when the server starts.
 namespace nf.board
-
-pub const BLOOD_PAGE: str = "/blood"
-priv const PAGE_FILE: str = "index.html"
 
 /// The page draws in a canvas from WebAssembly, and its controls are placed with inline styles.
 priv const PAGE_POLICY: str = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
@@ -33,26 +30,24 @@ priv fn is_page_file(name: str) -> bool {
     true
 }
 
-/// The answer to a path under `/blood`, or none when it is another's.
-priv fn blood_reply(ask: Ask, site: Site, path: str) -> Option<Reply> needs { std.sys.Fs } {
-    if path == BLOOD_PAGE { return .Some(Reply { status: 308, headers: [header("Location", "$BLOOD_PAGE/")] }) }
-    if !path.starts_with("$BLOOD_PAGE/") { return .None }
-    let name = "${path[BLOOD_PAGE.len() + 1..]}"
-    if name == "" {
-        let template: Option<str> = try std.sys.Fs.read_text(child_path(site.blood_page, PAGE_FILE))
-        let .Some(page) = template else { return .Some(reply_error(ask, 404, "the Blood page is not built: there is no $PAGE_FILE in ${site.blood_page}")) }
-        return .Some(Reply {
-            status: 200,
-            headers: [header("Content-Type", "text/html; charset=utf-8"), header("Cache-Control", "no-store"), header("Content-Security-Policy", PAGE_POLICY)],
-            body: text_bytes(live_page(page, site.token)),
-        })
+priv fn page_reply(site: Site) -> Reply {
+    Reply {
+        status: 200,
+        headers: [header("Content-Type", "text/html; charset=utf-8"), header("Cache-Control", "no-store"), header("Content-Security-Policy", PAGE_POLICY)],
+        body: text_bytes(site.page),
     }
-    let kind = page_file_type(name)
-    let bytes: Option<Vec<u8>> = if kind is .Some(_) && is_page_file(name) { try std.sys.Fs.read(child_path(site.blood_page, name)) } else { .None }
-    let .Some(found) = move bytes else { return .Some(reply_error(ask, 404, "'$path' is not a file of the Blood page")) }
+}
+
+/// A file of the page, or none when the path is another's.
+priv fn page_file_reply(ask: Ask, site: Site, path: str) -> Option<Reply> needs { std.sys.Fs } {
+    let name = "${path[1..]}"
+    let .Some(kind) = page_file_type(name) else { return .None }
+    if !is_page_file(name) { return .None }
+    let bytes: Option<Vec<u8>> = try std.sys.Fs.read(child_path(site.page_folder, name))
+    let .Some(found) = move bytes else { return .None }
     let etag = "\"${bytes_hex(found.view_of())}\""
     if matches_etag(ask, etag) { return .Some(not_modified(etag)) }
-    let headers: Vec<Header> = [header("Content-Type", kind ?? ""), header("Cache-Control", "no-cache"), header("ETag", etag), header("Vary", "Accept-Encoding")]
+    let headers: Vec<Header> = [header("Content-Type", kind), header("Cache-Control", "no-cache"), header("ETag", etag), header("Vary", "Accept-Encoding")]
     if !accepts_gzip(ask) { return .Some(Reply { status: 200, headers, body: move found }) }
     headers.push(header("Content-Encoding", "gzip"))
     .Some(Reply { status: 200, headers, body: std.compress.gzip.compress(found.view_of()) })

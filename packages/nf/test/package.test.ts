@@ -16,8 +16,9 @@ const cli = manifest(join(PACKAGES, "cli", "package.json"));
 describe("the published package", () => {
   test("is the scoped @p.otero/nf-stack with the nf bin", () => {
     expect(shipped["name"]).toBe("@p.otero/nf-stack");
-    expect(shipped["bin"]).toEqual({ nf: "./bin/nf.js" });
-    expect(shipped["engines"]).toEqual({ node: ">=24.13" });
+    expect(shipped["bin"]).toEqual({ nf: "./bin/nf.exe" });
+    expect(shipped["os"]).toEqual(["win32"]);
+    expect(shipped["cpu"]).toEqual(["x64"]);
     expect(shipped["publishConfig"]).toEqual({ access: "public", provenance: true });
     expect(shipped["repository"]).toEqual({
       type: "git",
@@ -37,9 +38,10 @@ describe("the published package", () => {
     ]);
   });
 
-  test("depends on the native modules the bundle leaves external", () => {
-    expect(shipped["dependencies"]).toEqual({ sharp: "0.35.5" });
-    expect(Object.keys(shipped)).not.toContain("devDependencies");
+  test("needs nothing else, not even Node", () => {
+    for (const name of ["engines", "dependencies", "devDependencies"]) {
+      expect(Object.keys(shipped)).not.toContain(name);
+    }
   });
 
   test("installs nothing that needs Bun", () => {
@@ -48,7 +50,8 @@ describe("the published package", () => {
 
   test("reports the workspace version, so nf --version and the tag agree", () => {
     expect(shipped["version"]).toBe(cli["version"]);
-    expect(cli["engines"]).toEqual(shipped["engines"]);
+    const program = readFileSync(join(ROOT, "blood", "cli", "version.blood"), "utf8");
+    expect(program).toContain(`"${String(shipped["version"])}"`);
   });
 
   test("keeps every other workspace package private", () => {
