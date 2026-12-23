@@ -319,4 +319,17 @@ describe("draining", () => {
       }
     expect(states.length > 0 && later.length > 0).toBe(true);
   });
+
+  test("one row alone, never tried, tried, being sent and with a later clock", async () => {
+    for (const kind of ["notice", "message"]) {
+      const own = await lab();
+      const { id } = await own[kind]("alone");
+      const table = `coordinator_${kind}s`;
+      for (const state of ["pending", "failed", "sending"])
+        for (const age of [0, 20_000, -45_000]) {
+          await own.f.sql(`UPDATE ${table} SET state = ?, tries = 1, error_kind = ?, updated_at = ? WHERE id = ?`, state, state === "failed" ? "unreachable" : null, ago(age), id);
+          await attempted(own.f, core.outboxWait());
+        }
+    }
+  });
 });

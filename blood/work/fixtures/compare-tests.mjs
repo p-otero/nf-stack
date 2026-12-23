@@ -12,17 +12,17 @@ const probe = resolve(process.argv[2]);
 
 /** Each file, how many processes share its tests and which tests; the slowest go first. */
 const FILES = [
+  ["cli/deliver", 6],
+  ["cli/ui", 7],
   ["cli/smoke", 4, "^nf CLI under node"],
   // The tests of these groups build on each other.
   ["cli/smoke", 1, "^task and attempt lifecycle"],
   ["cli/smoke", 1, "^(?!nf CLI under node|task and attempt lifecycle)"],
   ["cli/review", 4],
   ["cli/reconcile", 4],
-  ["cli/attempt-route", 3],
-  ["cli/deliver", 4],
-  ["cli/ui", 5],
+  ["cli/attempt-route", 4],
   ["core/review-decision", 4],
-  ["core/ui-review", 3],
+  ["core/ui-review", 4],
   ["cli/limits", 2],
   ["cli/reuse", 1],
   ["cli/notice", 1],
