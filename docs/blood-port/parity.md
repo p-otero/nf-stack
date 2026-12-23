@@ -111,7 +111,7 @@ ejecutarlo aquí.
 | 40 | `pkg/ui` no tiene papeles de accesibilidad de opción, aviso, estado ni grupo | Un lector de pantalla no anuncia los errores ni las opciones de Inbox como tales | En el navegador, por ver con la capa de texto | Probado |
 | 41 | El foco que mueve el programa se pinta como si fuera del teclado | Una pestaña queda algo más clara después de pulsarla | Por ver en el repaso final | Probado |
 | 42 | `pkg/ui` no pinta bordes discontinuos ni el brillo superior de las tarjetas | Tarjetas de aviso con borde continuo | Aceptarlo, o dibujar el borde con `nf.page.drawing` | Probado |
-| 43 | El navegador pinta las sombras el doble de fuertes que la ventana | Inbox usa un valor intermedio | Por ver: corregirlo en `blood/web` | Probado |
+| 43 | La ventana pinta más claros los fondos translúcidos y las sombras; el navegador coincide con React | El fondo tras un diálogo es 188 en la ventana y 128 en React | Por decidir en el repaso final: cambia capturas ya aprobadas | Probado |
 | 44 | `pkg/ui` no tiene cifras de ancho fijo, separación entre letras ni expansión de sombras | Columnas de números de Telemetry algo menos alineadas | Aceptarlo | Probado |
 
 Dos puntos no son huecos de Blood, pero cambian con un binario nativo:
@@ -171,7 +171,7 @@ Hora local del 2026-12-23. La espera se cuenta aparte.
 | 3d. Tokens, piezas compartidas, Table y Backlog | 11:42 | 12:48 | 66 min | Un subagente Opus |
 | 3e. Texto y dibujos en el navegador, y ventana nativa | 11:42 | 13:03 | 81 min | Un subagente Opus |
 | 3f. Inbox | 12:53 | 13:42 | 49 min | Un subagente Opus |
-| 3g. Detalle de tarea | 12:52 | | | Un subagente Opus |
+| 3g. Detalle de tarea y diálogos de revisión | 12:53 | 14:18 | 74 min | Un subagente Opus. Sin contar una pausa de 11 min |
 | 3h. Tablero con muchas tarjetas y foco | 12:52 | | | El agente de 3d |
 | 3i. Git | 13:09 | | | Un subagente Opus |
 | 3j. Telemetry | 13:09 | 13:54 | 45 min | Un subagente Opus |
@@ -186,6 +186,9 @@ Hora local del 2026-12-23. La espera se cuenta aparte.
 - Pestaña con foco tras pulsarla, sombras del navegador y bordes discontinuos (huecos 41, 42 y 43).
 - Telemetry: fechas en UTC hasta que el anfitrión dé la zona horaria, y «hace X» sin avanzar solo.
 - El anillo del foco no sale en el navegador tras el primer tabulador, solo tras otra tecla.
+- En el navegador, el tabulador no llega a los controles fuera de la vista del detalle. En la ventana sí.
+- Location del detalle enseña todas las etapas. En React no sale por un fallo: `nf` no le pasa las etapas. Se queda así.
+- Quitar `Approve`, `Reject`, `NotifyAgain` y `Ask.Reject`, que la página ya no usa.
 - Las filas de la tabla de Telemetry se anuncian como botones y no hacen nada.
 
 ## Mediciones frente a la 0.7.1

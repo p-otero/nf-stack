@@ -131,6 +131,8 @@ Comprobado con `blood 0.0.19` en Windows:
 - `v.style(...)` o `v.scope_id()` dentro de un bloque anidado que también captura se rechaza: calcúlalo antes.
 - `assert .Some(x) == y` no se analiza: escribe `assert y == Option<T>.Some(x)`.
 - Los enteros no tienen `.min` ni `.max`: usa `std.num`.
+- `str` no tiene `.bytes()`: corta con `texto[a..b]`.
+- Un estado de tarea o intento no válido en un fixture impide cargar el tablero entero, sin error.
 - Compilar encima de un `.exe` que está en marcha falla con `errno 13`.
 - Un trait de un paquete no se puede implementar para un tipo de otro: usa un envoltorio.
 - `scope` es palabra reservada.
