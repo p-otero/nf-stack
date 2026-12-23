@@ -49,6 +49,9 @@ Algunas reglas salen en más de una lista, así que los totales no se pueden sum
 | El detalle de una tarea pasa de diálogo a pantalla propia, pero después de migrar | Pablo |
 | El store se escribe contra `sql.Db`: `winsqlite3` en Windows, `bsqlite` en macOS y Linux | Propuesta del port |
 | Las rarezas actuales se conservan, aunque parezcan errores, y se anotan | Propuesta del port |
+| El aspecto de Tasks en Blood queda aprobado (2026-12-23) | Pablo |
+| Radio y densidad son tokens, como en Eskais UI. Appearance gana una opción para las esquinas | Pablo pidió conservar los tokens |
+| El navegador lleva una capa de texto real para seleccionar, copiar y buscar: T3 Code abre NF en su navegador | Coordinador |
 
 ## Después de la paridad: git local
 
@@ -148,7 +151,9 @@ Hora local del 2026-12-23. La espera se cuenta aparte.
 | 3a2. Lógica del front sin pantalla | 08:02 | 09:15 | 73 min | Un subagente Opus. 117 tests |
 | 3b. Front: marco y Tasks | 06:57 | 08:10 | 73 min | Un subagente Opus. Ventana nativa y navegador |
 | 3c. Datos del tablero y `nf serve` | 09:22 | | | Un subagente Opus |
-| 3d. Demás pantallas | | | | Esperan el visto bueno del aspecto |
+| 3d. Tokens, piezas compartidas, Table y Backlog | 11:42 | | | Un subagente Opus |
+| 3e. Texto y dibujos en el navegador, y ventana nativa | 11:42 | | | Un subagente Opus |
+| 3f. Detalle, Inbox, Git y Telemetry | | | | Después de 3d y 3e |
 | 4. Tests y mediciones | | | | |
 
 ## Mediciones frente a la 0.7.1
