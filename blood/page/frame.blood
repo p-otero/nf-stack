@@ -2,9 +2,7 @@
 namespace nf.page
 
 pub const WIDE: f32 = 768.0
-pub const TOPBAR: f32 = 53.0
-priv const SIDEBAR: f32 = 256.0
-priv const RAIL: f32 = 52.0
+priv const TOUCH: f32 = 44.0
 priv const BOTTOM_BAR: f32 = 57.0
 priv const REGULAR: u8 = metrics.REGULAR
 priv const MEDIUM: u8 = metrics.MEDIUM
@@ -13,21 +11,24 @@ priv const GROUPS: [(str, [Screen; 2], u64); 3] = [
     ("Work", [.Tasks, .Inbox], 2u64), ("Code", [.Git, .Git], 1u64), ("Insights", [.Telemetry, .Telemetry], 1u64),
 ]
 
-pub fn sidebar_width(s: State) -> f32 { if s.rail { RAIL } else { SIDEBAR } }
+pub fn sidebar_width(s: State, sp: theme.Space) -> f32 { if s.rail { sp.rail() } else { sp.sidebar } }
 
 priv fn waiting_words(count: u64) -> str { "$count waiting" }
 
 priv fn brand_mark(mut v: ui.View<Msg>, t: theme.Theme) {
-    let badge = v.style(ui.Style { bg: .Some(t.primary), radius: 16.0 })
-    v.row("mark", ui.Box { w: .Fixed(32.0), h: .Fixed(32.0), align: .Center, justify: .Center, style: badge }) { mut v =>
+    let side = t.space.control_small
+    let badge = v.style(ui.Style { bg: .Some(t.primary), radius: t.shape.control_at(side) })
+    v.row("mark", ui.Box { w: .Fixed(side), h: .Fixed(side), align: .Center, justify: .Center, style: badge }) { mut v =>
         controls.glyph(mut v, "layers", icon.LAYERS, 16.0, t.primary_ink)
     }
 }
 
 priv fn brand_words(mut v: ui.View<Msg>, name: str, t: theme.Theme, room: f32) {
-    v.col("words", ui.Box { w: .Fill, h: .Fixed(36.0) }) { mut v =>
-        controls.clipped(mut v, "name", name, 14.0, metrics.SEMIBOLD, t.ink, 20.0, room)
-        controls.line(mut v, "app", "NF-Stack", 12.0, REGULAR, t.quiet, 16.0)
+    let body = t.space.body
+    let caption = t.space.caption
+    v.col("words", ui.Box { w: .Fill, h: .Fixed(body.line + caption.line) }) { mut v =>
+        controls.clipped(mut v, "name", name, body.size, metrics.SEMIBOLD, t.ink, body.line, room)
+        controls.line(mut v, "app", "NF-Stack", caption.size, REGULAR, t.quiet, caption.line)
     }
 }
 
@@ -36,16 +37,17 @@ pub fn brand(mut v: ui.View<Msg>, s: State, t: theme.Theme, base: ui.Color, w: f
     let name = s.project_name() ?? s.project.clone() ?? "All projects"
     let hit = v.scope_id().child("brand").child("hit")
     let flags = if s.overlay == overlay { ui.EXPANDED } else { 0u8 }
-    let round = if small { 17.5 } else { h / 2.0 }
+    let sp = t.space
+    let round = t.shape.control_at(h.min(w))
     let skin = if s.overlay == overlay { controls.Skin { fill: t.hover(base), hover: t.hover(base), radius: round } } else { controls.Skin.ghost(t, base, round) }
     controls.pressable(mut v, "brand", "Project: $name", w, h, skin, .Open(overlay, hit, projects_landing(s)), flags) { mut v =>
-        controls.gap_w(mut v, "lead", if small { 1.5 } else { 6.0 })
+        controls.gap_w(mut v, "lead", if small { (w - sp.control_small) / 2.0 } else { sp.inline })
         brand_mark(mut v, t)
         if !small {
-            controls.gap_w(mut v, "gap", 8.0)
-            brand_words(mut v, name, t, w - 76.0)
+            controls.gap_w(mut v, "gap", sp.items)
+            brand_words(mut v, name, t, w - sp.control_small - 16.0 - 2.0 * (sp.inline + sp.items))
             controls.glyph(mut v, "arrows", icon.CHEVRONS_UP_DOWN, 16.0, t.quiet)
-            controls.gap_w(mut v, "trail", 6.0)
+            controls.gap_w(mut v, "trail", sp.inline)
         }
     }
 }
@@ -56,33 +58,35 @@ priv fn nav_item(mut v: ui.View<Msg>, s: State, t: theme.Theme, base: ui.Color, 
     let label = screen_label(screen)
     let name = if waiting > 0u64 { "$label, ${waiting_words(waiting)}" } else { "$label" }
     let skin = if current {
-        controls.Skin { fill: t.current(base), hover: t.current(base), edge: .Some(t.current_edge(base)), radius: h / 2.0 }
+        controls.Skin { fill: t.current(base), hover: t.current(base), edge: .Some(t.current_edge(base)), radius: t.shape.control_at(h) }
     } else {
-        controls.Skin.ghost(t, base, h / 2.0)
+        controls.Skin.ghost(t, base, t.shape.control_at(h))
     }
     let flags = ui.SELECTABLE | (if current { ui.SELECTED } else { 0u8 })
+    let sp = t.space
     controls.pressable(mut v, label, name, w, h, skin, .Go(screen), flags) { mut v =>
-        controls.gap_w(mut v, "lead", if words { 10.0 } else { (w - 16.0) / 2.0 })
+        controls.gap_w(mut v, "lead", if words { sp.item_pad_x } else { (w - 16.0) / 2.0 })
         controls.glyph(mut v, "icon", screen_icon(screen), 16.0, t.ink)
         if words {
-            controls.gap_w(mut v, "gap", 6.0)
-            controls.line(mut v, "text", label, 14.0, if current { MEDIUM } else { REGULAR }, t.ink, 20.0)
+            controls.gap_w(mut v, "gap", sp.inline)
+            controls.line(mut v, "text", label, sp.body.size, if current { MEDIUM } else { REGULAR }, t.ink, sp.body.line)
             v.spacer("rest", .Fill, .Fixed(1.0))
-            if waiting > 0u64 { controls.line(mut v, "waiting", "$waiting", 12.0, REGULAR, t.ink, 16.0) }
-            controls.gap_w(mut v, "trail", 10.0)
+            if waiting > 0u64 { controls.line(mut v, "waiting", "$waiting", sp.caption.size, REGULAR, t.ink, sp.caption.line) }
+            controls.gap_w(mut v, "trail", sp.item_pad_x)
         }
     }
 }
 
 /// The three groups of screens, in the sidebar and in the drawer.
 pub fn navigation(mut v: ui.View<Msg>, s: State, t: theme.Theme, base: ui.Color, w: f32, item: f32, words: bool) {
-    v.col("nav", ui.Box { w: .Fixed(w), h: .Hug, gap: 16.0 }) { mut v =>
+    let sp = t.space
+    v.col("nav", ui.Box { w: .Fixed(w), h: .Hug, gap: sp.group }) { mut v =>
         for (title, screens, count) in GROUPS {
-            v.col(title, ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+            v.col(title, ui.Box { w: .Fill, h: .Hug, gap: sp.inline }) { mut v =>
                 if words {
-                    v.row("title", ui.Box { w: .Fill, h: .Fixed(16.0) }) { mut v =>
-                        controls.gap_w(mut v, "lead", 10.0)
-                        controls.line(mut v, "text", title, 12.0, MEDIUM, t.quiet, 16.0)
+                    v.row("title", ui.Box { w: .Fill, h: .Fixed(sp.caption.line) }) { mut v =>
+                        controls.gap_w(mut v, "lead", sp.item_pad_x)
+                        controls.line(mut v, "text", title, sp.caption.size, MEDIUM, t.quiet, sp.caption.line)
                     }
                 }
                 v.col("items", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
@@ -94,15 +98,16 @@ pub fn navigation(mut v: ui.View<Msg>, s: State, t: theme.Theme, base: ui.Color,
 }
 
 priv fn sidebar(mut v: ui.View<Msg>, s: State, t: theme.Theme) {
-    let w = sidebar_width(s)
+    let sp = t.space
+    let w = sidebar_width(s, sp)
     let side = v.style(ui.Style { bg: .Some(t.sidebar) })
     v.row("sidebar", ui.Box { w: .Fixed(w), h: .Fill, style: side }) { mut v =>
-        let pad = v.style(ui.Style { pad: ui.Insets.all(8.0) })
-        v.col("inside", ui.Box { w: .Fixed(w - 1.0), h: .Fill, gap: 16.0, style: pad }) { mut v =>
-            let inner = w - 17.0
-            brand(mut v, s, t, t.sidebar, inner, 40.0, s.rail, .Projects)
+        let pad = v.style(ui.Style { pad: ui.Insets.all(sp.items) })
+        v.col("inside", ui.Box { w: .Fixed(w - 1.0), h: .Fill, gap: sp.group, style: pad }) { mut v =>
+            let inner = w - 1.0 - 2.0 * sp.items
+            brand(mut v, s, t, t.sidebar, inner, sp.control_large, s.rail, .Projects)
             v.scroll("screens", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-                navigation(mut v, s, t, t.sidebar, inner, 36.0, !s.rail)
+                navigation(mut v, s, t, t.sidebar, inner, sp.control, !s.rail)
             }
         }
         v.rect("edge", ui.Box { w: .Fixed(1.0), h: .Fill, style: v.style(ui.Style { bg: .Some(t.edge_on(t.sidebar)) }) })
@@ -111,57 +116,61 @@ priv fn sidebar(mut v: ui.View<Msg>, s: State, t: theme.Theme) {
 }
 
 priv fn key_cap(mut v: ui.View<Msg>, words: str, t: theme.Theme) {
-    let key = v.style(ui.Style { bg: .Some(t.muted), border_w: 1.0, border: .Some(t.edge_on(t.muted)), radius: 10.0 })
-    v.row("key", ui.Box { w: .Fixed(metrics.width(words, 12.0, MEDIUM) + 18.0), h: .Fixed(20.0), align: .Center, justify: .Center, style: key }) { mut v =>
+    let key = v.style(ui.Style { bg: .Some(t.muted), border_w: 1.0, border: .Some(t.edge_on(t.muted)), radius: t.shape.key_at(20.0) })
+    v.row("key", ui.Box { w: .Fixed(metrics.width(words, 12.0, MEDIUM) + 2.0 * t.space.chip_pad + 2.0), h: .Fixed(20.0), align: .Center, justify: .Center, style: key }) { mut v =>
         controls.line(mut v, "text", words, 12.0, MEDIUM, t.quiet, 16.0)
     }
 }
 
 priv fn search_pill(mut v: ui.View<Msg>, t: theme.Theme, w: f32) {
     let hit = v.scope_id().child("search").child("hit")
-    controls.pressable(mut v, "search", "Search", w, 36.0, controls.Skin.outline(t, t.page, 18.0), .Open(.Palette, hit, palette_field()), 0u8) { mut v =>
-        controls.gap_w(mut v, "lead", 15.0)
+    let sp = t.space
+    controls.pressable(mut v, "search", "Search", w, sp.control, controls.Skin.outline(t, t.page, t.shape.control_at(sp.control)), .Open(.Palette, hit, palette_field()), 0u8) { mut v =>
+        controls.gap_w(mut v, "lead", sp.control_pad + 1.0)
         controls.glyph(mut v, "icon", icon.SEARCH, 16.0, t.quiet)
-        controls.gap_w(mut v, "gap", 6.0)
+        controls.gap_w(mut v, "gap", sp.inline)
         controls.line(mut v, "text", "Search", 14.0, MEDIUM, t.quiet, 20.0)
         v.spacer("rest", .Fill, .Fixed(1.0))
         key_cap(mut v, "Ctrl+K", t)
-        controls.gap_w(mut v, "trail", 15.0)
+        controls.gap_w(mut v, "trail", sp.control_pad + 1.0)
     }
 }
 
 priv fn opener(mut v: ui.View<Msg>, s: State, t: theme.Theme, key: str, label: str, mark: str, overlay: Overlay, landing: ui.Id) {
     let hit = v.scope_id().child(key).child("hit")
+    let side = t.space.control
+    let round = t.shape.control_at(side)
     let flags = if s.overlay == overlay { ui.EXPANDED } else { 0u8 }
     let skin = if s.overlay == overlay {
-        controls.Skin { fill: t.hover(t.page), hover: t.hover(t.page), radius: 18.0 }
+        controls.Skin { fill: t.hover(t.page), hover: t.hover(t.page), radius: round }
     } else {
-        controls.Skin.ghost(t, t.page, 18.0)
+        controls.Skin.ghost(t, t.page, round)
     }
-    controls.icon_button(mut v, key, label, mark, 36.0, t.ink, skin, .Open(overlay, hit, landing), flags)
+    controls.icon_button(mut v, key, label, mark, side, t.ink, skin, .Open(overlay, hit, landing), flags)
 }
 
 priv fn topbar(mut v: ui.View<Msg>, s: State, t: theme.Theme, w: f32, wide: bool) {
-    v.col("topbar", ui.Box { w: .Fill, h: .Fixed(TOPBAR) }) { mut v =>
-        let side = if wide { 16.0 } else { 8.0 }
-        let pad = v.style(ui.Style { pad: ui.Insets { left: side, right: side, top: 8.0, bottom: 8.0 } })
-        v.row("bar", ui.Box { w: .Fill, h: .Fixed(TOPBAR - 1.0), align: .Center, style: pad }) { mut v =>
+    let sp = t.space
+    v.col("topbar", ui.Box { w: .Fill, h: .Fixed(sp.topbar()) }) { mut v =>
+        let side = if wide { sp.group } else { sp.items }
+        let pad = v.style(ui.Style { pad: ui.Insets { left: side, right: side, top: sp.items, bottom: sp.items } })
+        v.row("bar", ui.Box { w: .Fill, h: .Fixed(sp.topbar() - 1.0), align: .Center, style: pad }) { mut v =>
             if wide {
-                let third = (w - 64.0) / 3.0
+                let third = (w - 4.0 * sp.group) / 3.0
                 let pill = third.min(384.0)
-                v.row("lead", ui.Box { w: .Fixed(third + 16.0 + (third - pill) / 2.0), h: .Fixed(36.0) }) { mut v =>
+                v.row("lead", ui.Box { w: .Fixed(third + sp.group + (third - pill) / 2.0), h: .Fixed(sp.control) }) { mut v =>
                     let label = if s.rail { "Expand sidebar" } else { "Collapse sidebar" }
-                    controls.icon_button(mut v, "side", label, icon.PANEL_LEFT, 36.0, t.ink, controls.Skin.ghost(t, t.page, 18.0), .Rail)
+                    controls.icon_button(mut v, "side", label, icon.PANEL_LEFT, sp.control, t.ink, controls.Skin.ghost(t, t.page, t.shape.control_at(sp.control)), .Rail)
                 }
                 search_pill(mut v, t, pill)
                 v.spacer("rest", .Fill, .Fixed(1.0))
             } else {
                 opener(mut v, s, t, "side", "Open navigation", icon.PANEL_LEFT, .Drawer, ui.Id.none())
-                controls.gap_w(mut v, "gap", 8.0)
-                brand(mut v, s, t, t.page, (w - 24.0) / 2.0, 36.0, false, .Projects)
+                controls.gap_w(mut v, "gap", sp.items)
+                brand(mut v, s, t, t.page, (w - 3.0 * sp.items) / 2.0, sp.control, false, .Projects)
                 v.spacer("rest", .Fill, .Fixed(1.0))
                 opener(mut v, s, t, "search", "Search", icon.SEARCH, .Palette, palette_field())
-                controls.gap_w(mut v, "gap-2", 8.0)
+                controls.gap_w(mut v, "gap-2", sp.items)
             }
             opener(mut v, s, t, "appearance", "Appearance", icon.MONITOR, .Appearance, ui.Id.none())
         }
@@ -176,14 +185,14 @@ priv fn bottom_item(mut v: ui.View<Msg>, s: State, t: theme.Theme, screen: Scree
     let label = screen_label(screen)
     let name = if waiting > 0u64 { "$label, ${waiting_words(waiting)}" } else { "$label" }
     let flags = ui.SELECTABLE | (if current { ui.SELECTED } else { 0u8 })
-    v.stack(label, ui.Box { w: .Fixed(w), h: .Fixed(56.0) }) { mut v =>
-        v.button_box("hit", name, .Fill, .Fill, v.style(controls.Skin { fill: t.page, hover: t.page, radius: 12.0 }.style()), .Go(screen))
+    v.stack(label, ui.Box { w: .Fixed(w), h: .Fixed(BOTTOM_BAR - 1.0) }) { mut v =>
+        v.button_box("hit", name, .Fill, .Fill, v.style(controls.Skin { fill: t.page, hover: t.page, radius: t.shape.control_at(BOTTOM_BAR - 1.0) }.style()), .Go(screen))
         v.describe(flags, "")
         v.col("face", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
             v.decorative()
-            controls.gap_h(mut v, "top", 6.0)
-            v.stack("mark", ui.Box { w: .Fixed(56.0), h: .Fixed(32.0) }) { mut v =>
-                let pill = v.style(ui.Style { bg: .Some(if current { t.muted } else { t.page }), radius: 16.0 })
+            controls.gap_h(mut v, "top", (BOTTOM_BAR - 13.0 - t.space.control_small) / 2.0)
+            v.stack("mark", ui.Box { w: .Fixed(56.0), h: .Fixed(t.space.control_small) }) { mut v =>
+                let pill = v.style(ui.Style { bg: .Some(if current { t.muted } else { t.page }), radius: theme.circle(t.space.control_small) })
                 v.row("pill", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: pill }) { mut v =>
                     controls.glyph(mut v, "icon", screen_icon(screen), 20.0, if current { t.ink } else { t.quiet })
                 }
@@ -192,7 +201,7 @@ priv fn bottom_item(mut v: ui.View<Msg>, s: State, t: theme.Theme, screen: Scree
                     let bw = metrics.width(count, 11.0, MEDIUM) + 16.0
                     v.row("badge", ui.Box { w: .Fill, h: .Fixed(16.0) }) { mut v =>
                         controls.gap_w(mut v, "lead", 34.0)
-                        let red = v.style(ui.Style { bg: .Some(t.tint(.Destructive).solid), radius: 8.0 })
+                        let red = v.style(ui.Style { bg: .Some(t.tint(.Destructive).solid), radius: theme.circle(16.0) })
                         v.row("count", ui.Box { w: .Fixed(bw), h: .Fixed(16.0), align: .Center, justify: .Center, style: red }) { mut v =>
                             controls.line(mut v, "text", count, 11.0, MEDIUM, if t.dark { t.page } else { t.primary_ink }, 16.0)
                         }
@@ -216,36 +225,33 @@ priv fn bottom_bar(mut v: ui.View<Msg>, s: State, t: theme.Theme, w: f32) {
     }
 }
 
-priv fn heading(mut v: ui.View<Msg>, t: theme.Theme, text: str) {
-    controls.line(mut v, "title", text, 24.0, metrics.DISPLAY, t.ink, 28.0)
-}
-
-priv fn skeleton(mut v: ui.View<Msg>, t: theme.Theme, key: str, w: ui.Sizing, h: f32, radius: f32) {
-    v.rect(key, ui.Box { w, h: .Fixed(h), style: v.style(ui.Style { bg: .Some(t.bone()), radius }) })
+priv fn skeleton(mut v: ui.View<Msg>, t: theme.Theme, key: str, w: ui.Sizing, h: f32) {
+    v.rect(key, ui.Box { w, h: .Fixed(h), style: v.style(ui.Style { bg: .Some(t.bone()), radius: t.shape.control_at(h) }) })
     v.decorative()
 }
 
 priv fn loading(mut v: ui.View<Msg>, t: theme.Theme, w: f32) {
-    v.col("loading", ui.Box { w: .Fill, h: .Hug, gap: 24.0, style: v.style(ui.Style { pad: ui.Insets.all(24.0) }) }) { mut v =>
+    v.col("loading", ui.Box { w: .Fill, h: .Hug, gap: t.space.section, style: v.style(ui.Style { pad: ui.Insets.all(t.space.section) }) }) { mut v =>
         v.stack("top", ui.Box { w: .Fixed(208.0), h: .Fixed(32.0) }) { mut v =>
             v.text_box("busy", "Loading the board", .Fixed(1.0), .Fixed(1.0), v.style(ui.Style { color: .Some(ui.Color.clear()), skip_text_measure: true }))
-            skeleton(mut v, t, "title", .Fixed(208.0), 32.0, 16.0)
+            skeleton(mut v, t, "title", .Fixed(208.0), 32.0)
         }
         skeleton_columns(mut v, t, w)
     }
 }
 
 priv fn skeleton_columns(mut v: ui.View<Msg>, t: theme.Theme, w: f32) {
-    v.col("columns", ui.Box { w: .Fill, h: .Hug, gap: 16.0 }) { mut v =>
+    let gap = t.space.group
+    v.col("columns", ui.Box { w: .Fill, h: .Hug, gap }) { mut v =>
         let count: u64 = if w >= WIDE { 3u64 } else { 1u64 }
-        let column = (w - 48.0 - 16.0 * (count - 1u64).to_f32()) / count.to_f32()
+        let column = (w - 2.0 * t.space.section - gap * (count - 1u64).to_f32()) / count.to_f32()
         for at in 0..3u64 / count {
-            v.row_at("row", at, ui.Box { w: .Fill, h: .Hug, gap: 16.0 }) { mut v =>
+            v.row_at("row", at, ui.Box { w: .Fill, h: .Hug, gap }) { mut v =>
                 for i in 0..count {
-                    v.col_at("column", i, ui.Box { w: .Fixed(column), h: .Hug, gap: 8.0 }) { mut v =>
-                        skeleton(mut v, t, "head", .Fixed(128.0), 32.0, 16.0)
-                        skeleton(mut v, t, "first", .Fill, 80.0, 32.0)
-                        skeleton(mut v, t, "second", .Fill, 80.0, 32.0)
+                    v.col_at("column", i, ui.Box { w: .Fixed(column), h: .Hug, gap: t.space.items }) { mut v =>
+                        skeleton(mut v, t, "head", .Fixed(128.0), 32.0)
+                        skeleton(mut v, t, "first", .Fill, 80.0)
+                        skeleton(mut v, t, "second", .Fill, 80.0)
                     }
                 }
             }
@@ -254,21 +260,22 @@ priv fn skeleton_columns(mut v: ui.View<Msg>, t: theme.Theme, w: f32) {
 }
 
 priv fn failed(mut v: ui.View<Msg>, t: theme.Theme, why: str, w: f32) {
-    let room = (w - 48.0).min(480.0)
-    v.col("failed", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 16.0 }) { mut v =>
-        v.col("words", ui.Box { w: .Fixed(room), h: .Hug, gap: 6.0, align: .Center }) { mut v =>
-            controls.line(mut v, "title", "The board could not load", 18.0, metrics.SEMIBOLD, t.ink, 24.0)
+    let sp = t.space
+    let room = (w - 2.0 * sp.section).min(480.0)
+    v.col("failed", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: sp.group }) { mut v =>
+        v.col("words", ui.Box { w: .Fixed(room), h: .Hug, gap: sp.inline, align: .Center }) { mut v =>
+            controls.line(mut v, "title", "The board could not load", sp.title.size, metrics.SEMIBOLD, t.ink, sp.title.line)
             let lines = metrics.wrap(why, 14.0, REGULAR, room, 4u64)
             for i in 0..lines.len() { controls.line(mut v, "why$i", lines[i], 14.0, REGULAR, t.quiet, 20.0) }
         }
-        controls.text_button(mut v, "retry", "Retry", "Retry", 36.0, 14.0, t.ink, controls.Skin.outline(t, t.page, 18.0), .Retry)
+        controls.text_button(mut v, "retry", "Retry", "Retry", sp.control, sp.control_pad, t.ink, controls.Skin.outline(t, t.page, t.shape.control_at(sp.control)), .Retry)
     }
 }
 
 priv fn unported(mut v: ui.View<Msg>, t: theme.Theme, label: str) {
-    v.col("unported", ui.Box { w: .Fill, h: .Hug, gap: 16.0, style: v.style(ui.Style { pad: ui.Insets.all(24.0) }) }) { mut v =>
+    v.col("unported", ui.Box { w: .Fill, h: .Hug, gap: t.space.group, style: v.style(ui.Style { pad: ui.Insets.all(t.space.section) }) }) { mut v =>
         controls.gap_h(mut v, "lift", 4.0)
-        heading(mut v, t, label)
+        controls.heading(mut v, "title", label, t)
         controls.line(mut v, "words", "This screen is not in Blood yet.", 14.0, REGULAR, t.quiet, 20.0)
     }
 }
@@ -288,7 +295,7 @@ priv fn content(mut v: ui.View<Msg>, s: State, t: theme.Theme, w: f32) {
 
 /// Draws the page for the window it gets; everything it shows comes from `s`.
 pub fn draw(s: State, mut v: ui.View<Msg>) {
-    let t = theme.Theme.of(s.dark())
+    let t = s.theme()
     let w = v.width()
     let wide = w >= WIDE
     v.stack("nf", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(t.page) }) }) { mut v =>
@@ -305,7 +312,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         select_backdrop(mut v, s)
         v.row("shell", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             if wide { sidebar(mut v, s, t) }
-            let room = if wide { w - sidebar_width(s) } else { w }
+            let room = if wide { w - sidebar_width(s, t.space) } else { w }
             v.col("column", ui.Box { w: .Fixed(room), h: .Fill }) { mut v =>
                 topbar(mut v, s, t, room, wide)
                 v.col("content", ui.Box { w: .Fill, h: .Fill }) { mut v => content(mut v, s, t, room) }

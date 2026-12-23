@@ -14,6 +14,11 @@ pub fn line(mut v: ui.View<nf.page.Msg>, key: str, text: str, size: f32, face: u
     v.text_box(key, text, .Fixed(nf.page.metrics.width(text, size, face)), .Fixed(height), style)
 }
 
+/// The title of a screen.
+pub fn heading(mut v: ui.View<nf.page.Msg>, key: str, text: str, t: nf.page.theme.Theme) {
+    line(mut v, key, text, t.space.display.size, nf.page.metrics.DISPLAY, t.ink, t.space.display.line)
+}
+
 /// One line that gives up its end when it is wider than `room`.
 pub fn clipped(mut v: ui.View<nf.page.Msg>, key: str, text: str, size: f32, face: u8, ink: ui.Color, height: f32, room: f32) {
     line(mut v, key, nf.page.metrics.fit(text, size, face, room), size, face, ink, height)
@@ -26,13 +31,13 @@ pub fn glyph(mut v: ui.View<nf.page.Msg>, key: str, mark: str, size: f32, ink: u
 }
 
 pub fn dot(mut v: ui.View<nf.page.Msg>, key: str, size: f32, fill: ui.Color) {
-    let style = v.style(ui.Style { bg: .Some(fill), radius: size / 2.0 })
+    let style = v.style(ui.Style { bg: .Some(fill), radius: nf.page.theme.circle(size) })
     v.rect(key, ui.Box { w: .Fixed(size), h: .Fixed(size), style })
     v.decorative()
 }
 
 pub fn ring(mut v: ui.View<nf.page.Msg>, key: str, size: f32, edge: ui.Color) {
-    let style = v.style(ui.Style { bg: .Some(ui.Color.clear()), border_w: 1.0, border: .Some(edge), radius: size / 2.0 })
+    let style = v.style(ui.Style { bg: .Some(ui.Color.clear()), border_w: 1.0, border: .Some(edge), radius: nf.page.theme.circle(size) })
     v.rect(key, ui.Box { w: .Fixed(size), h: .Fixed(size), style })
     v.decorative()
 }
@@ -140,38 +145,68 @@ pub fn segment_width(s: Segment, pad: f32) -> f32 {
     text_button_width(s.label, pad) + (if s.mark is .Some(_) { 22.0 } else { 0.0 })
 }
 
-/// Options side by side in a capsule. `width` spreads them evenly; without it each takes its own.
+/// Options side by side in a track. `width` spreads them evenly; without it each takes its own.
 pub fn segmented(
     mut v: ui.View<nf.page.Msg>, key: str, t: nf.page.theme.Theme, base: ui.Color, h: f32, pad: f32,
-    width: Option<f32>, options: Vec<Segment>,
+    inset: f32, width: Option<f32>, options: Vec<Segment>,
 ) {
+    let inner = h - 2.0 * inset - 2.0
+    let around = 2.0 * inset + 2.0
+    let lines = segment_lines(options, pad, (width ?? 100000.0) - around)
+    let across = lines[0].len()
     let natural: f32 = 0.0
-    for option in options { natural += segment_width(option, pad) }
-    let extra = match width {
-        .Some(total) => (total - 6.0 - natural) / options.len().to_f32(),
-        .None => 0.0,
-    }
+    for i in lines[0] { natural += segment_width(options[i], pad) }
+    let total = width ?? natural + around
     let track = nf.page.theme.over(base, t.muted, 0.6)
     let style = v.style(ui.Style {
-        bg: .Some(track), border_w: 1.0, border: .Some(t.edge_on(base)), radius: h / 2.0, pad: ui.Insets.all(3.0)
+        bg: .Some(track), border_w: 1.0, border: .Some(t.edge_on(base)), radius: t.shape.control_at(h), pad: ui.Insets.all(inset + 1.0)
     })
-    v.row(key, ui.Box { w: .Fixed(natural + extra * options.len().to_f32() + 6.0), h: .Fixed(h), style }) { mut v =>
-        for i in 0..options.len() {
-            let option = options[i].clone()
-            let own = segment_width(option, pad)
-            let w = own + extra
-            let skin = if option.picked { Skin.primary(t, (h - 6.0) / 2.0) } else { Skin.ghost(t, track, (h - 6.0) / 2.0) }
-            let ink = if option.picked { t.primary_ink } else { t.quiet }
-            let flags = ui.SELECTABLE | (if option.picked { ui.SELECTED } else { 0u8 })
-            pressable(mut v, option.label, option.label, w, h - 6.0, skin, option.msg.clone(), flags) { mut v =>
-                gap_w(mut v, "lead", (w - own) / 2.0 + pad)
-                if option.mark is .Some(mark) {
-                    glyph(mut v, "icon", mark, 16.0, ink)
-                    gap_w(mut v, "gap", 6.0)
+    v.col(key, ui.Box { w: .Fixed(total), h: .Fixed(around + inner * lines.len().to_f32()), style }) { mut v =>
+        for line in 0..lines.len() {
+            v.row_at("line", line, ui.Box { w: .Fill, h: .Fixed(inner) }) { mut v =>
+                for i in lines[line] {
+                    let own = segment_width(options[i], pad)
+                    let w = if lines.len() > 1u64 { (total - around) / across.to_f32() } else { own + (total - around - natural) / across.to_f32() }
+                    segment(mut v, options[i], t, track, w, own, inner, pad)
                 }
-                line(mut v, "text", option.label, TEXT, nf.page.metrics.MEDIUM, ink, 20.0)
             }
         }
+    }
+}
+
+/// Every option in one line, or lines of the same number when they need more than `room`.
+priv fn segment_lines(options: Vec<Segment>, pad: f32, room: f32) -> Vec<Vec<u64>> {
+    for lines in 1u64..options.len() + 1u64 {
+        let across = (options.len() + lines - 1u64) / lines
+        let widest: f32 = 0.0
+        let total: f32 = 0.0
+        for option in options {
+            widest = widest.max(segment_width(option, pad))
+            total += segment_width(option, pad)
+        }
+        if (if lines == 1u64 { total } else { widest * across.to_f32() }) > room && across > 1u64 { continue }
+        let out: Vec<Vec<u64>> = []
+        for i in 0..options.len() {
+            if i % across == 0u64 { out.push([]) }
+            out[out.len() - 1u64].push(i)
+        }
+        return move out
+    }
+    [[]]
+}
+
+priv fn segment(mut v: ui.View<nf.page.Msg>, option: Segment, t: nf.page.theme.Theme, track: ui.Color, w: f32, own: f32, inner: f32, pad: f32) {
+    let round = t.shape.control_at(inner)
+    let skin = if option.picked { Skin.primary(t, round) } else { Skin.ghost(t, track, round) }
+    let ink = if option.picked { t.primary_ink } else { t.quiet }
+    let flags = ui.SELECTABLE | (if option.picked { ui.SELECTED } else { 0u8 })
+    pressable(mut v, option.label, option.label, w, inner, skin, option.msg.clone(), flags) { mut v =>
+        gap_w(mut v, "lead", (w - own) / 2.0 + pad)
+        if option.mark is .Some(mark) {
+            glyph(mut v, "icon", mark, 16.0, ink)
+            gap_w(mut v, "gap", 6.0)
+        }
+        line(mut v, "text", option.label, TEXT, nf.page.metrics.MEDIUM, ink, 20.0)
     }
 }
 
@@ -182,7 +217,7 @@ pub fn badge_width(count: u64, pad: f32) -> f32 {
 /// A count on a quiet pill.
 pub fn badge(mut v: ui.View<nf.page.Msg>, key: str, t: nf.page.theme.Theme, count: u64, pad: f32) {
     let w = badge_width(count, pad)
-    let style = v.style(ui.Style { bg: .Some(t.muted), radius: 11.0 })
+    let style = v.style(ui.Style { bg: .Some(t.muted), radius: t.shape.control_at(22.0) })
     v.row(key, ui.Box { w: .Fixed(w), h: .Fixed(22.0), align: .Center, justify: .Center, style }) { mut v =>
         line(mut v, "count", "$count", CAPTION, nf.page.metrics.MEDIUM, if t.dark { t.ink } else { t.primary }, 16.0)
     }
@@ -192,14 +227,13 @@ pub fn badge(mut v: ui.View<nf.page.Msg>, key: str, t: nf.page.theme.Theme, coun
 /// ink, so the label is the hint and the ink follows the value. The browser takes the field away
 /// under an overlay; `still` leaves its words as plain text meanwhile.
 pub fn search(
-    mut v: ui.View<nf.page.Msg>, key: str, hint: str, value: str, w: f32, h: f32, pad: f32, size: f32,
+    mut v: ui.View<nf.page.Msg>, key: str, hint: str, value: str, w: f32, h: f32, pad: f32, gap: f32, size: f32,
     t: nf.page.theme.Theme, boxed: bool, trail: f32, still: bool, send: |move str| -> nf.page.Msg,
 ) {
-    let gap = if pad > 12.0 { 6.0 } else { 4.0 }
     let lead = pad + 1.0 + 16.0 + gap
     v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
         if boxed {
-            let frame = v.style(ui.Style { bg: .Some(t.field), border_w: 1.0, border: .Some(t.input), radius: h / 2.0 })
+            let frame = v.style(ui.Style { bg: .Some(t.field), border_w: 1.0, border: .Some(t.input), radius: t.shape.control_at(h) })
             v.rect("frame", ui.Box { w: .Fill, h: .Fill, style: frame })
             v.decorative()
         }
@@ -226,7 +260,7 @@ pub fn trigger(
     mut v: ui.View<nf.page.Msg>, key: str, name: str, value: str, w: f32, h: f32, pad: f32, size: f32,
     t: nf.page.theme.Theme, open: bool, overlay: nf.page.Overlay, landing: ui.Id,
 ) {
-    let skin = Skin { fill: t.field, hover: t.hover(t.field), edge: .Some(t.input), radius: h / 2.0 }
+    let skin = Skin { fill: t.field, hover: t.hover(t.field), edge: .Some(t.input), radius: t.shape.control_at(h) }
     let hit = v.scope_id().child(key).child("hit")
     pressable(mut v, key, "$name: $value", w, h, skin, .Open(overlay, hit, landing), if open { ui.EXPANDED } else { 0u8 }) { mut v =>
         gap_w(mut v, "lead", pad + 1.0)

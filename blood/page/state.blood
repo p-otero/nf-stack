@@ -58,6 +58,7 @@ pub enum Msg {
     Paint(Scheme)
     SystemDark(bool)
     Pack(Density)
+    Round(theme.Corners)
     Tasks(TasksView)
     Query(str)
     Profile(Option<str>)
@@ -89,6 +90,7 @@ pub struct State {
     pub scheme: Scheme = .System
     pub system_dark: bool = false
     pub density: Density = .Comfortable
+    pub corners: theme.Corners = .Default
     pub tasks_view: TasksView = .Board
     pub filters: model.Filters = model.Filters {}
     pub folded: Vec<str> = []
@@ -107,6 +109,8 @@ pub fn State.dark(s: State) -> bool {
         .Dark => true,
     }
 }
+
+pub fn State.theme(s: State) -> theme.Theme { theme.Theme.of(s.dark(), theme.Space.of(s.density is .Compact), s.corners) }
 
 pub fn State.project_name(s: State) -> Option<str> {
     match s.board {
@@ -275,6 +279,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Paint(scheme) => s.scheme = scheme,
         .SystemDark(dark) => s.system_dark = dark,
         .Pack(density) => s.density = density,
+        .Round(corners) => s.corners = corners,
         .Tasks(view) => s.tasks_view = view,
         .Query(text) => { s.filters.query = move text; s.pan = 0.0 }
         .Profile(value) => { s.filters.profile = move value; s.pan = 0.0; close(mut s, mut cmds) }
