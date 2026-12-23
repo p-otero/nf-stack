@@ -285,8 +285,11 @@ const real = async (source) => {
   const open = reading(join(first, "nf.db"), (db) => db.prepare("SELECT project_id AS project, key FROM tasks WHERE status = 'todo' ORDER BY rowid LIMIT 5").all());
   for (const { project, key } of open) for (const words of [["task", "intervene", key, "--note", "x"], ["task", "set", key, "--title", "renamed"], ["task", "check", key, "--item", "1", "--result", "pass"]]) for (const [side, at] of [["ts", first], ["blood", second]]) await RUN[side]([...words, "--project", project], at);
   same(`after ${open.length * 3} changes`);
-  blind(["again"], settled(await RUN.ts(READS[1], first), first), settled(await RUN.ts(READS[1], second), second).replaceAll("real-blood", "real-ts"));
-  results.push({ name: "real: TypeScript reads what Blood wrote", same: compared.different === 0, a: "", b: "" });
+  const again = [...READS, ...open.flatMap(({ project, key }) => [["task", "show", key, "--events", "--json", "--project", project], ["task", "show", key, "--project", project]])];
+  const before = compared.different;
+  for (const at of [first, second]) await each(again, 6, async (words) => blind(words, ...(await both(words, at))));
+  console.log(`real: ${again.length * 2} reads after the changes, ${compared.different - before} different`);
+  results.push({ name: "real: each reads what the other wrote", same: compared.different === before, a: "", b: "" });
 };
 
 const PARTS = { migrate, switch: change, together, ...(flags.real === undefined ? {} : { real: () => real(flags.real) }) };
