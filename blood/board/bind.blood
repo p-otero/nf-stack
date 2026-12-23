@@ -10,6 +10,12 @@ pub enum Bound {
     Running { port: i64, health: Health },
 }
 
+/// Why the port cannot be listened on, a denied one in Node's words.
+priv fn listen_failure(port: i64, e: std.sys.IoError) -> str {
+    let said = if e.kind == (std.sys.io_of(std.os.EACCES, "")).kind { "listen EACCES: permission denied $HOST:$port" } else { "${e.kind}" }
+    "cannot listen on $HOST:$port: $said"
+}
+
 /// A listener on the port, or none while another process holds it.
 priv fn listen_unless_held(port: i64) -> Option<std.os.Fd> needs { std.sys.Net } fails { nf.contracts.NfError } {
     let taken: Result<std.os.Fd, std.sys.IoError> = try std.sys.Net.listen(loopback(port), std.sys.ListenOptions {})
@@ -17,7 +23,7 @@ priv fn listen_unless_held(port: i64) -> Option<std.os.Fd> needs { std.sys.Net }
         .Ok(fd) => .Some(move fd),
         .Err(e) => {
             if e.kind == (std.sys.io_of(std.os.EADDRINUSE, "")).kind { return .None }
-            fail nf.contracts.NfError { code: "port_unavailable", message: "cannot listen on $HOST:$port: ${e.kind}" }
+            fail nf.contracts.NfError { code: "port_unavailable", message: listen_failure(port, e) }
         }
     }
 }

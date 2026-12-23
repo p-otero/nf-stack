@@ -29,6 +29,10 @@ test "a background server names itself in the home once it has the port" {
     }
 }
 
+test "a port the system refuses says so in Node's words" {
+    assert listen_failure(4711, std.sys.io_of(std.os.EACCES, "")) == "cannot listen on 127.0.0.1:4711: listen EACCES: permission denied 127.0.0.1:4711"
+}
+
 /// Holds a free port, tells which one, and leaves it once `stopping` closes.
 priv fn hold_port(health: Health, held: std.sync.Channel<i64>, stopping: std.sync.Channel<bool>) needs { std.sys.Net, std.sys.Clock } {
     let listener = std.sys.Net.listen(loopback(0), std.sys.ListenOptions {}) ?? { held.close(); return }

@@ -112,6 +112,20 @@ test "the log keeps whole lines of its newest half" {
     }
 }
 
+test "starting a server without waiting leaves a full log within its limit" {
+    provide { Machine } {
+        let dir = std.r#test.TempDir.with_prefix("nf-log")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let home = dir.path()
+        prepare_state(home)?
+        write_file(log_file(home), "a line of the log\n".repeat(20_000))?
+        provide { Launcher.Processes(Caller { home: home.clone(), cwd: home.clone(), env: [], version: "0.9.0", program: child_path(home, "absent.exe") }) } {
+            Launcher.start_command(home, 4711)
+        }
+        assert read_log(home).len() <= 64 * 1024
+    }
+}
+
 test "the last line of the log is the cause of a crash, not its backtrace" {
     provide { Machine } {
         let dir = std.r#test.TempDir.with_prefix("nf-log")?
