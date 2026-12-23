@@ -1,0 +1,148 @@
+namespace nf.sources
+
+/// Every read disables what could write behind it: optional locks (the index refresh `status` and
+/// `diff` do), fsmonitor hooks, external diff and textconv programs, prompts and pagers.
+priv const READ_ONLY_ARGS: [str; 15] = [
+    "--no-optional-locks",
+    "-c", "core.quotepath=false",
+    "-c", "core.fsmonitor=false",
+    "-c", "color.ui=never",
+    "-c", "log.showSignature=false",
+    "-c", "diff.noprefix=false",
+    "-c", "diff.mnemonicPrefix=false",
+    "-c", "diff.relative=false",
+]
+
+priv const READ_ONLY_ENV: [str; 5] = ["GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0", "GIT_PAGER=cat", "PAGER=cat", "LC_ALL=C"]
+
+priv const REPLACED_ENV: [str; 9] = [
+    "GIT_OPTIONAL_LOCKS", "GIT_TERMINAL_PROMPT", "GIT_PAGER", "PAGER", "LC_ALL",
+    "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
+]
+
+priv const DEFAULT_MAX_BYTES: u64 = 67_108_864
+priv const TIMEOUT_NS: u64 = 30_000_000_000
+priv const STDERR_CHARS: u64 = 4096
+
+@derive(Eq, Show)
+pub struct GitOutput {
+    pub stdout: str,
+    /// Git printed more than `max_bytes`; `stdout` holds the first `max_bytes`.
+    pub cut: bool,
+}
+
+@derive(Copy, Eq, Show)
+pub struct GitReadOptions {
+    pub max_bytes: u64 = DEFAULT_MAX_BYTES,
+    /// Whether exit 1 is an answer rather than a failure (`merge-base` prints nothing and exits 1).
+    pub one_is_ok: bool = false,
+}
+
+/// The installed git. Every git command of nf goes through here.
+pub shareable service Git {
+    /// One read-only command in `cwd`, keeping at most `max_bytes` of its output.
+    fn read(cwd: str, args: Vec<str>, options: GitReadOptions) -> GitOutput fails { nf.contracts.NfError };
+    /// The output, or none when git refuses (an unknown ref, no upstream, no HEAD yet). A polling
+    /// caller can replace it with answers it keeps.
+    fn text_or_none(cwd: str, args: Vec<str>) -> Option<str>;
+    /// A command with nf's own environment and no limits, its output trimmed.
+    fn plain(cwd: str, args: Vec<str>) -> Option<str>;
+    /// `git --version`, asked once per process; a failed answer is forgotten.
+    fn version(cwd: str) -> Option<str>;
+}
+
+/// The environment of a read, from nf's own.
+pub fn read_only_env() -> Vec<str> needs { std.sys.Env } {
+    let flavor = std.path.host_flavor()
+    let out: Vec<str> = []
+    for (name, value) in std.sys.Env.vars() {
+        if !is_replaced(name, flavor is .Windows) { out.push("$name=$value") }
+    }
+    for entry in READ_ONLY_ENV { out.push(entry.clone()) }
+    out
+}
+
+priv fn is_replaced(name: str, fold: bool) -> bool {
+    for own in REPLACED_ENV {
+        if own == name || (fold && std.text.eq_ignore_ascii_case(own, name)) { return true }
+    }
+    false
+}
+
+priv fn git_failed(cwd: str, args: Vec<str>, detail: str) -> nf.contracts.NfError {
+    nf_error("git_failed", "git ${std.text.join(args, " ")} failed in $cwd: $detail")
+}
+
+priv fn start_error(e: std.sys.IoError) -> str {
+    match e.kind {
+        .NotFound | .NotDir => "spawn git ENOENT",
+        .Denied => "spawn git EACCES",
+        .TimedOut => "exit null",
+        _ => "$e",
+    }
+}
+
+priv fn run_read(env: Vec<str>, cwd: str, args: Vec<str>, options: GitReadOptions) -> GitOutput needs { std.sys.Process } fails { nf.contracts.NfError } {
+    let command = std.sys.command("git")
+    for arg in READ_ONLY_ARGS { command.args.push(arg.clone()) }
+    for arg in args { command.args.push(arg.clone()) }
+    command.cwd = cwd.clone()
+    command.env = .Some(env.clone())
+    command.timeout_ns = TIMEOUT_NS
+    let done = try { std.sys.run_bytes(command, options.max_bytes)? } catch { e => fail git_failed(cwd, args, start_error(e)) }
+    if done.timed_out { fail git_failed(cwd, args, "exit null") }
+    let code: Option<i64> = match done.status { .Code { code } => .Some(code.to_i64()), _ => .None }
+    let answered = code == .Some(0i64) || (options.one_is_ok && code == .Some(1i64))
+    if done.truncated || answered {
+        return GitOutput { stdout: std.text.from_utf8_lossy(done.stdout.view_of()), cut: done.truncated }
+    }
+    let stderr = nf.domain.js_trim(std.text.from_utf8_lossy(done.stderr.view_of()))
+    let detail = text_at(std.text.split(stderr, "\n"), 0)
+    fail git_failed(cwd, args, if detail.len() > 0 { detail } else if code is .Some(n) { "exit $n" } else { "exit null" })
+}
+
+priv fn run_plain(cwd: str, args: Vec<str>) -> Option<str> needs { std.sys.Process } {
+    let command = std.sys.command("git")
+    for arg in args { command.args.push(arg.clone()) }
+    command.cwd = cwd.clone()
+    command.stderr = .Null
+    let done: Option<std.sys.Output> = try std.sys.Process.run_status(command)
+    let .Some(output) = done else { return .None }
+    if output.status is .Code(0) { .Some(nf.domain.js_trim(output.stdout)) } else { .None }
+}
+
+priv fn read_text(env: Vec<str>, cwd: str, args: Vec<str>) -> Option<str> needs { std.sys.Process } {
+    let read: Option<GitOutput> = try run_read(env, cwd, args, GitReadOptions {})
+    let .Some(output) = read else { return .None }
+    .Some(without_final_newline(output.stdout))
+}
+
+priv fn without_final_newline(text: str) -> str {
+    if text.ends_with("\n") { text[..text.len() - 1].clone() } else { text.clone() }
+}
+
+priv fn no_version() -> std.sync.Mutex<Option<str>> { std.sync.Mutex.new<Option<str>>(Option.None) }
+
+priv fn forget_version(move known: std.sync.Mutex<Option<str>>) { let _ = std.sync.Mutex.into_inner(move known) }
+
+/// `env` is `read_only_env()`.
+pub layer Git.Installed(env: Vec<str>): Git needs { std.sys.Process } {
+    let known: std.sync.Mutex<Option<str>> = no_version()
+    defer forget_version(move known)
+
+    fn read(cwd: str, args: Vec<str>, options: GitReadOptions) -> GitOutput fails { nf.contracts.NfError } { run_read(env, cwd, args, options)? }
+    fn text_or_none(cwd: str, args: Vec<str>) -> Option<str> { read_text(env, cwd, args) }
+    fn plain(cwd: str, args: Vec<str>) -> Option<str> { run_plain(cwd, args) }
+    fn version(cwd: str) -> Option<str> {
+        known.with { mut kept =>
+            if kept is .None { kept = read_text(env, cwd, ["--version"]) }
+            kept.clone()
+        }
+    }
+}
+
+/// The output of a read that must succeed, without its final newline.
+pub fn git_text(cwd: str, args: Vec<str>) -> str needs { Git } fails { nf.contracts.NfError } {
+    let output = Git.read(cwd, args, GitReadOptions {})?
+    without_final_newline(output.stdout)
+}

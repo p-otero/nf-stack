@@ -1,0 +1,178 @@
+namespace nf.sources
+
+/// Writes for the tests only, on repositories they create.
+priv fn git(cwd: str, args: Vec<str>) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let command = std.sys.command("git")
+    for setting in ["user.name=Test", "user.email=test@example.test", "commit.gpgsign=false", "core.autocrlf=false"] {
+        command.args.push("-c")
+        command.args.push(setting.clone())
+    }
+    for arg in args { command.args.push(arg.clone()) }
+    command.cwd = cwd.clone()
+    nf.domain.js_trim(std.sys.Process.run(command)?.stdout)
+}
+
+priv fn put(folder: str, name: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.path.normalize_in(std.path.host_flavor(), "$folder/$name")
+    std.sys.Fs.make_dir_all(std.path.parent_in(std.path.host_flavor(), file) ?? folder)?
+    std.sys.write_text(file, text)?
+}
+
+priv fn commit(repo: str, name: str, text: str) -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    put(repo, name, text)?
+    let _ = git(repo, ["add", "-A"])?
+    let _ = git(repo, ["commit", "-q", "-m", "Add $name"])?
+    git(repo, ["rev-parse", "HEAD"])?
+}
+
+priv fn init(path: str) -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    std.sys.Fs.make_dir_all(path)?
+    let _ = git(path, ["init", "-q", "-b", "main"])?
+    path.clone()
+}
+
+/// `work space/` holds `api repo` (pushed to a bare remote) and `tools/cli` (no remote), plus a
+/// repository under `node_modules` that the scan skips.
+priv fn workspace(base: str) -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let root = "$base/work space"
+    std.sys.Fs.make_dir_all("$base/remote.git")?
+    let _ = git("$base/remote.git", ["init", "-q", "--bare", "-b", "main"])?
+    let api = init("$root/api repo")?
+    let _ = commit(api, "README.md", "# api\n")?
+    let _ = git(api, ["remote", "add", "origin", "$base/remote.git"])?
+    let _ = git(api, ["push", "-q", "-u", "origin", "main"])?
+    let _ = commit(init("$root/tools/cli")?, "main.go", "package main\n")?
+    let _ = init("$root/node_modules/dep")?
+    let _ = commit(init("$base/outsider")?, "x.txt", "x\n")?
+    root
+}
+
+priv fn code_of<T>(result: Result<T, nf.contracts.NfError>) -> str {
+    match result { .Ok(_) => "ok", .Err(e) => e.code.clone() }
+}
+
+test "prefers the T3 project at the checkout, then the closest one containing it" {
+    provide { std.sys.Host } {
+        assert forward_slashes(workspace_root_of("C:/w/a/repo", ["C:/w", "C:/w/a", "C:/other"])) == "C:/w/a"
+        assert forward_slashes(workspace_root_of("C:/w/repo", ["C:/W/REPO/", "C:/w"])).starts_with("C:/W/REPO")
+        assert forward_slashes(workspace_root_of("C:/w/repo", ["", "C:/w/rep"])) == "C:/w/repo"
+    }
+}
+
+test "lists the workspace's repositories, with null counts without a remote" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        provide { Git.Installed(read_only_env()) } {
+            let dir = std.r#test.TempDir.with_prefix("nf-repos")?
+            defer std.r#test.TempDir.close_quiet(move dir)
+            let root = workspace(dir.path())?
+            put("$root/api repo", "loose.txt", "x")?
+            let repos = list_repos(root)
+            assert repos.map({ repo => repo.id.clone() }) == ["api repo", "tools/cli"]
+            assert (repos[0].ahead, repos[0].uncommitted, repos[0].dirty) == (.Some(0i64), 1i64, true)
+            assert repos[0].upstream == .Some("origin/main")
+            assert (repos[1].ahead, repos[1].commits) == (.None, .Some(1i64))
+            assert repos[1].remote is .None
+        }
+    }
+}
+
+test "a repository outside the workspace is refused, also through a .git file" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        provide { Git.Installed(read_only_env()) } {
+            let dir = std.r#test.TempDir.with_prefix("nf-outside")?
+            defer std.r#test.TempDir.close_quiet(move dir)
+            let root = workspace(dir.path())?
+            put(root, "pointer/.git", "gitdir: ${forward_slashes(dir.path())}/outsider/.git\n")?
+            assert code_of(try resolve_repo(root, "../outsider")) == "repo_outside_workspace"
+            assert code_of(try resolve_repo(root, "pointer")) == "repo_outside_workspace"
+            assert code_of(try resolve_repo(root, "missing")) == "not_found"
+            assert code_of(try resolve_repo(root, "tools")) == "not_found"
+            assert code_of(try resolve_repo(root, "tools/cli")) == "ok"
+            assert !repo_git_dir_inside(root, "$root/pointer")
+            assert list_repos(root).len() == 2
+        }
+    }
+}
+
+test "branches read in a batch match the reads one by one" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        provide { Git.Installed(read_only_env()) } {
+            let dir = std.r#test.TempDir.with_prefix("nf-branches")?
+            defer std.r#test.TempDir.close_quiet(move dir)
+            let api = "${workspace(dir.path())?}/api repo"
+            let _ = git(api, ["branch", "behind"])?
+            let _ = git(api, ["update-ref", "refs/heads/--output=x", "HEAD"])?
+            let _ = git(api, ["switch", "-q", "-c", "ahead"])?
+            let tip = commit(api, "ahead.txt", "1\n")?
+            let _ = git(api, ["switch", "-q", "main"])?
+            let _ = commit(api, "main.txt", "1\n")?
+            let batched = list_branches(api, .None, .Some(true))?
+            assert batched == list_branches(api, .None, .Some(false))?
+            assert batched.len() == 4
+            for branch in batched {
+                if branch.name == "main" { assert (branch.ahead, branch.unpushed, branch.current) == (.Some(0i64), .Some(1i64), true) }
+                if branch.name == "ahead" { assert (branch.head.clone(), branch.ahead, branch.behind, branch.unpushed) == (tip.clone(), .Some(1i64), .Some(1i64), .None) }
+            }
+            assert code_of(try commit_log(api, LogQuery { branch: .Some("--output=x"), all: false, cursor: .None, limit: .None })) == "invalid_value"
+            assert !path_exists("$api/x")
+        }
+    }
+}
+
+test "the history has pages and a commit shows its change against its first parent" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        provide { Git.Installed(read_only_env()) } {
+            let dir = std.r#test.TempDir.with_prefix("nf-log")?
+            defer std.r#test.TempDir.close_quiet(move dir)
+            let api = "${workspace(dir.path())?}/api repo"
+            let _ = git(api, ["mv", "README.md", "léeme.md"])?
+            let _ = commit(api, "b.txt", "b\n")?
+            let page = commit_log(api, LogQuery { branch: .None, all: false, cursor: .None, limit: .Some("1") })?
+            assert (page.commits.len(), page.total, page.next.clone()) == (1u64, .Some(2i64), .Some("1"))
+            let last = commit_log(api, LogQuery { branch: .None, all: false, cursor: page.next, limit: .Some("1") })?
+            assert (last.commits[0].subject.clone(), last.next.clone()) == ("Add README.md", .None)
+            let detail = commit_detail(api, "HEAD")?
+            assert detail.tree == ["b.txt", "léeme.md"]
+            assert detail.files[1].from == .Some("README.md")
+            assert commit_detail(api, "HEAD~1")?.parent is .None
+            let compared = compare_refs(api, "origin/main", "main")?
+            assert (compared.ahead, compared.behind, compared.commits.len()) == (.Some(1i64), .Some(0i64), 1u64)
+            assert code_of(try commit_log(api, LogQuery { branch: .None, all: false, cursor: .Some("+1"), limit: .None })) == "invalid_value"
+            assert code_of(try commit_log(api, LogQuery { branch: .None, all: false, cursor: .None, limit: .Some("501") })) == "invalid_value"
+        }
+    }
+}
+
+test "changes are read without touching the index, and only from the repository's own worktrees" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        provide { Git.Installed(read_only_env()) } {
+            let dir = std.r#test.TempDir.with_prefix("nf-changes")?
+            defer std.r#test.TempDir.close_quiet(move dir)
+            let root = workspace(dir.path())?
+            let api = "$root/api repo"
+            let linked = "${forward_slashes(dir.path())}/linked ñ"
+            let _ = git(api, ["worktree", "add", "-q", "-b", "feat/linked", linked.clone()])?
+            put(api, "README.md", "staged\n")?
+            let _ = git(api, ["add", "README.md"])?
+            put(api, "README.md", "staged\nmore\n")?
+            put(api, "empty.txt", "")?
+            put(api, "new ñ.txt", "a\nb\n")?
+            let before = std.sys.Fs.read("$api/.git/index")?
+            let changes = worktree_changes("api repo", api)?
+            assert std.sys.Fs.read("$api/.git/index")? == before
+            assert (changes.staged.files.len(), changes.unstaged.files.len()) == (1u64, 1u64)
+            assert changes.untracked.files.map({ file => file.additions }) == [.Some(0i64), .Some(2i64)]
+            assert changes.untracked.patch.contains("+++ b/new ñ.txt")
+            assert worktree_at(api, .Some(linked.clone()))? == linked
+            assert code_of(try worktree_at(api, .Some("${dir.path()}/outsider"))) == "invalid_value"
+            let tip = commit(linked, "l.txt", "l\n")?
+            let checkout = TaskCheckout { task: "T-001", attempt: "T-001-A1", workspace_root: root, branch: .None, repo: worktree_repository(root, linked)?, worktree: .Some(linked.clone()) }
+            let .Some(facts) = task_branch(checkout, .None)? else { assert false; return }
+            assert (facts.branch.name, facts.branch.head, facts.branch.repo) == ("feat/linked", .Some(tip), "api repo")
+            assert (facts.branch.unpushed, facts.branch.ahead, facts.branch.uncommitted) == (.Some(1i64), .Some(1i64), .Some(0i64))
+            assert !facts.branch.commits[0].pushed
+            let .Some(project) = git_info(linked) else { assert false; return }
+            assert path_key(project.root) == path_key(real_path(api))
+        }
+    }
+}

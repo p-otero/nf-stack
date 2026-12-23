@@ -1,0 +1,82 @@
+namespace nf.sources_probe
+
+priv fn failure(e: nf.contracts.NfError) -> str {
+    let out = std.json.object()
+    out.push("code", std.json.Value.Str { value: e.code.clone() })
+    out.push("message", std.json.Value.Str { value: e.message.clone() })
+    nf.contracts.encode(out.finish())
+}
+
+priv fn shown<T: std.Json>(result: Result<T, nf.contracts.NfError>) -> str {
+    match result {
+        .Ok(value) => nf.contracts.encode(value),
+        .Err(e) => failure(e),
+    }
+}
+
+priv fn given(text: str) -> Option<str> { if text == "-" { .None } else { .Some(text.clone()) } }
+
+@derive(std.Json)
+priv struct Changed {
+    priv path: str,
+    priv lines: i64,
+    priv added: bool,
+}
+
+priv fn changed(root: str, base: str, ref_name: str) -> str needs { nf.sources.Git } {
+    let .Some(files) = nf.sources.changed_files(root, base, ref_name) else { return "null" }
+    let out: Vec<Changed> = []
+    for file in files { out.push(Changed { path: file.path.clone(), lines: file.lines, added: file.added }) }
+    nf.contracts.encode(out)
+}
+
+priv fn info(cwd: str) -> str needs { nf.sources.Git, std.sys.Fs } {
+    let .Some(found) = nf.sources.git_info(cwd) else { return "null" }
+    nf.contracts.encode<Vec<Option<str>>>([Option.Some(found.root.clone()), found.remote_url.clone()])
+}
+
+priv fn task_branch(a: Vec<str>) -> str needs { nf.sources.Git, std.sys.Fs } {
+    let checkout = nf.sources.TaskCheckout { task: "T-001", attempt: "T-001-A1", workspace_root: a[1].clone(), repo: a[2].clone(), branch: given(a[3]), worktree: given(a[4]) }
+    match (try nf.sources.task_branch(checkout, given(a[5]))) {
+        .Ok(facts) => match facts { .Some(f) => "${nf.contracts.encode(f.branch)} ${f.remote_url ?? "null"}", .None => "null" },
+        .Err(e) => failure(e),
+    }
+}
+
+/// `a` is the question and its arguments, `-` for none.
+priv fn git_answer(a: Vec<str>) -> str needs { nf.sources.Git, std.sys.Fs, std.tasks.Tasks } {
+    let ask = a[0].clone()
+    if ask == "repos" { return nf.contracts.encode(nf.sources.list_repos(a[1])) }
+    if ask == "branches" { return shown(try nf.sources.list_branches(a[1], given(a[2]), .None)) }
+    if ask == "branches-old" { return shown(try nf.sources.list_branches(a[1], given(a[2]), .Some(false))) }
+    if ask == "log" { return shown(try nf.sources.commit_log(a[1], nf.sources.LogQuery { branch: given(a[2]), all: a[3] == "all", cursor: given(a[4]), limit: given(a[5]) })) }
+    if ask == "commit" { return shown(try nf.sources.commit_detail(a[1], a[2])) }
+    if ask == "compare" { return shown(try nf.sources.compare_refs(a[1], a[2], a[3])) }
+    if ask == "worktrees" { return shown(try nf.sources.list_worktrees(a[1])) }
+    if ask == "worktree" { return shown(try nf.sources.worktree_changes(a[1], a[2])) }
+    if ask == "worktree-at" { return shown(try nf.sources.worktree_at(a[1], given(a[2]))) }
+    if ask == "resolve-repo" { return shown(try nf.sources.resolve_repo(a[1], a[2])) }
+    if ask == "worktree-repo" { return shown(try nf.sources.worktree_repository(a[1], a[2])) }
+    if ask == "task-branch" { return task_branch(a) }
+    if ask == "info" { return info(a[1]) }
+    if ask == "changed" { return changed(a[1], a[2], a[3]) }
+    if ask == "tree" { return nf.contracts.encode(nf.sources.tree_paths(a[1], a[2], [a[3].clone()])) }
+    if ask == "generated" {
+        let paths: Vec<str> = []
+        for i in 2..a.len() { paths.push(a[i].clone()) }
+        return nf.contracts.encode(nf.domain.sorted_units(nf.sources.generated_paths(a[1], paths).items()))
+    }
+    if ask == "root" { return nf.contracts.encode(nf.sources.workspace_root_of(a[1], [a[2].clone(), a[3].clone()])) }
+    "unknown question"
+}
+
+/// Answers the questions of the file in the first argument: one per line, its words split by tabs.
+fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let file = std.sys.Env.arg(0) ?? ""
+    let env = nf.sources.read_only_env()
+    provide { nf.sources.Git.Installed(env), std.tasks.PoolTasks } {
+        for line in std.text.split(std.sys.Fs.read_text(file)?, "\n") {
+            if line.len() > 0 { std.sys.Stdio.write_out("${git_answer(std.text.split(line, "\t"))}\n")? }
+        }
+    }
+}

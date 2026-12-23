@@ -1,0 +1,70 @@
+namespace nf.sources
+
+priv const REPO_CONCURRENCY: u64 = 4
+
+/// `remote.<name>.url <url>` lines, by name.
+priv fn remote_urls(cwd: str) -> Map<str, str> needs { Git } {
+    let urls: Map<str, str> = Map.new()
+    let text = Git.text_or_none(cwd, ["config", "--get-regexp", "^remote\\..*\\.url$"]) ?? ""
+    for line in std.text.split(text, "\n") {
+        if !line.starts_with("remote.") { continue }
+        let at = line.rfind(".url ") ?? continue
+        if at > 7 && at + 5 < line.len() { urls.insert(line[7..at].clone(), line[at + 5..].clone()) }
+    }
+    urls
+}
+
+/// The remote of the checked-out branch's upstream, read without naming the branch.
+priv fn tracked_remote(cwd: str) -> Option<str> needs { Git } {
+    let .Some(ref_name) = Git.text_or_none(cwd, ["symbolic-ref", "--quiet", "HEAD"]) else { return .None }
+    if !ref_name.starts_with("refs/heads/") { return .None }
+    let text = Git.text_or_none(cwd, ["for-each-ref", "--format=%(refname)%00%(upstream:remotename)", ref_name.clone()]) ?? ""
+    for line in std.text.split(text, "\n") {
+        let fields = std.text.split(line, "\0")
+        if text_at(fields, 0) == ref_name && text_at(fields, 1).len() > 0 { return .Some(text_at(fields, 1)) }
+    }
+    .None
+}
+
+priv fn repo_summary(workspace_root: str, path: str) -> nf.contracts.GitRepo needs { Git, std.sys.Fs } fails { nf.contracts.NfError } {
+    let status = read_status(path)?
+    let urls = remote_urls(path)
+    let remote: str = if status.upstream is .Some(_) { tracked_remote(path) ?? "origin" } else { "origin" }
+    let commits: Option<i64> = match status.head {
+        .None => .Some(0),
+        .Some(head) => if is_sha(head) { count(list_commits(path, head, [], .Count)) } else { .None },
+    }
+    nf.contracts.GitRepo {
+        id: repo_id(workspace_root, path),
+        path: forward_slashes(path),
+        branch: status.branch.clone(),
+        head: status.head.clone(),
+        dirty: status.uncommitted > 0,
+        uncommitted: status.uncommitted,
+        ahead: status.ahead,
+        behind: status.behind,
+        upstream: status.upstream.clone(),
+        remote: urls.lookup(remote),
+        commits,
+    }
+}
+
+priv fn listed_repo(workspace_root: str, path: str) -> Option<nf.contracts.GitRepo> needs { Git, std.sys.Fs } {
+    if !repo_git_dir_inside(workspace_root, path) { return .None }
+    try repo_summary(workspace_root, path)
+}
+
+/// Every repository of the workspace with its branch, HEAD, changes and upstream counts.
+pub fn list_repos(workspace_root: str) -> Vec<nf.contracts.GitRepo> needs { Git, std.sys.Fs, std.tasks.Tasks } {
+    let found = scan_repositories(workspace_root)
+    let out: Vec<nf.contracts.GitRepo> = []
+    let at: u64 = 0
+    while at < found.len() {
+        let to = std.num.min(at + REPO_CONCURRENCY, found.len())
+        for read in std.tasks.par_map(found.view_of()[at..to], { path => listed_repo(workspace_root, path) }) {
+            if read is .Some(repo) { out.push(repo.clone()) }
+        }
+        at = to
+    }
+    out
+}

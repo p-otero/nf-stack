@@ -1,0 +1,41 @@
+namespace nf.sources
+
+/// `list[at] ?? ""` in JavaScript.
+priv fn text_at(list: Vec<str>, at: u64) -> str {
+    if at < list.len() { list[at].clone() } else { "" }
+}
+
+/// `Number.parseInt(text, 10)`, or none where it answers `NaN`.
+priv fn leading_int(text: str) -> Option<i64> {
+    let trimmed = nf.domain.js_trim(text)
+    let from: u64 = if trimmed.starts_with("-") || trimmed.starts_with("+") { 1 } else { 0 }
+    let to = from
+    while to < trimmed.len() && std.text.is_ascii_digit(trimmed.byte(to)) { to += 1 }
+    if to == from { return .None }
+    let digits = std.num.parse_i64(trimmed[from..to]) ?? return .None
+    .Some(if trimmed.starts_with("-") { 0 - digits } else { digits })
+}
+
+priv fn is_digits(text: str) -> bool {
+    let raw: [u8] = text
+    for c in raw {
+        if !std.text.is_ascii_digit(c) { return false }
+    }
+    text.len() > 0
+}
+
+/// `-z` output split into its NUL-terminated fields.
+pub fn nul_fields(text: str) -> Vec<str> {
+    let fields = std.text.split(text, "\0")
+    if fields.len() > 0 && fields[fields.len() - 1].len() == 0 { fields.truncate(fields.len() - 1) }
+    fields
+}
+
+/// None for an empty text.
+priv fn some_text(text: str) -> Option<str> { if text.len() > 0 { .Some(text.clone()) } else { .None } }
+
+priv fn forward_slashes(path: str) -> str { path.replace("\\", "/") }
+
+priv fn nf_error(code: str, message: str) -> nf.contracts.NfError {
+    nf.contracts.NfError { code: code.clone(), message: message.clone() }
+}

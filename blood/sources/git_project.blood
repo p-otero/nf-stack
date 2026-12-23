@@ -1,0 +1,60 @@
+namespace nf.sources
+
+@derive(Eq, Show)
+pub struct GitInfo {
+    /// Durable primary checkout (never a linked worktree).
+    pub root: str,
+    pub remote_url: Option<str>,
+}
+
+/// Locate the Git project for `cwd`. From a linked worktree this still returns the primary
+/// checkout (the parent of the shared git dir), so worktrees map to the registered project.
+pub fn git_info(cwd: str) -> Option<GitInfo> needs { Git, std.sys.Fs } {
+    let common = Git.plain(cwd, ["rev-parse", "--path-format=absolute", "--git-common-dir"]) ?? ""
+    if common.len() == 0 { return .None }
+    let bare = Git.plain(cwd, ["rev-parse", "--is-bare-repository"]) == .Some("true")
+    let root = if bare { common } else { resolve_from(resolve_path(common), "..") }
+    let remote = Git.plain(cwd, ["config", "--get", "remote.origin.url"]) ?? ""
+    .Some(GitInfo { root: normalize_path(root), remote_url: some_text(remote) })
+}
+
+/// The same settings for both halves of the diff, so `numstat` and `name-status` agree on paths.
+priv fn range_diff(root: str, output: Vec<str>, range: str) -> Option<str> needs { Git } {
+    let args: Vec<str> = ["-c", "core.quotepath=false", "diff", "--no-renames"]
+    for arg in output { args.push(arg.clone()) }
+    args.push(range.clone())
+    Git.text_or_none(root, args)
+}
+
+/// `git diff --numstat base..ref`, with the created paths marked; none when git cannot answer.
+pub fn changed_files(root: str, base: str, ref_name: str) -> Option<Vec<nf.domain.ChangedFile>> needs { Git } {
+    let range = "$base..$ref_name"
+    let .Some(numstat) = range_diff(root, ["--numstat"], range) else { return .None }
+    let .Some(created) = range_diff(root, ["--name-status", "--diff-filter=A"], range) else { return .None }
+    let added: Set<str> = Set.new()
+    for line in std.text.split(created, "\n") {
+        let path = text_at(std.text.split(line, "\t"), 1)
+        if path.len() > 0 { let _ = added.insert(path) }
+    }
+    let files: Vec<nf.domain.ChangedFile> = []
+    for line in std.text.split(numstat, "\n") {
+        let parts = std.text.splitn(line, "\t", 3)
+        let path = text_at(parts, 2)
+        if path.len() == 0 { continue }
+        files.push(nf.domain.ChangedFile {
+            lines: (leading_int(parts[0]) ?? 0) + (leading_int(parts[1]) ?? 0),
+            added: added.contains(path),
+            path,
+        })
+    }
+    .Some(files)
+}
+
+/// Every path of `ref`'s tree a pathspec names; none when git cannot list them.
+pub fn tree_paths(root: str, ref_name: str, pathspecs: Vec<str>) -> Option<Vec<str>> needs { Git } {
+    if pathspecs.len() == 0 { return .Some([]) }
+    let args: Vec<str> = ["ls-tree", "-r", "-z", "--name-only", ref_name.clone(), "--"]
+    for spec in pathspecs { args.push(spec.clone()) }
+    let .Some(listed) = Git.text_or_none(root, args) else { return .None }
+    .Some(nul_fields(listed))
+}

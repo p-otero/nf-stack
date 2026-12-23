@@ -1,0 +1,27 @@
+namespace nf.sources
+
+test "a failed read names the command, the folder and git's first line" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("nf-git")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        provide { Git.Installed(read_only_env()) } {
+            assert Git.version(dir.path()) is .Some(_)
+            assert Git.text_or_none(dir.path(), ["rev-parse", "HEAD"]) is .None
+            let failed = try Git.read(dir.path(), ["rev-parse", "HEAD"], GitReadOptions {})
+            let .Err(e) = failed else { assert false; return }
+            assert e.code == "git_failed"
+            assert e.message == "git rev-parse HEAD failed in ${dir.path()}: fatal: not a git repository (or any of the parent directories): .git"
+            let missing = try Git.read("${dir.path()}/none", ["status"], GitReadOptions {})
+            let .Err(gone) = missing else { assert false; return }
+            assert gone.message == "git status failed in ${dir.path()}/none: spawn git ENOENT"
+        }
+    }
+}
+
+test "numbers and fields read as JavaScript reads them" {
+    assert leading_int("12\tx") == .Some(12i64)
+    assert leading_int("-") is .None
+    assert nul_fields("a\0b\0") == ["a", "b"]
+    assert nul_fields("") == []
+    assert std.text.split("", "\n") == [""]
+}

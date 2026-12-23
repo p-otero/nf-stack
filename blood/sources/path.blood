@@ -1,0 +1,65 @@
+namespace nf.sources
+
+priv fn on_windows() -> bool { std.path.host_flavor() is .Windows }
+
+/// `path.resolve(p)` in Node: absolute from the current folder, `.` and `..` folded.
+pub fn resolve_path(p: str) -> str needs { std.sys.Fs } {
+    let flavor = std.path.host_flavor()
+    let complete = if on_windows() { std.path.is_fully_qualified_win(p) } else { p.starts_with("/") }
+    if complete { return std.path.normalize_in(flavor, p) }
+    let here = std.sys.Fs.resolve(".") ?? "."
+    resolve_from(here, p)
+}
+
+/// `path.resolve(base, p)` for an absolute `base`.
+pub fn resolve_from(base: str, p: str) -> str {
+    let flavor = std.path.host_flavor()
+    if p.len() == 0 { return std.path.normalize_in(flavor, base) }
+    std.path.normalize_in(flavor, std.path.join_in(flavor, base, p))
+}
+
+/// Forward-slash, no trailing slash, absolute.
+pub fn normalize_path(p: str) -> str needs { std.sys.Fs } {
+    let absolute = resolve_path(p)
+    let path = if on_windows() { forward_slashes(absolute) } else { absolute }
+    while path.len() > 1 && path.ends_with("/") { path = path[..path.len() - 1].clone() }
+    path
+}
+
+/// Comparison key: case-insensitive on Windows.
+pub fn path_key(p: str) -> str needs { std.sys.Fs } {
+    let path = normalize_path(p)
+    if on_windows() { nf.domain.js_lower(path) } else { path }
+}
+
+pub fn is_within(root: str, path: str) -> bool needs { std.sys.Fs } {
+    let root_key = path_key(root)
+    let key = path_key(path)
+    key == root_key || key.starts_with("$root_key/")
+}
+
+/// `path` with its links resolved, or as given when it cannot be read.
+pub fn real_path(path: str) -> str needs { std.sys.Fs } {
+    if !path_exists(path) { return resolve_path(path) }
+    std.sys.Fs.resolve(path) ?? resolve_path(path)
+}
+
+pub fn path_exists(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ?? false }
+
+/// `path.relative(from, to)` in Node, with `/`.
+priv fn relative_path(from: str, to: str) -> str needs { std.sys.Fs } {
+    let (left, right) = (std.text.split(normalize_path(from), "/"), std.text.split(normalize_path(to), "/"))
+    let shared: u64 = 0
+    while shared < left.len() && shared < right.len() && same_name(left[shared], right[shared]) { shared += 1 }
+    if shared == 0 { return std.text.join(right, "/") }
+    let parts: Vec<str> = []
+    for i in shared..left.len() {
+        if left[i].len() > 0 { parts.push("..") }
+    }
+    for i in shared..right.len() { parts.push(right[i].clone()) }
+    std.text.join(parts, "/")
+}
+
+priv fn same_name(a: str, b: str) -> bool {
+    if on_windows() { nf.domain.js_lower(a) == nf.domain.js_lower(b) } else { a == b }
+}

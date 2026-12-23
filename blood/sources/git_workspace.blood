@@ -1,0 +1,99 @@
+namespace nf.sources
+
+priv const SCAN_DEPTH: u64 = 4
+priv const SCAN_DIRECTORY_LIMIT: u64 = 5_000
+priv const SKIPPED_DIRECTORIES: [str; 10] = ["node_modules", "bower_components", "vendor", "dist", "build", "target", "out", "coverage", "venv", "__pycache__"]
+
+/// The T3 workspace an NF project lives in: the T3 project rooted at its checkout, else the closest
+/// one that contains it, else the checkout itself.
+pub fn workspace_root_of(checkout: str, t3_roots: Vec<str>) -> str needs { std.sys.Fs } {
+    let best = checkout.clone()
+    let longest: u64 = 0
+    for root in t3_roots {
+        if root.len() == 0 || !is_within(root, checkout) { continue }
+        let length = nf.domain.utf16_len(path_key(root))
+        if length > longest {
+            longest = length
+            best = root.clone()
+        }
+    }
+    resolve_path(best)
+}
+
+priv struct ScanFolder {
+    priv path: str,
+    priv depth: u64,
+}
+
+priv fn is_scanned(entry: std.sys.DirEntry) -> bool {
+    if !(entry.kind is .Dir) || entry.name.starts_with(".") { return false }
+    let name = nf.domain.js_lower(entry.name)
+    for skipped in SKIPPED_DIRECTORIES {
+        if skipped == name { return false }
+    }
+    true
+}
+
+/// Git repositories at and under `root`, nested ones included, to `SCAN_DEPTH` levels down.
+pub fn scan_repositories(root: str) -> Vec<str> needs { std.sys.Fs } {
+    let flavor = std.path.host_flavor()
+    let found: Vec<str> = []
+    let folders: Vec<ScanFolder> = [ScanFolder { path: resolve_path(root), depth: 0 }]
+    let at: u64 = 0
+    while at < folders.len() && at < SCAN_DIRECTORY_LIMIT {
+        let (path, depth) = (folders[at].path.clone(), folders[at].depth)
+        at += 1
+        let listed: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(path)
+        let .Some(entries) = listed else { continue }
+        if entries.any({ entry => entry.name == ".git" }) { found.push(path.clone()) }
+        if depth >= SCAN_DEPTH { continue }
+        for entry in entries {
+            if is_scanned(entry) { folders.push(ScanFolder { path: std.path.join_in(flavor, path, entry.name), depth: depth + 1 }) }
+        }
+    }
+    nf.domain.sorted_units(found)
+}
+
+/// A repository's id in its workspace: its relative path with `/`, `.` for the root.
+pub fn repo_id(workspace_root: str, path: str) -> str needs { std.sys.Fs } {
+    let relative = relative_path(workspace_root, path)
+    if relative.len() == 0 { "." } else { relative }
+}
+
+priv fn outside(repo: str) -> nf.contracts.NfError {
+    nf_error("repo_outside_workspace", "repository '$repo' is outside the project's workspace")
+}
+
+priv fn common_dir(path: str) -> Option<str> needs { Git } {
+    Git.text_or_none(path, ["rev-parse", "--path-format=absolute", "--git-common-dir"])
+}
+
+/// Whether the repository's object store is inside the workspace: a `.git` file can point a folder
+/// inside it at a repository anywhere.
+pub fn repo_git_dir_inside(workspace_root: str, path: str) -> bool needs { Git, std.sys.Fs } {
+    let .Some(common) = common_dir(path) else { return false }
+    is_within(real_path(workspace_root), real_path(common))
+}
+
+/// The repository folder a `repo` parameter names: inside the workspace (after resolving links),
+/// the top level of a git checkout, and with its git dir inside the workspace too.
+pub fn resolve_repo(workspace_root: str, repo: str) -> str needs { Git, std.sys.Fs } fails { nf.contracts.NfError } {
+    let path = resolve_from(resolve_path(workspace_root), repo)
+    if !is_within(workspace_root, path) { fail outside(repo) }
+    if !path_exists(path) { fail nf_error("not_found", "repository '$repo' does not exist") }
+    if !is_within(real_path(workspace_root), real_path(path)) { fail outside(repo) }
+    let top = Git.text_or_none(path, ["rev-parse", "--show-toplevel"])
+    let is_top = match top { .Some(folder) => path_key(real_path(folder)) == path_key(real_path(path)), .None => false }
+    if !is_top { fail nf_error("not_found", "'$repo' is not the top level of a git repository") }
+    if !repo_git_dir_inside(workspace_root, path) { fail outside(repo) }
+    path
+}
+
+/// The checkout a worktree belongs to (the parent of its shared git dir), so an attempt's worktree
+/// outside the workspace is accepted only when its repository is inside it.
+pub fn worktree_repository(workspace_root: str, worktree: str) -> str needs { Git, std.sys.Fs } fails { nf.contracts.NfError } {
+    let common = common_dir(worktree) ?? fail nf_error("not_found", "'$worktree' is not a git worktree")
+    let repo = resolve_from(resolve_path(common), "..")
+    if !is_within(real_path(workspace_root), real_path(repo)) { fail outside(repo) }
+    repo
+}
