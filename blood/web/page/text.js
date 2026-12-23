@@ -186,7 +186,10 @@ export const textLayer = (surface, blood, handle, scrollBy, needPicture) => {
         if (node.firstChild) node.firstChild.data = item.text
         else node.textContent = item.text
       }
-      if (!old || old.reach !== item.reach) style.paddingRight = `${item.reach}px`
+      if (!old || old.reach !== item.reach) {
+        style.paddingRight = `${item.reach}px`
+        node.toggleAttribute('data-touching', item.reach < 1)
+      }
       if (!old || old.flags !== item.flags) {
         const { flags } = item
         node.className = flags & UNSEEN ? 'unseen' : flags & GUTTER ? 'gutter' : ''
@@ -212,7 +215,7 @@ export const textLayer = (surface, blood, handle, scrollBy, needPicture) => {
       const item = items[i]
       if (item.kind !== KIND.text) continue
       const next = after[item.group]
-      const end = next && next.x >= item.x + item.w && next.y < item.y + item.h && next.y + next.h > item.y ? next.x : groups[item.group].sizeW
+      const end = next && next.x > item.x + item.w - 1 && next.y < item.y + item.h && next.y + next.h > item.y ? next.x : groups[item.group].sizeW
       item.reach = Math.max(0, end - item.x - item.w)
       after[item.group] = item
     }
@@ -370,6 +373,7 @@ export const textLayer = (surface, blood, handle, scrollBy, needPicture) => {
     if (Math.abs(moved.top - moved.y) >= 1) moved.box.scrollTop = moved.top = moved.y
   }, { capture: true, passive: true })
 
+  document.addEventListener('selectionchange', () => base.classList.toggle('selected', !getSelection().isCollapsed))
   document.addEventListener('copy', e => {
     const selection = getSelection()
     if (e.defaultPrevented || selection.isCollapsed || !surface.contains(selection.anchorNode)) return

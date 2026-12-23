@@ -38,6 +38,8 @@
   .words [aria-hidden] { cursor: default }
   .words :is(.gutter, .unseen, .control, .shield) { user-select: none; -webkit-user-select: none; cursor: default }
   .words .control { pointer-events: none }
+  /* Chrome tints the end of a selected line over the text that touches it; clipping always would slow long diffs. */
+  .selected [data-touching] { overflow: clip }
   .words ::selection { color: transparent; background: rgb(45 125 255 / .35) }
   @media (forced-colors: active) {
     .words ::selection { color: HighlightText; background: Highlight }
