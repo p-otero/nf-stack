@@ -39,3 +39,41 @@ test "constraint and syntax errors keep their kind" {
         assert (try sql.exec("INSERT INT t VALUES (1)", [])) is .Err(.Syntax { .. })
     }
 }
+
+priv fn at_once(names: [str]) -> Vec<str> needs { SharedDb, Sys, std.tasks.Tasks } {
+    std.tasks.par_map_dynamic(names, 1, |name: str| -> str {
+        insert_one(name)
+    })
+}
+
+priv fn insert_one(name: str) -> str needs { SharedDb, Sys } {
+    provide { Through } {
+        let done: Result<i64, sql.Error> = try sql.exec("INSERT INTO t VALUES (?1)", [.Text(name.clone())])
+        if done is .Ok(_) { "written" } else { Info.last_message() }
+    }
+}
+
+test "tasks share one connection, and each hears its own refusal" {
+    provide { Sys, std.tasks.PoolTasks, SharedDb.File(":memory:", Options { journal_wal: false }) } {
+        SharedDb.connect()?
+        provide { Through } { sql.exec_script("CREATE TABLE t (a TEXT UNIQUE CHECK (a <> 'bad'))")? }
+        let names: Vec<str> = ["a", "bad", "b", "a", "c", "bad", "d"]
+        let said = at_once(names.view_of())
+        assert (said[1].clone(), said[5].clone()) == ("CHECK constraint failed: a <> 'bad'", "CHECK constraint failed: a <> 'bad'")
+        assert [text.clone() for text in said if text == "UNIQUE constraint failed: t.a"].len() == 1
+        assert [text.clone() for text in said if text == "written"].len() == 4
+        provide { Through } { assert count("t")? == 4 }
+    }
+}
+
+test "a connection that was closed opens again" {
+    provide { Sys, SharedDb.File(":memory:", Options { journal_wal: false }) } {
+        provide { Through } { assert (try sql.exec("SELECT 1", [])) is .Err(_) }
+        SharedDb.connect()?
+        provide { Through } { sql.exec_script("CREATE TABLE t (a TEXT)")? }
+        SharedDb.disconnect()
+        provide { Through } { assert (try sql.exec("SELECT 1", [])) is .Err(_) }
+        SharedDb.connect()?
+        provide { Through } { assert (try count("t")) is .Err(_) }
+    }
+}

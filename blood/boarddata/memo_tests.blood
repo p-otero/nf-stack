@@ -1,3 +1,0 @@
-namespace nf.boarddata
-
-test "the shard of a question is stable" { assert gate_of("a") == gate_of("a") }

@@ -1,0 +1,200 @@
+namespace nf.boarddata
+
+priv fn page_of(cache: BoardCache, home: str, t3_state: str, at: str) -> BoardPage needs { BoardReads, Gh, std.sys.Clock } fails { nf.contracts.NfError } {
+    if !nf.sources.path_exists("$home/traits.yaml") { let _ = try std.sys.write_text("$home/traits.yaml", "version: 1\nprofiles: [bounded]\nlimit: 4\nmodels: []\n") }
+    let prices = provide { nf.sources.OpenRouter.Unreachable("offline") } { nf.usage.load_price_chain(nf.usage.PriceFiles { home: home.clone(), litellm_file: "$home/rates.json", traits_file: "$home/traits.yaml", offline: true })? }
+    board_data(cache, BoardOptions { project_id: .None, at: at.clone(), home: home.clone(), t3_state: t3_state.clone(), artifact_base: .Some("/artifacts"), prices })?
+}
+
+priv fn page_json(page: BoardPage) -> str { page_text(page).body.clone() }
+
+priv fn views(home: str, t3_state: str) -> Vec<nf.contracts.TaskView> needs { BoardReads, Gh, std.sys.Clock } fails { nf.contracts.NfError } {
+    let cache = BoardCache.new()
+    let made: Result<BoardPage, nf.contracts.NfError> = try page_of(cache, home, t3_state, AT)
+    BoardCache.release(move cache)
+    match made { .Ok(page) => page.tasks.clone(), .Err(e) => fail e.clone() }
+}
+
+priv fn start_at(key: str, at: str) needs { sql.Db } fails { sql.Error } { let _ = sql"UPDATE attempts SET started_at = $at WHERE key = $key".exec()? }
+
+priv const T3_STATE: [str; 12] = [
+    "CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, title TEXT, created_at TEXT, deleted_at TEXT, archived_at TEXT)",
+    "CREATE TABLE orchestration_v2_projection_runs (run_id TEXT PRIMARY KEY, thread_id TEXT, ordinal INTEGER, status TEXT, requested_at TEXT, completed_at TEXT, payload_json TEXT DEFAULT '{}')",
+    "CREATE TABLE orchestration_v2_projection_nodes (node_id TEXT PRIMARY KEY, thread_id TEXT, run_id TEXT, kind TEXT, status TEXT)",
+    "CREATE TABLE orchestration_v2_projection_turn_items (turn_item_id TEXT, thread_id TEXT, run_id TEXT, type TEXT, updated_at TEXT, payload_json TEXT DEFAULT '{}')",
+    "CREATE TABLE orchestration_v2_projection_messages (message_id TEXT, thread_id TEXT, run_id TEXT, role TEXT, created_at TEXT, updated_at TEXT, payload_json TEXT DEFAULT '{}')",
+    "CREATE TABLE orchestration_v2_projection_subagents (subagent_id TEXT, thread_id TEXT, run_id TEXT, provider TEXT, child_thread_id TEXT, origin TEXT, started_at TEXT, completed_at TEXT, payload_json TEXT DEFAULT '{}')",
+    "CREATE TABLE orchestration_v2_projection_provider_turns (provider_turn_id TEXT, thread_id TEXT, provider_thread_id TEXT, node_id TEXT, run_attempt_id TEXT, started_at TEXT, completed_at TEXT, payload_json TEXT DEFAULT '{}')",
+    "CREATE TABLE orchestration_v2_projection_runtime_requests (runtime_request_id TEXT, thread_id TEXT, node_id TEXT, kind TEXT, status TEXT, created_at TEXT, resolved_at TEXT)",
+    "INSERT INTO orchestration_v2_projection_threads (thread_id) VALUES ('thread-2026-01-01T08:00:00.000Z')",
+    "INSERT INTO orchestration_v2_projection_runs (run_id, thread_id, ordinal, status, requested_at) VALUES ('run-1', 'thread-2026-01-01T08:00:00.000Z', 1, 'running', '2026-01-01T11:50:00.000Z')",
+    "INSERT INTO orchestration_v2_projection_nodes (node_id, thread_id, run_id, kind, status) VALUES ('node-1', 'thread-2026-01-01T08:00:00.000Z', 'run-1', 'user_input_request', 'waiting')",
+    "INSERT INTO orchestration_v2_projection_runtime_requests (runtime_request_id, thread_id, node_id, kind, status, created_at) VALUES ('request-1', 'thread-2026-01-01T08:00:00.000Z', 'node-1', 'user_input', 'pending', '2026-01-01T11:58:00.000Z')",
+]
+
+priv fn missing(what: str) -> nf.contracts.NfError { nf.contracts.NfError { code: "missing", message: what.clone() } }
+
+/// A stored usage event of an attempt.
+priv fn spent(id: str, attempt: str, source_key: str, at: str, input: Option<i64>, cost: Option<f64>) needs { sql.Db } fails { sql.Error } {
+    let quality = if cost is .Some(_) { "estimated" } else { "unknown" }
+    let _ = sql"INSERT INTO usage_events (id, source, source_key, machine_id, provider, model, ts, input_tokens, usage_status, is_subagent, cost_usd, cost_quality, attempt_id, bucket, created_at) VALUES ($id, 't3', $source_key, 'm', 'codex', 'model-x', $at, $input, 'complete', 0, $cost, $quality, $attempt, 'attempt', $at)".exec()?
+}
+
+test "tasks, dependencies, acceptance and attempts reach the page" {
+    provide { std.sys.Host, std.tasks.PoolTasks, nf.sqlite.Sys, Icu, nf.store.Notice.Silent, nf.store.Connection.Live } {
+        let dir = std.r#test.TempDir.with_prefix("nf-views")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let fake = std.sync.Shared.new_mutex(GhState { installed: false })
+        defer std.sync.Shared.release_mutex(move fake)
+        let cache = LocationCache.new(LOCATION_TTL_MS)
+        defer LocationCache.release(move cache)
+        let home = dir.path().clone()
+        provide { FakeGh(fake), nf.sources.Git.Installed(nf.sources.read_only_env()) } {
+            provide { Located.Cached(cache), nf.sqlite.Open(":memory:", nf.store.connection()), nf.store.Records.Live("m") } {
+                provide { nf.store.Migrated(nf.store.Options { home: "unused" }) } {
+                    let project = new_project(at_path(home, "repo"))?
+                    let first = reviewed_task(project, true)?
+                    let second = nf.store.add_task(project, nf.store.AddTaskInput { title: "Second", goal: "g", acceptance: ["after"], depends_on: [first.clone()] })?.key.clone()
+                    let attempt = nf.store.list_attempts(project, first)?[0].clone()
+                    let _ = nf.store.update_attempt(project, attempt.key, nf.store.AttemptPatch { thread_id: .Some(.Some("thread/one")), thread_link: .Some(.Some("https://example.test/one")), executed_model: .Some(.Some("model-y")), pr_url: .Some(.Some("$HUB/pull/7")), branch: .Some(.Some("feature/x")) })?
+                    spent("e1", attempt.id, "t3:turn:1", "2026-01-01T11:00:00.000Z", .Some(100), .Some(0.5))?
+                    spent("e2", attempt.id, "t3:turn:2", "2026-01-01T11:30:00.000Z", .Some(50), .None)?
+                    spent("e3", attempt.id, "t3:sub:all", "2026-01-01T11:40:00.000Z", .Some(9_000), .None)?
+                    assert said(try views(home, "$home/absent.sqlite")) == "accepted"
+                    let shown = views(home, "$home/absent.sqlite")?
+                    assert [task.id.clone() for task in shown] == [first.clone(), second]
+                    let one = shown[0].clone()
+                    assert one.awaitingApproval == .Some(true) && one.labels == .Some(["UI"]) && one.ready is .None
+                    assert one.acceptance[0].attempt == .Some(attempt.key.clone()) && one.acceptance[0].evidence == .Some("ok")
+                    assert one.location == .Some(nf.contracts.TaskLocation { stage: "pr", href: .Some("$HUB/pull/7") })
+                    assert shown[1].dependsOn[0].id == first && shown[1].ready == .Some(false)
+                    let view = one.attempts[0].clone()
+                    assert view.executed is .Some(ran) && ran.model == "model-y" && view.configured.model == "model-x"
+                    assert view.thread == .Some(nf.contracts.ThreadRef { id: "thread/one", href: .Some("https://example.test/one") })
+                    assert view.liveness == .Some(.Finished) && view.lastActivityAt == .Some("2026-01-01T11:40:00.000Z")
+                    let .Some(usage) = one.usage else { fail missing("usage") }
+                    assert usage.inputTokens.value == .Some(150.0) && usage.costUsd.value == .Some(0.5) && usage.costUsd.quality is .Estimated
+                    assert shown[1].usage is .None
+                    let _ = nf.store.start_attempt(project, first, nf.store.StartAttemptInput { kind: "implementation", mechanism: "direct", provider: .Some("codex"), model: .Some("model-x"), reason: .Some("fix"), repair_of: .Some(attempt.key.clone()) })?
+                    let repaired = views(home, "$home/absent.sqlite")?[0].clone()
+                    assert repaired.status is .Working && repaired.awaitingApproval is .None && repaired.activeAttemptId == .Some("$first-A2")
+                    assert repaired.counts is .Some(counts) && (counts.attempts, counts.repairs) == (2, 1)
+                }
+            }
+        }
+    }
+}
+
+test "a live attempt is as alive as its newest activity, or as T3 says" {
+    provide { std.sys.Host, std.tasks.PoolTasks, nf.sqlite.Sys, Icu, nf.store.Notice.Silent, nf.store.Connection.Live } {
+        let dir = std.r#test.TempDir.with_prefix("nf-live")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let fake = std.sync.Shared.new_mutex(GhState { installed: false })
+        defer std.sync.Shared.release_mutex(move fake)
+        let cache = LocationCache.new(LOCATION_TTL_MS)
+        defer LocationCache.release(move cache)
+        let home = dir.path().clone()
+        provide { FakeGh(fake), nf.sources.Git.Installed(nf.sources.read_only_env()) } {
+            provide { Located.Cached(cache), nf.sqlite.Open(":memory:", nf.store.connection()), nf.store.Records.Live("m") } {
+                provide { nf.store.Migrated(nf.store.Options { home: "unused" }) } {
+                    let project = new_project(at_path(home, "repo"))?
+                    let starts: Vec<str> = ["2026-01-01T11:55:00.000Z", "2026-01-01T08:00:00.000Z", "2025-12-30T08:00:00.000Z"]
+                    for start in starts {
+                        let attempt = started(project, new_task(project, "Live", false)?)?
+                        let _ = nf.store.update_attempt(project, attempt.key, nf.store.AttemptPatch { status: .Some("active"), thread_id: .Some(.Some("thread-$start")) })?
+                        start_at(attempt.key, start)?
+                    }
+                    let shown = views(home, "$home/absent.sqlite")?
+                    assert [task.attempts[0].liveness for task in shown] == [.Some(.Running), .Some(.Idle), .Some(.SuspectDead)]
+                    assert shown[0].activeAttemptId == .Some("T-001-A1")
+
+                    let state = "$home/statev2.sqlite"
+                    provide { nf.sqlite.Open(state, nf.sqlite.Options {}) } {
+                        for statement in T3_STATE { let _ = sql.exec(statement, [])? }
+                    }
+                    let seen = views(home, state)?
+                    let waiting = seen[1].attempts[0].clone()
+                    assert waiting.liveness == .Some(.WaitingInput) && waiting.livenessEvidence == .Some("Waiting for user input for 2 minutes")
+                    assert waiting.lastActivityAt == .Some("2026-01-01T11:58:00.000Z")
+                    let gone = seen[0].attempts[0].clone()
+                    assert gone.liveness == .Some(.SuspectDead) && gone.livenessEvidence == .Some("Its conversation is no longer in T3") && gone.lastActivityAt is .None
+                }
+            }
+        }
+    }
+}
+
+test "a thread links by its attempt's environment, its link's or its project's, unless turned off" {
+    provide { std.sys.Host, nf.sqlite.Sys, nf.store.Notice.Silent } {
+        provide { nf.sqlite.Open(":memory:", nf.store.connection()), nf.store.Records.Live("m") } {
+            provide { nf.store.Migrated(nf.store.Options { home: "unused" }) } {
+                let id = new_project("C:/work/demo")?
+                let project = nf.store.get_project(id)?
+                let attempt = started(id, new_task(id, "A task", false)?)?
+                assert thread_href_of(attempt, project, true) is .None
+                attempt.thread_id = .Some("thread/one")
+                attempt.thread_link = .Some("https://example.test/one")
+                assert thread_href_of(attempt, project, true) == .Some("https://example.test/one")
+                attempt.thread_link = .Some("t3-thread://recorded")
+                assert thread_href_of(attempt, project, true) is .None
+                project.coordinator_environment_id = .Some("coord-env")
+                assert thread_href_of(attempt, project, true) == .Some("t3code://threads/coord-env/thread%2Fone")
+                attempt.thread_link = .Some("t3-thread://v2/link-env/thread")
+                assert thread_href_of(attempt, project, true) == .Some("t3code://threads/link-env/thread%2Fone")
+                attempt.environment_id = .Some("own-env")
+                assert thread_href_of(attempt, project, true) == .Some("t3code://threads/own-env/thread%2Fone")
+                assert thread_href_of(attempt, project, false) is .None
+            }
+        }
+    }
+}
+
+test "a kept page equals a fresh one as the store changes, from any connection" {
+    provide { std.sys.Host, std.tasks.PoolTasks, nf.sqlite.Sys, Icu, nf.store.Notice.Silent, nf.store.Connection.Live } {
+        let dir = std.r#test.TempDir.with_prefix("nf-cache")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let home = dir.path().clone()
+        let file = at_path(home, "nf.db")
+        let absent = "$home/absent.sqlite"
+        let fake = std.sync.Shared.new_mutex(GhState { installed: false })
+        defer std.sync.Shared.release_mutex(move fake)
+        let locations = LocationCache.new(LOCATION_TTL_MS)
+        defer LocationCache.release(move locations)
+        let kept = BoardCache.new()
+        defer BoardCache.release(move kept)
+        provide { FakeGh(fake), nf.sources.Git.Installed(nf.sources.read_only_env()) } {
+            provide { Located.Cached(locations), nf.sqlite.Open(file, nf.store.connection()), nf.store.Records.Live("m") } {
+                provide { nf.store.Migrated(nf.store.Options { home: home.clone() }) } {
+                    let project = new_project(at_path(home, "repo"))?
+                    let task = reviewed_task(project, false)?
+                    let start = nf.store.generation()?
+                    assert nf.store.generation()? == start
+                    let first = page_json(page_of(kept, home, absent, AT)?)
+                    assert page_json(page_of(kept, home, absent, AT)?) == first
+                    let later = "2026-01-02T08:00:00.000Z"
+                    let moved = page_of(kept, home, absent, later)?
+                    assert moved.telemetry.strategy.range.to == later
+                    let _ = new_task(project, "Written here", false)?
+                    assert nf.store.generation()? != start
+                    assert page_json(page_of(kept, home, absent, AT)?).contains("Written here")
+                    let before = nf.store.generation()?
+                    provide { nf.sqlite.Open(file, nf.store.connection()) } { let _ = sql.exec("UPDATE tasks SET title = 'Renamed elsewhere' WHERE seq = 1", [])? }
+                    assert nf.store.generation()? != before
+                    let changed = page_json(page_of(kept, home, absent, AT)?)
+                    let fresh = BoardCache.new()
+                    let expected = try page_of(fresh, home, absent, AT)
+                    BoardCache.release(move fresh)
+                    assert changed.contains("Renamed elsewhere") && expected is .Ok(page) && page_json(page) == changed
+                    spent("e1", nf.store.list_attempts(project, task)?[0].id, "t3:turn:1", "2026-01-01T11:00:00.000Z", .Some(1_000), .Some(0.5))?
+                    let unpriced = page_json(page_of(kept, home, absent, AT)?)
+                    std.sys.write_text("$home/rates.json", "{\"fetchedAtMs\":1767000000000,\"document\":{\"model-x\":{\"input_cost_per_token\":0.00001,\"output_cost_per_token\":0.00002,\"cache_read_input_token_cost\":0.000001,\"litellm_provider\":\"x\",\"mode\":\"chat\"}}}")?
+                    let last = BoardCache.new()
+                    let priced = try page_of(last, home, absent, AT)
+                    BoardCache.release(move last)
+                    assert priced is .Ok(page) && page_json(page) == page_json(page_of(kept, home, absent, AT)?)
+                    assert unpriced.contains("\"model-x\"")
+                }
+            }
+        }
+    }
+}

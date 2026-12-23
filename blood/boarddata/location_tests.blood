@@ -1,0 +1,84 @@
+namespace nf.boarddata
+
+priv fn own_stage(id: str, branch: Option<str>, tag: Option<str>) -> nf.sources.ProjectStageSpec {
+    nf.sources.ProjectStageSpec { id: id.clone(), label: id.clone(), tone: .None, branch: branch.clone(), tag: tag.clone() }
+}
+
+priv fn staged(stages: Vec<nf.sources.ProjectStageSpec>) -> nf.sources.ResolvedProjectConfig {
+    nf.sources.ResolvedProjectConfig { stages: stages.clone(), ..nf.sources.default_project_config() }
+}
+
+priv fn environments() -> nf.sources.ResolvedProjectConfig { staged([own_stage("dev", .Some("develop"), .None), own_stage("prod", .Some("main"), .None)]) }
+
+priv fn place(evidence: CodeEvidence) -> str { if evidence.location is .Some(at) { "${at.stage} ${at.href ?? "-"}" } else { "nowhere" } }
+
+priv fn link_text(link: nf.contracts.TaskLink) -> str {
+    let state = if link.state is .Some(own) { " ${nf.contracts.Literal.text(own)}" } else { "" }
+    "${nf.contracts.Literal.text(link.kind)} ${link.label} ${link.href}$state"
+}
+
+priv fn link_texts(evidence: CodeEvidence) -> Vec<str> { [link_text(link) for link in evidence.links] }
+
+/// What `code` says with these pull requests on GitHub.
+priv fn evidence_of(root: str, code: AttemptCode, config: nf.sources.ResolvedProjectConfig, pulls: Option<str>) -> CodeEvidence needs { nf.sources.Git, std.sys.Clock } {
+    let fake = std.sync.Shared.new_mutex(GhState { installed: pulls is .Some(_), list: pulls.clone() })
+    let cache = LocationCache.new(LOCATION_TTL_MS)
+    let out = provide { FakeGh(fake) } { provide { Located.Cached(cache) } { code_evidence([code.clone()], location_context(root, .Some(REMOTE), config)) } }
+    LocationCache.release(move cache)
+    std.sync.Shared.release_mutex(move fake)
+    out
+}
+
+test "code goes from its branch through its pull request to the default branch" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("nf-place")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = at_path(dir.path(), "repo")
+        let feature = feature_branch(root)?
+        let plain = nf.sources.default_project_config()
+        let code = AttemptCode { branch: .Some("feature/x"), commits: [feature.clone()] }
+        provide { nf.sources.Git.Installed(nf.sources.read_only_env()) } {
+            assert evidence_of(root, AttemptCode {}, plain, .None) == CodeEvidence {}
+            let on_branch = evidence_of(root, code, plain, .None)
+            assert place(on_branch) == "branch $HUB/tree/feature/x"
+            assert link_texts(on_branch) == ["branch feature/x $HUB/tree/feature/x", "commit ${feature[..7]} $HUB/commit/$feature"]
+            let found = evidence_of(root, code, plain, listed([pull(9, "OPEN", "feature/x", "main", false)]))
+            assert place(found) == "pr $HUB/pull/9" && link_texts(found)[0] == "pull-request #9 $HUB/pull/9 open"
+            let recorded = AttemptCode { pr_url: .Some("$HUB/pull/7"), ..code.clone() }
+            let without_gh = evidence_of(root, recorded, plain, .None)
+            assert place(without_gh) == "pr $HUB/pull/7" && link_texts(without_gh)[0] == "pull-request #7 $HUB/pull/7"
+            assert place(evidence_of(root, code, plain, listed([pull(9, "MERGED", "feature/x", "main", false)]))) == "merged $HUB/pull/9"
+            merge(root, "feature/x", "main")?
+            for sha in [feature.clone(), "${feature[..7]}"] {
+                assert place(evidence_of(root, AttemptCode { commits: [sha.clone()], ..code.clone() }, plain, .None)) == "merged $HUB/tree/main"
+            }
+        }
+    }
+}
+
+test "the furthest environment that holds the code wins, by branch, by pull request or by tag" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("nf-place")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = at_path(dir.path(), "repo")
+        let feature = feature_branch(root)?
+        let code = AttemptCode { branch: .Some("feature/x"), commits: [feature] }
+        provide { nf.sources.Git.Installed(nf.sources.read_only_env()) } {
+            let squashed = listed([pull(7, "MERGED", "feature/x", "develop", false)])
+            assert place(evidence_of(root, code, environments(), squashed)) == "dev $HUB/tree/develop"
+            assert place(evidence_of(root, code, environments(), listed([pull(7, "OPEN", "feature/x", "develop", false)]))) == "pr $HUB/pull/7"
+            let _ = git(root, ["branch", "develop"])?
+            merge(root, "feature/x", "develop")?
+            assert place(evidence_of(root, code, environments(), .None)) == "dev $HUB/tree/develop"
+            merge(root, "develop", "main")?
+            assert place(evidence_of(root, code, environments(), .None)) == "prod $HUB/tree/main"
+            for tag in ["v1.9.0", "v1.10.0", "other"] { let _ = git(root, ["tag", tag.clone()])? }
+            assert place(evidence_of(root, code, staged([own_stage("release", .None, .Some("v*"))]), .None)) == "release $HUB/tree/v1.10.0"
+        }
+    }
+}
+
+test "the stages are branch, pr and merged, or the environments after the first two" {
+    assert [own.id.clone() for own in board_stages(nf.sources.default_project_config())] == ["branch", "pr", "merged"]
+    assert [own.id.clone() for own in board_stages(environments())] == ["branch", "pr", "dev", "prod"]
+}
