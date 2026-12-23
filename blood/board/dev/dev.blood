@@ -18,6 +18,8 @@ priv struct FixtureProject {
 priv struct Fixture {
     body: str = "{}",
     stable: str = "{}",
+    project_body: str = "{}",
+    project_stable: str = "{}",
     projects: Vec<FixtureProject> = [],
     attachments: Vec<FixtureAttachment> = [],
     tasks: Vec<str> = [],
@@ -33,6 +35,7 @@ priv fn read_text(path: str) -> str needs { std.sys.Fs } {
 priv fn board_of(fixture: Fixture) -> nf.board.MemoryBoard {
     nf.board.MemoryBoard {
         whole: .Some(nf.board.BoardAnswer { body: fixture.body.clone(), stable: fixture.stable.clone() }),
+        whole_project: .Some(nf.board.BoardAnswer { body: fixture.project_body.clone(), stable: fixture.project_stable.clone() }),
         projects: [nf.board.ProjectRef { id: project.id.clone(), prefix: project.prefix.clone() } for project in fixture.projects],
         attachments: [nf.board.MemoryAttachment { id: item.id.clone(), file: nf.board.AttachmentRef { path: item.path.clone(), sha256: item.sha256.clone() } } for item in fixture.attachments],
         tasks: [nf.board.MemoryTask { key: key.clone() } for key in fixture.tasks],
