@@ -12,8 +12,10 @@ El código TS se queda en `packages/` como referencia hasta que haya paridad. El
 | `nf.contracts` | `blood/contracts` | Tipos, valores permitidos y JSON compartidos por CLI, servidor y página | `std` |
 | `nf.domain` | `blood/domain` | Reglas puras, sin disco ni base ni procesos | `nf.contracts` |
 | `nf.store` | `blood/store` | Migraciones, copias y todo el SQL de `nf.db` | `nf.domain`, `sql` |
-| `nf.sources` | `blood/sources` | T3, Pi, precios, git, GitHub, configuración y consumo | `nf.store` |
-| `nf.board` | `blood/board` | Datos del tablero, servidor HTTP y acceso privado | `nf.sources`, `http` |
+| `nf.sources` | `blood/sources` | T3, Pi, precios, git, configuración y ficheros de política | `nf.domain` |
+| `nf.work` | `blood/work` | Intentos, revisión, entrega y avisos al coordinador | `nf.store`, `nf.sources` |
+| `nf.usage` | `blood/usage` | Sincronización del consumo, estadísticas, telemetría, operaciones de política y bloqueos | `nf.store`, `nf.sources` |
+| `nf.board` | `blood/board` | Datos del tablero, servidor HTTP y acceso privado | `nf.work`, `nf.usage`, `http` |
 | `nf.page` | `blood/page` | Vistas y estado del front con `pkg/ui`, para ventana nativa y navegador | `nf.contracts`, `ui` |
 | `nf` | `blood/cli` | Comandos, ayuda y `main` | todos |
 
