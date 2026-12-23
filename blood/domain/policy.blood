@@ -3,7 +3,7 @@ namespace nf.domain
 /// A cached catalog older than this is stale: `nf policy status` exits 3 and the skills re-check.
 pub const STALE_AFTER_MS: i64 = 24 * 60 * 60 * 1000
 
-@derive(Eq, Show)
+@derive(std.Json, Eq, Show)
 pub struct PolicyRoute {
     pub provider: str,
     pub model: str,
@@ -131,7 +131,7 @@ pub fn probe_due(block: nf.contracts.RouteBlock, now_ms: i64) -> bool {
     now_ms >= at
 }
 
-@derive(Eq, Show)
+@derive(std.Json, Eq, Show)
 pub struct CandidateVerdict {
     pub candidate: nf.contracts.PolicyCandidate,
     pub eligible: bool,
@@ -202,13 +202,13 @@ pub fn eligible_candidate(verdicts: Vec<CandidateVerdict>) -> Option<nf.contract
     .Some(verdict.candidate.clone())
 }
 
-@derive(Eq, Show)
+@derive(std.Json, Eq, Show)
 pub struct RouteElsewhere {
     pub route: PolicyRoute,
     pub environments: Vec<str>,
 }
 
-@derive(Eq, Show)
+@derive(std.Json, Eq, Show)
 pub struct PolicyDrift {
     pub missing: Vec<PolicyRoute>,
     pub elsewhere: Vec<RouteElsewhere>,
