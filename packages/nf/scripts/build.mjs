@@ -52,6 +52,7 @@ async function step(title, command, args, cwd) {
   } catch (error) {
     throw new Error(
       `${title} failed: ${error.message}\n${error.stdout ?? ""}${error.stderr ?? ""}`,
+      { cause: error },
     );
   }
 }
