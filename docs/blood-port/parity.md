@@ -97,6 +97,7 @@ ejecutarlo aquí.
 | 29 | Una función que se llama a sí misma dentro de un bloque pasa `check`, pero puede fallar al compilar (`bad_callback`, `malformed`) | Ninguno | Usar un bucle o sacar la recursión del bloque. Compilar siempre, no solo `check` | Probado el primer error |
 | 30 | `bsqlite` no tiene `data_version`, rechaza uniones grandes y escribe despacio | macOS y Linux: el tablero no notaría cambios de otro proceso y registrar un coordinador tardaría más de 1 s | Por decidir antes de dar soporte a esos sistemas. En Windows no afecta: se usa `winsqlite3` | Probado |
 | 31 | Sin `Intl`, el front no sabe el idioma del navegador | Las fechas de los commits y el orden salen siempre con reglas inglesas. La TS usa ahí el idioma del navegador | Aceptarlo: el resto del tablero ya está en inglés | Probado |
+| 32 | Un código de salida mayor que 255 se recorta a un byte (`std.sys.Exit` es `u8`) | Solo el texto `t3 exited with N`, si T3 no explica el fallo | Aceptarlo | Probado |
 
 Dos puntos no son huecos de Blood, pero cambian con un binario nativo:
 
@@ -114,6 +115,7 @@ de algún error del sistema. Las casillas de cada lista se marcan línea a líne
 |---|---|---|---|
 | Consumo y política, datos inventados | `blood/usage/fixtures/compare-usage.mjs` | 11.956 de 11.956 respuestas y 26.444 de 26.444 filas | `integrations.md` 2.1 a 2.7, 3.1 a 3.4, 4.6 y 4.7 |
 | Consumo, copia de la base real | El mismo, con otra carpeta | 900 de 900 respuestas y 110.848 de 110.848 filas | Las mismas |
+| Intentos, revisión y avisos | `blood/work/fixtures/compare-tests.mjs` | 3.661 de 3.661 operaciones de los propios tests de la TS | `store.md` 3.7 a 3.16, 4.8, 4.14 y 5; `integrations.md` 1.6 a 1.8 |
 | Diffs del front | `blood/view/fixtures/compare.mjs` | 400 de 400 parches y 55 de 55 ficheros enteros | `ui.md` 6.3 |
 | Store, base real | Grabación y repetición, fuera del repo | 3.189 lecturas y 12.420 escrituras, todas | `store.md` 1.9 a 1.11 y 3.1 a 3.19 |
 | Store, suites de tests | Igual | 15.867 de 16.114. El resto son carreras o cambios hechos con SQL directo en los propios tests | `store.md` 3 |
@@ -138,7 +140,7 @@ Hora local del 2026-12-23. La espera se cuenta aparte.
 | 1b. Tipos y reglas | 06:20 | 06:54 | 34 min | Un subagente Opus, a la vez que 1a. Los tests comparan con respuestas grabadas de la TS |
 | 1c. Consultas del store | 06:57 | 08:13 | 76 min | Un subagente Opus. 55 tests |
 | 1d. Git, T3, política y sistema | 06:57 | 08:14 | 77 min | Un subagente Opus. Falta lo que necesita `nf.db`: operaciones de política, bloqueos y sincronización del consumo |
-| 1e. Intentos y coordinación | 08:17 | | | Un subagente Opus |
+| 1e. Intentos y coordinación | 08:18 | 09:25 | 67 min | Un subagente Opus |
 | 1f. Consumo, telemetría y operaciones de política | 08:18 | 09:16 | 58 min | Un subagente Opus. 42 tests |
 | 2a. Base de la CLI: argumentos, ayuda y textos | 07:05 | 07:43 | 38 min | Un subagente Opus. Los comandos que necesitan datos se conectan después |
 | 2b. Comandos con datos | 09:22 | | | Un subagente Opus |

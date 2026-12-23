@@ -113,6 +113,9 @@ Comprobado con `blood 0.0.19` en Windows:
 - El lado derecho de `??` no puede ser una opción.
 - Las tuplas y las listas fijas no tienen `std.Json`.
 - Un servicio `shareable` no puede necesitar otro que no lo sea.
+- Un fallo no sale de un `with_mutex`: devuelve un `Result` y falla fuera.
+- Un `Option<Option<T>>` con JSON derivado lee `null` como ausente.
+- Compilar encima de un `.exe` que está en marcha falla con `errno 13`.
 - Un trait de un paquete no se puede implementar para un tipo de otro: usa un envoltorio.
 - `scope` es palabra reservada.
 - Mide las consultas en modo WAL, como la base real: sin él, las lecturas salen varias veces más lentas.
