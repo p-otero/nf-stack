@@ -54,7 +54,7 @@ priv fn reply(key: str, how: str) -> nf.page.Msg {
 /// The steps of a task's detail.
 priv fn detail_message(word: str) -> Option<nf.page.Msg> {
     let none = ui.Id.none()
-    if after(word, "task:") is .Some(id) { return .Some(.All([.Detail(.Zone(nf.view.Zone.fixed("", 60))), picture_sizes(), .Task("$id")])) }
+    if after(word, "task:") is .Some(id) { return .Some(.All([.Zone(nf.view.Zone.fixed("", 60)), picture_sizes(), .Task("$id")])) }
     if after(word, "toggle:") is .Some(key) { return .Some(.Detail(.Toggle("$key"))) }
     if after(word, "down:") is .Some(by) { return .Some(.Piece(.Scroll(nf.page.detail.AREA, nf.page.scroller.Offset { y: number(by, 0) }))) }
     if after(word, "routes:") is .Some(id) { return .Some(.Detail(.Show(.Routes("$id")))) }
@@ -182,7 +182,7 @@ priv fn shot(line: str, board: str, fonts: str) -> bool needs { ui.WindowHost, s
             nf.page.on)
         if !going { break }
         if turns < steps.len() { let _ = r.send(mut state, Win {}, steps[turns].clone(), nf.page.on) }
-        load_pictures(mut r, mut f, ".")
+        let _ = load_pictures(mut r, mut f, ".", false)
         turns += 1u64
     }
     let saved = false

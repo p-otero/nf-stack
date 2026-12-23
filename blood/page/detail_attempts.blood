@@ -59,7 +59,7 @@ priv fn marker(mut out: nf.page.detail_sheet.Sheet, attempt: nf.contracts.Attemp
 
 priv fn event(mut out: nf.page.detail_sheet.Sheet, s: nf.page.State, attempt: nf.contracts.AttemptView, at: nf.page.detail_sheet.Slot, t: nf.page.theme.Theme, base: ui.Color) -> f32 {
     let sp = t.space
-    let entry = nf.view.AttemptEntry.of(attempt, s.now_ms, s.detail.zone, s.detail.zone)
+    let entry = nf.view.AttemptEntry.of(attempt, s.now_ms, s.zone, s.zone)
     marker(mut out, attempt, at, t, base)
     let own = nf.page.detail_sheet.Slot { x: at.x + DOT + sp.items, y: at.y, w: at.w - DOT - sp.items }
     let key = "${attempt.id}"
