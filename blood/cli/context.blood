@@ -1,0 +1,21 @@
+namespace nf
+
+/// What a command line says before anyone knows its command.
+priv struct Globals {
+    json: bool,
+    project: Option<str>,
+}
+
+/// Finds `--json` and `--project` wherever they stand, also after `--`.
+priv fn scan_globals(argv: Vec<str>) -> Globals {
+    let found = Globals { json: argv.contains("--json"), project: .None }
+    for i in 0..argv.len() {
+        let word = argv[i].clone()
+        if word == "--project" {
+            if i + 1 < argv.len() && !argv[i + 1].starts_with("--") { found.project = .Some(argv[i + 1].clone()) }
+        } else if word.starts_with("--project=") {
+            found.project = .Some(word[10..].clone())
+        }
+    }
+    found
+}

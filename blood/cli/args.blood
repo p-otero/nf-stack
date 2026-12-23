@@ -1,0 +1,173 @@
+namespace nf
+
+/// Bad command line (exit code 2), as opposed to a rejected operation (exit code 1).
+@derive(Eq, Show)
+pub struct UsageError { pub message: str }
+
+/// The command succeeded but its result requires this process exit code (stale catalog: 3).
+@derive(Eq, Show)
+pub struct ExitStatus { pub code: u8 }
+
+/// Parsed options and positionals of one command. Required values fail with `UsageError`.
+pub struct Args {
+    priv given: Vec<Given>,
+    pub positionals: Vec<str>,
+}
+
+priv fn text_option(name: str) -> OptionSpec { OptionSpec { name: name.clone(), kind: .Text } }
+
+priv fn texts_option(name: str) -> OptionSpec { OptionSpec { name: name.clone(), kind: .Texts } }
+
+priv fn flag_option(name: str) -> OptionSpec { OptionSpec { name: name.clone(), kind: .Flag } }
+
+/// Options every command takes.
+priv fn common_options() -> Vec<OptionSpec> {
+    [flag_option("json"), text_option("project"), text_option("actor"), flag_option("help")]
+}
+
+pub fn Args.has(a: Args, name: str) -> bool {
+    for given in a.given {
+        if given.name == name { return true }
+    }
+    false
+}
+
+/// The value of a string option; the last one wins.
+pub fn Args.text(a: Args, name: str) -> Option<str> {
+    let found: Option<str> = .None
+    for given in a.given {
+        if given.name == name { found = given.value.clone() }
+    }
+    found
+}
+
+/// Every value of a repeatable option, in order.
+pub fn Args.texts(a: Args, name: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for given in a.given {
+        if given.name == name && given.value is .Some(value) { out.push(value.clone()) }
+    }
+    out
+}
+
+pub fn Args.flag(a: Args, name: str) -> bool { a.has(name) }
+
+/// Required string option.
+pub fn Args.need(a: Args, name: str) -> str fails { UsageError } {
+    let .Some(value) = a.text(name) else { fail UsageError { message: "missing --$name" } }
+    value
+}
+
+priv fn is_digits(text: str) -> bool { !text.is_empty() && digit_run(text, 0) == text.len() }
+
+pub fn Args.int(a: Args, name: str) -> Option<i64> fails { UsageError } {
+    let .Some(value) = a.text(name) else { return .None }
+    if !is_digits(value) { fail UsageError { message: "--$name must be a number" } }
+    .Some(js_integer(value, 0, MAX_INTEGER) ?? MAX_INTEGER)
+}
+
+priv const MAX_INTEGER: i64 = 9_007_199_254_740_991
+
+priv fn json_value(name: str, text: str) -> std.json.Value fails { UsageError } {
+    let .Some(value) = nf.contracts.parse_json(text) else { fail UsageError { message: "--$name is not valid JSON" } }
+    value
+}
+
+pub fn Args.json(a: Args, name: str) -> Option<std.json.Value> fails { UsageError } {
+    let .Some(text) = a.text(name) else { return .None }
+    .Some(json_value(name, text)?)
+}
+
+pub fn Args.jsons(a: Args, name: str) -> Vec<std.json.Value> fails { UsageError } {
+    let out: Vec<std.json.Value> = []
+    for text in a.texts(name) { out.push(json_value(name, text)?) }
+    out
+}
+
+/// Positional `i`, required.
+pub fn Args.pos(a: Args, i: u64, label: str) -> str fails { UsageError } {
+    if i >= a.positionals.len() { fail UsageError { message: "missing <$label>" } }
+    a.positionals[i].clone()
+}
+
+/// `--override` is audited, so it requires the `--reason` recorded with it.
+pub fn Args.override_reason(a: Args) -> Option<str> fails { UsageError } {
+    if !a.flag("override") { return .None }
+    let reason = nf.domain.js_trim(a.text("reason") ?? "")
+    if reason.is_empty() { fail UsageError { message: "--override needs --reason" } }
+    .Some(reason)
+}
+
+pub fn Args.actor(a: Args, fallback: nf.contracts.ActorRole) -> nf.contracts.ActorRole fails { UsageError } {
+    let .Some(text) = a.text("actor") else { return fallback }
+    let role: Option<nf.contracts.ActorRole> = nf.contracts.parse(text)
+    let .Some(found) = role else {
+        fail UsageError { message: "invalid actor '$text' (one of ${allowed<nf.contracts.ActorRole>()})" }
+    }
+    found
+}
+
+/// `a|b|c`: the values of an enum, as messages and help list them.
+priv fn allowed<T: nf.contracts.Literal>() -> str { std.text.join(nf.contracts.texts<T>(), "|") }
+
+/// A TCP port from `--port`; `least` is 0 when the caller may pick a free one.
+priv fn port_value(text: Option<str>, fallback: i64, least: i64) -> i64 fails { UsageError } {
+    let .Some(given) = text else { return fallback }
+    let .Some(port) = js_integer(given, least, 65535) else {
+        fail UsageError { message: "--port needs a number from $least to 65535, not '$given'" }
+    }
+    port
+}
+
+/// What `parse_args` reads, and the words that stand where an option name may.
+priv struct ReadArgv {
+    args: Vec<str>,
+    option_words: Vec<str>,
+}
+
+/// `parse_args` refuses `--note -h` as ambiguous, so a word with one leading dash after a string option
+/// becomes its value as `--note=-h`; a `--word` there still fails as a forgotten value.
+priv fn read_argv(argv: Vec<str>, spec: Vec<OptionSpec>) -> ReadArgv {
+    let known = with_common(spec)
+    let out = ReadArgv { args: [], option_words: [] }
+    let at = 0u64
+    while at < argv.len() {
+        let word = argv[at].clone()
+        if word == "--" {
+            for i in at..argv.len() { out.args.push(argv[i].clone()) }
+            break
+        }
+        if word.starts_with("--") && !word.contains("=") && takes_text(known, word[2..]) && at + 1 < argv.len() {
+            let next = argv[at + 1].clone()
+            if next.starts_with("-") && !next.starts_with("--") {
+                out.args.push("$word=$next")
+            } else {
+                out.args.push(word)
+                out.args.push(next)
+            }
+            at += 2
+        } else {
+            out.args.push(word.clone())
+            out.option_words.push(word)
+            at += 1
+        }
+    }
+    out
+}
+
+priv fn with_common(spec: Vec<OptionSpec>) -> Vec<OptionSpec> {
+    let out = spec.clone()
+    for option in move common_options() { out.push(option) }
+    out
+}
+
+/// Reads the arguments of the command at `path`, with at most `max_positionals` of them loose.
+priv fn parse(argv: Vec<str>, path: str, max_positionals: u64) -> Args fails { UsageError } {
+    let spec = command_options(path) ?? []
+    let parsed = parse_args(read_argv(argv, spec).args, with_common(spec))?
+    if parsed.positionals.len() > max_positionals {
+        fail UsageError { message: "unexpected argument '${parsed.positionals[max_positionals]}'" }
+    }
+    let Parsed { given, positionals } = move parsed
+    Args { given, positionals }
+}

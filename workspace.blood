@@ -1,1 +1,1 @@
-Workspace { members: ["blood/sqlite", "blood/probe", "blood/contracts", "blood/domain", "blood/store"] }
+Workspace { members: ["blood/sqlite", "blood/probe", "blood/contracts", "blood/domain", "blood/store", "blood/cli"] }

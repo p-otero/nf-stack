@@ -1,0 +1,69 @@
+namespace nf
+
+priv fn radix_number(digits: str, radix: u32) -> Option<f64> {
+    let raw: [u8] = digits
+    if raw.len == 0 { return .None }
+    let total = 0.0
+    for c in raw {
+        let digit = if c >= '0' && c <= '9' {
+            c - '0'
+        } else if c >= 'a' && c <= 'f' {
+            c - 'a' + 10
+        } else if c >= 'A' && c <= 'F' {
+            c - 'A' + 10
+        } else {
+            99
+        }
+        if digit.to_u32() >= radix { return .None }
+        total = total * radix.to_f64() + digit.to_f64()
+    }
+    .Some(total)
+}
+
+/// How many ASCII digits start at `at`.
+priv fn digit_run(raw: [u8], at: u64) -> u64 {
+    let end = at
+    while end < raw.len && raw[end] >= '0' && raw[end] <= '9' { end += 1 }
+    end - at
+}
+
+priv fn is_decimal(text: str) -> bool {
+    let raw: [u8] = text
+    let at = if raw.len > 0 && (raw[0] == '+' || raw[0] == '-') { 1u64 } else { 0 }
+    let whole = digit_run(raw, at)
+    at += whole
+    let fraction = 0u64
+    if at < raw.len && raw[at] == '.' {
+        fraction = digit_run(raw, at + 1)
+        at += fraction + 1
+    }
+    if whole + fraction == 0 { return false }
+    if at < raw.len && (raw[at] == 'e' || raw[at] == 'E') {
+        at += 1
+        if at < raw.len && (raw[at] == '+' || raw[at] == '-') { at += 1 }
+        let exponent = digit_run(raw, at)
+        if exponent == 0 { return false }
+        at += exponent
+    }
+    at == raw.len
+}
+
+/// `Number(text)` in JavaScript, with nothing for `NaN`.
+priv fn js_number(text: str) -> Option<f64> {
+    let trimmed = nf.domain.js_trim(text)
+    if trimmed.is_empty() { return .Some(0.0) }
+    let lower = std.text.ascii_lower_str(trimmed)
+    if lower.starts_with("0x") { return radix_number(trimmed[2..], 16) }
+    if lower.starts_with("0o") { return radix_number(trimmed[2..], 8) }
+    if lower.starts_with("0b") { return radix_number(trimmed[2..], 2) }
+    if !is_decimal(trimmed) { return .None }
+    let parsed: Option<f64> = (try std.num.parse_f64(trimmed)).ok()
+    parsed
+}
+
+/// `Number(text)` when it is a whole number from `least` to `most`.
+priv fn js_integer(text: str, least: i64, most: i64) -> Option<i64> {
+    let .Some(n) = js_number(text) else { return .None }
+    if !(n >= least.to_f64() && n <= most.to_f64()) || n.floor() != n { return .None }
+    .Some(n.to_i64())
+}

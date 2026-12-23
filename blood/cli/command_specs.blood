@@ -1,0 +1,215 @@
+namespace nf
+
+/// The options of a brief that `task add` and `task set` share.
+priv fn task_fields() -> Vec<OptionSpec> {
+    [
+        text_option("profile"),
+        text_option("analysis-mode"),
+        text_option("strategy"),
+        text_option("kind"),
+        flag_option("ui"),
+        flag_option("no-ui"),
+        text_option("authorization"),
+        text_option("source"),
+        text_option("design-ref"),
+    ]
+}
+
+priv fn options_with_task_fields(first: Vec<OptionSpec>) -> Vec<OptionSpec> {
+    let out = first.clone()
+    for option in move task_fields() { out.push(option) }
+    out
+}
+
+/// The options the command at `path` parses besides the common ones, or none when there is no such
+/// command. Help documents every one of them except `hidden_flags`.
+priv fn command_options(path: str) -> Option<Vec<OptionSpec>> {
+    let options: Vec<OptionSpec> = match path {
+        "init" => [
+            text_option("name"),
+            text_option("prefix"),
+            text_option("coordinator-environment-id"),
+            text_option("coordinator-thread-id"),
+            text_option("coordinator-thread-link"),
+        ],
+        "project set" => [text_option("prefix")],
+        "coordinator register" => [text_option("thread")],
+        "question ask" => [
+            text_option("thread"),
+            text_option("environment-id"),
+            text_option("title"),
+            text_option("context"),
+            texts_option("option"),
+            text_option("recommend"),
+            text_option("why"),
+            texts_option("blocks"),
+        ],
+        "question list" => [
+            text_option("state"),
+            flag_option("all"),
+            text_option("thread"),
+            text_option("search"),
+            flag_option("all-projects"),
+        ],
+        "question withdraw" => [text_option("reason"), text_option("force")],
+        "question answered" => [text_option("text"), text_option("option"), text_option("force")],
+        "status" => [],
+        "task add" => options_with_task_fields([
+            text_option("title"),
+            text_option("goal"),
+            texts_option("acceptance"),
+            texts_option("depends-on"),
+            text_option("parent"),
+            text_option("status"),
+            text_option("decision-needed"),
+        ]),
+        "task list" => [text_option("status"), flag_option("all-projects"), flag_option("full")],
+        "task show" => [flag_option("events")],
+        "task next" => [],
+        "task set" => options_with_task_fields([
+            text_option("status"),
+            text_option("reason"),
+            flag_option("override"),
+            flag_option("reopen"),
+            text_option("blocker"),
+            text_option("decision-needed"),
+            text_option("evidence"),
+            text_option("superseded-by"),
+            text_option("title"),
+            text_option("goal"),
+            texts_option("acceptance"),
+            texts_option("add-acceptance"),
+            texts_option("remove-acceptance"),
+        ]),
+        "task approve" => [text_option("reason"), text_option("evidence"), flag_option("approved-by-user")],
+        "task accept" => [
+            text_option("reason"),
+            text_option("evidence"),
+            flag_option("approved-by-user"),
+            flag_option("override"),
+        ],
+        "task reject" => [text_option("comment")],
+        "task intervene" => [text_option("note")],
+        "task check" => [text_option("item"), text_option("result"), text_option("evidence")],
+        "task depend" => [text_option("on"), flag_option("parent"), text_option("kind")],
+        "task deliver" => [text_option("pr"), text_option("pass"), text_option("attempt")],
+        "attempt start" => [
+            text_option("kind"),
+            text_option("mechanism"),
+            text_option("provider"),
+            text_option("model"),
+            text_option("options"),
+            text_option("profile"),
+            text_option("strategy"),
+            text_option("coordinator-model"),
+            text_option("reason"),
+            text_option("context-mode"),
+            text_option("source-thread"),
+            text_option("repair-of"),
+            text_option("branch"),
+            flag_option("override"),
+            text_option("client-request-id"),
+            text_option("base-commit"),
+            text_option("environment-id"),
+        ],
+        "attempt update" => [
+            text_option("status"),
+            text_option("thread-id"),
+            text_option("thread-link"),
+            text_option("t3-task-id"),
+            text_option("environment-id"),
+            text_option("executed-model"),
+            text_option("worktree"),
+            text_option("branch"),
+            text_option("pr"),
+            text_option("diff-location"),
+            texts_option("add-fallback"),
+            texts_option("add-commit"),
+            texts_option("add-check"),
+        ],
+        "attempt finish" => [
+            text_option("status"),
+            text_option("outcome"),
+            text_option("verdict"),
+            text_option("reviewed-head"),
+            text_option("failure-class"),
+            text_option("failure-detail"),
+            text_option("retry-at"),
+            text_option("last-verified"),
+            text_option("remaining"),
+            flag_option("override"),
+            text_option("reason"),
+        ],
+        "attempt report" => [text_option("kind"), text_option("file"), texts_option("check")],
+        "attempt reconcile" => [text_option("stall-minutes"), flag_option("apply")],
+        "attempt show" => [flag_option("reports"), flag_option("attachments")],
+        "attempt attach" => [
+            text_option("file"),
+            text_option("kind"),
+            text_option("theme"),
+            text_option("name"),
+        ],
+        "attempt detach" => [flag_option("delete-file")],
+        "brief lint" => [text_option("source"), text_option("attempt")],
+        "import" => [],
+        "sync" => [text_option("source"), flag_option("dry-run"), texts_option("coordinator-thread")],
+        "stats" => [text_option("by"), flag_option("all-projects"), flag_option("profile-breakdown")],
+        "policy show" => [text_option("profile")],
+        "policy check" => [text_option("file"), text_option("env")],
+        "policy status" => [],
+        "policy propose" => [
+            text_option("file"),
+            text_option("env"),
+            flag_option("reorder"),
+            flag_option("init"),
+        ],
+        "policy apply" => [text_option("file")],
+        "policy resolve" => [text_option("env"), texts_option("exclude"), flag_option("approved")],
+        "review decide" => [text_option("base"), text_option("head")],
+        "route block" => [
+            text_option("provider"),
+            text_option("model"),
+            text_option("reason"),
+            text_option("reset-at"),
+            text_option("evidence"),
+        ],
+        "route probe-result" => [text_option("provider"), text_option("model"), text_option("note")],
+        "route unblock" => [text_option("provider"), text_option("model"), flag_option("all")],
+        "route list" => [],
+        "board" => [text_option("out"), flag_option("json-only")],
+        "serve" => [
+            text_option("port"),
+            flag_option("background"),
+            text_option("private"),
+            flag_option("unless-stopped"),
+            text_option("background-server"),
+        ],
+        "serve status" => [],
+        "serve stop" => [],
+        "t3 init" => [text_option("port")],
+        "backup" => [],
+        "clean" => [
+            text_option("older-than"),
+            text_option("keep-backups"),
+            text_option("keep-boards"),
+            flag_option("yes"),
+        ],
+        "skills link" => [flag_option("dry-run"), flag_option("force"), text_option("home")],
+        "setup" => [],
+        "help" => [flag_option("all")],
+        _ => return .None,
+    }
+    .Some(options)
+}
+
+/// Accepted but kept out of the help: older fields that still parse and are still imported, and the
+/// options `nf` starts its own background server with.
+priv fn hidden_flags(path: str) -> Vec<str> {
+    match path {
+        "attempt update" => ["diff-location", "add-check"],
+        "serve" => ["unless-stopped", "background-server"],
+        "task add" | "task set" => ["design-ref", "source"],
+        "task approve" => ["approved-by-user"],
+        _ => [],
+    }
+}

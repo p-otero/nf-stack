@@ -1,0 +1,279 @@
+namespace nf
+
+priv fn shown_args(a: Args) -> str {
+    let rows: Vec<Vec<str>> = []
+    for given in a.given {
+        let at: Option<u64> = .None
+        for i in 0..rows.len() {
+            if rows[i][0] == given.name { at = .Some(i) }
+        }
+        let repeats = option_named(command_options("task add") ?? [], given.name) is .Some(.Texts)
+        if at is .Some(i) {
+            if !repeats { rows[i].truncate(1) }
+            if given.value is .Some(value) { rows[i].push(value.clone()) }
+        } else {
+            let row: Vec<str> = [given.name.clone()]
+            if given.value is .Some(value) { row.push(value.clone()) }
+            rows.push(row)
+        }
+    }
+    "${nf.contracts.encode(rows)} ${nf.contracts.encode(a.positionals)}"
+}
+
+priv fn parsed(path: str, argv: Vec<str>, most: u64) -> str {
+    try { shown_args(parse(argv, path, most)?) } catch { UsageError { message } => "usage: $message" }
+}
+
+priv fn words(argv: Vec<str>) -> str {
+    let found = read_argv(argv, command_options("task set") ?? [])
+    "${nf.contracts.encode(found.args)} ${nf.contracts.encode(found.option_words)}"
+}
+
+priv fn json_text(value: Option<std.json.Value>) -> str { if value is .Some(it) { nf.contracts.encode(it) } else { "null" } }
+
+priv fn value_of(argv: Vec<str>, call: str) -> str fails { UsageError } {
+    let a = parse(argv, "task set", 5)?
+    match call {
+        "need title" => nf.contracts.encode(a.need("title")?),
+        "json blocker" => json_text(a.json("blocker")?),
+        "pos 0" => nf.contracts.encode(a.pos(0, "task")?),
+        "pos 1" => nf.contracts.encode(a.pos(1, "attachment")?),
+        "override" => nf.contracts.encode(a.override_reason()?),
+        _ => nf.contracts.encode(a.actor(.Worker)?),
+    }
+}
+
+priv fn value(argv: Vec<str>, call: str) -> str {
+    try { value_of(argv, call)? } catch { UsageError { message } => "usage: $message" }
+}
+
+priv fn counted(text: str) -> str {
+    try { "${parse(["--older-than", text.clone()], "clean", 0)?.int("older-than")? ?? -1}" } catch { UsageError { message } => "usage: $message" }
+}
+
+priv fn port(text: Option<str>, least: i64) -> str {
+    try { "${port_value(text, 4646, least)?}" } catch { UsageError { message } => "usage: $message" }
+}
+
+priv fn globals(argv: Vec<str>) -> str {
+    let found = scan_globals(argv)
+    "${found.json} ${nf.contracts.encode(found.project)}"
+}
+
+test "options and positionals mix, the last value wins and repeatable ones add up" {
+    let wrong = ""
+    wrong.push(differs("1", parsed("task add", [], 0), "[] []"))
+    wrong.push(differs("2", parsed("task add", ["--title", "A", "--goal=B", "--ui"], 0), r##"[["title","A"],["goal","B"],["ui"]] []"##))
+    wrong.push(differs("3", parsed("task add", ["--title", "A", "--title", "B", "--acceptance", "one", "--acceptance=two", "--acceptance", ""], 0), r##"[["title","B"],["acceptance","one","two",""]] []"##))
+    wrong.push(differs("4", parsed("task set", ["NF-001", "--reopen", "--reason", "why not"], 1), r##"[["reopen"],["reason","why not"]] ["NF-001"]"##))
+    wrong.push(differs("5", parsed("task set", ["--reopen", "NF-001"], 1), r##"[["reopen"]] ["NF-001"]"##))
+    wrong.push(differs("6", parsed("task set", ["--reason=a=b=c", "NF-001"], 1), r##"[["reason","a=b=c"]] ["NF-001"]"##))
+    wrong.push(differs("7", parsed("task set", ["--reason=", "--evidence", ""], 1), r##"[["reason",""],["evidence",""]] []"##))
+    wrong.push(differs("8", parsed("task set", ["--json", "--json", "--project", "x", "--actor=user", "--help"], 1), r##"[["json"],["project","x"],["actor","user"],["help"]] []"##))
+    wrong.push(differs("9", parsed("task set", ["", "--ui"], 1), r##"[["ui"]] [""]"##))
+    wrong.push(differs("10", parsed("task set", ["-", "--ui"], 1), r##"[["ui"]] ["-"]"##))
+    wrong.push(differs("11", parsed("task set", ["--title", "ñandú 😀", "--goal=日本\u{a}line"], 1), r##"[["title","ñandú 😀"],["goal","日本\nline"]] []"##))
+    wrong.push(differs("12", parsed("attempt detach", ["NF-001-A1", "shot", "--delete-file"], 2), r##"[["delete-file"]] ["NF-001-A1","shot"]"##))
+    assert wrong == ""
+}
+
+test "a double dash ends the options" {
+    let wrong = ""
+    wrong.push(differs("1", parsed("task set", ["--", "--title"], 1), r##"[] ["--title"]"##))
+    wrong.push(differs("2", parsed("task set", ["--ui", "--", "-x", "--ui"], 1), "usage: unexpected argument '--ui'"))
+    wrong.push(differs("3", parsed("task set", ["--", "--", "x"], 1), "usage: unexpected argument 'x'"))
+    wrong.push(differs("4", parsed("task set", ["--title", "--", "x"], 1), "usage: Option '--title' argument is ambiguous."))
+    wrong.push(differs("5", parsed("task set", ["x", "--"], 1), r##"[] ["x"]"##))
+    assert wrong == ""
+}
+
+test "a word with one dash is the value of a string option, a word with two is not" {
+    let wrong = ""
+    wrong.push(differs("1", parsed("task set", ["--reason", "-x"], 1), r##"[["reason","-x"]] []"##))
+    wrong.push(differs("2", parsed("task set", ["--reason", "-"], 1), r##"[["reason","-"]] []"##))
+    wrong.push(differs("3", parsed("task set", ["--reason", "-h", "NF-001"], 1), r##"[["reason","-h"]] ["NF-001"]"##))
+    wrong.push(differs("4", parsed("task set", ["--reason", "--title", "x"], 1), "usage: Option '--reason' argument is ambiguous."))
+    wrong.push(differs("5", parsed("task set", ["--reason", "--"], 1), "usage: Option '--reason' argument is ambiguous."))
+    wrong.push(differs("6", parsed("task set", ["--reason", "---"], 1), "usage: Option '--reason' argument is ambiguous."))
+    wrong.push(differs("7", parsed("task set", ["--reason=--title"], 1), r##"[["reason","--title"]] []"##))
+    wrong.push(differs("8", parsed("task set", ["--reason"], 1), "usage: Option '--reason <value>' argument missing"))
+    wrong.push(differs("9", parsed("task set", ["NF-001", "--project"], 1), "usage: Option '--project <value>' argument missing"))
+    wrong.push(differs("10", parsed("task set", ["--project", "-1"], 1), r##"[["project","-1"]] []"##))
+    assert wrong == ""
+}
+
+test "Node's words for what it refuses" {
+    let wrong = ""
+    wrong.push(differs("1", parsed("task set", ["--nope"], 1), r##"usage: Unknown option '--nope'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- "--nope""##))
+    wrong.push(differs("2", parsed("task set", ["--nope=1"], 1), r##"usage: Unknown option '--nope'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- "--nope""##))
+    wrong.push(differs("3", parsed("task set", ["--nope", "value"], 1), r##"usage: Unknown option '--nope'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- "--nope""##))
+    wrong.push(differs("4", parsed("task set", ["--=x"], 1), r##"usage: Unknown option '--=x'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- "--=x""##))
+    wrong.push(differs("5", parsed("task set", ["--=x=y"], 1), r##"usage: Unknown option '--'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- "--""##))
+    wrong.push(differs("6", parsed("task set", ["---title"], 1), r##"usage: Unknown option '---title'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- "---title""##))
+    wrong.push(differs("7", parsed("task set", ["--Title", "x"], 1), r##"usage: Unknown option '--Title'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- "--Title""##))
+    wrong.push(differs("8", parsed("task set", ["--no-reopen"], 1), r##"usage: Unknown option '--no-reopen'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- "--no-reopen""##))
+    wrong.push(differs("9", parsed("task set", ["--reopen=yes"], 1), "usage: Option '--reopen' does not take an argument"))
+    wrong.push(differs("10", parsed("task set", ["--reopen="], 1), "usage: Option '--reopen' does not take an argument"))
+    wrong.push(differs("11", parsed("task set", ["--ui=false"], 1), "usage: Option '--ui' does not take an argument"))
+    wrong.push(differs("12", parsed("task set", ["-x"], 1), r##"usage: Unknown option '-x'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- "-x""##))
+    wrong.push(differs("13", parsed("task set", ["-xyz"], 1), r##"usage: Unknown option '-x'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- "-x""##))
+    wrong.push(differs("14", parsed("task set", ["-t=1"], 1), r##"usage: Unknown option '-t'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- "-t""##))
+    wrong.push(differs("15", parsed("task set", ["-ñu"], 1), r##"usage: Unknown option '-ñ'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- "-ñ""##))
+    wrong.push(differs("16", parsed("task set", ["-😀"], 1), r##"usage: Unknown option '-�'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- "-\ud83d""##))
+    wrong.push(differs("17", parsed("task set", ["-h"], 1), r##"usage: Unknown option '-h'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- "-h""##))
+    wrong.push(differs("18", parsed("task set", [r##"-""##], 1), r##"usage: Unknown option '-"'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- "-\"""##))
+    wrong.push(differs("19", parsed("task set", ["--constructor"], 1), r##"usage: Unknown option '--constructor'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- "--constructor""##))
+    wrong.push(differs("20", parsed("task set", ["--__proto__"], 1), r##"usage: Unknown option '--__proto__'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- "--__proto__""##))
+    wrong.push(differs("21", parsed("task set", ["--toString", "x"], 1), r##"usage: Unknown option '--toString'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- "--toString""##))
+    wrong.push(differs("22", parsed("task set", ["--año"], 1), r##"usage: Unknown option '--año'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- "--año""##))
+    wrong.push(differs("23", parsed("task set", ["--q\u{22}uo\u{5c}te\u{1}/"], 1), "usage: Unknown option '--q\u{22}uo\u{5c}te\u{1}/'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \u{22}--q\u{5c}\u{22}uo\u{5c}\u{5c}te\u{5c}u0001/\u{22}"))
+    wrong.push(differs("24", parsed("task set", ["--tab\u{9}here"], 1), "usage: Unknown option '--tab\u{9}here'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \u{22}--tab\u{5c}there\u{22}"))
+    wrong.push(differs("25", parsed("task set", ["--two\u{a}lines"], 1), "usage: Unknown option '--two"))
+    wrong.push(differs("26", parsed("task set", ["--title", "a", "--nope", "--reopen=1"], 1), r##"usage: Unknown option '--nope'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- "--nope""##))
+    wrong.push(differs("27", parsed("task set", ["--title", "a", "--reopen=1", "--nope"], 1), "usage: Option '--reopen' does not take an argument"))
+    assert wrong == ""
+}
+
+test "loose words past the limit are refused after the options are read" {
+    let wrong = ""
+    wrong.push(differs("1", parsed("task add", ["extra"], 0), "usage: unexpected argument 'extra'"))
+    wrong.push(differs("2", parsed("task add", ["--title", "a", "extra", "more"], 0), "usage: unexpected argument 'extra'"))
+    wrong.push(differs("3", parsed("task set", ["NF-001", "NF-002"], 1), "usage: unexpected argument 'NF-002'"))
+    wrong.push(differs("4", parsed("task set", ["NF-001", "", "x"], 1), "usage: unexpected argument ''"))
+    wrong.push(differs("5", parsed("task set", ["a", "b", "--nope"], 1), r##"usage: Unknown option '--nope'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- "--nope""##))
+    wrong.push(differs("6", parsed("attempt detach", ["a", "b", "c"], 2), "usage: unexpected argument 'c'"))
+    assert wrong == ""
+}
+
+test "the words help may stand in" {
+    let wrong = ""
+    wrong.push(differs("1", words(["--title", "--help"]), r##"["--title","--help"] []"##))
+    wrong.push(differs("2", words(["--title", "-h", "--help"]), r##"["--title=-h","--help"] ["--help"]"##))
+    wrong.push(differs("3", words(["--reopen", "-h"]), r##"["--reopen","-h"] ["--reopen","-h"]"##))
+    wrong.push(differs("4", words(["--title=x", "-h", "--", "--help"]), r##"["--title=x","-h","--","--help"] ["--title=x","-h"]"##))
+    wrong.push(differs("5", words(["--nope", "--help"]), r##"["--nope","--help"] ["--nope","--help"]"##))
+    wrong.push(differs("6", words(["--title"]), r##"["--title"] ["--title"]"##))
+    wrong.push(differs("7", words(["--project", "-h"]), r##"["--project=-h"] []"##))
+    assert wrong == ""
+}
+
+test "values are read or refused" {
+    let wrong = ""
+    wrong.push(differs("1", value(["--title", ""], "need title"), r##""""##))
+    wrong.push(differs("2", value([], "need title"), "usage: missing --title"))
+    wrong.push(differs("3", value(["--blocker", r##"{"b":1.0,"a":[null,true,"é"],"2":0,"1":1e21}"##], "json blocker"), r##"{"1":1e+21,"2":0,"b":1,"a":[null,true,"é"]}"##))
+    wrong.push(differs("4", value(["--blocker", "{nope"], "json blocker"), "usage: --blocker is not valid JSON"))
+    wrong.push(differs("5", value(["--blocker", ""], "json blocker"), "usage: --blocker is not valid JSON"))
+    wrong.push(differs("6", value([], "json blocker"), "null"))
+    wrong.push(differs("7", value([], "pos 0"), "usage: missing <task>"))
+    wrong.push(differs("8", value(["NF-1"], "pos 0"), r##""NF-1""##))
+    wrong.push(differs("9", value(["NF-1"], "pos 1"), "usage: missing <attachment>"))
+    wrong.push(differs("10", value([], "override"), "null"))
+    wrong.push(differs("11", value(["--reason", "x"], "override"), "null"))
+    wrong.push(differs("12", value(["--override"], "override"), "usage: --override needs --reason"))
+    wrong.push(differs("13", value(["--override", "--reason", " \u{a0}\u{a}"], "override"), "usage: --override needs --reason"))
+    wrong.push(differs("14", value(["--override", "--reason", "  because "], "override"), r##""because""##))
+    wrong.push(differs("15", value([], "actor"), r##""worker""##))
+    wrong.push(differs("16", value(["--actor", "user"], "actor"), r##""user""##))
+    wrong.push(differs("17", value(["--actor", "User"], "actor"), "usage: invalid actor 'User' (one of coordinator|worker|reviewer|user|system)"))
+    wrong.push(differs("18", value(["--actor", ""], "actor"), "usage: invalid actor '' (one of coordinator|worker|reviewer|user|system)"))
+    wrong.push(differs("19", counted("0"), "0"))
+    wrong.push(differs("20", counted("007"), "7"))
+    wrong.push(differs("21", counted("12"), "12"))
+    wrong.push(differs("22", counted("-1"), "usage: --older-than must be a number"))
+    wrong.push(differs("23", counted("+1"), "usage: --older-than must be a number"))
+    wrong.push(differs("24", counted("1.5"), "usage: --older-than must be a number"))
+    wrong.push(differs("25", counted(" 1"), "usage: --older-than must be a number"))
+    wrong.push(differs("26", counted("1 "), "usage: --older-than must be a number"))
+    wrong.push(differs("27", counted(""), "usage: --older-than must be a number"))
+    wrong.push(differs("28", counted("1e3"), "usage: --older-than must be a number"))
+    wrong.push(differs("29", counted("٣"), "usage: --older-than must be a number"))
+    wrong.push(differs("30", counted("9007199254740991"), "9007199254740991"))
+    assert wrong == ""
+}
+
+test "a port is what Number makes of the text" {
+    let wrong = ""
+    wrong.push(differs("1", port(.None, 1), "4646"))
+    wrong.push(differs("2", port(.Some("80"), 0), "80"))
+    wrong.push(differs("3", port(.Some("80"), 1), "80"))
+    wrong.push(differs("4", port(.Some("0"), 0), "0"))
+    wrong.push(differs("5", port(.Some("0"), 1), "usage: --port needs a number from 1 to 65535, not '0'"))
+    wrong.push(differs("6", port(.Some(""), 0), "0"))
+    wrong.push(differs("7", port(.Some(""), 1), "usage: --port needs a number from 1 to 65535, not ''"))
+    wrong.push(differs("8", port(.Some(" "), 0), "0"))
+    wrong.push(differs("9", port(.Some(" "), 1), "usage: --port needs a number from 1 to 65535, not ' '"))
+    wrong.push(differs("10", port(.Some(" 80 "), 0), "80"))
+    wrong.push(differs("11", port(.Some(" 80 "), 1), "80"))
+    wrong.push(differs("12", port(.Some("1e3"), 0), "1000"))
+    wrong.push(differs("13", port(.Some("1e3"), 1), "1000"))
+    wrong.push(differs("14", port(.Some("0x50"), 0), "80"))
+    wrong.push(differs("15", port(.Some("0x50"), 1), "80"))
+    wrong.push(differs("16", port(.Some("0X5f"), 0), "95"))
+    wrong.push(differs("17", port(.Some("0X5f"), 1), "95"))
+    wrong.push(differs("18", port(.Some("0b101"), 0), "5"))
+    wrong.push(differs("19", port(.Some("0b101"), 1), "5"))
+    wrong.push(differs("20", port(.Some("0o17"), 0), "15"))
+    wrong.push(differs("21", port(.Some("0o17"), 1), "15"))
+    wrong.push(differs("22", port(.Some("+80"), 0), "80"))
+    wrong.push(differs("23", port(.Some("+80"), 1), "80"))
+    wrong.push(differs("24", port(.Some("-1"), 0), "usage: --port needs a number from 0 to 65535, not '-1'"))
+    wrong.push(differs("25", port(.Some("-1"), 1), "usage: --port needs a number from 1 to 65535, not '-1'"))
+    wrong.push(differs("26", port(.Some("-0"), 0), "0"))
+    wrong.push(differs("27", port(.Some("-0"), 1), "usage: --port needs a number from 1 to 65535, not '-0'"))
+    wrong.push(differs("28", port(.Some("80.0"), 0), "80"))
+    wrong.push(differs("29", port(.Some("80.0"), 1), "80"))
+    wrong.push(differs("30", port(.Some("80.5"), 0), "usage: --port needs a number from 0 to 65535, not '80.5'"))
+    wrong.push(differs("31", port(.Some("80.5"), 1), "usage: --port needs a number from 1 to 65535, not '80.5'"))
+    wrong.push(differs("32", port(.Some(".5e1"), 0), "5"))
+    wrong.push(differs("33", port(.Some(".5e1"), 1), "5"))
+    wrong.push(differs("34", port(.Some("5."), 0), "5"))
+    wrong.push(differs("35", port(.Some("5."), 1), "5"))
+    wrong.push(differs("36", port(.Some("."), 0), "usage: --port needs a number from 0 to 65535, not '.'"))
+    wrong.push(differs("37", port(.Some("."), 1), "usage: --port needs a number from 1 to 65535, not '.'"))
+    wrong.push(differs("38", port(.Some("e1"), 0), "usage: --port needs a number from 0 to 65535, not 'e1'"))
+    wrong.push(differs("39", port(.Some("e1"), 1), "usage: --port needs a number from 1 to 65535, not 'e1'"))
+    wrong.push(differs("40", port(.Some("1e"), 0), "usage: --port needs a number from 0 to 65535, not '1e'"))
+    wrong.push(differs("41", port(.Some("1e"), 1), "usage: --port needs a number from 1 to 65535, not '1e'"))
+    wrong.push(differs("42", port(.Some("1_0"), 0), "usage: --port needs a number from 0 to 65535, not '1_0'"))
+    wrong.push(differs("43", port(.Some("1_0"), 1), "usage: --port needs a number from 1 to 65535, not '1_0'"))
+    wrong.push(differs("44", port(.Some("0x"), 0), "usage: --port needs a number from 0 to 65535, not '0x'"))
+    wrong.push(differs("45", port(.Some("0x"), 1), "usage: --port needs a number from 1 to 65535, not '0x'"))
+    wrong.push(differs("46", port(.Some("0xg"), 0), "usage: --port needs a number from 0 to 65535, not '0xg'"))
+    wrong.push(differs("47", port(.Some("0xg"), 1), "usage: --port needs a number from 1 to 65535, not '0xg'"))
+    wrong.push(differs("48", port(.Some("-0x5"), 0), "usage: --port needs a number from 0 to 65535, not '-0x5'"))
+    wrong.push(differs("49", port(.Some("-0x5"), 1), "usage: --port needs a number from 1 to 65535, not '-0x5'"))
+    wrong.push(differs("50", port(.Some("65535"), 0), "65535"))
+    wrong.push(differs("51", port(.Some("65535"), 1), "65535"))
+    wrong.push(differs("52", port(.Some("65536"), 0), "usage: --port needs a number from 0 to 65535, not '65536'"))
+    wrong.push(differs("53", port(.Some("65536"), 1), "usage: --port needs a number from 1 to 65535, not '65536'"))
+    wrong.push(differs("54", port(.Some("Infinity"), 0), "usage: --port needs a number from 0 to 65535, not 'Infinity'"))
+    wrong.push(differs("55", port(.Some("Infinity"), 1), "usage: --port needs a number from 1 to 65535, not 'Infinity'"))
+    wrong.push(differs("56", port(.Some("NaN"), 0), "usage: --port needs a number from 0 to 65535, not 'NaN'"))
+    wrong.push(differs("57", port(.Some("NaN"), 1), "usage: --port needs a number from 1 to 65535, not 'NaN'"))
+    wrong.push(differs("58", port(.Some("abc"), 0), "usage: --port needs a number from 0 to 65535, not 'abc'"))
+    wrong.push(differs("59", port(.Some("abc"), 1), "usage: --port needs a number from 1 to 65535, not 'abc'"))
+    wrong.push(differs("60", port(.Some("8 0"), 0), "usage: --port needs a number from 0 to 65535, not '8 0'"))
+    wrong.push(differs("61", port(.Some("8 0"), 1), "usage: --port needs a number from 1 to 65535, not '8 0'"))
+    wrong.push(differs("62", port(.Some("1e400"), 0), "usage: --port needs a number from 0 to 65535, not '1e400'"))
+    wrong.push(differs("63", port(.Some("1e400"), 1), "usage: --port needs a number from 1 to 65535, not '1e400'"))
+    wrong.push(differs("64", port(.Some("\u{a0}8﻿"), 0), "8"))
+    wrong.push(differs("65", port(.Some("\u{a0}8﻿"), 1), "8"))
+    assert wrong == ""
+}
+
+test "--json and --project are found before the command is known" {
+    let wrong = ""
+    wrong.push(differs("1", globals([]), "false null"))
+    wrong.push(differs("2", globals(["--json"]), "true null"))
+    wrong.push(differs("3", globals(["--", "--json", "--project", "x"]), r##"true "x""##))
+    wrong.push(differs("4", globals(["--project", "a", "--project=b"]), r##"false "b""##))
+    wrong.push(differs("5", globals(["--project=b", "--project", "a"]), r##"false "a""##))
+    wrong.push(differs("6", globals(["--project", "--json"]), "true null"))
+    wrong.push(differs("7", globals(["--project", "a", "--project"]), r##"false "a""##))
+    wrong.push(differs("8", globals(["--project", "-x"]), r##"false "-x""##))
+    wrong.push(differs("9", globals(["--project="]), r##"false """##))
+    wrong.push(differs("10", globals(["--title", "--project", "x"]), r##"false "x""##))
+    wrong.push(differs("11", globals(["--json=1", "--projects", "x"]), "false null"))
+    assert wrong == ""
+}
