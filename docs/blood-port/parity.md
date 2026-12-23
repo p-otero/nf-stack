@@ -128,7 +128,7 @@ de algún error del sistema. Las casillas de cada lista se marcan línea a líne
 | Intentos, revisión y avisos | `blood/work/fixtures/compare-tests.mjs` | 3.661 de 3.661 operaciones de los propios tests de la TS | `store.md` 3.7 a 3.16, 4.8, 4.14 y 5; `integrations.md` 1.6 a 1.8 |
 | CLI con datos | `blood/cli/fixtures/compare-tests.mjs` | 5.241 de 5.241 llamadas, 9 de ellas con diferencias conocidas | `cli.md` 1.2 a 1.7, 2 sin `board`, `serve` ni `setup`, y 3 |
 | CLI, líneas sueltas | `blood/cli/fixtures/compare-cli.mjs` | 1.663 de 1.663, byte a byte | Las mismas |
-| Servidor con datos | `blood/board/fixtures/compare.mjs` | 503 iguales, 21 diferencias conocidas | `server.md`, `integrations.md` 3.4, 5.6, 6.2 y 6.6 |
+| Servidor con datos | `blood/board/fixtures/compare.mjs` | 524 peticiones: 503 iguales y 21 diferencias conocidas. 538 comprobaciones con datos y escrituras, iguales | `server.md`, `integrations.md` 3.4, 5.6, 6.2 y 6.6 |
 | `board`, `setup` y `serve` | `blood/cli/fixtures/compare-commands.mjs` | 68 de 68 | `cli.md` 2, esas órdenes |
 | Lecturas de la copia de la base real | `blood/board/fixtures/measure-home.mjs` | 970 de 970 | Rutas de lectura |
 | Diffs del front | `blood/view/fixtures/compare.mjs` | 400 de 400 parches y 55 de 55 ficheros enteros | `ui.md` 6.3 |
