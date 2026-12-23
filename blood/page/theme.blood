@@ -64,7 +64,7 @@ priv fn light(shape: Shape, space: Space) -> Theme {
         popover: hex(0xFDFDFDu32), dialog: page, sidebar: panel, column: panel, stat: page
         field: over(page, hex(0xFAFAFAu32), 0.6)
         primary: hex(0x171717u32), primary_ink: hex(0xFAFAFAu32)
-        edge: hex(0xE5E5E5u32), input: hex(0xD7D7D7u32), ring: hex(0xA1A1A1u32), link: hex(0x0559D2u32)
+        edge: hex(0xE5E5E5u32), input: hex(0xD7D7D7u32), ring: hex(0x737373u32), link: hex(0x0559D2u32)
         scrim: ui.Color.srgb(0u8, 0u8, 0u8, 0.5), shape, space
     }
 }
@@ -80,7 +80,7 @@ priv fn night(shape: Shape, space: Space) -> Theme {
         popover: hex(0x1C1C1Cu32), dialog: card, sidebar: panel, column: panel, stat: over(page, card, 0.6)
         field: over(page, white, 0.03)
         primary: hex(0xE5E5E5u32), primary_ink: hex(0x171717u32)
-        edge: over(page, white, 0.1), input: over(page, white, 0.15), ring: hex(0x737373u32), link: hex(0x5AA7FFu32)
+        edge: over(page, white, 0.1), input: over(page, white, 0.15), ring: hex(0xA1A1A1u32), link: hex(0x5AA7FFu32)
         scrim: ui.Color.srgb(0u8, 0u8, 0u8, 0.7), shape, space
     }
 }
