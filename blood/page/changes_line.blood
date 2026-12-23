@@ -1,0 +1,241 @@
+/// The line under a task's title that says how its branch stands, and the small pieces that it shares
+/// with the summary of the section.
+namespace nf.page.changes_line
+
+priv const REGULAR: u8 = nf.page.metrics.REGULAR
+priv const MEDIUM: u8 = nf.page.metrics.MEDIUM
+priv const TEXT: nf.page.theme.Type = nf.page.theme.TEXT
+priv const ICON: f32 = 16.0
+priv const SPIN: f32 = 12.0
+priv const LEAST_CHIP: f32 = 48.0
+
+pub enum Bit {
+    /// The branch, and the one it goes into.
+    Way(str, Option<str>)
+    Words(str)
+    Bad(str)
+    Totals(nf.view.PatchTotals)
+    Badge(nf.view.StateBadge)
+    Pull(str, str)
+    /// The branch's own mark and why there is no branch.
+    Nothing(str)
+    /// Reading, with what is read.
+    Wait(str)
+    Actions
+}
+
+priv fn totals_width(own: nf.view.PatchTotals, face: u8, sp: nf.page.theme.Space) -> f32 {
+    let (files, more, less) = own.text()
+    nf.page.metrics.width(files, TEXT.size, face) + nf.page.metrics.width(more, TEXT.size, face) + nf.page.metrics.width(less, TEXT.size, face) + 2.0 * sp.inline
+}
+
+priv fn way_width(name: str, base: Option<str>, sp: nf.page.theme.Space) -> f32 {
+    let own = nf.page.git_marks.chip_width(name, sp)
+    match base { .Some(to) => own + 2.0 * sp.inline + ICON + nf.page.git_marks.chip_width(to, sp), .None => own }
+}
+
+pub fn Bit.width(b: Bit, g: nf.page.changes.State, face: u8, sp: nf.page.theme.Space) -> f32 {
+    match b {
+        .Way(name, base) => way_width(name, base, sp),
+        .Words(text) | .Bad(text) => nf.page.metrics.width(text, TEXT.size, face),
+        .Totals(own) => totals_width(own, face, sp),
+        .Badge(own) => nf.page.marks.pill_width(own.text, false, sp),
+        .Pull(text, _) => nf.page.metrics.width(text, TEXT.size, MEDIUM),
+        .Nothing(text) => ICON + sp.inline + nf.page.metrics.width(text, TEXT.size, REGULAR),
+        .Wait(_) => SPIN,
+        .Actions => actions_width(actions(g), sp),
+    }
+}
+
+priv fn Bit.height(b: Bit, room: f32, sp: nf.page.theme.Space) -> f32 {
+    match b {
+        .Badge(_) => nf.page.marks.PILL,
+        .Pull(_, _) => TEXT.line + 2.0 * sp.inline,
+        .Nothing(text) => nf.page.prose.height(text, TEXT, REGULAR, room - ICON - sp.inline),
+        .Wait(_) => SPIN,
+        .Actions => sp.control_small,
+        _ => TEXT.line,
+    }
+}
+
+priv fn bits(g: nf.page.changes.State) -> Vec<Bit> {
+    let out: Vec<Bit> = []
+    if g.branch is .Known(branch) {
+        if g.changes is .Some(changes) {
+            let own = nf.view.TaskGitLine.of(branch, changes)
+            out.push(.Way(own.name.clone(), own.base.clone()))
+            if own.distance is .Some(text) { out.push(.Words(text.clone())) }
+            out.push(.Badge(own.upstream.clone()))
+            if own.totals is .Some(totals) { out.push(.Totals(totals)) }
+            for badge in own.badges { out.push(.Badge(badge.clone())) }
+            match own.pull_request_href {
+                .Some(href) => out.push(.Pull(own.pull_request.clone(), href.clone())),
+                .None => out.push(.Words(own.pull_request.clone())),
+            }
+        }
+    } else {
+        out.push(.Nothing(g.branch.text()))
+    }
+    out.push(.Actions)
+    move out
+}
+
+/// Bits side by side and in as many lines as they need.
+pub struct Lines {
+    pub bits: Vec<Bit>
+    pub widths: Vec<f32>
+    pub lines: Vec<Vec<u64>>
+    pub heights: Vec<f32>
+}
+
+pub fn Lines.of(move bits: Vec<Bit>, g: nf.page.changes.State, face: u8, room: f32, gap: f32, sp: nf.page.theme.Space) -> Lines {
+    let widths = [own.width(g, face, sp).min(room) for own in bits]
+    let lines = nf.page.git_marks.flow(widths, room, gap)
+    let heights: Vec<f32> = []
+    for line in lines {
+        let tall: f32 = 0.0
+        for i in line { tall = tall.max(bits[i].height(widths[i], sp)) }
+        heights.push(tall)
+    }
+    Lines { bits: move bits, widths: move widths, lines: move lines, heights: move heights }
+}
+
+pub fn Lines.height(l: Lines, gap: f32) -> f32 {
+    let out: f32 = 0.0
+    for h in l.heights { out += h + gap }
+    (out - gap).max(0.0)
+}
+
+/// How high the line is in `w`.
+pub fn height(s: nf.page.State, w: f32, sp: nf.page.theme.Space) -> f32 {
+    let g = s.git.task
+    Lines.of(bits(g), g, REGULAR, w, sp.items, sp).height(sp.items).max(sp.control)
+}
+
+/// The branch of the task in view, over `base`.
+pub fn draw(mut v: ui.View<nf.page.Msg>, s: nf.page.State, t: nf.page.theme.Theme, base: ui.Color, w: f32) {
+    let sp = t.space
+    let g = s.git.task
+    let own = Lines.of(bits(g), g, REGULAR, w, sp.items, sp)
+    v.col("task-git", ui.Box { w: .Fixed(w), h: .Fixed(own.height(sp.items).max(sp.control)), gap: sp.items, justify: .Center }) { mut v =>
+        lines(mut v, g, own, REGULAR, sp.items, w, t, base)
+    }
+}
+
+pub fn lines(mut v: ui.View<nf.page.Msg>, g: nf.page.changes.State, own: Lines, face: u8, gap: f32, w: f32, t: nf.page.theme.Theme, base: ui.Color) {
+    for line in 0..own.lines.len() {
+        v.row_at("line", line, ui.Box { w: .Fixed(w), h: .Fixed(own.heights[line]), gap, align: .Center }) { mut v =>
+            for i in own.lines[line] { bit(mut v, "bit$i", g, own.bits[i], own.widths[i], face, t, base) }
+        }
+    }
+}
+
+priv fn bit(mut v: ui.View<nf.page.Msg>, key: str, g: nf.page.changes.State, own: Bit, w: f32, face: u8, t: nf.page.theme.Theme, base: ui.Color) {
+    let sp = t.space
+    match own {
+        .Way(name, to) => way(mut v, key, name, to, w, t, base),
+        .Words(text) => nf.page.controls.clipped(mut v, key, text, TEXT.size, face, t.quiet, TEXT.line, w),
+        .Bad(text) => nf.page.controls.clipped(mut v, key, text, TEXT.size, face, t.tint(.Destructive).solid, TEXT.line, w),
+        .Totals(told) => totals(mut v, key, told, TEXT, face, if face == MEDIUM { t.quiet } else { t.ink }, t),
+        .Badge(told) => nf.page.marks.pill(mut v, key, w, told.text, t.badge(told.tone, base), false, t, sp),
+        .Pull(text, href) => pull(mut v, key, text, href, w, t, base),
+        .Nothing(text) => v.row(key, ui.Box { w: .Fixed(w), h: .Hug, gap: sp.inline, align: .Center }) { mut v =>
+            nf.page.controls.glyph(mut v, "icon", nf.page.icon.GIT_BRANCH, ICON, t.quiet)
+            nf.page.prose.draw(mut v, "why", text, TEXT, REGULAR, t.quiet, w - ICON - sp.inline)
+        },
+        .Wait(text) => wait(mut v, key, text, SPIN, t),
+        .Actions => {
+            v.row(key, ui.Box { w: .Fill, h: .Fixed(sp.control_small), gap: sp.inline, align: .Center, justify: .End }) { mut v =>
+                for act in actions(g) { action(mut v, act, t, base) }
+            }
+        }
+    }
+}
+
+priv fn way(mut v: ui.View<nf.page.Msg>, key: str, name: str, to: Option<str>, w: f32, t: nf.page.theme.Theme, base: ui.Color) {
+    let sp = t.space
+    v.row(key, ui.Box { w: .Fixed(w), h: .Fixed(TEXT.line), gap: sp.inline, align: .Center }) { mut v =>
+        let .Some(into) = to else { nf.page.git_marks.branch(mut v, "branch", name, w, t, base); return }
+        let left = w - ICON - 2.0 * sp.inline
+        let second = nf.page.git_marks.chip_width(into, sp).min((left - nf.page.git_marks.chip_width(name, sp)).max(left / 3.0))
+        nf.page.git_marks.branch(mut v, "branch", name, (left - second).max(LEAST_CHIP), t, base)
+        v.stack("into", ui.Box { w: .Fixed(ICON), h: .Fixed(ICON) }) { mut v =>
+            nf.page.controls.glyph(mut v, "arrow", nf.page.icon.ARROW_RIGHT, ICON, t.quiet)
+            nf.page.controls.hidden(mut v, "said", "into")
+        }
+        nf.page.git_marks.branch(mut v, "base", into, second, t, base)
+    }
+}
+
+/// How many files, lines added and lines removed.
+pub fn totals(mut v: ui.View<nf.page.Msg>, key: str, own: nf.view.PatchTotals, kind: nf.page.theme.Type, face: u8, ink: ui.Color, t: nf.page.theme.Theme) {
+    let (files, more, less) = own.text()
+    v.row(key, ui.Box { w: .Hug, h: .Fixed(kind.line), gap: t.space.inline }) { mut v =>
+        nf.page.controls.line(mut v, "files", files, kind.size, face, ink, kind.line)
+        nf.page.controls.line(mut v, "more", more, kind.size, face, t.tint(.Success).solid, kind.line)
+        nf.page.controls.line(mut v, "less", less, kind.size, face, t.tint(.Destructive).solid, kind.line)
+    }
+}
+
+/// Something on its way, with the words that say what.
+pub fn wait(mut v: ui.View<nf.page.Msg>, key: str, text: str, size: f32, t: nf.page.theme.Theme) {
+    v.stack(key, ui.Box { w: .Fixed(size), h: .Fixed(size) }) { mut v =>
+        nf.page.controls.glyph(mut v, "mark", nf.page.icon.LOADER, size, t.ink)
+        nf.page.controls.hidden(mut v, "said", text)
+    }
+}
+
+priv fn pull(mut v: ui.View<nf.page.Msg>, key: str, text: str, href: str, w: f32, t: nf.page.theme.Theme, base: ui.Color) {
+    let h = TEXT.line + 2.0 * t.space.inline
+    let skin = nf.page.controls.Skin { fill: base, hover: base, radius: t.shape.control_at(h) }
+    nf.page.controls.pressable(mut v, key, text, w, h, skin, .Link("$href"), 0u8) { mut v => nf.page.controls.line(mut v, "text", text, TEXT.size, MEDIUM, t.link, TEXT.line) }
+}
+
+/// A button at the end of the line.
+priv struct Action {
+    key: str
+    text: str
+    mark: str = ""
+    msg: nf.page.changes.Act
+    off: bool = false
+}
+
+priv fn actions(g: nf.page.changes.State) -> Vec<Action> {
+    let out: Vec<Action> = []
+    if g.branch is .Failed(_) { out.push(Action { key: "retry", text: "Retry", msg: .Retry(g.branch_href()) }) }
+    if g.changes is .Some(own) { if own.worktree is .Failed(_) { out.push(Action { key: "retry-left", text: "Retry uncommitted", msg: .Retry(g.worktree_href()) }) } }
+    out.push(Action { key: "history", text: "Branch history", mark: nf.page.icon.HISTORY, msg: .History, off: !(g.branch is .Known(_)) })
+    move out
+}
+
+priv fn Action.width(a: Action, sp: nf.page.theme.Space) -> f32 {
+    nf.page.controls.text_button_width(a.text, sp.control_pad + 1.0) + (if a.mark == "" { 0.0 } else { ICON + sp.inline })
+}
+
+priv fn actions_width(list: Vec<Action>, sp: nf.page.theme.Space) -> f32 {
+    let out: f32 = 0.0
+    for own in list { out += own.width(sp) + sp.inline }
+    out - sp.inline
+}
+
+/// How faint a button that cannot be pressed is.
+priv const FAINT: f32 = 0.5
+
+priv fn action(mut v: ui.View<nf.page.Msg>, own: Action, t: nf.page.theme.Theme, base: ui.Color) {
+    let sp = t.space
+    let skin = nf.page.controls.Skin.outline(t, base, t.shape.control_at(sp.control_small))
+    if own.off {
+        skin.hover = skin.fill
+        skin.edge = .Some(nf.page.theme.over(base, t.input_on(base), FAINT))
+    }
+    let ink = if own.off { nf.page.theme.over(base, t.ink, FAINT) } else { t.ink }
+    let msg: nf.page.Msg = if own.off { .All([]) } else { .Git(.Task(own.msg.clone())) }
+    nf.page.controls.pressable(mut v, own.key, own.text, own.width(sp), sp.control_small, skin, move msg, if own.off { ui.DISABLED } else { 0u8 }) { mut v =>
+        nf.page.controls.gap_w(mut v, "lead", sp.control_pad + 1.0)
+        if own.mark != "" {
+            nf.page.controls.glyph(mut v, "icon", own.mark, ICON, ink)
+            nf.page.controls.gap_w(mut v, "gap", sp.inline)
+        }
+        nf.page.controls.line(mut v, "text", own.text, TEXT.size, MEDIUM, ink, TEXT.line)
+    }
+}

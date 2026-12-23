@@ -20,6 +20,8 @@ pub struct State {
     /// Whose choices `Overlay.Menu` shows.
     pub menu: Menu = .Repository
     choice: Option<nf.view.GitChoice> = .None
+    /// What a task changes, in its detail.
+    pub task: nf.page.changes.State = nf.page.changes.State {}
     project: str = ""
     /// The answers that the history and the two diffs hold.
     listed: str = ""
@@ -50,6 +52,7 @@ pub enum Msg {
     Worktree(str)
     Branch(str)
     Tree(nf.page.git_tree.Act)
+    Task(nf.page.changes.Act)
 }
 
 /// Where the screen is, worked out from the answers so far.
@@ -117,7 +120,7 @@ priv fn ask(mut s: nf.page.State, paths: Vec<str>) {
 priv fn settle(mut s: nf.page.State, again: bool) {
     let project = s.project ?? return
     let own = s.git.place(project)
-    let wanted = nf.view.git_tab_requests(.Some(own.api.clone()), own.checkout.clone(), s.git.location, own.pane)
+    let wanted = nf.view.git_tab_requests(.Some(own.api.clone()), own.checkout, s.git.location, own.pane)
     let paths = s.git.reads.want(wanted, again, s.now_ms)
     ask(mut s, paths)
     if own.checkout is .Some(checkout) { fill(mut s, own, checkout, project) }
@@ -194,6 +197,7 @@ pub fn on(mut s: nf.page.State, move msg: Msg, mut cmds: ui.Cmds<nf.page.Msg>) {
             settle(mut s, true)
         }
         .Answered(path, status, body) => {
+            if nf.page.changes.answered(mut s, path, status, body) { return }
             let next = s.git.reads.answered(path, status, body, s.now_ms)
             if next is .Some(more) { ask(mut s, ["$more"]) }
             settle(mut s, false)
@@ -252,7 +256,16 @@ pub fn on(mut s: nf.page.State, move msg: Msg, mut cmds: ui.Cmds<nf.page.Msg>) {
             go(mut s, checkout.at(.Some(move name), .None), mut cmds)
         }
         .Tree(act) => s.git.tree.on(move act),
+        .Task(act) => nf.page.changes.on(mut s, move act, mut cmds),
     }
+}
+
+/// Goes to a place of a project from anywhere else in the page.
+pub fn visit(mut s: nf.page.State, project: str, move to: nf.view.GitLocation, mut cmds: ui.Cmds<nf.page.Msg>) {
+    s.git.project = "$project"
+    s.git.location = move to
+    nf.page.on(mut s, .Project(.Some("$project")), mut cmds)
+    nf.page.on(mut s, .Go(.Git), mut cmds)
 }
 
 /// The row of the history that is selected.

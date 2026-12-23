@@ -367,9 +367,9 @@ priv fn graph(mut v: ui.View<nf.page.Msg>, own: nf.view.CommitRow, lanes: nf.vie
         let curves = nf.view.lane_curves(lanes, LANE.to_f64(), LINE.to_f64())
         if !curves.is_empty() {
             v.canvas("curves", ui.Size { w, h: LINE }) { mut c, _ =>
-                for own in curves {
-                    let (from, to) = (nf.page.drawing.at(own.from_x.to_f32(), own.from_y.to_f32()), nf.page.drawing.at(own.to_x.to_f32(), own.to_y.to_f32()))
-                    nf.page.drawing.curve(mut c, from, own.first_y.to_f32(), own.second_y.to_f32(), to, nf.page.drawing.Pen { ink: lane_ink(own.tag, t), width: STROKE })
+                for one in curves {
+                    let (from, to) = (nf.page.drawing.at(one.from_x.to_f32(), one.from_y.to_f32()), nf.page.drawing.at(one.to_x.to_f32(), one.to_y.to_f32()))
+                    nf.page.drawing.curve(mut c, from, one.first_y.to_f32(), one.second_y.to_f32(), to, nf.page.drawing.Pen { ink: lane_ink(one.tag, t), width: STROKE })
                 }
             }
         }

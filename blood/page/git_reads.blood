@@ -2,6 +2,7 @@
 /// to ask for: what it never had, or what has got old since it was last needed.
 namespace nf.page.git_reads
 
+@derive(Eq)
 pub enum Answer {
     Repositories(Vec<nf.contracts.GitRepo>)
     Worktrees(Vec<nf.contracts.GitWorktreeEntry>)
@@ -10,6 +11,9 @@ pub enum Answer {
     Log
     Changes(nf.contracts.GitWorktree)
     Commit(nf.contracts.GitCommitDetail)
+    /// The branch of a task, when it has one.
+    TaskBranch(Option<nf.contracts.TaskBranch>)
+    Compare(nf.contracts.GitCompare)
 }
 
 pub struct Read {
@@ -19,7 +23,7 @@ pub struct Read {
     pub answer: Option<Answer> = .None
     pub log: nf.view.LogPages = nf.view.LogPages {}
     pub error: Option<str> = .None
-    /// Another number for each answer.
+    /// Another number for each answer that says something else.
     pub turn: u64 = 0u64
     /// The address on its way: that of the read, or of one of its pages.
     sent: str = ""
@@ -27,6 +31,8 @@ pub struct Read {
 
 pub struct State {
     pub reads: Vec<Read> = []
+    /// The reads are those of a task's detail, which are repeated while it is open.
+    pub of_task: bool = false
     wanted: Vec<str> = []
     turns: u64 = 0u64
 }
@@ -56,9 +62,23 @@ pub fn State.want(mut r: State, requests: Vec<nf.view.GitRequest>, again: bool, 
         let at = r.find(own.href) ?? r.reads.len()
         if at == r.reads.len() { r.reads.push(Read { href: own.href.clone(), what: own.what.clone() }) }
         let shown = !again && before.contains(own.href)
-        if !shown && r.reads[at].clock.sends_on_open(nf.view.git_tab_reads(), now) { out.push(r.reads[at].start(now)) }
+        if !shown && r.reads[at].clock.sends_on_open(r.rule(own.href), now) { out.push(r.reads[at].start(now)) }
     }
     r.forget(now)
+    move out
+}
+
+priv fn State.rule(r: State, href: str) -> nf.view.ReadRule {
+    if !r.of_task { nf.view.git_tab_reads() } else if route(href) == "commit" { nf.view.task_commit_reads() } else { nf.view.task_git_reads() }
+}
+
+/// Reads again what is in view and repeats by itself.
+pub fn State.poll(mut r: State, now: i64) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..r.reads.len() {
+        if !r.wanted.contains(r.reads[i].href) || r.reads[i].clock.reading || r.rule(r.reads[i].href).poll_ms == 0 { continue }
+        out.push(r.reads[i].start(now))
+    }
     move out
 }
 
@@ -144,13 +164,18 @@ pub fn State.answered(mut r: State, path: str, status: i64, body: str, now: i64)
             r.reads[i].error = .Some(refusal(status, body))
             return .None
         }
+        let before = std.mem.replace(mut r.reads[i].answer, .None)
         if !r.reads[i].take(body) {
+            r.reads[i].answer = move before
             r.reads[i].clock.failed(now)
-            r.reads[i].error = .Some(nf.view.git_shape_text(nf.view.GitRequest { href: "", what: r.reads[i].what.clone() }))
+            let request = nf.view.GitRequest { href: "", what: r.reads[i].what.clone() }
+            r.reads[i].error = .Some(if r.of_task { nf.view.task_git_shape_text(request) } else { nf.view.git_shape_text(request) })
             return .None
         }
-        r.turns += 1u64
-        r.reads[i].turn = r.turns
+        if r.reads[i].answer is .Some(.Log) || before != r.reads[i].answer {
+            r.turns += 1u64
+            r.reads[i].turn = r.turns
+        }
         if r.reads[i].log.refreshing {
             if r.reads[i].next_page() is .Some(next) {
                 r.reads[i].sent = "$next"
@@ -179,6 +204,8 @@ priv fn Read.take(mut own: Read, body: str) -> bool {
         "branches" => own.answer = .Some(.Branches((try std.json.decode<Vec<nf.contracts.GitBranch>>(body)).ok() ?? return false)),
         "worktree" => own.answer = .Some(.Changes((try std.json.decode<nf.contracts.GitWorktree>(body)).ok() ?? return false)),
         "commit" => own.answer = .Some(.Commit((try std.json.decode<nf.contracts.GitCommitDetail>(body)).ok() ?? return false)),
+        "branch" => own.answer = .Some(.TaskBranch((try std.json.decode<Option<nf.contracts.TaskBranch>>(body)).ok() ?? return false)),
+        "compare" => own.answer = .Some(.Compare((try std.json.decode<nf.contracts.GitCompare>(body)).ok() ?? return false)),
         "log" => {
             let page = (try std.json.decode<nf.contracts.GitLogPage>(body)).ok() ?? return false
             own.log.add(move page)
@@ -200,6 +227,11 @@ pub fn State.newest(r: State, href: str) -> Option<str> {
     let at = r.log(href) ?? return .None
     let first = r.reads[at].log.pages[0]
     if first.commits.is_empty() { .None } else { .Some(first.commits[0].sha.clone()) }
+}
+
+pub fn State.compare(r: State, href: str) -> Option<u64> {
+    let at = r.find(href) ?? return .None
+    if r.reads[at].answer is .Some(.Compare(_)) { .Some(at) } else { .None }
 }
 
 pub fn State.changes(r: State, href: str) -> Option<u64> {

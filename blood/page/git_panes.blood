@@ -22,6 +22,13 @@ pub fn commit_source(own: nf.contracts.GitCommitDetail) -> nf.page.diff.Source {
     move out
 }
 
+/// Everything a branch changes against its base.
+pub fn compare_source(own: nf.contracts.GitCompare, key: str, label: str, what: str) -> nf.page.diff.Source {
+    let out = nf.page.diff.Source.of(key, label, own.patch)
+    out.cuts = cut_of(what, own.files, own.patch, own.truncated)
+    move out
+}
+
 pub fn worktree_source(own: nf.contracts.GitWorktree) -> nf.page.diff.Source {
     let cuts: Vec<(str, str)> = []
     for (what, set) in [("The staged diff", own.staged.clone()), ("The unstaged diff", own.unstaged.clone()), ("The untracked diff", own.untracked.clone())] {

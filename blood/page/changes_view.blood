@@ -1,0 +1,243 @@
+/// The section of a task's detail with everything its branch changes: a summary that opens a list and,
+/// beside it, the diff of the row that is chosen.
+namespace nf.page.changes_view
+
+priv const REGULAR: u8 = nf.page.metrics.REGULAR
+priv const MEDIUM: u8 = nf.page.metrics.MEDIUM
+priv const TEXT: nf.page.theme.Type = nf.page.theme.TEXT
+priv const ICON: f32 = 16.0
+priv const TITLE: str = "Changes"
+/// The list beside the diff, and the height of the diff on a wide and on a narrow page.
+priv const SIDE: f32 = 320.0
+priv const TALL: f32 = 640.0
+priv const LOW: f32 = 480.0
+priv const PICTURE: f32 = 24.0
+priv const WIDEST: f32 = 384.0
+
+/// Where the section goes: its width, whether the page is narrow, and what it scrolls in.
+pub struct Place {
+    pub w: f32
+    pub narrow: bool
+    pub within: nf.page.changes_list.Within = nf.page.changes_list.Within {}
+}
+
+priv fn Place.inner(p: Place, sp: nf.page.theme.Space) -> f32 { p.w - 2.0 * sp.item_pad_x - 2.0 }
+
+/// What the head of the section says beside its name.
+priv fn summary(g: nf.page.changes.State) -> Vec<nf.page.changes_line.Bit> {
+    let out: Vec<nf.page.changes_line.Bit> = []
+    let .Some(own) = g.changes else { return move out }
+    if own.all is .Some(totals) { out.push(.Totals(totals)) }
+    for badge in own.badges() { out.push(.Badge(badge.clone())) }
+    if own.all is .Some(_) { return move out }
+    if own.all_loading { out.push(.Wait("Reading the changes")) } else if own.all_error is .Some(_) { out.push(.Bad("Couldn't read the diff")) }
+    move out
+}
+
+priv fn summary_room(w: f32, sp: nf.page.theme.Space) -> f32 {
+    w - 2.0 * sp.control_pad - nf.page.metrics.width(TITLE, TEXT.size, MEDIUM) - 2.0 * sp.items - ICON
+}
+
+priv fn head_height(g: nf.page.changes.State, w: f32, sp: nf.page.theme.Space) -> f32 {
+    let room = summary_room(w, sp)
+    let own = if g.changes is .Some(_) { nf.page.changes_line.Lines.of(summary(g), g, MEDIUM, room, sp.inline, sp).height(sp.inline) } else { nf.page.prose.height(g.branch.text(), TEXT, MEDIUM, room) }
+    own.max(sp.control)
+}
+
+priv fn pane_height(narrow: bool) -> f32 { if narrow { LOW } else { TALL } }
+
+priv fn body_height(g: nf.page.changes.State, now: i64, p: Place, sp: nf.page.theme.Space) -> f32 {
+    let w = p.inner(sp)
+    let .Some(own) = g.changes else {
+        return match g.branch {
+            .Failed(_) => nf.page.prose.height(g.branch.text(), TEXT, REGULAR, w) + sp.inline + sp.control_small,
+            .Loading => ICON,
+            _ => none_height(w, sp),
+        }
+    }
+    let cut = if own.commits_cut { nf.page.marks.PILL + sp.items } else { 0.0 }
+    let list = nf.page.changes_list.List.of(g, own, now, list_width(p, sp), sp).h
+    let side = beside_height(g, own, p, sp)
+    cut + (if p.narrow { list + sp.group + side } else { list.max(side) })
+}
+
+priv fn list_width(p: Place, sp: nf.page.theme.Space) -> f32 { if p.narrow { p.inner(sp) } else { SIDE } }
+
+priv fn pane_width(p: Place, sp: nf.page.theme.Space) -> f32 { if p.narrow { p.inner(sp) } else { p.inner(sp) - SIDE - sp.group } }
+
+priv fn beside_height(g: nf.page.changes.State, own: nf.view.TaskChanges, p: Place, sp: nf.page.theme.Space) -> f32 {
+    match shows(g, own) {
+        .Diff | .Worktree(_) | .Commit(_, _) => pane_height(p.narrow),
+        .Wait(_) => ICON,
+        .Failed(why, _) => nf.page.prose.height(why, TEXT, REGULAR, pane_width(p, sp)) + sp.inline + sp.control_small,
+        .Nothing(why) => nf.page.prose.height(why, TEXT, REGULAR, pane_width(p, sp)),
+    }
+}
+
+/// What stands beside the list, with the place of its answer.
+priv enum Shown {
+    Diff
+    Worktree(u64)
+    Commit(u64, str)
+    Wait(str)
+    /// Why, and the address to read again.
+    Failed(str, str)
+    Nothing(str)
+}
+
+priv fn shows(g: nf.page.changes.State, own: nf.view.TaskChanges) -> Shown {
+    match own.pane(g.asked) {
+        .Diff { .. } => .Diff,
+        .Worktree => match g.reads.changes(g.worktree_href()) { .Some(at) => .Worktree(at), .None => .Wait("Reading the uncommitted work") },
+        .Commit(sha) => {
+            let href = g.commit_href(sha)
+            if g.reads.commit(href) is .Some(at) { return .Commit(at, sha.clone()) }
+            if g.reads.failure(href) is .Some(why) { return .Failed(nf.view.commit_failure_text(why), href) }
+            .Wait(nf.view.reading_commit_text(sha))
+        }
+        .Waiting(what) => .Wait(what.clone()),
+        .Failed(why) => .Failed(why.clone(), if own.selected(g.asked) == nf.view.WORKTREE_CHANGES { g.worktree_href() } else { g.compare_href() }),
+        .Nothing(why) => .Nothing(why.clone()),
+    }
+}
+
+/// How high the section is.
+pub fn height(s: nf.page.State, p: Place, sp: nf.page.theme.Space) -> f32 {
+    let g = s.git.task
+    let body = if g.open { 2.0 * sp.items + body_height(g, s.now_ms, p, sp) } else { 0.0 }
+    2.0 * sp.item_pad_y + 2.0 + head_height(g, p.inner(sp), sp) + body
+}
+
+/// The section, over `base`.
+pub fn draw(mut v: ui.View<nf.page.Msg>, s: nf.page.State, p: Place, t: nf.page.theme.Theme, base: ui.Color) {
+    let sp = t.space
+    let g = s.git.task
+    let h = height(s, p, sp)
+    let style = v.style(ui.Style {
+        bg: .Some(base), border_w: 1.0, border: .Some(t.edge_on(base)), radius: t.shape.surface_at(h)
+        pad: ui.Insets { left: sp.item_pad_x + 1.0, right: sp.item_pad_x + 1.0, top: sp.item_pad_y + 1.0, bottom: sp.item_pad_y + 1.0 }
+    })
+    v.col("task-changes", ui.Box { w: .Fixed(p.w), h: .Fixed(h), gap: 2.0 * sp.items, style }) { mut v =>
+        let w = p.inner(sp)
+        let tall = head_height(g, w, sp)
+        head(mut v, g, w, tall, t, base)
+        if g.open { body(mut v, s, p, sp.item_pad_y + 1.0 + tall + 2.0 * sp.items, t, base) }
+    }
+}
+
+priv fn spoken(g: nf.page.changes.State) -> str {
+    let out = "$TITLE"
+    if g.changes is .None { out.push(", ${g.branch.text()}") }
+    for own in summary(g) {
+        match own {
+            .Totals(totals) => {
+                let (files, more, less) = totals.text()
+                out.push(", $files $more $less")
+            }
+            .Badge(badge) => out.push(", ${badge.text}"),
+            .Wait(text) | .Bad(text) => out.push(", $text"),
+            _ => {},
+        }
+    }
+    move out
+}
+
+priv fn head(mut v: ui.View<nf.page.Msg>, g: nf.page.changes.State, w: f32, h: f32, t: nf.page.theme.Theme, base: ui.Color) {
+    let skin = nf.page.controls.Skin.ghost(t, base, t.shape.control_at(h))
+    nf.page.controls.pressable(mut v, "fold", spoken(g), w, h, skin, .Git(.Task(.Fold)), if g.open { ui.EXPANDED } else { 0u8 }) { mut v => head_face(mut v, g, w, t, base) }
+}
+
+priv fn head_face(mut v: ui.View<nf.page.Msg>, g: nf.page.changes.State, w: f32, t: nf.page.theme.Theme, base: ui.Color) {
+    let sp = t.space
+    let room = summary_room(w, sp)
+    nf.page.controls.gap_w(mut v, "lead", sp.control_pad)
+    nf.page.controls.line(mut v, "title", TITLE, TEXT.size, MEDIUM, t.ink, TEXT.line)
+    nf.page.controls.gap_w(mut v, "gap", sp.items)
+    if g.changes is .Some(_) {
+        let own = nf.page.changes_line.Lines.of(summary(g), g, MEDIUM, room, sp.inline, sp)
+        v.col("summary", ui.Box { w: .Fixed(room), h: .Hug, gap: sp.inline }) { mut v => nf.page.changes_line.lines(mut v, g, own, MEDIUM, sp.inline, room, t, base) }
+    } else {
+        nf.page.prose.draw(mut v, "summary", g.branch.text(), TEXT, MEDIUM, t.quiet, room)
+    }
+    nf.page.controls.gap_w(mut v, "gap2", sp.items)
+    nf.page.controls.glyph(mut v, "chevron", if g.open { nf.page.icon.CHEVRON_UP } else { nf.page.icon.CHEVRON_DOWN }, ICON, t.ink)
+}
+
+priv fn body(mut v: ui.View<nf.page.Msg>, s: nf.page.State, p: Place, y: f32, t: nf.page.theme.Theme, base: ui.Color) {
+    let sp = t.space
+    let g = s.git.task
+    let w = p.inner(sp)
+    let .Some(own) = g.changes else {
+        match g.branch {
+            .Failed(_) => again(mut v, g.branch.text(), g.branch_href(), w, t, base),
+            .Loading => nf.page.changes_line.wait(mut v, "coming", "Reading this task's branch", ICON, t),
+            _ => nothing(mut v, t, base, w),
+        }
+        return
+    }
+    let cut = if own.commits_cut { nf.page.marks.PILL + sp.items } else { 0.0 }
+    v.col("body", ui.Box { w: .Fixed(w), h: .Hug, gap: sp.items }) { mut v =>
+        if own.commits_cut {
+            let text = nf.view.COMMITS_CUT_TEXT
+            nf.page.marks.pill(mut v, "cut", nf.page.marks.pill_width(text, false, sp), text, t.badge(.Neutral, base), false, t, sp)
+        }
+        let list = nf.page.changes_list.List.of(g, own, s.now_ms, list_width(p, sp), sp)
+        let within = nf.page.changes_list.Within { area: p.within.area.clone(), y: p.within.y + y + cut }
+        if p.narrow {
+            v.col("parts", ui.Box { w: .Fixed(w), h: .Hug, gap: sp.group }) { mut v => parts(mut v, s, own, p, list, within, t, base) }
+        } else {
+            v.row("parts", ui.Box { w: .Fixed(w), h: .Hug, gap: sp.group }) { mut v => parts(mut v, s, own, p, list, within, t, base) }
+        }
+    }
+}
+
+priv fn parts(
+    mut v: ui.View<nf.page.Msg>, s: nf.page.State, own: nf.view.TaskChanges, p: Place, list: nf.page.changes_list.List, within: nf.page.changes_list.Within
+    t: nf.page.theme.Theme, base: ui.Color,
+) {
+    nf.page.changes_list.draw(mut v, s, list, within, t, base, list_width(p, t.space))
+    let g = s.git.task
+    let (w, h) = (pane_width(p, t.space), pane_height(p.narrow))
+    match shows(g, own) {
+        .Diff => nf.page.diff.draw(mut v, s, nf.page.changes.PANE, t, w, h, p.narrow, .Own),
+        .Worktree(at) => { if g.reads.reads[at].answer is .Some(.Changes(told)) { nf.page.git_panes.changes(mut v, s, told, nf.page.changes.PANE, t, w, h, p.narrow) } }
+        .Commit(at, sha) => {
+            if g.reads.reads[at].answer is .Some(.Commit(told)) { nf.page.git_panes.commit(mut v, s, told, nf.page.changes.PANE, .Some(.Git(.Task(.Full(sha.clone())))), t, w, h, p.narrow) }
+        }
+        .Wait(what) => nf.page.changes_line.wait(mut v, "coming", what, ICON, t),
+        .Failed(why, href) => again(mut v, why, href, w, t, base),
+        .Nothing(why) => nf.page.prose.draw(mut v, "none", why, TEXT, REGULAR, t.quiet, w),
+    }
+}
+
+/// What could not be read, with a button that reads it again.
+priv fn again(mut v: ui.View<nf.page.Msg>, why: str, href: str, w: f32, t: nf.page.theme.Theme, base: ui.Color) {
+    let sp = t.space
+    v.col("failed", ui.Box { w: .Fixed(w), h: .Hug, gap: sp.inline }) { mut v =>
+        nf.page.prose.draw(mut v, "why", why, TEXT, REGULAR, t.tint(.Destructive).solid, w)
+        let skin = nf.page.controls.Skin.outline(t, base, t.shape.control_at(sp.control_small))
+        nf.page.controls.text_button(mut v, "retry", "Retry", "Retry", sp.control_small, sp.control_pad + 1.0, t.ink, skin, .Git(.Task(.Retry("$href"))))
+    }
+}
+
+priv fn none_room(w: f32, sp: nf.page.theme.Space) -> f32 { (w - 2.0 * sp.section - 2.0).min(WIDEST) }
+
+priv fn none_height(w: f32, sp: nf.page.theme.Space) -> f32 {
+    2.0 * sp.section + 2.0 + PICTURE + 2.0 * sp.items + TEXT.line + nf.page.prose.height(nf.view.NO_CHANGES_TEXT, TEXT, REGULAR, none_room(w, sp))
+}
+
+/// The panel of a task without a branch.
+priv fn nothing(mut v: ui.View<nf.page.Msg>, t: nf.page.theme.Theme, base: ui.Color, w: f32) {
+    let sp = t.space
+    let h = none_height(w, sp)
+    v.stack("none", ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
+        v.canvas("edge", ui.Size { w, h }) { mut c, _ => nf.page.drawing.dashed_frame(mut c, w, h, t.shape.surface_at(h), t.edge_on(base)) }
+        v.decorative()
+        v.col("words", ui.Box { w: .Fill, h: .Fill, gap: sp.items, align: .Center, justify: .Center }) { mut v =>
+            nf.page.controls.glyph(mut v, "picture", nf.page.icon.GIT_BRANCH, PICTURE, t.quiet)
+            nf.page.controls.line(mut v, "title", nf.view.NO_CHANGES_TITLE, TEXT.size, MEDIUM, t.ink, TEXT.line)
+            let room = none_room(w, sp)
+            nf.page.git_page.centred(mut v, "why", nf.view.NO_CHANGES_TEXT, nf.page.metrics.lines(nf.view.NO_CHANGES_TEXT, TEXT.size, REGULAR, room), room, t)
+        }
+    }
+}

@@ -102,14 +102,18 @@ priv fn empty_words(mut v: ui.View<nf.page.Msg>, title: str, text: str, lines: V
     let sp = t.space
     v.col("words", ui.Box { w: .Fill, h: .Fill, gap: sp.items, align: .Center, justify: .Center }) { mut v =>
         nf.page.controls.line(mut v, "title", title, sp.title_small.size, nf.page.metrics.SEMIBOLD, t.ink, sp.title_small.line)
-        v.col("text", ui.Box { w: .Fixed(room), h: .Hug, align: .Center }) { mut v =>
-            nf.page.controls.hidden(mut v, "all", text)
-            v.col("lines", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
-                v.decorative()
-                for i in 0..lines.len() {
-                    nf.page.controls.line(mut v, "line$i", nf.domain.js_trim(text[lines[i].from..lines[i].to]), nf.page.theme.TEXT.size, REGULAR, t.quiet, nf.page.theme.TEXT.line)
-                }
-            }
+        centred(mut v, "text", text, lines, room, t)
+    }
+}
+
+/// Quiet text whose lines stand in the middle, read as the one text it is.
+pub fn centred(mut v: ui.View<nf.page.Msg>, key: str, text: str, lines: Vec<nf.page.metrics.Span>, room: f32, t: nf.page.theme.Theme) {
+    let kind = nf.page.theme.TEXT
+    v.stack(key, ui.Box { w: .Fixed(room), h: .Fixed(lines.len().to_f32() * kind.line) }) { mut v =>
+        nf.page.controls.hidden(mut v, "all", text)
+        v.col("lines", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+            v.decorative()
+            for i in 0..lines.len() { nf.page.controls.line(mut v, "line$i", nf.domain.js_trim(text[lines[i].from..lines[i].to]), kind.size, REGULAR, t.quiet, kind.line) }
         }
     }
 }
@@ -212,7 +216,7 @@ priv fn pick(mut v: ui.View<nf.page.Msg>, s: nf.page.State, own: Sheet, t: nf.pa
     if reads.worktrees(own.place.worktrees) is .Some(trees) {
         if trees.len() > 1u64 { if own.checkout.picked is .Some(picked) { list.push(nf.page.git_pickers.worktrees(trees, picked.path)) } }
     }
-    if branch { for own in branches(s, own) { list.push(own.clone()) } }
+    if branch { for one in branches(s, own) { list.push(one.clone()) } }
     v.row("pick", ui.Box { w: .Hug, h: .Fixed(sp.control_small), gap: sp.inline, align: .Center }) { mut v =>
         nf.page.git_pickers.draw(mut v, s, list, room - (if bar { SCOPE_BAR + sp.inline } else { 0.0 }), beyond, t, base)
         if bar { nf.page.git_panes.bones(mut v, "coming", "Reading the worktrees…", SCOPE_BAR, sp.control_small, ui.Style {}, [ui.Rect.new(0.0, 0.0, SCOPE_BAR, sp.control_small)], t) }
@@ -237,7 +241,7 @@ priv fn scope_width(s: nf.page.State, own: Sheet, sp: nf.page.theme.Space) -> f3
         }
         if reads.pending(own.place.worktrees) { extra += SCOPE_BAR + sp.inline }
     }
-    for own in branches(s, own) { list.push(own.clone()) }
+    for one in branches(s, own) { list.push(one.clone()) }
     nf.page.git_pickers.width(list, sp) + extra
 }
 
@@ -297,11 +301,9 @@ priv fn history(mut v: ui.View<nf.page.Msg>, s: nf.page.State, own: Sheet, t: nf
     }
     if reads.pending(own.place.log) {
         if !own.wide { nf.page.git_panes.history_bones(mut v, t, w, tall, true); return }
-        v.stack("coming", ui.Box { w: .Fixed(w), h: .Fixed(tall) }) { mut v =>
+        v.stack("history", ui.Box { w: .Fixed(w), h: .Fixed(tall) }) { mut v =>
             nf.page.git_panes.history_bones(mut v, t, w, tall, false)
-            v.row("over", ui.Box { w: .Fill, h: .Hug, style: v.style(ui.Style { pad: ui.Insets { left: sp.item_pad_x + 1.0, right: 0.0, top: sp.item_pad_y + 1.0, bottom: 0.0 } }) }) { mut v =>
-                pick(mut v, s, own, t, w - 2.0 * sp.item_pad_x, own.w - sp.item_pad_x, t.card, false)
-            }
+            v.row("head", ui.Box { w: .Fill, h: .Hug, style: v.style(ui.Style { pad: ui.Insets { left: sp.item_pad_x + 1.0, right: 0.0, top: sp.item_pad_y + 1.0, bottom: 0.0 } }) }) { mut v => coming_scope(mut v, s, own, t, w) }
         }
         return
     }
@@ -310,6 +312,12 @@ priv fn history(mut v: ui.View<nf.page.Msg>, s: nf.page.State, own: Sheet, t: nf
         now_ms: s.now_ms, zone: nf.page.git_panes.zone(), viewer: nf.page.git_panes.viewer(), beside: own.wide
     }
     nf.page.history.draw(mut v, s, s.git.history, look, t, w, tall) { mut v, room => head(mut v, s, own, t, room, own.w - 2.0 * sp.item_pad_x) }
+}
+
+/// Its place is that of the pickers of a history that was read, so that the keyboard stays on them.
+priv fn coming_scope(mut v: ui.View<nf.page.Msg>, s: nf.page.State, own: Sheet, t: nf.page.theme.Theme, w: f32) {
+    let sp = t.space
+    v.row("scope", ui.Box { w: .Hug, h: .Hug }) { mut v => pick(mut v, s, own, t, w - 2.0 * sp.item_pad_x, own.w - sp.item_pad_x, t.card, false) }
 }
 
 priv fn pane(mut v: ui.View<nf.page.Msg>, s: nf.page.State, own: Sheet, t: nf.page.theme.Theme, w: f32, tall: f32) {
