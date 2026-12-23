@@ -168,8 +168,8 @@ de algún error del sistema. Las casillas de cada lista se marcan línea a líne
 |---|---|---|---|
 | Consumo y política, datos inventados | `blood/usage/fixtures/compare-usage.mjs` | 11.956 de 11.956 respuestas y 26.444 de 26.444 filas | `integrations.md` 2.1 a 2.7, 3.1 a 3.4, 4.6 y 4.7 |
 | Consumo, copia de la base real | El mismo, con otra carpeta | 900 de 900 respuestas y 110.848 de 110.848 filas | Las mismas |
-| Intentos, revisión y avisos | `blood/work/fixtures/compare-tests.mjs` | 3.661 de 3.661 operaciones de los propios tests de la TS | `store.md` 3.7 a 3.16, 4.8, 4.14 y 5; `integrations.md` 1.6 a 1.8 |
-| CLI con datos | `blood/cli/fixtures/compare-tests.mjs` | 5.241 de 5.241 llamadas, 9 de ellas con diferencias conocidas | `cli.md` 1.2 a 1.7, 2 sin `board`, `serve` ni `setup`, y 3 |
+| Intentos, revisión y avisos | `blood/work/fixtures/compare-tests.mjs` | 3.668 de 3.668 operaciones de los propios tests de la TS | `store.md` 3.7 a 3.16, 4.8, 4.14 y 5; `integrations.md` 1.6 a 1.8 |
+| CLI con datos | `blood/cli/fixtures/compare-tests.mjs` | 5.245 de 5.245 llamadas | `cli.md` 1.2 a 1.7, 2 sin `board`, `serve` ni `setup`, y 3 |
 | CLI, líneas sueltas | `blood/cli/fixtures/compare-cli.mjs` | 1.663 de 1.663, byte a byte | Las mismas |
 | Servidor con datos | `blood/board/fixtures/compare.mjs` | 524 peticiones: 503 iguales y 21 diferencias conocidas. 655 comprobaciones con datos y escrituras, iguales | `server.md`, `integrations.md` 3.4, 5.6, 6.2 y 6.6 |
 | `board`, `setup`, `serve` y políticas escritas a mano | `blood/cli/fixtures/compare-commands.mjs` | 92 de 92 | `cli.md` 2, esas órdenes; `integrations.md` 4.1, 4.5 y 6.3 |
@@ -218,7 +218,7 @@ Hora local del 2026-12-23. La espera se cuenta aparte.
 | 3k. Peticiones de la página al servidor y ajustes guardados | 13:09 | 14:52 | 91 min | El agente de 3e. Sin contar una pausa de 12 min |
 | 3l. Unión de todo, cambios de Git en el detalle y sombras | 14:21 | 15:20 | 59 min | El coordinador |
 | 3m. Repaso final del front | 15:13 | 17:33 | 90 min | Un subagente Opus. Sin contar una pausa de 50 min |
-| 3n. Repaso línea a línea de integraciones y servidor | 15:14 | @END | @MIN | Un subagente Opus. Sin contar una pausa de 53 min |
+| 3n. Repaso línea a línea de integraciones y servidor | 15:14 | 18:00 | 113 min | Un subagente Opus. Sin contar una pausa de 53 min |
 | 4. Tests y mediciones | | | | |
 
 ## Repaso final del front
