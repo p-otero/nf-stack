@@ -6,13 +6,35 @@ this tree resolves and the copyright line its own package states; the license te
 
 ## Published package
 
-### `dist/main.js`, the CLI bundle
+`bin/nf.exe` and the board's page in `dist/board` are built with Blood 0.0.19 and its packages — MIT —
+Copyright (c) 2026 Anomaly. `dist/notices` carries its license, its own third-party notices and the
+Unicode license.
+
+SQLite is not in the package: `nf` uses the one Windows ships.
+
+### `dist/board/fonts`
+
+- Geist and Geist Mono, OFL-1.1 — Copyright 2024 The Geist Project Authors
+  (https://github.com/vercel/geist-font)
+- `nf-icons.ttf`, drawn from Lucide's icons, ISC — Copyright (c) 2026 Lucide Icons and Contributors
+
+## Repository
+
+### `.agents/skills/ui-sdk`
+
+The `ui-sdk` skill is a copy of the skill `@ui-sdk/core` 0.1.0-beta.25 ships, Apache-2.0 —
+Copyright 2026 Vercel, Inc.
+
+The TypeScript version stays in the repository as the reference of the Blood one. No published file
+comes from it.
+
+### `packages/cli` and `packages/core`, the TypeScript program
 
 - `@effect/sql-sqlite-node` 4.1.2 — MIT — Copyright (c) 2023-present The Contributors
 - `effect` 4.1.2 — MIT — Copyright (c) 2023 Effectful Technologies Inc
 - `yaml` 2.9.1 — ISC — Copyright Eemeli Aro <eemeli@gmail.com>
 
-### `dist/board/index.html`, the board bundle
+### `packages/board`, the React board
 
 - `@fast-link/core` 0.0.2 — MIT — Copyright (c) 2026 Vercel, Inc.
 - `@lezer/common` 1.5.5 — MIT — Copyright (C) 2018 by Marijn Haverbeke <marijn@haverbeke.berlin> and others
@@ -58,26 +80,13 @@ this tree resolves and the copyright line its own package states; the license te
 - `use-sync-external-store` 1.7.0 — MIT — Copyright (c) Meta Platforms, Inc. and affiliates.
 - `victory-vendor` 37.4.1 — MIT AND ISC AND BSD-3-Clause — Copyright (c) 2015-2026 Nearform.
 
-### `dist/board/index.html`, embedded fonts
+### `packages/board`, its fonts
 
 The board inlines the Geist and Geist Mono variable fonts from `@fontsource-variable/geist` 5.3.0 and
 `@fontsource-variable/geist-mono` 5.3.0, OFL-1.1, as base64 `woff2` in its stylesheet.
 
 - Geist — Copyright 2024 The Geist Project Authors (https://github.com/vercel/geist-font)
 - Geist Mono — Copyright 2024 The Geist Project Authors (https://github.com/vercel/geist-font.git)
-
-## Repository
-
-### `.agents/skills/ui-sdk`
-
-The `ui-sdk` skill is a copy of the skill `@ui-sdk/core` 0.1.0-beta.25 ships, Apache-2.0 —
-Copyright 2026 Vercel, Inc.
-
-## Installed but not bundled
-
-`sharp` 0.35.5 is a dependency of the published package rather than part of `dist/main.js`, so npm
-installs it with its own Apache-2.0 license and the notices of the prebuilt libvips binaries it
-downloads.
 
 ## License texts
 

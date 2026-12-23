@@ -29,7 +29,7 @@ describe("the published package", () => {
 
   test("ships the built CLI, board, skills, licence and notices only", () => {
     expect(shipped["files"]).toEqual([
-      "bin",
+      "bin/nf.exe",
       "dist",
       "skills",
       "LICENSE",

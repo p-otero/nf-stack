@@ -8,7 +8,7 @@
     "nf": "./bin/nf.exe"
   },
   "files": [
-    "bin",
+    "bin/nf.exe",
     "dist",
     "skills",
     "LICENSE",

@@ -99,6 +99,7 @@ function checkTarball(name) {
     "package/dist/board/index.html",
     "package/dist/board/snapshot.html",
     "package/dist/board/surface.wasm",
+    "package/dist/notices/BLOOD-LICENSE.txt",
     "package/skills/nf-meta/SKILL.md",
     "package/LICENSE",
     "package/THIRD-PARTY-NOTICES.md",
