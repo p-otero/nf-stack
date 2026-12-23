@@ -1,0 +1,131 @@
+namespace nf.git
+
+priv const HEADS: str = "refs/heads/"
+priv const REMOTES: str = "refs/remotes/"
+priv const TAGS: str = "refs/tags/"
+
+@derive(Eq)
+struct NamedRef {
+    name: str,
+    id: git.Oid,
+}
+
+/// Every ref with the object it names, by name. One that leads nowhere is left out, as git does.
+priv fn all_refs(repo: git.Repo, fmt: git.ObjectFormat) -> Vec<NamedRef> needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    let listed = git.refs.list_refs(repo, "")?
+    let out: Vec<NamedRef> = Vec.with_capacity(listed.len())
+    for found in listed {
+        if found.name.starts_with("refs/replace/") { fail git.Error.UnsupportedFormat }
+        match found.target {
+            .Direct { oid } => out.push(NamedRef { name: found.name.clone(), id: oid }),
+            .Symbolic { target } => {
+                if resolved(repo, fmt, target)? is .Some(id) { out.push(NamedRef { name: found.name.clone(), id }) }
+            },
+        }
+    }
+    out
+}
+
+/// What a full ref name leads to, if it exists.
+priv fn resolved(repo: git.Repo, fmt: git.ObjectFormat, name: str) -> Option<git.Oid> needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    try { .Some(git.refs.resolve_ref_fmt(repo, fmt, name)?) } catch {
+        git.Error.RefNotFound => .None,
+        _ => ?,
+    }
+}
+
+/// The ref a symbolic ref points at.
+priv fn symbolic_target(repo: git.Repo, fmt: git.ObjectFormat, name: str) -> Option<str> needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    let found = try { git.refs.read_ref_fmt(repo, fmt, name)? } catch {
+        git.Error.RefNotFound => return .None,
+        _ => ?,
+    }
+    match found.target {
+        .Symbolic { target } => .Some(target.clone()),
+        .Direct { .. } => .None,
+    }
+}
+
+/// What each short name could stand for, in the order git tries them.
+priv fn full_names(short: str) -> [str; 6] {
+    [short.clone(), "refs/$short", "refs/tags/$short", "refs/heads/$short", "refs/remotes/$short", "refs/remotes/$short/HEAD"]
+}
+
+/// The shortest name that still means this ref alone.
+priv fn short_name(repo: git.Repo, names: Set<str>, full: str) -> str needs { std.sys.Fs } {
+    let rules: [(str, str); 5] = [(REMOTES, "/HEAD"), (REMOTES, ""), (HEADS, ""), (TAGS, ""), ("refs/", "")]
+    for (before, after) in rules {
+        if !full.starts_with(before) || !full.ends_with(after) || full.len() <= before.len() + after.len() { continue }
+        let short = full[before.len()..full.len() - after.len()].clone()
+        let taken = is_there(inside(repo.git_dir, short))
+        for other in full_names(short) {
+            if other != full && names.contains(other) { taken = true }
+        }
+        if !taken { return short }
+    }
+    full.clone()
+}
+
+/// Whether the two sides of a refspec take the ref, and to where.
+priv fn mapped(spec: str, name: str) -> Option<str> {
+    let at = spec.find(":") ?? return .None
+    let from = spec[(if spec.starts_with("+") { 1 } else { 0 })..at].clone()
+    let to = spec[at + 1..].clone()
+    let star = from.find("*") ?? return if from == name { .Some(to) } else { .None }
+    let before = from[..star].clone()
+    let after = from[star + 1..].clone()
+    if name.len() < before.len() + after.len() || !name.starts_with(before) || !name.ends_with(after) { return .None }
+    .Some(to.replace("*", name[before.len()..name.len() - after.len()]))
+}
+
+struct Upstream {
+    name: str,
+    remote: str,
+}
+
+/// The ref a local branch follows, whether it still exists or not.
+priv fn upstream_of(settings: Vec<Setting>, branch: str) -> Option<Upstream> {
+    let .Some(remote) = last_setting(settings, "branch.$branch.remote") else { return .None }
+    let .Some(merge) = last_setting(settings, "branch.$branch.merge") else { return .None }
+    if remote == "." { return .Some(Upstream { name: merge, remote }) }
+    for setting in settings {
+        if setting.key != "remote.$remote.fetch" { continue }
+        if mapped(setting.value, merge) is .Some(name) { return .Some(Upstream { name, remote }) }
+    }
+    .None
+}
+
+/// The names beside each commit, as `%D` writes them.
+priv fn decorations(repo: git.Repo, mut store: Store) -> Map<git.Oid, str> needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    let out: Map<git.Oid, str> = Map.new()
+    let current = symbolic_target(repo, store.format, "HEAD")?
+    let refs = all_refs(repo, store.format)?
+    if resolved(repo, store.format, "HEAD")? is .Some(head) {
+        let shown = "HEAD"
+        if current is .Some(branch) { if branch.starts_with(HEADS) { shown.push(" -> ${branch[HEADS.len()..]}") } }
+        out.insert(head, shown)
+    }
+    let at = refs.len()
+    while at > 0 {
+        at -= 1
+        let name = refs[at].name.clone()
+        if current == .Some(name.clone()) { continue }
+        let shown = if name.starts_with(HEADS) {
+            name[HEADS.len()..].clone()
+        } else if name.starts_with(REMOTES) {
+            name[REMOTES.len()..].clone()
+        } else if name.starts_with(TAGS) {
+            "tag: ${name[TAGS.len()..]}"
+        } else if name == "refs/stash" {
+            name.clone()
+        } else {
+            continue
+        }
+        let commit = refs[at].id
+        if name.starts_with(TAGS) { commit = store.peel(commit)?.0 }
+        let before = out.get_view(commit)
+        let all = if before is .Some(names) { "$names, $shown" } else { shown }
+        out.insert(commit, all)
+    }
+    out
+}

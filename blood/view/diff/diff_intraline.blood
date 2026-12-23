@@ -115,7 +115,7 @@ pub fn intraline(
     let ids: Map<str, i64> = Map.new()
     let a = intern_tokens(old_text, old_tokens, mut ids)
     let b = intern_tokens(new_text, new_tokens, mut ids)
-    let matches = sequence_match(a, b, .Myers)
+    let matches = nf.diff.sequence_match(a, b, .Myers)
     let old_changed: Vec<bool> = [at < 0 for at in matches]
     let new_changed: Vec<bool> = [true for _ in 0..b.len()]
     for at in matches { if at >= 0 { new_changed[at.to_u64()] = false } }

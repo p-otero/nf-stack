@@ -1,0 +1,76 @@
+namespace nf.sources
+
+/// A repository with a merge, a rename, a file that is not text, tags, a second worktree and work of
+/// every kind that is not committed.
+priv fn busy(root: str) -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let repo = init("$root/busy")?
+    let long = std.text.join(["line $i\n" for i in 0..60], "")
+    put(repo, "src/keep.ts", long)?
+    put(repo, "src/drop.ts", "gone\n")?
+    put(repo, "blob.bin", "a\u{0}b")?
+    let _ = commit(repo, "src/old.ts", long.replace("line 7\n", "line seven\n"))?
+    let _ = git(repo, ["tag", "v1"])?
+    let _ = git(repo, ["switch", "-q", "-c", "side"])?
+    let _ = git(repo, ["mv", "src/old.ts", "src/new name.ts"])?
+    let _ = git(repo, ["rm", "-q", "src/drop.ts"])?
+    let _ = commit(repo, "blob.bin", "a\u{0}c")?
+    let _ = git(repo, ["switch", "-q", "main"])?
+    let _ = commit(repo, "año.md", "sin final")?
+    let _ = git(repo, ["merge", "-q", "--no-ff", "-m", "Merge side", "side"])?
+    let _ = git(repo, ["worktree", "add", "-q", "-b", "Other", "$root/Other tree"])?
+    let _ = git(repo, ["pack-refs", "--all"])?
+    let _ = git(repo, ["repack", "-q", "-a", "-d"])?
+    put(repo, "src/keep.ts", long.replace("line 30\n", "line thirty\n"))?
+    put(repo, "staged.txt", "one\n")?
+    let _ = git(repo, ["add", "staged.txt"])?
+    put(repo, "loose/plain.txt", "one\ntwo")?
+    put(repo, "loose/empty.txt", "")?
+    put(repo, "loose/windows.txt", "one\r\ntwo\r\n")?
+    repo
+}
+
+priv fn everything(repo: str) -> str needs { Git, std.tasks.Tasks } fails { nf.contracts.NfError } {
+    let out = ""
+    out.push("${std.json.encode(list_branches(repo, .None, .Some(true))?)}\n")
+    out.push("${std.json.encode(list_worktrees(repo)?)}\n")
+    for all in [false, true] { out.push("${std.json.encode(commit_log(repo, LogQuery { branch: .None, all, cursor: .None, limit: .None })?)}\n") }
+    for name in ["main", "main~1", "main^2", "v1", "side"] { out.push("${std.json.encode(commit_detail(repo, name)?)}\n") }
+    out.push("${std.json.encode(compare_refs(repo, "v1", "main")?)}\n")
+    out.push("${std.json.encode(compare_refs(repo, "side", "main~1")?)}\n")
+    out.push("${std.json.encode(worktree_changes(repo, repo)?)}\n")
+    out
+}
+
+test "a repository reads the same with git and without it" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("nf-both")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let repo = busy(dir.path())?
+        let expected = provide { Git.Installed(read_only_env()) } { everything(repo)? }
+        let found = provide { Git.Direct(read_only_env()) } { everything(repo)? }
+        let (left, right) = ([line.clone() for line in expected.split("\n")], [line.clone() for line in found.split("\n")])
+        for at in 0..left.len() { assert right[at] == left[at] }
+        assert right.len() == left.len()
+    }
+}
+
+test "a commit made after the first read is seen, and one with uncommitted work too" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        provide { Git.Direct(read_only_env()) } {
+            let dir = std.r#test.TempDir.with_prefix("nf-fresh")?
+            defer std.r#test.TempDir.close_quiet(move dir)
+            let repo = init("${dir.path()}/fresh")?
+            let first = commit(repo, "a.txt", "a\n")?
+            assert commit_of(repo, "HEAD") == .Some(first.clone())
+            assert worktree_changes(repo, repo)?.staged.files.is_empty()
+            let second = commit(repo, "b.txt", "b\n")?
+            assert commit_of(repo, "main") == .Some(second)
+            assert commit_of(repo, "main~1") == .Some(first.clone())
+            put(repo, "a.txt", "changed\n")?
+            let changes = worktree_changes(repo, repo)?
+            assert changes.staged.files.is_empty() && changes.unstaged.files.len() == 1u64
+            let _ = git(repo, ["add", "-A"])?
+            assert worktree_changes(repo, repo)?.staged.files.len() == 1u64
+        }
+    }
+}

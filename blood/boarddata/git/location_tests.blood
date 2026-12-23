@@ -37,7 +37,7 @@ test "code goes from its branch through its pull request to the default branch" 
         let feature = feature_branch(root)?
         let plain = nf.sources.default_project_config()
         let code = AttemptCode { branch: .Some("feature/x"), commits: [feature.clone()] }
-        provide { nf.sources.Git.Installed(nf.sources.read_only_env()) } {
+        provide { nf.sources.Git.Direct(nf.sources.read_only_env()) } {
             assert evidence_of(root, AttemptCode {}, plain, .None) == CodeEvidence {}
             let on_branch = evidence_of(root, code, plain, .None)
             assert place(on_branch) == "branch $HUB/tree/feature/x"
@@ -63,7 +63,7 @@ test "the furthest environment that holds the code wins, by branch, by pull requ
         let root = at_path(dir.path(), "repo")
         let feature = feature_branch(root)?
         let code = AttemptCode { branch: .Some("feature/x"), commits: [feature] }
-        provide { nf.sources.Git.Installed(nf.sources.read_only_env()) } {
+        provide { nf.sources.Git.Direct(nf.sources.read_only_env()) } {
             let squashed = listed([pull(7, "MERGED", "feature/x", "develop", false)])
             assert place(evidence_of(root, code, environments(), squashed)) == "dev $HUB/tree/develop"
             assert place(evidence_of(root, code, environments(), listed([pull(7, "OPEN", "feature/x", "develop", false)]))) == "pr $HUB/pull/7"

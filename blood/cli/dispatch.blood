@@ -76,14 +76,11 @@ priv fn run_command(cli: Cli, path: str, argv: Vec<str>) needs { System } fails 
         "policy apply" => policy_apply(cli, argv)?,
         "skills link" => skills_link(cli, argv)?,
         "setup" => setup(cli, argv)?,
-        _ => provide { nf.sources.Git.Installed(nf.sources.read_only_env()) } {
-            if path == "brief lint" {
-                brief_lint(cli, argv)?
-            } else {
-                let input = read_input(cli, path, argv)?
-                over_store(cli, path, input)?
-                if keeps_board_on(path) { keep_board_on(cli) }
-            }
+        "brief lint" => brief_lint(cli, argv)?,
+        _ => {
+            let input = read_input(cli, path, argv)?
+            over_store(cli, path, input)?
+            if keeps_board_on(path) { keep_board_on(cli) }
         },
     }
 }

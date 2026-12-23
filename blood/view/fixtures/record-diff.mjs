@@ -53,7 +53,7 @@ const ids = (n, kinds) => Array.from({ length: n }, () => next(kinds));
     const b = i % 2 === 0 ? ids(Math.max(0, n - 2 + next(4)), kinds) : a.flatMap((x) => (next(5) === 0 ? [] : next(6) === 0 ? [x, next(kinds)] : [x]));
     for (const algorithm of ["histogram", "myers"]) for (const cost of [0, 3]) {
       const out = Array.from(sequenceDiff.match(Int32Array.from(a), Int32Array.from(b), algorithm, cost || undefined));
-      rows.push([`json(sequence_match(${wire(a)}, ${wire(b)}, ${variant(algorithm)}, ${cost}))`, wire(out)]);
+      rows.push([`json(nf.diff.sequence_match(${wire(a)}, ${wire(b)}, ${variant(algorithm)}, ${cost}))`, wire(out)]);
     }
   }
   test("two lists matched", rows);

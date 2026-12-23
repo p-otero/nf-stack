@@ -7,7 +7,17 @@ priv struct Ran {
     err: str,
 }
 
-priv fn ran(argv: Vec<str>, home: str, input: str) -> Ran needs { Online, std.sys.Fs, nf.sqlite.Sys, nf.boarddata.Icu, nf.board.ErrorStream, std.tasks.Tasks } fails { std.Malformed } {
+/// A machine without git.
+priv layer NoGit: nf.sources.Git {
+    fn read(_cwd: str, _args: Vec<str>, _options: nf.sources.GitReadOptions) -> nf.sources.GitOutput fails { nf.contracts.NfError } {
+        fail nf.contracts.NfError { code: "git_failed", message: "no git" }
+    }
+    fn text_or_none(_cwd: str, _args: Vec<str>) -> Option<str> { .None }
+    fn plain(_cwd: str, _args: Vec<str>) -> Option<str> { .None }
+    fn version(_cwd: str) -> Option<str> { .None }
+}
+
+priv fn ran(argv: Vec<str>, home: str, input: str) -> Ran needs { Online, std.sys.Fs, nf.sqlite.Sys, nf.boarddata.Icu, nf.board.ErrorStream, std.tasks.Tasks, nf.sources.Git } fails { std.Malformed } {
     provide { std.sys.Env.Test, std.sys.Process.Test, std.sys.Stdio.Capture } {
         std.sys.Env.Test.set("NF_HOME", home)
         std.sys.Stdio.Capture.feed_text(input)
@@ -17,7 +27,7 @@ priv fn ran(argv: Vec<str>, home: str, input: str) -> Ran needs { Online, std.sy
 }
 
 test "the exit code tells a usage error from a rejected operation" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.TlsRoots.Live, std.sys.Dns.Live, http.DnsLookup, nf.sqlite.Sys, nf.boarddata.Icu, nf.board.ErrorStream, std.tasks.PoolTasks } {
+    provide { NoGit, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.TlsRoots.Live, std.sys.Dns.Live, http.DnsLookup, nf.sqlite.Sys, nf.boarddata.Icu, nf.board.ErrorStream, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.with_prefix("nf-main")?
         defer std.r#test.TempDir.close_quiet(move dir)
         let home = dir.path()
@@ -39,7 +49,7 @@ test "the exit code tells a usage error from a rejected operation" {
 }
 
 test "NF_DEBUG names the error behind an internal one" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.TlsRoots.Live, std.sys.Dns.Live, http.DnsLookup, nf.sqlite.Sys, nf.boarddata.Icu, nf.board.ErrorStream, std.tasks.PoolTasks } {
+    provide { NoGit, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.TlsRoots.Live, std.sys.Dns.Live, http.DnsLookup, nf.sqlite.Sys, nf.boarddata.Icu, nf.board.ErrorStream, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.with_prefix("nf-main")?
         defer std.r#test.TempDir.close_quiet(move dir)
         std.sys.Fs.write(child_path(dir.path(), "nf.db"), std.bytes.of_str("not a database"))?
@@ -55,7 +65,7 @@ test "NF_DEBUG names the error behind an internal one" {
 }
 
 test "a dash where an option stands asks for help, and as a value does not" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.TlsRoots.Live, std.sys.Dns.Live, http.DnsLookup, nf.sqlite.Sys, nf.boarddata.Icu, nf.board.ErrorStream, std.tasks.PoolTasks } {
+    provide { NoGit, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.TlsRoots.Live, std.sys.Dns.Live, http.DnsLookup, nf.sqlite.Sys, nf.boarddata.Icu, nf.board.ErrorStream, std.tasks.PoolTasks } {
         let page = ran(["task", "intervene", "NF-001", "--note", "-h", "-h"], ".", "")?
         assert page.code == 0 && page.out.starts_with("nf task intervene - ")
         let value = ran(["attempt", "report", "NF-001-A1", "--kind", "-h", "--file", "nope"], ".", "")?
@@ -64,7 +74,7 @@ test "a dash where an option stands asks for help, and as a value does not" {
 }
 
 test "a backup prints its file and lands in the home" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.TlsRoots.Live, std.sys.Dns.Live, http.DnsLookup, nf.sqlite.Sys, nf.boarddata.Icu, nf.board.ErrorStream, std.tasks.PoolTasks } {
+    provide { NoGit, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.TlsRoots.Live, std.sys.Dns.Live, http.DnsLookup, nf.sqlite.Sys, nf.boarddata.Icu, nf.board.ErrorStream, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.with_prefix("nf-main")?
         defer std.r#test.TempDir.close_quiet(move dir)
         let home = dir.path()
@@ -77,7 +87,7 @@ test "a backup prints its file and lands in the home" {
 }
 
 test "the lint of a brief reads both files and ends with 4 when something was added" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.TlsRoots.Live, std.sys.Dns.Live, http.DnsLookup, nf.sqlite.Sys, nf.boarddata.Icu, nf.board.ErrorStream, std.tasks.PoolTasks } {
+    provide { NoGit, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.TlsRoots.Live, std.sys.Dns.Live, http.DnsLookup, nf.sqlite.Sys, nf.boarddata.Icu, nf.board.ErrorStream, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.with_prefix("nf-main")?
         defer std.r#test.TempDir.close_quiet(move dir)
         let source = child_path(dir.path(), "source.md")
@@ -108,7 +118,7 @@ priv fn register(home: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, n
 }
 
 test "a task goes from the command line to the store and back" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.TlsRoots.Live, std.sys.Dns.Live, http.DnsLookup, nf.sqlite.Sys, nf.boarddata.Icu, nf.board.ErrorStream, std.tasks.PoolTasks } {
+    provide { NoGit, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.TlsRoots.Live, std.sys.Dns.Live, http.DnsLookup, nf.sqlite.Sys, nf.boarddata.Icu, nf.board.ErrorStream, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.with_prefix("nf-main")?
         defer std.r#test.TempDir.close_quiet(move dir)
         let home = dir.path()
@@ -134,7 +144,7 @@ test "a task goes from the command line to the store and back" {
 }
 
 test "a failed change of a task leaves nothing half done" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.TlsRoots.Live, std.sys.Dns.Live, http.DnsLookup, nf.sqlite.Sys, nf.boarddata.Icu, nf.board.ErrorStream, std.tasks.PoolTasks } {
+    provide { NoGit, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.TlsRoots.Live, std.sys.Dns.Live, http.DnsLookup, nf.sqlite.Sys, nf.boarddata.Icu, nf.board.ErrorStream, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.with_prefix("nf-main")?
         defer std.r#test.TempDir.close_quiet(move dir)
         let home = dir.path()
@@ -148,7 +158,7 @@ test "a failed change of a task leaves nothing half done" {
 }
 
 test "clean deletes the backups it lists and keeps the newest" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.TlsRoots.Live, std.sys.Dns.Live, http.DnsLookup, nf.sqlite.Sys, nf.boarddata.Icu, nf.board.ErrorStream, std.tasks.PoolTasks } {
+    provide { NoGit, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.TlsRoots.Live, std.sys.Dns.Live, http.DnsLookup, nf.sqlite.Sys, nf.boarddata.Icu, nf.board.ErrorStream, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.with_prefix("nf-main")?
         defer std.r#test.TempDir.close_quiet(move dir)
         let home = dir.path()
@@ -167,7 +177,7 @@ test "clean deletes the backups it lists and keeps the newest" {
 }
 
 test "the T3 project file is named with the slashes of the system" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.TlsRoots.Live, std.sys.Dns.Live, http.DnsLookup, nf.sqlite.Sys, nf.boarddata.Icu, nf.board.ErrorStream, std.tasks.PoolTasks } {
+    provide { NoGit, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.TlsRoots.Live, std.sys.Dns.Live, http.DnsLookup, nf.sqlite.Sys, nf.boarddata.Icu, nf.board.ErrorStream, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.with_prefix("nf-main")?
         defer std.r#test.TempDir.close_quiet(move dir)
         let home = dir.path()
@@ -181,7 +191,7 @@ test "the T3 project file is named with the slashes of the system" {
 }
 
 test "an attempt goes from its start to the acceptance of its task" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.TlsRoots.Live, std.sys.Dns.Live, http.DnsLookup, nf.sqlite.Sys, nf.boarddata.Icu, nf.board.ErrorStream, std.tasks.PoolTasks } {
+    provide { NoGit, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.TlsRoots.Live, std.sys.Dns.Live, http.DnsLookup, nf.sqlite.Sys, nf.boarddata.Icu, nf.board.ErrorStream, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.with_prefix("nf-main")?
         defer std.r#test.TempDir.close_quiet(move dir)
         let home = dir.path()

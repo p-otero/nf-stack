@@ -49,7 +49,7 @@ test "tasks, dependencies, acceptance and attempts reach the page" {
         let cache = LocationCache.new(LOCATION_TTL_MS)
         defer LocationCache.release(move cache)
         let home = dir.path().clone()
-        provide { FakeGh(fake), nf.sources.Git.Installed(nf.sources.read_only_env()) } {
+        provide { FakeGh(fake), nf.sources.Git.Direct(nf.sources.read_only_env()) } {
             provide { Located.Cached(cache), nf.sqlite.Open(":memory:", nf.store.connection()), nf.store.Records.Live("m") } {
                 provide { nf.store.Migrated(nf.store.Options { home: "unused" }) } {
                     let project = new_project(at_path(home, "repo"))?
@@ -94,7 +94,7 @@ test "a live attempt is as alive as its newest activity, or as T3 says" {
         let cache = LocationCache.new(LOCATION_TTL_MS)
         defer LocationCache.release(move cache)
         let home = dir.path().clone()
-        provide { FakeGh(fake), nf.sources.Git.Installed(nf.sources.read_only_env()) } {
+        provide { FakeGh(fake), nf.sources.Git.Direct(nf.sources.read_only_env()) } {
             provide { Located.Cached(cache), nf.sqlite.Open(":memory:", nf.store.connection()), nf.store.Records.Live("m") } {
                 provide { nf.store.Migrated(nf.store.Options { home: "unused" }) } {
                     let project = new_project(at_path(home, "repo"))?
@@ -162,7 +162,7 @@ test "a kept page equals a fresh one as the store changes, from any connection" 
         defer LocationCache.release(move locations)
         let kept = BoardCache.new()
         defer BoardCache.release(move kept)
-        provide { FakeGh(fake), nf.sources.Git.Installed(nf.sources.read_only_env()) } {
+        provide { FakeGh(fake), nf.sources.Git.Direct(nf.sources.read_only_env()) } {
             provide { Located.Cached(locations), nf.sqlite.Open(file, nf.store.connection()), nf.store.Records.Live("m") } {
                 provide { nf.store.Migrated(nf.store.Options { home: home.clone() }) } {
                     let project = new_project(at_path(home, "repo"))?

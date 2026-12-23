@@ -18,7 +18,8 @@ fn main() needs { std.sys.Env, std.sys.Random, std.sys.Fs, std.sys.Process, std.
         }
         return
     }
-    provide { nf.sources.Git.Installed(env), std.tasks.PoolTasks, nf.sqlite.Sys, nf.sources.OpenRouter.Unreachable("HTTP 503") } {
+    if name == "raw" { return raw_answers(file)? }
+    provide { nf.sources.Git.Direct(env), std.tasks.PoolTasks, nf.sqlite.Sys, nf.sources.OpenRouter.Unreachable("HTTP 503") } {
         for line in std.text.split(std.sys.Fs.read_text(file)?, "\n") {
             if line.len() > 0 { std.sys.Stdio.write_out("${answer(name, std.text.split(line, "\t"))}\n")? }
         }

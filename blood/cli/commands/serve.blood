@@ -56,7 +56,6 @@ priv fn serve_store(cli: Cli, caller: nf.board.Caller, request: nf.board.ServeRe
     let locations = nf.boarddata.LocationCache.new(nf.boarddata.LOCATION_TTL_MS)
     defer nf.boarddata.LocationCache.release(move locations)
     provide {
-        nf.sources.Git.Installed(nf.sources.read_only_env()),
         nf.boarddata.Gh.Installed(nf.sources.read_only_env()),
         nf.sqlite.SharedDb.File(nf.store.db_path(cli.home), nf.store.connection()),
         nf.store.Records.Live(machine),

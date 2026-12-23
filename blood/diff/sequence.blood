@@ -1,11 +1,11 @@
-namespace nf.view
+namespace nf.diff
 
 /// `Histogram` anchors on what is rare in both sides, so that moved blocks and braces do not pair up
 /// by accident, and falls back to Myers where nothing is rare. `Myers` finds the shortest script.
-@derive(std.Json, Eq, Copy, Show)
-pub enum DiffAlgorithm {
-    @std.Json(rename: "histogram") Histogram,
-    @std.Json(rename: "myers") Myers,
+@derive(Eq, Copy, Show)
+pub enum Algorithm {
+    Histogram,
+    Myers,
 }
 
 priv const NO_MATCH: i64 = -1
@@ -17,7 +17,7 @@ priv const LONGEST_CHAIN: u64 = 64
 /// Matches two lists of ids, where equal ids are equal elements. For each index of `a` it gives the
 /// index of `b` it matches, or -1. Matches only grow. `most_cost` is how many steps Myers takes
 /// before it settles for a good split; 0 leaves it to the size.
-pub fn sequence_match(a: Vec<i64>, b: Vec<i64>, algorithm: DiffAlgorithm = .Histogram, most_cost: i64 = 0) -> Vec<i64> {
+pub fn sequence_match(a: Vec<i64>, b: Vec<i64>, algorithm: Algorithm = .Histogram, most_cost: i64 = 0) -> Vec<i64> {
     let out: Vec<i64> = [NO_MATCH for _ in 0..a.len()]
     if a.len() == 0 || b.len() == 0 { return out }
     if algorithm == .Myers {
@@ -30,7 +30,7 @@ pub fn sequence_match(a: Vec<i64>, b: Vec<i64>, algorithm: DiffAlgorithm = .Hist
 
 priv fn cost_for(size: u64, most_cost: i64) -> i64 {
     if most_cost > 0 { return most_cost }
-    max_i64(1024, (size.to_f64().sqrt().floor()).to_i64() * 16)
+    std.num.max(1024, (size.to_f64().sqrt().floor()).to_i64() * 16)
 }
 
 @derive(Copy)
@@ -165,7 +165,7 @@ priv fn split_point(
     let (ahead_best, ahead_x) = (-1i64, x_from)
     let d = ahead_max
     while d >= ahead_min {
-        let x = min_i64(ahead[(d + offset).to_u64()], x_to)
+        let x = std.num.min(ahead[(d + offset).to_u64()], x_to)
         let y = x - d
         if y_to < y {
             x = y_to + d
@@ -180,7 +180,7 @@ priv fn split_point(
     let (back_best, back_x) = (FAR, x_to)
     d = back_max
     while d >= back_min {
-        let x = max_i64(x_from, back[(d + offset).to_u64()])
+        let x = std.num.max(x_from, back[(d + offset).to_u64()])
         let y = x - d
         if y < y_from {
             x = y_from + d
@@ -202,8 +202,8 @@ priv fn split_point(
 /// What is on one side only can never match, so Myers runs on the rest.
 priv fn myers(a: Vec<i64>, b: Vec<i64>, mut out: Vec<i64>, most_cost: i64) {
     let highest: i64 = 0
-    for id in a { highest = max_i64(highest, id) }
-    for id in b { highest = max_i64(highest, id) }
+    for id in a { highest = std.num.max(highest, id) }
+    for id in b { highest = std.num.max(highest, id) }
     let in_a: Vec<bool> = [false for _ in 0..highest.to_u64() + 1]
     let in_b = in_a.clone()
     for id in a { in_a[id.to_u64()] = true }
@@ -230,8 +230,8 @@ priv struct Places {
 priv fn histogram(a: Vec<i64>, b: Vec<i64>, mut out: Vec<i64>, most_cost: i64) {
     let too_expensive = cost_for(a.len() + b.len(), most_cost)
     let highest: i64 = 0
-    for id in a { highest = max_i64(highest, id) }
-    for id in b { highest = max_i64(highest, id) }
+    for id in a { highest = std.num.max(highest, id) }
+    for id in b { highest = std.num.max(highest, id) }
     let ids = highest.to_u64() + 1
     let places = Places {
         first: [-1 for _ in 0..ids],

@@ -1,0 +1,7 @@
+/// Which lines two versions of a text share, and where a person would place what changed.
+Package {
+    name: "nf.diff"
+    src: "."
+    caps: []
+    deps: []
+}

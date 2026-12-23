@@ -15,7 +15,7 @@ test "a task's branch comes from its attempt's worktree, else from the repositor
         defer std.sync.Shared.release_mutex(move fake)
         let cache = LocationCache.new(LOCATION_TTL_MS)
         defer LocationCache.release(move cache)
-        provide { FakeGh(fake), nf.sources.Git.Installed(nf.sources.read_only_env()) } {
+        provide { FakeGh(fake), nf.sources.Git.Direct(nf.sources.read_only_env()) } {
             provide { Located.Cached(cache), nf.sqlite.Open(":memory:", nf.store.connection()), nf.store.Records.Live("m") } {
                 provide { nf.store.Migrated(nf.store.Options { home: "unused" }) } {
                     let project = new_project(root)?
@@ -45,7 +45,7 @@ test "a read names what is missing" {
         let cache = LocationCache.new(LOCATION_TTL_MS)
         defer LocationCache.release(move cache)
         let places = GitPlaces { home: "unused", t3_state: "absent.sqlite" }
-        provide { FakeGh(fake), nf.sources.Git.Installed(nf.sources.read_only_env()) } {
+        provide { FakeGh(fake), nf.sources.Git.Direct(nf.sources.read_only_env()) } {
             provide { Located.Cached(cache), nf.sqlite.Open(":memory:", nf.store.connection()), nf.store.Records.Live("m") } {
                 provide { nf.store.Migrated(nf.store.Options { home: "unused" }) } {
                     assert said(try git_answer(places, .TaskBranch { task: "T-009" })) == "not_found: task 'T-009' is not recorded"

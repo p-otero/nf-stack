@@ -1,0 +1,173 @@
+namespace nf.git
+
+@derive(Copy, Eq, Show)
+enum ChangeKind { Added, Deleted, Modified, Renamed }
+
+/// One side of a change: which object it is and how it is kept. A side that does not exist has mode 0.
+@derive(Copy)
+struct Side {
+    mode: u32,
+    id: git.Oid,
+}
+
+struct Change {
+    kind: ChangeKind,
+    path: str,
+    /// The path before, of a renamed file.
+    from: str,
+    old: Side,
+    new: Side,
+    /// Of a renamed file, up to `SAME`.
+    likeness: u64,
+}
+
+struct Changes {
+    from: Option<git.Oid>,
+    to: git.Oid,
+    files: Vec<Change>,
+    /// Lines added and removed in each file, none for a binary one.
+    counts: Vec<Option<(u64, u64)>>,
+    patch: Option<std.bytes.Bytes>,
+}
+
+priv const LINK: u32 = 0xE000
+priv const KIND: u32 = 0xF000
+priv const FILE: u32 = 0x8000
+
+/// The files that differ between two trees, with the renamed ones paired.
+priv fn changed_files(mut store: Store, from: Option<git.Oid>, to: git.Oid) -> Vec<Change> needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    let files: Vec<Change> = []
+    if from is .Some(before) {
+        if before != to { compare_trees(mut store, before, to, "", 0, mut files)? }
+    } else {
+        push_side_of(mut store, TreeEntry { mode: TREE, name: "", id: to }, "", true, 0, mut files)?
+        for file in mut files { file.path = file.path[1..].clone() }
+    }
+    pair_renamed(mut store, move files)?
+}
+
+/// What one side holds. A submodule reads as the line git shows for it.
+priv fn content_of(mut store: Store, side: Side) -> Vec<u8> needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    if side.mode == 0 { return [] }
+    if side.mode & KIND == LINK { return std.bytes.of_str("Subproject commit ${side.id.to_hex()}\n") }
+    store.read_blob(side.id)?
+}
+
+priv const BINARY_LOOK: u64 = 8_000
+
+priv fn is_binary(data: [u8]) -> bool {
+    let to = std.num.min(data.len(), BINARY_LOOK)
+    std.bytes.find_byte(data, 0, to, 0) < to
+}
+
+/// Whether a changed file is compared by lines.
+priv fn is_text(mut attributes: Attributes, file: Change, old: [u8], new: [u8]) -> bool needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    let before = attributes.compared(if file.kind is .Renamed { file.from } else { file.path })?
+    let after = attributes.compared(file.path)?
+    let old_binary = match before { .AsText => false, .AsBinary => file.old.mode != 0, .AsFound => is_binary(old) }
+    let new_binary = match after { .AsText => false, .AsBinary => file.new.mode != 0, .AsFound => is_binary(new) }
+    !old_binary && !new_binary
+}
+
+/// The figures of a commit against its first parent, or of the first commit whole.
+priv fn commit_totals(mut opened: Opened, mut attributes: Attributes, id: git.Oid, links: Links) -> Totals needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    if opened.totals.lookup(id) is .Some(known) { return known }
+    let from: Option<git.Oid> = if links.parents.len() > 0 { .Some(opened.store.tree_of(links.parents[0])?) } else { .None }
+    let to = opened.store.tree_of(id)?
+    let files = changed_files(mut opened.store, from, to)?
+    let out = Totals { files: files.len(), added: 0, removed: 0 }
+    for file in files {
+        if file.old.id == file.new.id { continue }
+        let old = content_of(mut opened.store, file.old)?
+        let new = content_of(mut opened.store, file.new)?
+        if !is_text(mut attributes, file, old, new)? { continue }
+        let (added, removed) = count_lines(old, new)
+        out.added += added
+        out.removed += removed
+    }
+    opened.totals.insert(id, out)
+    out
+}
+
+/// `diff-tree` between two commits, or of the first commit whole.
+priv fn diff_tree(repo: git.Repo, mut opened: Opened, args: Vec<str>) -> Reply needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    let ids: Vec<git.Oid> = []
+    let (whole, output) = (false, "")
+    for i in 1..args.len() {
+        match args[i] {
+            "-r" | "--no-commit-id" | "--no-color" | "--no-ext-diff" | "--no-textconv" | "--find-renames" | "--src-prefix=a/" | "--dst-prefix=b/" | "-z" => {},
+            "--root" => { whole = true },
+            "--name-status" | "--numstat" | "--patch" => { output = args[i].clone() },
+            _ => ids.push(git.Oid.parse(args[i])?),
+        }
+    }
+    if ids.len() != (if whole { 1 } else { 2 }) || output == "" { return .Unknown }
+    let from: Option<git.Oid> = if whole { .None } else { .Some(opened.store.tree_of(ids[0])?) }
+    let to = opened.store.tree_of(ids[ids.len() - 1])?
+    let held = opened.changes.any({ known => known.from == from && known.to == to && (output != "--patch" || known.patch is .Some(_)) })
+    if !held { opened.changes = [read_changes(repo, mut opened.store, from, to)?] }
+    if output == "--patch" {
+        let patch = std.mem.replace(mut opened.changes[0].patch, Option.None)
+        return match move patch { .Some(text) => .Text(move text), .None => .Unknown }
+    }
+    let out = std.bytes.Bytes.new()
+    for i in 0..opened.changes[0].files.len() {
+        if output == "--name-status" { push_status(opened.changes[0].files[i], mut out) } else { push_counts(opened.changes[0].files[i], opened.changes[0].counts[i], mut out) }
+    }
+    .Text(out)
+}
+
+priv fn read_changes(repo: git.Repo, mut store: Store, from: Option<git.Oid>, to: git.Oid) -> Changes needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    let attributes = Attributes.of(repo)
+    let files = changed_files(mut store, from, to)?
+    let counts: Vec<Option<(u64, u64)>> = []
+    let patch = std.bytes.Bytes.new()
+    for file in files { counts.push(push_file(mut store, mut attributes, file, mut patch)?) }
+    Changes { from, to, files, counts, patch: .Some(patch) }
+}
+
+/// The share of a renamed file that stayed, out of a hundred.
+priv fn percent(file: Change) -> u64 { file.likeness * 100 / SAME }
+
+priv fn push_status(file: Change, mut out: std.bytes.Bytes) {
+    match file.kind {
+        .Added => out.push_byte('A'),
+        .Deleted => out.push_byte('D'),
+        .Modified => out.push_byte('M'),
+        .Renamed => {
+            let share = percent(file)
+            out.push_str(if share < 10 { "R00" } else if share < 100 { "R0" } else { "R" })
+            out.push_u64(share)
+            out.push_byte(0)
+            out.push_str(file.from)
+        },
+    }
+    out.push_byte(0)
+    out.push_str(file.path)
+    out.push_byte(0)
+}
+
+priv fn push_counts(file: Change, count: Option<(u64, u64)>, mut out: std.bytes.Bytes) {
+    out.push_str(match count { .Some(lines) => "${lines.0}\t${lines.1}\t", .None => "-\t-\t" })
+    if file.kind is .Renamed {
+        out.push_byte(0)
+        out.push_str(file.from)
+        out.push_byte(0)
+    }
+    out.push_str(file.path)
+    out.push_byte(0)
+}
+
+/// Every file of a commit.
+priv fn ls_tree(repo: git.Repo, mut opened: Opened, args: Vec<str>) -> Reply needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    if args.len() != 5 || args[1] != "-r" || args[2] != "--name-only" || args[3] != "-z" || repo.prefix != "" { return .Unknown }
+    let tree = opened.store.tree_of(git.Oid.parse(args[4])?)?
+    let files: Vec<TreeEntry> = []
+    walk_tree(mut opened.store, tree, "", 0, mut files)?
+    let out = std.bytes.Bytes.new()
+    for file in files {
+        out.push_str(file.name)
+        out.push_byte(0)
+    }
+    .Text(out)
+}

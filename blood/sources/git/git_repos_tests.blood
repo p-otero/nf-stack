@@ -61,7 +61,7 @@ test "prefers the T3 project at the checkout, then the closest one containing it
 
 test "lists the workspace's repositories, with null counts without a remote" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
-        provide { Git.Installed(read_only_env()) } {
+        provide { Git.Direct(read_only_env()) } {
             let dir = std.r#test.TempDir.with_prefix("nf-repos")?
             defer std.r#test.TempDir.close_quiet(move dir)
             let root = workspace(dir.path())?
@@ -78,7 +78,7 @@ test "lists the workspace's repositories, with null counts without a remote" {
 
 test "a repository outside the workspace is refused, also through a .git file" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
-        provide { Git.Installed(read_only_env()) } {
+        provide { Git.Direct(read_only_env()) } {
             let dir = std.r#test.TempDir.with_prefix("nf-outside")?
             defer std.r#test.TempDir.close_quiet(move dir)
             let root = workspace(dir.path())?
@@ -96,7 +96,7 @@ test "a repository outside the workspace is refused, also through a .git file" {
 
 test "branches read in a batch match the reads one by one" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
-        provide { Git.Installed(read_only_env()) } {
+        provide { Git.Direct(read_only_env()) } {
             let dir = std.r#test.TempDir.with_prefix("nf-branches")?
             defer std.r#test.TempDir.close_quiet(move dir)
             let api = "${workspace(dir.path())?}/api repo"
@@ -121,7 +121,7 @@ test "branches read in a batch match the reads one by one" {
 
 test "the history has pages and a commit shows its change against its first parent" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
-        provide { Git.Installed(read_only_env()) } {
+        provide { Git.Direct(read_only_env()) } {
             let dir = std.r#test.TempDir.with_prefix("nf-log")?
             defer std.r#test.TempDir.close_quiet(move dir)
             let api = "${workspace(dir.path())?}/api repo"
@@ -145,7 +145,7 @@ test "the history has pages and a commit shows its change against its first pare
 
 test "changes are read without touching the index, and only from the repository's own worktrees" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
-        provide { Git.Installed(read_only_env()) } {
+        provide { Git.Direct(read_only_env()) } {
             let dir = std.r#test.TempDir.with_prefix("nf-changes")?
             defer std.r#test.TempDir.close_quiet(move dir)
             let root = workspace(dir.path())?

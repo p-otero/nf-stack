@@ -1,0 +1,277 @@
+namespace nf.git
+
+priv const MOST_OBJECT: u64 = 67_108_864
+priv const MOST_INDEX: u64 = 268_435_456
+priv const MOST_CHAIN: u64 = 4_096
+priv const MOST_PEELS: u64 = 16
+
+/// The objects others are kept as a difference from, held while an answer is made.
+priv const BASE_SLOTS: u64 = 1_024
+priv const MOST_BASES: u64 = 25_165_824
+
+struct Pack {
+    path: str,
+    size: u64,
+    index: git.pack.Index,
+}
+
+/// Where the objects of a repository are, kept from one answer to the next.
+struct Places {
+    format: git.ObjectFormat,
+    folder: str,
+    packs: Vec<Pack>,
+    shallow: Set<git.Oid>,
+}
+
+struct Base {
+    pack: u64,
+    /// None has 0, where a pack keeps its own header.
+    offset: u64,
+    kind: git.ObjectKind,
+    data: Vec<u8>,
+}
+
+/// The objects of a repository, from its packs and its loose files.
+struct Store {
+    format: git.ObjectFormat,
+    folder: str,
+    packs: Vec<Pack>,
+    shallow: Set<git.Oid>,
+    /// Each pack in memory, if read. Only while an answer is made: git could not delete it otherwise.
+    views: Vec<Option<std.MmapTableBacking>>,
+    bases: Vec<Base>,
+    base_bytes: u64,
+    piece: Vec<u8>,
+    scratch: std.compress.deflate.InflateScratch,
+}
+
+/// How a pack keeps an object.
+@derive(Copy)
+struct Entry {
+    kind: u8,
+    size: u64,
+    /// Where its compressed bytes start in the pack.
+    body: u64,
+    /// The object it is a difference from, in the same pack.
+    before: u64,
+    base: Option<git.Oid>,
+}
+
+@derive(Copy)
+struct Delta {
+    pack: u64,
+    offset: u64,
+    entry: Entry,
+}
+
+fn Places.of(repo: git.Repo) -> Places needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    let folder = repo.objects_dir()
+    if is_there(inside(folder, "info/alternates")) { fail git.Error.UnsupportedFormat }
+    let format = repo.object_format()?
+    let out = Places { format, folder, packs: [], shallow: shallow_of(repo)? }
+    let packs = repo.packs_dir()
+    let files = try { std.sys.Fs.list(packs)? } catch {
+        std.sys.IoError { kind: .NotFound, .. } => return out,
+        _ => ?,
+    }
+    for file in files {
+        if !file.name.ends_with(".idx") { continue }
+        let path = inside(packs, "${file.name[..file.name.len() - 4]}.pack")
+        let size = try { std.sys.Fs.stat(path)?.len } catch {
+            std.sys.IoError { kind: .NotFound, .. } => continue,
+            _ => ?,
+        }
+        let raw = std.sys.Fs.read_regular_bounded(inside(packs, file.name), MOST_INDEX)?
+        out.packs.push(Pack { path, size, index: git.pack.parse_idx_options(format, raw.view_of(), false)? })
+    }
+    out
+}
+
+/// The commits whose parents this copy of the repository does not have.
+priv fn shallow_of(repo: git.Repo) -> Set<git.Oid> needs { std.sys.Fs } fails { git.Error } {
+    let out: Set<git.Oid> = Set.new()
+    let listed = small_file(inside(repo.common_dir, "shallow")) ?? return out
+    for line in std.text.split(listed, "\n") { if line.len() > 0 { let _ = out.insert(git.Oid.parse(line)?) } }
+    out
+}
+
+fn Store.is_shallow(store: Store, id: git.Oid) -> bool { store.shallow.contains(id) }
+
+fn Store.at(move places: Places) -> Store {
+    let Places { format, folder, packs, shallow } = move places
+    let views = Vec.from_fn(packs.len(), { _ => Option<std.MmapTableBacking>.None })
+    Store { format, folder, packs: move packs, shallow: move shallow, views: move views, bases: [], base_bytes: 0, piece: [], scratch: std.compress.deflate.InflateScratch.new() }
+}
+
+/// Lets go of the packs and of what was kept to read them.
+fn Store.close(move store: Store) -> Places {
+    for i in 0..store.views.len() { if store.views[i] is .Some(view) { if view is .Mapped { rv } { let _: Option<()> = try rv.close() } } }
+    let Store { format, folder, packs, shallow, .. } = move store
+    Places { format, folder, packs: move packs, shallow: move shallow }
+}
+
+priv fn Store.find(store: Store, id: git.Oid) -> Option<(u64, u64)> {
+    for i in 0..store.packs.len() { if store.packs[i].index.find(id) is .Some(offset) { return .Some((i, offset)) } }
+    .None
+}
+
+/// Copies a piece of a pack, as long as the pack allows.
+priv fn Store.load(mut store: Store, pack: u64, from: u64, most: u64) needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    if store.views[pack] is .None {
+        let map = std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(store.packs[pack].path))?
+        store.views[pack] = .Some(std.MmapTableBacking.from_map(move map))
+    }
+    if from >= store.packs[pack].size { fail git.Error.BadPack { at: from } }
+    let size = std.num.min(most, store.packs[pack].size - from)
+    if store.piece.len() < size { store.piece = Vec.from_fn(std.num.max(size, 65_536), { _ => 0u8 }) }
+    if store.views[pack] is .Some(view) { if view is .Mapped { rv } { if rv.read_into(from, mut store.piece[..size]) { return } } }
+    fail git.Error.BadPack { at: from }
+}
+
+priv const HEAD_BYTES: u64 = 64
+
+priv fn Store.entry(mut store: Store, pack: u64, offset: u64) -> Entry needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    store.load(pack, offset, HEAD_BYTES)?
+    let head: [u8] = store.piece.view_of()[..HEAD_BYTES]
+    let at: u64 = 1
+    let kind = (head[0] >> 4) & 7
+    let size = (head[0] & 15).to_u64()
+    let shift: u64 = 4
+    while head[at - 1] & 128 != 0 {
+        if at > 9 { fail git.Error.BadPack { at: offset } }
+        size |= (head[at] & 127).to_u64() << shift
+        shift += 7
+        at += 1
+    }
+    if size > MOST_OBJECT { fail git.Error.ObjectTooLarge { size } }
+    let out = Entry { kind, size, body: 0, before: 0, base: .None }
+    if kind == 6 {
+        let back = (head[at] & 127).to_u64()
+        at += 1
+        while head[at - 1] & 128 != 0 {
+            if at > 20 { fail git.Error.BadPack { at: offset } }
+            back = ((back + 1) << 7) | (head[at] & 127).to_u64()
+            at += 1
+        }
+        if back == 0 || back >= offset { fail git.Error.BadPack { at: offset } }
+        out.before = offset - back
+    } else if kind == 7 {
+        let width = store.format.hash_len()
+        out.base = .Some(git.Oid.from_bytes(store.format, head[at..at + width])?)
+        at += width
+    }
+    out.body = offset + at
+    out
+}
+
+priv fn Store.inflate(mut store: Store, pack: u64, entry: Entry) -> Vec<u8> needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    let most = entry.size + entry.size / 1_024 + 128
+    let taken = std.num.min(most, entry.size / 2 + 1_024)
+    let out: Vec<u8> = Vec.with_capacity_u8(entry.size)
+    while true {
+        store.load(pack, entry.body, taken)?
+        let given = std.num.min(taken, store.packs[pack].size - entry.body)
+        out.clear()
+        let written = try {
+            std.compress.deflate.inflate_zlib_consumed_with_scratch_into(store.piece.view_of()[..given], std.compress.deflate.Options { max_out: entry.size, size_hint: entry.size }, mut store.scratch, mut out)?.written
+        } catch {
+            std.compress.deflate.Error.Truncated => {
+                if given < taken || taken >= most * 2 { fail git.Error.DecompressFailed }
+                taken *= 2
+                continue
+            },
+            _ => fail git.Error.DecompressFailed,
+        }
+        if written != entry.size { fail git.Error.BadPack { at: entry.body } }
+        return out
+    }
+    out
+}
+
+priv fn base_slot(pack: u64, offset: u64) -> u64 { ((offset >> 3) ^ (offset >> 13) ^ (pack * 131)) % BASE_SLOTS }
+
+priv fn Store.keep(mut store: Store, pack: u64, offset: u64, kind: git.ObjectKind, data: Vec<u8>) {
+    if data.len() > MOST_BASES / 8 { return }
+    if store.bases.len() == 0 || store.base_bytes + data.len() > MOST_BASES {
+        store.bases = Vec.from_fn(BASE_SLOTS, { _ => Base { pack: 0, offset: 0, kind: .Blob, data: [] } })
+        store.base_bytes = 0
+    }
+    let slot = base_slot(pack, offset)
+    store.base_bytes = store.base_bytes - store.bases[slot].data.len() + data.len()
+    store.bases[slot] = Base { pack, offset, kind, data: data.clone() }
+}
+
+priv fn Store.packed(mut store: Store, in_pack: u64, at_offset: u64) -> git.object.Object needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    let (pack, offset) = (in_pack, at_offset)
+    let chain: Vec<Delta> = []
+    let out = git.object.Object { kind: .Blob, data: [] }
+    while true {
+        if chain.len() > MOST_CHAIN { fail git.Error.DeltaDepthExceeded }
+        if store.bases.len() > 0 {
+            let slot = base_slot(pack, offset)
+            if store.bases[slot].offset == offset && store.bases[slot].pack == pack {
+                out = git.object.Object { kind: store.bases[slot].kind, data: store.bases[slot].data.clone() }
+                break
+            }
+        }
+        let entry = store.entry(pack, offset)?
+        if entry.kind == 6 || entry.kind == 7 {
+            chain.push(Delta { pack, offset, entry })
+            if entry.base is .Some(id) {
+                let .Some(place) = store.find(id) else { fail git.Error.ObjectNotFound }
+                pack = place.0
+                offset = place.1
+            } else {
+                offset = entry.before
+            }
+            continue
+        }
+        let .Some(kind) = git.ObjectKind.from_pack_type(entry.kind) else { fail git.Error.BadPack { at: offset } }
+        out = git.object.Object { kind, data: store.inflate(pack, entry)? }
+        if chain.len() > 0 || kind is .Tree { store.keep(pack, offset, kind, out.data) }
+        break
+    }
+    let at = chain.len()
+    while at > 0 {
+        at -= 1
+        let step = chain[at]
+        let delta = store.inflate(step.pack, step.entry)?
+        out.data = git.pack.apply_delta(out.data.view_of(), delta.view_of(), MOST_OBJECT)?
+        store.keep(step.pack, step.offset, out.kind, out.data)
+    }
+    out
+}
+
+fn Store.read(mut store: Store, id: git.Oid) -> git.object.Object needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    if store.find(id) is .Some(place) { return store.packed(place.0, place.1)? }
+    let hex = id.to_hex()
+    let raw = try { std.sys.Fs.read_regular_bounded(inside(store.folder, "${hex[..2]}/${hex[2..]}"), MOST_OBJECT)? } catch {
+        std.sys.IoError { kind: .NotFound, .. } | std.sys.IoError { kind: .NotDir, .. } => fail git.Error.ObjectNotFound,
+        _ => ?,
+    }
+    git.object.parse_loose_with_scratch(raw.view_of(), MOST_OBJECT, mut store.scratch)?
+}
+
+fn Store.read_blob(mut store: Store, id: git.Oid) -> Vec<u8> needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    let found = store.read(id)?
+    if !(found.kind is .Blob) { fail git.Error.BadObject { at: 0 } }
+    found.data
+}
+
+/// What a tag leads to: itself, if it is not one.
+fn Store.peel(mut store: Store, id: git.Oid) -> (git.Oid, git.ObjectKind) needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    let at = id
+    for _ in 0..MOST_PEELS {
+        let found = store.read(at)?
+        if !(found.kind is .Tag) { return (at, found.kind) }
+        at = git.object.parse_tag(store.format, found.data.view_of())?.target
+    }
+    fail git.Error.BadObject { at: 0 }
+}
+
+fn Store.tree_of(mut store: Store, commit: git.Oid) -> git.Oid needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    let found = store.read(commit)?
+    let data: [u8] = found.data
+    if !(found.kind is .Commit) || !std.bytes.starts_with(data, b"tree ") { fail git.Error.BadObject { at: 0 } }
+    git.Oid.from_hex(data[5..std.bytes.find_byte(data, 0, data.len(), '\n')])?
+}

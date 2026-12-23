@@ -117,11 +117,13 @@ priv fn untracked_changes(cwd: str, paths: [str]) -> nf.contracts.GitChangeSet n
     nf.contracts.GitChangeSet { files, patch: cut.patch.clone(), truncated: cut.truncated }
 }
 
+priv fn no_changes() -> nf.contracts.GitChangeSet { nf.contracts.GitChangeSet { files: [], patch: "", truncated: false } }
+
 /// The checkout's staged, unstaged and untracked changes; nothing is staged or written.
 pub fn worktree_changes(repo: str, path: str) -> nf.contracts.GitWorktree needs { Git, std.tasks.Tasks } fails { nf.contracts.NfError } {
     let status = read_status(path)?
-    let staged = change_set(path, ["diff", "--cached"])?
-    let unstaged = change_set(path, ["diff"])?
+    let staged = if status.staged { change_set(path, ["diff", "--cached"])? } else { no_changes() }
+    let unstaged = if status.unstaged { change_set(path, ["diff"])? } else { no_changes() }
     let shown = std.num.min(status.untracked.len(), UNTRACKED_LIMIT)
     nf.contracts.GitWorktree {
         repo: repo.clone(),

@@ -1,0 +1,197 @@
+namespace nf.git
+
+pub enum Reply {
+    /// What git would print.
+    Text { text: std.bytes.Bytes },
+    /// Git would print nothing and end with 1.
+    Nothing,
+    /// The question, or the repository, has something that only git knows.
+    Unknown,
+}
+
+priv const MOST_OPEN: u64 = 2
+
+/// The repositories asked about lately, open to answer the next question sooner.
+pub struct Repositories { priv known: Vec<Resting> }
+
+pub fn Repositories.new() -> Repositories { Repositories { known: [] } }
+
+/// What is kept of a repository, with all its worktrees, between two questions.
+struct Resting {
+    folder: str,
+    stamp: Stamp,
+    places: Places,
+    graph: Graph,
+    history: Option<History>,
+    totals: Map<git.Oid, Totals>,
+    changes: Vec<Changes>,
+}
+
+/// A repository while a question about it is answered.
+struct Opened {
+    folder: str,
+    stamp: Stamp,
+    store: Store,
+    graph: Graph,
+    /// The history last asked for, which its other pages share.
+    history: Option<History>,
+    totals: Map<git.Oid, Totals>,
+    /// The difference last asked for, if any.
+    changes: Vec<Changes>,
+}
+
+/// When what is read once was last written.
+@derive(Copy, Eq)
+struct Stamp {
+    packs: i64,
+    shallow: i64,
+    config: i64,
+}
+
+priv fn written_at(path: str) -> i64 needs { std.sys.Fs } {
+    try { std.sys.Fs.stat(path)?.modified.ns } catch { std.sys.IoError { .. } => 0 }
+}
+
+priv fn stamp_of(repo: git.Repo) -> Stamp needs { std.sys.Fs } {
+    Stamp { packs: written_at(repo.packs_dir()), shallow: written_at(inside(repo.common_dir, "shallow")), config: written_at(inside(repo.common_dir, "config")) }
+}
+
+fn Opened.new(repo: git.Repo, stamp: Stamp) -> Opened needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    if is_there(inside(repo.common_dir, "info/grafts")) || is_there(inside(repo.common_dir, "reftable")) { fail git.Error.UnsupportedFormat }
+    let _ = read_config(repo)?
+    Opened { folder: repo.common_dir.clone(), stamp, store: Store.at(Places.of(repo)?), graph: Graph.new(), history: .None, totals: Map.new(), changes: [] }
+}
+
+fn Resting.wake(move known: Resting) -> Opened {
+    let Resting { folder, stamp, places, graph, history, totals, changes } = move known
+    Opened { folder, stamp, store: Store.at(move places), graph: move graph, history: move history, totals: move totals, changes: move changes }
+}
+
+fn Opened.rest(move opened: Opened) -> Resting {
+    let Opened { folder, stamp, store, graph, history, totals, changes } = move opened
+    Resting { folder, stamp, places: Store.close(move store), graph: move graph, history: move history, totals: move totals, changes: move changes }
+}
+
+/// The repository as it was left, or read again if its packs changed.
+fn Repositories.take(mut known: Repositories, repo: git.Repo) -> Opened needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    let stamp = stamp_of(repo)
+    let kept: Option<Resting> = .None
+    if known.known.find_index({ one => one.folder == repo.common_dir }) is .Some(at) { kept = .Some(known.known.swap_remove(at) ?? return Opened.new(repo, stamp)?) }
+    match move kept {
+        .Some(found) => if found.stamp == stamp { Resting.wake(move found) } else { Opened.new(repo, stamp)? },
+        .None => Opened.new(repo, stamp)?,
+    }
+}
+
+/// What `git <args>` prints in `cwd`, without starting it. It never writes.
+pub fn answer(mut known: Repositories, cwd: str, args: Vec<str>) -> Reply needs { std.sys.Fs } {
+    if args.len() < 2 || !is_known(args[0]) { return .Unknown }
+    try {
+        if std.sys.Fs.stat(cwd)?.kind != .Dir { return .Unknown }
+        let repo = git.open(cwd)?
+        let opened = known.take(repo)?
+        let out: Reply = try { ask(repo, mut opened, args)? } catch { _ => .Unknown }
+        if known.known.len() >= MOST_OPEN { known.known.truncate(MOST_OPEN - 1) }
+        known.known.push(Opened.rest(move opened))
+        let last = known.known.len() - 1
+        known.known.swap(0, last)
+        out
+    } catch { _ => .Unknown }
+}
+
+priv fn is_known(command: str) -> bool {
+    for one in ["rev-parse", "symbolic-ref", "config", "merge-base", "rev-list", "log", "for-each-ref", "diff-tree", "ls-tree", "worktree", "diff"] {
+        if one == command { return true }
+    }
+    false
+}
+
+priv fn ask(repo: git.Repo, mut opened: Opened, args: Vec<str>) -> Reply needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    match args[0] {
+        "rev-parse" => rev_parse(repo, mut opened, args)?,
+        "symbolic-ref" => {
+            if args.len() != 3 || args[1] != "--quiet" { return .Unknown }
+            one_line(symbolic_target(repo, opened.store.format, args[2])?)
+        },
+        "config" => {
+            if args.len() != 3 { return .Unknown }
+            let settings = read_config(repo)?
+            if args[1] == "--get" { return one_line(last_setting(settings, setting_key(args[2]))) }
+            if args[1] == "--get-regexp" && args[2] == "^remote\\..*\\.url$" { remote_url_lines(settings) } else { .Unknown }
+        },
+        "merge-base" => merge_base(mut opened, args)?,
+        "rev-list" => rev_list(repo, mut opened, args)?,
+        "log" => log(repo, mut opened, args)?,
+        "for-each-ref" => list_refs(repo, mut opened, args)?,
+        "diff-tree" => diff_tree(repo, mut opened, args)?,
+        "diff" => untracked_file(repo, opened.store.format, args)?,
+        "ls-tree" => ls_tree(repo, mut opened, args)?,
+        "worktree" => if args.len() == 3 && args[1] == "list" && args[2] == "--porcelain" { list_worktrees(repo, opened.store.format)? } else { .Unknown },
+        _ => .Unknown,
+    }
+}
+
+priv fn one_line(text: Option<str>) -> Reply {
+    let .Some(line) = text else { return .Nothing }
+    .Text(std.bytes.Bytes.from_vec(std.bytes.of_str("$line\n")))
+}
+
+priv fn forward(path: str) -> str { path.replace("\\", "/") }
+
+/// A name that git may read in a way only it knows: dates, searches and `git describe`.
+priv fn is_plain_revision(text: str) -> bool {
+    if text.len() == 0 || text.contains("-g") { return false }
+    for odd in ["@", "{", ":", "^", "~", "*", "?", "[", "\\", " "] { if text.contains(odd) { return false } }
+    true
+}
+
+priv fn is_hex(text: str) -> bool {
+    for c in std.bytes.of_str(text) { if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) { return false } }
+    text.len() >= 4
+}
+
+/// The object a name leads to, and with `^{commit}` the commit behind it.
+priv fn revision(repo: git.Repo, mut opened: Opened, text: str) -> Reply needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    let is_commit = text.ends_with("^{commit}")
+    let bare = if is_commit { text[..text.len() - 9].clone() } else { text.clone() }
+    if !is_plain_revision(bare) { return .Unknown }
+    let found: Option<git.Oid> = .None
+    if is_hex(bare) && bare.len() == opened.store.format.hex_len() {
+        found = .Some(git.Oid.parse(bare)?)
+    } else {
+        for name in full_names(bare) {
+            if found is .None && (name.starts_with("refs/") || name.ends_with("HEAD")) { found = resolved(repo, opened.store.format, name)? }
+        }
+        if found is .None && is_hex(bare) { return .Unknown }
+    }
+    let id = found ?? return .Nothing
+    if !is_commit { return one_line(.Some(id.to_hex())) }
+    let (peeled, kind) = opened.store.peel(id)?
+    if kind is .Commit { one_line(.Some(peeled.to_hex())) } else { .Nothing }
+}
+
+priv fn rev_parse(repo: git.Repo, mut opened: Opened, args: Vec<str>) -> Reply needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    if args.len() == 2 {
+        if args[1] == "--show-toplevel" { return if repo.bare { .Unknown } else { one_line(.Some(forward(repo.root))) } }
+        return if args[1] == "--is-bare-repository" { one_line(.Some(if repo.bare { "true" } else { "false" })) } else { .Unknown }
+    }
+    if args.len() == 3 && args[1] == "--path-format=absolute" && args[2] == "--git-common-dir" { return one_line(.Some(forward(repo.common_dir))) }
+    if args.len() != 5 || args[1] != "--verify" || args[2] != "--quiet" || args[3] != "--end-of-options" { return .Unknown }
+    revision(repo, mut opened, args[4])?
+}
+
+priv fn merge_base(mut opened: Opened, args: Vec<str>) -> Reply needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    if args.len() != 3 { return .Unknown }
+    let left = opened.graph.read(mut opened.store, git.Oid.parse(args[1])?)?
+    let right = opened.graph.read(mut opened.store, git.Oid.parse(args[2])?)?
+    let bases = opened.graph.merge_bases(left, right)
+    if bases.len() == 0 { return .Nothing }
+    if bases.len() > 1 { return .Unknown }
+    one_line(.Some(opened.graph.ids[bases[0].to_u64()].to_hex()))
+}
+
+priv fn distance(mut opened: Opened, left: git.Oid, right: git.Oid) -> (u64, u64) needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    let from = opened.graph.read(mut opened.store, left)?
+    let to = opened.graph.read(mut opened.store, right)?
+    opened.graph.distance(from, to)
+}

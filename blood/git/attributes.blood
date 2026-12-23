@@ -1,0 +1,88 @@
+namespace nf.git
+
+priv const ATTRIBUTES_BYTES: u64 = 1_048_576
+
+/// Whether git compares a file by lines, whatever it holds.
+@derive(Copy, Eq)
+enum Compared { AsFound, AsText, AsBinary }
+
+struct AttributeRule {
+    /// `*.png` as `.png`, or the whole name of a file.
+    name: str,
+    is_ending: bool,
+    compared: Compared,
+    /// Git keeps something else than what the file holds.
+    converts: bool,
+}
+
+/// What the `.gitattributes` files of a worktree say about comparing files, read as they are needed.
+struct Attributes {
+    root: str,
+    shared: str,
+    folders: Map<str, Vec<AttributeRule>>,
+}
+
+fn Attributes.of(repo: git.Repo) -> Attributes {
+    Attributes { root: repo.root.clone(), shared: inside(repo.common_dir, "info/attributes"), folders: Map.new() }
+}
+
+/// A pattern this does not know, on something that changes how a file is compared, is left to git.
+priv fn attribute_rules(path: str) -> Vec<AttributeRule> needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    let raw = try { std.sys.Fs.read_regular_bounded(path, ATTRIBUTES_BYTES)? } catch {
+        std.sys.IoError { kind: .NotFound, .. } | std.sys.IoError { kind: .NotDir, .. } => return [],
+        _ => ?,
+    }
+    let out: Vec<AttributeRule> = []
+    for line in std.text.split(std.text.from_utf8_lossy(raw.view_of()), "\n") {
+        let words = std.text.split_whitespace(line)
+        if words.len() == 0 || words[0].starts_with("#") { continue }
+        if words[0].starts_with("[attr]") { fail git.Error.UnsupportedFormat }
+        let compared: Compared = .AsFound
+        for i in 1..words.len() {
+            if words[i] == "binary" || words[i] == "-diff" { compared = .AsBinary }
+            if words[i] == "diff" { compared = .AsText }
+            if words[i].starts_with("diff=") { fail git.Error.UnsupportedFormat }
+        }
+        let converts = line.contains("filter=") || line.contains("ident") || line.contains("encoding=")
+        let named = line.contains("diff") || compared != .AsFound || converts
+        if !named { continue }
+        let is_ending = words[0].starts_with("*.")
+        let name = if is_ending { words[0][1..].clone() } else { words[0].clone() }
+        for odd in ["*", "?", "[", "/", "\\", "\"", "!"] { if name.contains(odd) { fail git.Error.UnsupportedFormat } }
+        out.push(AttributeRule { name, is_ending, compared, converts })
+    }
+    out
+}
+
+fn Attributes.compared(mut known: Attributes, path: str) -> Compared needs { std.sys.Fs } fails { git.Error, std.sys.IoError } { known.found(path)?.0 }
+
+/// How a file is compared, and whether git converts it before.
+fn Attributes.found(mut known: Attributes, path: str) -> (Compared, bool) needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    let (found, converts): (Compared, bool) = (.AsFound, false)
+    if known.root == "" { return (found, converts) }
+    let start: u64 = (try { path.rfind("/")? + 1 } catch { std.NotFound => 0 })
+    let name = path[start..].clone()
+    let from: u64 = 0
+    while from <= start {
+        let folder = path[..from].clone()
+        if !known.folders.contains(folder) { known.folders.insert(folder.clone(), attribute_rules(inside(known.root, "$folder.gitattributes"))?) }
+        if known.folders.get_view(folder) is .Some(rules) {
+            for i in 0..rules.len() { rules[i].apply(name, mut found, mut converts) }
+        }
+        if from == start { break }
+        from = std.bytes.find_byte(path, from, path.len(), '/') + 1
+    }
+    if !known.folders.contains("//") { known.folders.insert("//", attribute_rules(known.shared)?) }
+    if known.folders.get_view("//") is .Some(rules) {
+        for i in 0..rules.len() { rules[i].apply(name, mut found, mut converts) }
+    }
+    (found, converts)
+}
+
+priv fn AttributeRule.apply(rule: AttributeRule, name: str, mut found: Compared, mut converts: bool) {
+    if !rule.takes(name) { return }
+    if rule.compared != .AsFound { found = rule.compared }
+    if rule.converts { converts = true }
+}
+
+fn AttributeRule.takes(rule: AttributeRule, name: str) -> bool { if rule.is_ending { name.ends_with(rule.name) } else { name == rule.name } }

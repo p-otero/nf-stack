@@ -28,20 +28,20 @@ priv fn cli_of(request: Request) -> nf.work.T3Cli needs { std.sys.Env } {
     cli
 }
 
-priv fn over_store(request: Request, db: str) -> str needs { std.sys.Env, std.sys.Random, std.sys.Fs, std.sys.Process, std.sys.Clock, nf.sqlite.Sys } fails { nf.contracts.NfError, sql.Error, std.sys.IoError } {
+priv fn over_store(request: Request, db: str) -> str needs { std.sys.Env, std.sys.Random, std.sys.Fs, std.sys.Process, std.sys.Clock, nf.sqlite.Sys, nf.sources.Git } fails { nf.contracts.NfError, sql.Error, std.sys.IoError } {
     provide { WallAt(request.now), nf.store.Notice.Silent } {
-        provide { nf.sqlite.Open(db, nf.store.connection()), nf.store.Records.Live(request.machine), nf.sources.Git.Installed(nf.sources.read_only_env()), nf.work.T3Sender.Cli(cli_of(request)) } {
+        provide { nf.sqlite.Open(db, nf.store.connection()), nf.store.Records.Live(request.machine), nf.work.T3Sender.Cli(cli_of(request)) } {
             provide { nf.store.Migrated(nf.store.Options { home: request.home.clone() }) } { store_answer(request)? }
         }
     }
 }
 
-priv fn answer(request: Request) -> str needs { std.sys.Env, std.sys.Random, std.sys.Fs, std.sys.Process, std.sys.Clock, nf.sqlite.Sys } fails { nf.contracts.NfError, sql.Error, std.sys.IoError } {
+priv fn answer(request: Request) -> str needs { std.sys.Env, std.sys.Random, std.sys.Fs, std.sys.Process, std.sys.Clock, nf.sqlite.Sys, nf.sources.Git } fails { nf.contracts.NfError, sql.Error, std.sys.IoError } {
     if request.db is .Some(db) { return over_store(request, db)? }
-    provide { nf.sources.Git.Installed(nf.sources.read_only_env()) } { git_answer(request)? }
+    git_answer(request)?
 }
 
-priv fn reply(line: str) -> Reply needs { std.sys.Env, std.sys.Random, std.sys.Fs, std.sys.Process, std.sys.Clock, nf.sqlite.Sys } {
+priv fn reply(line: str) -> Reply needs { std.sys.Env, std.sys.Random, std.sys.Fs, std.sys.Process, std.sys.Clock, nf.sqlite.Sys, nf.sources.Git } {
     try {
         let request = std.json.decode<Request>(line)?
         Reply { answer: answer(request)? }
@@ -56,7 +56,7 @@ priv fn reply(line: str) -> Reply needs { std.sys.Env, std.sys.Random, std.sys.F
 /// Answers each request line of stdin with one line.
 fn main() needs { std.sys.Env, std.sys.Random, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.io.TooLong } {
     let lines = std.io.StdinLineReader.new(std.io.Options.bounded(67_108_864))
-    provide { nf.sqlite.Sys } {
+    provide { nf.sqlite.Sys, nf.sources.Git.Direct(nf.sources.read_only_env()) } {
         loop {
             let .Some(line) = lines.next_line()? else { break }
             std.sys.Stdio.write_out("${std.json.encode(reply(line))}\n")?

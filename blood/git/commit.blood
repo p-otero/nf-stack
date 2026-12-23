@@ -1,0 +1,134 @@
+namespace nf.git
+
+struct Links {
+    parents: Vec<git.Oid>,
+    time: i64,
+}
+
+/// The parents and the date of a commit, without the rest of it.
+priv fn commit_links(data: [u8]) -> Links fails { git.Error } {
+    let out = Links { parents: [], time: 0 }
+    let at: u64 = 0
+    while at < data.len() {
+        let end = std.bytes.find_byte(data, at, data.len(), '\n')
+        if end == at { break }
+        let line = data[at..end]
+        if std.bytes.starts_with(line, b"parent ") {
+            out.parents.push(git.Oid.from_hex(line[7..])?)
+        } else if std.bytes.starts_with(line, b"committer ") {
+            out.time = git.object.parse_signature(line[10..])?.timestamp
+            return out
+        }
+        at = end + 1
+    }
+    fail git.Error.BadObject { at: 0 }
+}
+
+struct CommitText {
+    author: git.object.Signature,
+    committer: git.object.Signature,
+    /// Where the message starts in the object.
+    message: u64,
+}
+
+/// Who signs a commit and where its message is. A message in another encoding is left to git.
+priv fn commit_text(data: [u8]) -> CommitText fails { git.Error } {
+    let author: Option<git.object.Signature> = .None
+    let committer: Option<git.object.Signature> = .None
+    let at: u64 = 0
+    while at < data.len() {
+        let end = std.bytes.find_byte(data, at, data.len(), '\n')
+        if end == at { break }
+        let line = data[at..end]
+        if std.bytes.starts_with(line, b"author ") {
+            author = .Some(git.object.parse_signature(line[7..])?)
+        } else if std.bytes.starts_with(line, b"committer ") {
+            committer = .Some(git.object.parse_signature(line[10..])?)
+        } else if std.bytes.starts_with(line, b"encoding ") {
+            fail git.Error.UnsupportedFormat
+        }
+        at = end + 1
+    }
+    let from = std.num.min(at + 1, data.len())
+    if std.bytes.find_byte(data, from, data.len(), 0) < data.len() { fail git.Error.UnsupportedFormat }
+    let .Some(wrote) = author else { fail git.Error.BadObject { at: 0 } }
+    let .Some(signed) = committer else { fail git.Error.BadObject { at: 0 } }
+    CommitText { author: wrote, committer: signed, message: from }
+}
+
+priv fn is_space(c: u8) -> bool { c == ' ' || (c >= '\t' && c <= '\r' && c != 0x0b && c != 0x0c) }
+
+/// Where the line at `from` ends without its last spaces.
+priv fn trimmed_line_end(data: [u8], from: u64, to: u64) -> u64 {
+    let end = to
+    while end > from && is_space(data[end - 1]) { end -= 1 }
+    end
+}
+
+priv fn after_blank_lines(data: [u8], from: u64) -> u64 {
+    let at = from
+    while at < data.len() {
+        let end = std.bytes.find_byte(data, at, data.len(), '\n')
+        if trimmed_line_end(data, at, end) > at { break }
+        at = std.num.min(end + 1, data.len())
+    }
+    at
+}
+
+/// Writes the subject, which is the first paragraph in one line, and says where the body starts.
+priv fn push_subject(data: [u8], from: u64, mut out: std.bytes.Bytes) -> u64 {
+    let at = after_blank_lines(data, from)
+    let first = true
+    while at < data.len() {
+        let end = std.bytes.find_byte(data, at, data.len(), '\n')
+        let shown = trimmed_line_end(data, at, end)
+        if shown == at { break }
+        if !first { out.push_byte(' ') }
+        out.push_bytes(data[at..shown])
+        first = false
+        at = std.num.min(end + 1, data.len())
+    }
+    after_blank_lines(data, at)
+}
+
+priv fn push_two(mut out: std.bytes.Bytes, value: i64) {
+    if value < 10 { out.push_byte('0') }
+    out.push_i64(value)
+}
+
+/// `2026-11-15T10:00:00+01:00`, or with a `Z` in UTC.
+priv fn push_date(who: git.object.Signature, mut out: std.bytes.Bytes) {
+    let zone = who.tz_offset_min.to_i64()
+    let local = who.timestamp + zone * 60
+    let days = std.i64.div_floor(local, 86_400)
+    let seconds = local - days * 86_400
+    let shifted = days + 719_468
+    let era = std.i64.div_floor(shifted, 146_097)
+    let day_of_era = shifted - era * 146_097
+    let year_of_era = (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100)
+    let shifted_month = (5 * day_of_year + 2) / 153
+    let month = if shifted_month < 10 { shifted_month + 3 } else { shifted_month - 9 }
+    let year = year_of_era + era * 400 + (if month <= 2 { 1 } else { 0 })
+    if year < 1000 { out.push_byte('0') }
+    out.push_i64(year)
+    out.push_byte('-')
+    push_two(mut out, month)
+    out.push_byte('-')
+    push_two(mut out, day_of_year - (153 * shifted_month + 2) / 5 + 1)
+    out.push_byte('T')
+    push_two(mut out, seconds / 3_600)
+    out.push_byte(':')
+    push_two(mut out, seconds / 60 % 60)
+    out.push_byte(':')
+    push_two(mut out, seconds % 60)
+    if zone == 0 {
+        out.push_byte('Z')
+        return
+    }
+    let ahead = if zone < 0 { 0 - zone } else { zone }
+    out.push_byte(if zone < 0 { '-' } else { '+' })
+    push_two(mut out, ahead / 60)
+    out.push_byte(':')
+    push_two(mut out, ahead % 60)
+}

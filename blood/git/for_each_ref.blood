@@ -1,0 +1,134 @@
+namespace nf.git
+
+enum Atom {
+    Literal { text: str },
+    Name,
+    ShortName,
+    Object,
+    Upstream,
+    UpstreamShort,
+    UpstreamRemote,
+    UpstreamTrack,
+    Committed,
+    Author,
+    Current,
+    AheadBehind { of: git.Oid },
+}
+
+/// The fields of a format, or none when it has one that only git knows.
+priv fn atoms_of(format: str) -> Option<Vec<Atom>> {
+    let out: Vec<Atom> = []
+    for part in std.text.split(format, "%") {
+        if out.len() == 0 && part == "" { continue }
+        if part.starts_with("00") {
+            out.push(.Literal("\0${part[2..]}"))
+            continue
+        }
+        let end = part.find(")") ?? return .None
+        if !part.starts_with("(") { return .None }
+        let name = part[1..end].clone()
+        out.push(match name {
+            "refname" => .Name,
+            "refname:short" => .ShortName,
+            "objectname" => .Object,
+            "upstream" => .Upstream,
+            "upstream:short" => .UpstreamShort,
+            "upstream:remotename" => .UpstreamRemote,
+            "upstream:track,nobracket" => .UpstreamTrack,
+            "committerdate:iso-strict" => .Committed,
+            "authorname" => .Author,
+            "HEAD" => .Current,
+            _ => {
+                if !name.starts_with("ahead-behind:") { return .None }
+                .AheadBehind { of: git.Oid.try_from_hex(name[13..]) ?? return .None }
+            },
+        })
+        if end + 1 < part.len() { out.push(.Literal("${part[end + 1..]}")) }
+    }
+    .Some(out)
+}
+
+priv fn names_ref(pattern: str, name: str) -> bool {
+    name == pattern || (name.starts_with(pattern) && (pattern.ends_with("/") || name.byte(pattern.len()) == '/'))
+}
+
+struct ListedRef {
+    name: str,
+    id: git.Oid,
+    time: i64,
+}
+
+/// `for-each-ref` over whole names or folders of them, by name or the last commit first.
+priv fn list_refs(repo: git.Repo, mut opened: Opened, args: Vec<str>) -> Reply needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    let atoms: Option<Vec<Atom>> = .None
+    let latest_first = false
+    let limit: u64 = std.u64.MAX
+    let patterns: Vec<str> = []
+    for i in 1..args.len() {
+        let arg = args[i].clone()
+        if arg.starts_with("--format=") {
+            atoms = atoms_of(arg[9..])
+        } else if arg == "--sort=-committerdate" {
+            latest_first = true
+        } else if arg.starts_with("--count=") {
+            limit = std.num.parse_u64(arg[8..]) ?? return .Unknown
+        } else if arg.starts_with("-") || arg.contains("*") || arg.contains("?") || arg.contains("[") {
+            return .Unknown
+        } else {
+            patterns.push(arg)
+        }
+    }
+    let .Some(fields) = atoms else { return .Unknown }
+    let refs = all_refs(repo, opened.store.format)?
+    let names: Set<str> = Set.new()
+    for one in refs { let _ = names.insert(one.name.clone()) }
+    let listed: Vec<ListedRef> = []
+    for one in refs {
+        if patterns.len() > 0 && !patterns.any({ pattern => names_ref(pattern, one.name) }) { continue }
+        let time: i64 = if latest_first { commit_links(opened.store.read(one.id)?.data)?.time } else { 0 }
+        listed.push(ListedRef { name: one.name.clone(), id: one.id, time })
+    }
+    if latest_first { listed.sort_by({ a, b => if a.time != b.time { b.time.cmp(a.time) } else { a.name.cmp(b.name) } }) }
+    if listed.len() > limit { listed.truncate(limit) }
+    let settings = read_config(repo)?
+    let current = symbolic_target(repo, opened.store.format, "HEAD")?
+    let out = std.bytes.Bytes.new()
+    for one in listed {
+        let upstream: Option<Upstream> = if one.name.starts_with(HEADS) { upstream_of(settings, one.name[HEADS.len()..]) } else { .None }
+        let signed: Option<CommitText> = .None
+        for field in fields {
+            if field is .Committed | .Author { if signed is .None { signed = .Some(commit_text(opened.store.read(one.id)?.data)?) } }
+            match field {
+                .Literal { text } => out.push_str(text),
+                .Name => out.push_str(one.name),
+                .ShortName => out.push_str(short_name(repo, names, one.name)),
+                .Object => out.push_str(one.id.to_hex()),
+                .Upstream => if upstream is .Some(up) { out.push_str(up.name) },
+                .UpstreamShort => if upstream is .Some(up) { out.push_str(short_name(repo, names, up.name)) },
+                .UpstreamRemote => if upstream is .Some(up) { out.push_str(up.remote) },
+                .UpstreamTrack => if upstream is .Some(up) { push_track(repo, mut opened, one.id, up.name, mut out)? },
+                .Committed => if signed is .Some(text) { push_date(text.committer, mut out) },
+                .Author => if signed is .Some(text) { out.push_str(text.author.name) },
+                .Current => out.push_byte(if current == .Some(one.name.clone()) { '*' } else { ' ' }),
+                .AheadBehind { of } => {
+                    let (ahead, behind) = distance(mut opened, one.id, of)?
+                    out.push_str("$ahead $behind")
+                },
+            }
+        }
+        out.push_byte('\n')
+    }
+    .Text(out)
+}
+
+/// `ahead 1, behind 2`, nothing when both are the same, or `gone`.
+priv fn push_track(repo: git.Repo, mut opened: Opened, id: git.Oid, upstream: str, mut out: std.bytes.Bytes) needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    let .Some(other) = resolved(repo, opened.store.format, upstream)? else {
+        out.push_str("gone")
+        return
+    }
+    let (ahead, behind) = distance(mut opened, id, other)?
+    if ahead > 0 { out.push_str("ahead $ahead") }
+    if ahead > 0 && behind > 0 { out.push_str(", ") }
+    if behind > 0 { out.push_str("behind $behind") }
+}

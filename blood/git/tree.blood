@@ -1,0 +1,101 @@
+namespace nf.git
+
+priv const TREE: u32 = 0x4000
+priv const DEEPEST: u64 = 256
+
+struct TreeEntry {
+    mode: u32,
+    name: str,
+    id: git.Oid,
+}
+
+fn TreeEntry.is_tree(entry: TreeEntry) -> bool { entry.mode & KIND == TREE }
+
+/// Reads one entry and moves past it.
+priv fn next_entry(fmt: git.ObjectFormat, data: [u8], mut at: u64) -> Option<TreeEntry> fails { git.Error } {
+    if at >= data.len() { return .None }
+    let mode: u32 = 0
+    while at < data.len() && data[at] != ' ' {
+        if data[at] < '0' || data[at] > '7' || mode > 0xFFFF { fail git.Error.BadObject { at } }
+        mode = mode * 8 + (data[at] - '0').to_u32()
+        at += 1
+    }
+    let end = std.bytes.find_byte(data, at, data.len(), 0)
+    let after = end + 1 + fmt.hash_len()
+    if after > data.len() || end <= at + 1 { fail git.Error.BadObject { at } }
+    let name = try { std.bytes.to_str(data[at + 1..end])? } catch { std.Malformed { .. } => fail git.Error.UnsupportedFormat }
+    let id = git.Oid.from_bytes(fmt, data[end + 1..after])?
+    at = after
+    .Some(TreeEntry { mode, name, id })
+}
+
+priv fn Store.tree_data(mut store: Store, id: git.Oid) -> Vec<u8> needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    let found = store.read(id)?
+    if !(found.kind is .Tree) { fail git.Error.BadObject { at: 0 } }
+    found.data
+}
+
+/// Git orders a folder as if its name ended with a slash.
+priv fn is_before(one: TreeEntry, other: TreeEntry) -> bool {
+    let a = if one.is_tree() { "${one.name}/" } else { one.name.clone() }
+    let b = if other.is_tree() { "${other.name}/" } else { other.name.clone() }
+    a < b
+}
+
+/// Every file below a tree, as `each` wants it.
+priv fn walk_tree(mut store: Store, tree: git.Oid, folder: str, depth: u64, mut out: Vec<TreeEntry>) needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    if depth > DEEPEST { fail git.Error.BadObject { at: 0 } }
+    let data = store.tree_data(tree)?
+    let at: u64 = 0
+    while next_entry(store.format, data.view_of(), mut at)? is .Some(entry) {
+        let path = "$folder${entry.name}"
+        if entry.is_tree() { walk_tree(mut store, entry.id, "$path/", depth + 1, mut out)? } else { out.push(TreeEntry { mode: entry.mode, name: path, id: entry.id }) }
+    }
+}
+
+priv fn push_side_of(mut store: Store, entry: TreeEntry, folder: str, is_new: bool, depth: u64, mut out: Vec<Change>) needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    let files: Vec<TreeEntry> = []
+    let path = "$folder${entry.name}"
+    if entry.is_tree() { walk_tree(mut store, entry.id, "$path/", depth + 1, mut files)? } else { files.push(TreeEntry { mode: entry.mode, name: path, id: entry.id }) }
+    let none = Side { mode: 0, id: git.Oid.zero(store.format) }
+    for file in files {
+        let side = Side { mode: file.mode, id: file.id }
+        out.push(Change { kind: if is_new { .Added } else { .Deleted }, path: file.name.clone(), from: "", old: if is_new { none } else { side }, new: if is_new { side } else { none }, likeness: 0 })
+    }
+}
+
+/// What differs between two trees, in git's order; the folders that are the same are not opened.
+priv fn compare_trees(mut store: Store, old: git.Oid, new: git.Oid, folder: str, depth: u64, mut out: Vec<Change>) needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    if depth > DEEPEST { fail git.Error.BadObject { at: 0 } }
+    let old_data = store.tree_data(old)?
+    let new_data = store.tree_data(new)?
+    let (i, j) = (0u64, 0u64)
+    let a = next_entry(store.format, old_data.view_of(), mut i)?
+    let b = next_entry(store.format, new_data.view_of(), mut j)?
+    while a is .Some(_) || b is .Some(_) {
+        let step: i64 = 0
+        if a is .Some(one) {
+            if b is .Some(other) {
+                if is_before(one, other) { step = -1 } else if is_before(other, one) { step = 1 }
+            } else { step = -1 }
+        } else { step = 1 }
+        if step == 0 {
+            let .Some(one) = a else { return }
+            let .Some(other) = b else { return }
+            if one.id != other.id || one.mode != other.mode {
+                if one.is_tree() {
+                    compare_trees(mut store, one.id, other.id, "$folder${one.name}/", depth + 1, mut out)?
+                } else {
+                    if one.mode & KIND != other.mode & KIND { fail git.Error.UnsupportedFormat }
+                    out.push(Change { kind: .Modified, path: "$folder${one.name}", from: "", old: Side { mode: one.mode, id: one.id }, new: Side { mode: other.mode, id: other.id }, likeness: 0 })
+                }
+            }
+        } else if step < 0 {
+            if a is .Some(one) { push_side_of(mut store, one, folder, false, depth, mut out)? }
+        } else {
+            if b is .Some(other) { push_side_of(mut store, other, folder, true, depth, mut out)? }
+        }
+        if step <= 0 { a = next_entry(store.format, old_data.view_of(), mut i)? }
+        if step >= 0 { b = next_entry(store.format, new_data.view_of(), mut j)? }
+    }
+}

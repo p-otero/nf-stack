@@ -1,0 +1,126 @@
+namespace nf.diff
+
+/// What happens to the next line on the way from one version to the other.
+@derive(Eq, Copy, Show)
+pub enum Step { Same, Added, Removed }
+
+/// The way from `a` to `b`, lists of ids where equal ids are equal lines.
+pub fn edit_steps(a: Vec<i64>, b: Vec<i64>, algorithm: Algorithm = .Histogram, most_cost: i64 = 0) -> Vec<Step> {
+    let matches = sequence_match(a, b, algorithm, most_cost)
+    let steps: Vec<Step> = Vec.with_capacity(a.len() + b.len())
+    let (i, j) = (0u64, 0u64)
+    while i < a.len() || j < b.len() {
+        if i < a.len() && matches[i] < 0 {
+            steps.push(.Removed)
+            i += 1
+        } else if j < (if i < a.len() { matches[i].to_u64() } else { b.len() }) {
+            steps.push(.Added)
+            j += 1
+        } else {
+            steps.push(.Same)
+            i += 1
+            j += 1
+        }
+    }
+    steps
+}
+
+/// What a line looks like, as far as where a change reads best.
+@derive(Eq, Copy, Show)
+pub struct LineShape {
+    pub blank: bool,
+    pub indent: i64,
+}
+
+/// How far a line starts from the margin, a tab being four; nothing for a line of only spaces.
+pub fn indent_of(line: [u8]) -> i64 {
+    let width: i64 = 0
+    for c in line {
+        match c {
+            ' ' => { width += 1 },
+            '\t' => { width += 4 },
+            _ => { return width },
+        }
+    }
+    0
+}
+
+priv fn shape_at(count: u64, at: i64, shape: |i64| -> LineShape) -> LineShape {
+    if at < 0 || at >= count.to_i64() { LineShape { blank: true, indent: 0 } } else { shape(at) }
+}
+
+/// Git's rule for a block that could be anywhere along a run of equal lines: after an empty line, up
+/// to one, and where it is indented the least; the lowest place of those as good.
+priv fn place_score(count: u64, start: i64, size: i64, shape: |i64| -> LineShape) -> i64 {
+    let total: i64 = 0
+    if shape_at(count, start - 1, shape).blank { total += 10 }
+    if shape_at(count, start + size - 1, shape).blank { total += 10 }
+    total - shape_at(count, start, shape).indent - shape_at(count, start + size, shape).indent
+}
+
+priv fn is_same(steps: Vec<Step>, at: i64) -> bool {
+    at >= 0 && at < steps.len().to_i64() && steps[at.to_u64()] == .Same
+}
+
+priv fn same_id(ids: Vec<i64>, a: i64, b: i64) -> bool {
+    let inside = a >= 0 && b >= 0 && a < ids.len().to_i64() && b < ids.len().to_i64()
+    if inside { ids[a.to_u64()] == ids[b.to_u64()] } else { (a < 0 || a >= ids.len().to_i64()) && (b < 0 || b >= ids.len().to_i64()) }
+}
+
+/// Moves each block that is only added or only removed to where it reads best.
+pub fn slide_blocks(mut steps: Vec<Step>, a: Vec<i64>, b: Vec<i64>, old_shape: |i64| -> LineShape, new_shape: |i64| -> LineShape) {
+    let (i, j, p) = (0i64, 0i64, 0i64)
+    let total = steps.len().to_i64()
+    while p < total {
+        let kind = steps[p.to_u64()]
+        if kind == .Same {
+            i += 1
+            j += 1
+            p += 1
+            continue
+        }
+        let q = p
+        let pure = true
+        let (removed, added) = (0i64, 0i64)
+        while q < total && steps[q.to_u64()] != .Same {
+            if steps[q.to_u64()] != kind { pure = false }
+            if steps[q.to_u64()] == .Removed { removed += 1 } else { added += 1 }
+            q += 1
+        }
+        if !pure {
+            i += removed
+            j += added
+            p = q
+            continue
+        }
+        let best = if kind == .Added { best_shift(steps, p, q, j, b, new_shape) } else { best_shift(steps, p, q, i, a, old_shape) }
+        if best != 0 {
+            for at in p..q { steps[at.to_u64()] = .Same }
+            for at in p + best..q + best { steps[at.to_u64()] = kind }
+        }
+        let after = std.num.max(best, 0)
+        i += removed + after
+        j += added + after
+        p = q + after
+    }
+}
+
+/// How far to move the block at `p..q`, whose lines start at `start` of their side.
+priv fn best_shift(steps: Vec<Step>, p: i64, q: i64, start: i64, ids: Vec<i64>, shape: |i64| -> LineShape) -> i64 {
+    let (size, total) = (q - p, steps.len().to_i64())
+    let up: i64 = 0
+    let down: i64 = 0
+    while is_same(steps, p - up - 1) && (p - up - 2 < 0 || is_same(steps, p - up - 2)) && same_id(ids, start - up - 1, start + size - up - 1) { up += 1 }
+    while is_same(steps, q + down) && (q + down + 1 >= total || is_same(steps, q + down + 1)) && same_id(ids, start + down, start + size + down) { down += 1 }
+    let best: i64 = 0
+    if up == 0 && down == 0 { return best }
+    let best_score: i64 = -1_000_000_000
+    for shift in -up..down + 1 {
+        let value = place_score(ids.len(), start + shift, size, shape)
+        if value >= best_score {
+            best_score = value
+            best = shift
+        }
+    }
+    best
+}

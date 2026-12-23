@@ -1,0 +1,143 @@
+namespace nf.git
+
+priv const CONFIG_BYTES: u64 = 4_194_304
+
+/// `section.name` or `section.Part.name` with its value; the section and the name in lower case.
+struct Setting {
+    key: str,
+    value: str,
+}
+
+/// The settings of a repository's own file. One that takes others in is left to git.
+priv fn read_config(repo: git.Repo) -> Vec<Setting> needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    let out: Vec<Setting> = []
+    let raw = std.sys.Fs.read_regular_bounded(inside(repo.common_dir, "config"), CONFIG_BYTES)?
+    parse_config(raw.view_of(), mut out)?
+    for setting in out {
+        if setting.key == "extensions.worktreeconfig" && setting.value != "false" { fail git.Error.UnsupportedFormat }
+        if setting.key == "include.path" || setting.key.starts_with("includeif.") { fail git.Error.UnsupportedFormat }
+        if setting.key == "core.worktree" || setting.key == "extensions.refstorage" || setting.key == "extensions.partialclone" { fail git.Error.UnsupportedFormat }
+    }
+    out
+}
+
+priv fn is_there(path: str) -> bool needs { std.sys.Fs } { try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false } }
+
+priv fn inside(folder: str, name: str) -> str { std.path.join_in(std.path.host_flavor(), folder, name) }
+
+priv fn is_name_byte(c: u8) -> bool { std.text.is_ascii_alpha(c) || std.text.is_ascii_digit(c) || c == '-' }
+
+priv fn parse_config(data: [u8], mut out: Vec<Setting>) fails { git.Error } {
+    let section = ""
+    let at: u64 = 0
+    while at < data.len() {
+        let c = data[at]
+        if is_space(c) {
+            at += 1
+        } else if c == '#' || c == ';' {
+            at = std.bytes.find_byte(data, at, data.len(), '\n')
+        } else if c == '[' {
+            section = section_at(data, mut at)?
+        } else {
+            let from = at
+            while at < data.len() && is_name_byte(data[at]) { at += 1 }
+            if at == from || section == "" { fail git.Error.UnsupportedFormat }
+            let name = std.text.ascii_lower_str(std.text.from_utf8_lossy(data[from..at]))
+            while at < data.len() && (data[at] == ' ' || data[at] == '\t') { at += 1 }
+            let value = "true"
+            if at < data.len() && data[at] == '=' {
+                at += 1
+                value = value_at(data, mut at)?
+            }
+            out.push(Setting { key: "$section.$name", value })
+        }
+    }
+}
+
+/// `[core]`, `[remote "Origin"]`.
+priv fn section_at(data: [u8], mut at: u64) -> str fails { git.Error } {
+    at += 1
+    let from = at
+    while at < data.len() && (is_name_byte(data[at]) || data[at] == '.') { at += 1 }
+    let name = std.text.ascii_lower_str(std.text.from_utf8_lossy(data[from..at]))
+    while at < data.len() && (data[at] == ' ' || data[at] == '\t') { at += 1 }
+    if at < data.len() && data[at] == '"' {
+        at += 1
+        let part = std.bytes.Bytes.new()
+        while at < data.len() && data[at] != '"' {
+            if data[at] == '\\' { at += 1 }
+            if at < data.len() { part.push_byte(data[at]) }
+            at += 1
+        }
+        at += 1
+        name = "$name.${std.text.from_utf8_lossy(part.view_of())}"
+    }
+    if at >= data.len() || data[at] != ']' { fail git.Error.UnsupportedFormat }
+    at += 1
+    name
+}
+
+priv fn value_at(data: [u8], mut at: u64) -> str fails { git.Error } {
+    let out = std.bytes.Bytes.new()
+    let quoted = false
+    let kept: u64 = 0
+    while at < data.len() && (data[at] == ' ' || data[at] == '\t') { at += 1 }
+    while at < data.len() {
+        let c = data[at]
+        at += 1
+        if c == '\n' { break }
+        if c == '\\' {
+            if at >= data.len() { fail git.Error.UnsupportedFormat }
+            let next = data[at]
+            at += 1
+            if next == '\r' && at < data.len() && data[at] == '\n' {
+                at += 1
+                continue
+            }
+            match next {
+                '\n' => { continue },
+                'n' => out.push_byte('\n'),
+                't' => out.push_byte('\t'),
+                'b' => out.push_byte(8),
+                '\\' | '"' => out.push_byte(next),
+                _ => fail git.Error.UnsupportedFormat,
+            }
+            kept = out.len()
+        } else if c == '"' {
+            quoted = !quoted
+            kept = out.len()
+        } else if !quoted && (c == '#' || c == ';') {
+            at = std.bytes.find_byte(data, at, data.len(), '\n')
+            break
+        } else {
+            out.push_byte(c)
+            if quoted || !is_space(c) { kept = out.len() }
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of()[..kept])
+}
+
+priv fn last_setting(settings: Vec<Setting>, key: str) -> Option<str> {
+    let found: Option<str> = .None
+    for setting in settings { if setting.key == key { found = .Some(setting.value.clone()) } }
+    found
+}
+
+/// The key of `config --get`, with its section and its name in lower case.
+priv fn setting_key(asked: str) -> str {
+    let first = asked.find(".") ?? return asked.clone()
+    let last = asked.rfind(".") ?? return asked.clone()
+    let section = std.text.ascii_lower_str(asked[..first].clone())
+    let name = std.text.ascii_lower_str(asked[last..].clone())
+    let part = asked[first..last].clone()
+    "$section$part$name"
+}
+
+/// `remote.<name>.url <url>`, one line each.
+priv fn remote_url_lines(settings: Vec<Setting>) -> Reply {
+    let out = std.bytes.Bytes.new()
+    for setting in settings {
+        if setting.key.starts_with("remote.") && setting.key.ends_with(".url") { out.push_str("${setting.key} ${setting.value}\n") }
+    }
+    if out.len() == 0 { .Nothing } else { .Text(out) }
+}

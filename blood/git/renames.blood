@@ -1,0 +1,195 @@
+namespace nf.git
+
+/// The likeness of two equal files.
+priv const SAME: u64 = 60_000
+priv const LEAST: u64 = 30_000
+/// What a file has to keep to pair with the only other one of its name.
+priv const LEAST_NAMED: u64 = 45_000
+/// Past this many files on each side only the equal ones are paired.
+priv const MOST_COMPARED: u64 = 1_000
+priv const CHOICES: u64 = 4
+priv const PIECE: u64 = 64
+
+/// How many bytes of a file are in each different line, or piece of a long one.
+struct Pieces {
+    of: Map<u64, u64>,
+    size: u64,
+}
+
+fn Pieces.read(data: [u8]) -> Pieces {
+    let out: Map<u64, u64> = Map.new()
+    let text = !is_binary(data)
+    let hash: u64 = 0xcbf29ce484222325
+    let length: u64 = 0
+    for at in 0..data.len() {
+        let c = data[at]
+        if text && c == '\r' && at + 1 < data.len() && data[at + 1] == '\n' { continue }
+        hash = mixed(hash, c)
+        length += 1
+        if length >= PIECE || c == '\n' {
+            out.insert(hash, (out.lookup(hash) ?? 0) + length)
+            hash = 0xcbf29ce484222325
+            length = 0
+        }
+    }
+    if length > 0 { out.insert(hash, (out.lookup(hash) ?? 0) + length) }
+    Pieces { of: out, size: data.len() }
+}
+
+@overflow(wrap)
+priv fn mixed(hash: u64, c: u8) -> u64 { (hash ^ c.to_u64()) * 0x100000001b3 }
+
+priv fn likeness(old: Pieces, new: Pieces) -> u64 {
+    if new.size == 0 { return 0 }
+    let kept: u64 = 0
+    for piece in old.of.keys_view() { kept += std.num.min(old.of.lookup(piece) ?? 0, new.of.lookup(piece) ?? 0) }
+    kept * SAME / std.num.max(old.size, new.size)
+}
+
+/// Whether two files of these sizes can be alike enough at all.
+priv fn may_be_like(old: u64, new: u64) -> bool {
+    let most = std.num.max(old, new)
+    most * (SAME - LEAST) >= (most - std.num.min(old, new)) * SAME
+}
+
+priv fn base_name(path: str) -> str {
+    let at = path.rfind("/") ?? return path.clone()
+    path[at + 1..].clone()
+}
+
+@derive(Copy)
+struct Pair {
+    old: u64,
+    new: u64,
+    likeness: u64,
+    same_name: bool,
+}
+
+priv fn is_closer(a: Pair, b: Pair) -> bool { if a.likeness != b.likeness { a.likeness > b.likeness } else { a.same_name && !b.same_name } }
+
+/// The deleted and added files that may be the same one, and what is known of each.
+struct Candidates {
+    /// Places in the list of changes.
+    old: Vec<u64>,
+    new: Vec<u64>,
+    names_old: Vec<str>,
+    names_new: Vec<str>,
+    used: Vec<bool>,
+    found: Vec<Option<Pair>>,
+    pieces: Map<git.Oid, Pieces>,
+}
+
+fn Candidates.pair(mut all: Candidates, pair: Pair) {
+    all.used[pair.old] = true
+    all.found[pair.new] = .Some(pair)
+}
+
+fn Candidates.compare(mut all: Candidates, mut store: Store, files: Vec<Change>, old: u64, new: u64) -> u64 needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    let (before, after) = (files[all.old[old]].old, files[all.new[new]].new)
+    if before.mode & KIND != FILE || after.mode & KIND != FILE { return 0 }
+    for id in [before.id, after.id] {
+        if !all.pieces.contains(id) { all.pieces.insert(id, Pieces.read(store.read_blob(id)?)) }
+    }
+    let .Some(one) = all.pieces.get_view(before.id) else { return 0 }
+    let .Some(other) = all.pieces.get_view(after.id) else { return 0 }
+    if may_be_like(one.size, other.size) { likeness(one, other) } else { 0 }
+}
+
+/// Joins each added file with the deleted one it comes from, as git does with `--find-renames`.
+priv fn pair_renamed(mut store: Store, move files: Vec<Change>) -> Vec<Change> needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    let all = Candidates { old: [], new: [], names_old: [], names_new: [], used: [], found: [], pieces: Map.new() }
+    for i in 0..files.len() {
+        if files[i].kind is .Deleted {
+            all.old.push(i)
+            all.names_old.push(base_name(files[i].path))
+            all.used.push(false)
+        } else if files[i].kind is .Added {
+            all.new.push(i)
+            all.names_new.push(base_name(files[i].path))
+            all.found.push(.None)
+        }
+    }
+    if all.old.len() == 0 || all.new.len() == 0 { return files }
+    pair_equal(mut all, files)
+    pair_named(mut all, mut store, files)?
+    pair_alike(mut all, mut store, files)?
+    let sources: Vec<(str, Side)> = [(files[at].path.clone(), files[at].old) for at in all.old]
+    let out: Vec<Change> = []
+    let (old_at, new_at) = (0u64, 0u64)
+    for file in move files {
+        if file.kind is .Deleted {
+            old_at += 1
+            if all.used[old_at - 1] { continue }
+        } else if file.kind is .Added {
+            new_at += 1
+            if all.found[new_at - 1] is .Some(pair) {
+                out.push(Change { kind: .Renamed, path: file.path.clone(), from: sources[pair.old].0.clone(), old: sources[pair.old].1, new: file.new, likeness: pair.likeness })
+                continue
+            }
+        }
+        out.push(move file)
+    }
+    out
+}
+
+priv fn pair_equal(mut all: Candidates, files: Vec<Change>) {
+    let places: Map<git.Oid, Vec<u64>> = Map.new()
+    for old in 0..all.old.len() {
+        let id = files[all.old[old]].old.id
+        let same = places.lookup(id) ?? []
+        same.push(old)
+        places.insert(id, same)
+    }
+    for new in 0..all.new.len() {
+        let after = files[all.new[new]].new
+        let best: Option<Pair> = .None
+        for old in places.lookup(after.id) ?? [] {
+            if all.used[old] || files[all.old[old]].old.mode & KIND != after.mode & KIND { continue }
+            let same_name = all.names_old[old] == all.names_new[new]
+            if best is .None || (same_name && !(best ?? Pair { old, new, likeness: SAME, same_name: true }).same_name) { best = .Some(Pair { old, new, likeness: SAME, same_name }) }
+        }
+        if best is .Some(pair) { all.pair(pair) }
+    }
+}
+
+/// The place of each name that is there once, among those not paired yet.
+priv fn once(names: Vec<str>, free: |u64| -> bool) -> Map<str, Option<u64>> {
+    let out: Map<str, Option<u64>> = Map.new()
+    for at in 0..names.len() {
+        if !free(at) { continue }
+        out.insert(names[at].clone(), if out.contains(names[at]) { .None } else { .Some(at) })
+    }
+    out
+}
+
+priv fn pair_named(mut all: Candidates, mut store: Store, files: Vec<Change>) needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    let before = once(all.names_old, { at => !all.used[at] })
+    let after = once(all.names_new, { at => all.found[at] is .None })
+    for old in 0..all.old.len() {
+        let name = all.names_old[old].clone()
+        if (before.lookup(name) ?? .None) != .Some(old) { continue }
+        let .Some(new) = after.lookup(name) ?? .None else { continue }
+        let share = all.compare(mut store, files, old, new)?
+        if share >= LEAST_NAMED { all.pair(Pair { old, new, likeness: share, same_name: true }) }
+    }
+}
+
+priv fn pair_alike(mut all: Candidates, mut store: Store, files: Vec<Change>) needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    let free: Vec<u64> = [old for old in 0..all.old.len() if !all.used[old]]
+    let open: Vec<u64> = [new for new in 0..all.new.len() if all.found[new] is .None]
+    if free.len() == 0 || open.len() == 0 || free.len() * open.len() > MOST_COMPARED * MOST_COMPARED { return }
+    let pairs: Vec<Pair> = []
+    for new in open {
+        let best: Vec<Pair> = []
+        for old in free {
+            let pair = Pair { old, new, likeness: all.compare(mut store, files, old, new)?, same_name: all.names_old[old] == all.names_new[new] }
+            if pair.likeness < LEAST { continue }
+            best.insert_top_k(pair, CHOICES, { a, b => is_closer(a, b) })
+        }
+        for pair in best { pairs.push(pair) }
+    }
+    pairs.sort_by({ a, b => if is_closer(a, b) { .Less } else if is_closer(b, a) { .Greater } else { .Equal } })
+    for pair in pairs {
+        if !all.used[pair.old] && all.found[pair.new] is .None { all.pair(pair) }
+    }
+}

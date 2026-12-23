@@ -1,0 +1,191 @@
+namespace nf.git
+
+/// Past this many commits git, which keeps an index of them, answers sooner.
+priv const MOST_COMMITS: u64 = 400_000
+
+/// The commits read so far, each by its number. A commit never changes, so they are only added.
+struct Graph {
+    ids: Vec<git.Oid>,
+    numbers: Map<git.Oid, u32>,
+    times: Vec<i64>,
+    /// Where the parents of each commit start in `parents`.
+    starts: Vec<u32>,
+    parents: Vec<u32>,
+}
+
+fn Graph.new() -> Graph { Graph { ids: [], numbers: Map.new(), times: [], starts: [], parents: [] } }
+
+fn Graph.number(mut graph: Graph, id: git.Oid) -> u32 {
+    if graph.numbers.lookup(id) is .Some(known) { return known }
+    let next = graph.ids.len().to_u32()
+    graph.numbers.insert(id, next)
+    graph.ids.push(id)
+    next
+}
+
+/// The number of a commit, once everything behind it has been read.
+fn Graph.read(mut graph: Graph, mut store: Store, id: git.Oid) -> u32 needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    let number = graph.number(id)
+    while graph.times.len() < graph.ids.len() {
+        let next = graph.ids[graph.times.len()]
+        if graph.ids.len() > MOST_COMMITS { fail git.Error.UnsupportedFormat }
+        let object = store.read(next)?
+        if !(object.kind is .Commit) { fail git.Error.BadObject { at: 0 } }
+        let head = commit_links(object.data)?
+        graph.starts.push(graph.parents.len().to_u32())
+        if !store.is_shallow(next) {
+            for parent in head.parents {
+                let at = graph.number(parent)
+                graph.parents.push(at)
+            }
+        }
+        graph.times.push(head.time)
+    }
+    number
+}
+
+fn Graph.parents_of(graph: Graph, commit: u32) -> [u32] {
+    let at = commit.to_u64()
+    let from = graph.starts[at].to_u64()
+    let to = if at + 1 < graph.starts.len() { graph.starts[at + 1].to_u64() } else { graph.parents.len() }
+    graph.parents.view_of()[from..to]
+}
+
+/// Marks with `bit` the commits reachable from `tips` that `skip` does not mark, and counts them.
+fn Graph.mark(graph: Graph, mut marks: Vec<u8>, tips: Vec<u32>, bit: u8, skip: u8) -> u64 {
+    let count: u64 = 0
+    let left: Vec<u32> = []
+    for tip in tips {
+        if (marks[tip.to_u64()] & (bit | skip)) == 0 {
+            marks[tip.to_u64()] |= bit
+            left.push(tip)
+        }
+    }
+    while left.len() > 0 {
+        let commit = left[left.len() - 1]
+        left.truncate(left.len() - 1)
+        count += 1
+        for parent in graph.parents_of(commit) {
+            if (marks[parent.to_u64()] & (bit | skip)) == 0 {
+                marks[parent.to_u64()] |= bit
+                left.push(parent)
+            }
+        }
+    }
+    count
+}
+
+fn Graph.no_marks(graph: Graph) -> Vec<u8> { Vec.from_fn(graph.ids.len(), { _ => 0u8 }) }
+
+/// How many commits only `left` has, and how many only `right`.
+fn Graph.distance(graph: Graph, left: u32, right: u32) -> (u64, u64) {
+    let marks = graph.no_marks()
+    let _ = graph.mark(mut marks, [left], 1, 0)
+    let behind = graph.mark(mut marks, [right], 2, 1)
+    let shared = graph.no_marks()
+    let _ = graph.mark(mut shared, [right], 1, 0)
+    (graph.mark(mut shared, [left], 2, 1), behind)
+}
+
+/// The last commits both sides have.
+fn Graph.merge_bases(graph: Graph, left: u32, right: u32) -> Vec<u32> {
+    let marks = graph.no_marks()
+    let _ = graph.mark(mut marks, [left], 1, 0)
+    let _ = graph.mark(mut marks, [right], 2, 0)
+    for commit in 0..marks.len() {
+        if marks[commit] & 3 != 3 { continue }
+        for parent in graph.parents_of(commit.to_u32()) { marks[parent.to_u64()] |= 4 }
+    }
+    [commit.to_u32() for commit in 0..marks.len() if marks[commit] == 3]
+}
+
+@derive(Copy)
+struct Waiting {
+    time: i64,
+    order: u64,
+    commit: u32,
+}
+
+priv fn is_sooner(a: Waiting, b: Waiting) -> bool { if a.time != b.time { a.time > b.time } else { a.order < b.order } }
+
+priv fn push_waiting(mut heap: Vec<Waiting>, item: Waiting) {
+    heap.push(item)
+    let at = heap.len() - 1
+    while at > 0 {
+        let above = (at - 1) / 2
+        if !is_sooner(item, heap[above]) { break }
+        heap[at] = heap[above]
+        at = above
+    }
+    heap[at] = item
+}
+
+priv fn pop_waiting(mut heap: Vec<Waiting>) -> Waiting {
+    let top = heap[0]
+    let last = heap[heap.len() - 1]
+    heap.truncate(heap.len() - 1)
+    if heap.len() == 0 { return top }
+    let at: u64 = 0
+    while at * 2 + 1 < heap.len() {
+        let below = at * 2 + 1
+        if below + 1 < heap.len() && is_sooner(heap[below + 1], heap[below]) { below += 1 }
+        if !is_sooner(heap[below], last) { break }
+        heap[at] = heap[below]
+        at = below
+    }
+    heap[at] = last
+    top
+}
+
+/// The commits of `include` that no commit of `exclude` has, the latest first.
+fn Graph.by_date(graph: Graph, include: Vec<u32>, exclude: Vec<u32>) -> Vec<u32> {
+    let marks = graph.no_marks()
+    let _ = graph.mark(mut marks, exclude, 1, 0)
+    let heap: Vec<Waiting> = []
+    let order: u64 = 0
+    for tip in include {
+        if marks[tip.to_u64()] != 0 { continue }
+        marks[tip.to_u64()] = 2
+        push_waiting(mut heap, Waiting { time: graph.times[tip.to_u64()], order, commit: tip })
+        order += 1
+    }
+    let out: Vec<u32> = []
+    while heap.len() > 0 {
+        let next = pop_waiting(mut heap)
+        out.push(next.commit)
+        for parent in graph.parents_of(next.commit) {
+            if marks[parent.to_u64()] != 0 { continue }
+            marks[parent.to_u64()] = 2
+            push_waiting(mut heap, Waiting { time: graph.times[parent.to_u64()], order, commit: parent })
+            order += 1
+        }
+    }
+    out
+}
+
+/// No commit before one of its children, and each line of history in one piece.
+fn Graph.by_line(graph: Graph, include: Vec<u32>, exclude: Vec<u32>) -> Vec<u32> {
+    let listed = graph.by_date(include, exclude)
+    let children: Vec<u32> = Vec.from_fn(graph.ids.len(), { _ => 0u32 })
+    for commit in listed { children[commit.to_u64()] = 1 }
+    for commit in listed {
+        for parent in graph.parents_of(commit) {
+            if children[parent.to_u64()] > 0 { children[parent.to_u64()] += 1 }
+        }
+    }
+    let ready: Vec<u32> = [commit for commit in listed if children[commit.to_u64()] == 1]
+    ready.reverse()
+    let out: Vec<u32> = Vec.with_capacity(listed.len())
+    while ready.len() > 0 {
+        let commit = ready[ready.len() - 1]
+        ready.truncate(ready.len() - 1)
+        out.push(commit)
+        for parent in graph.parents_of(commit) {
+            let at = parent.to_u64()
+            if children[at] == 0 { continue }
+            children[at] -= 1
+            if children[at] == 1 { ready.push(parent) }
+        }
+    }
+    out
+}

@@ -1,0 +1,63 @@
+namespace nf.git
+
+priv const POINTER_BYTES: u64 = 65_536
+
+priv fn small_file(path: str) -> Option<str> needs { std.sys.Fs } {
+    let raw: Option<std.bytes.Bytes> = try std.sys.Fs.read_regular_bounded(path, POINTER_BYTES)
+    let .Some(bytes) = raw else { return .None }
+    let text = std.text.from_utf8_lossy(bytes.view_of())
+    while text.ends_with("\n") || text.ends_with("\r") { text = text[..text.len() - 1].clone() }
+    .Some(text)
+}
+
+/// `worktree list --porcelain`: the repository's own checkout, then the linked ones by path.
+priv fn list_worktrees(repo: git.Repo, fmt: git.ObjectFormat) -> Reply needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    let common = forward(repo.common_dir)
+    if repo.bare || !common.ends_with("/.git") { return .Unknown }
+    let out = std.bytes.Bytes.new()
+    push_worktree(common[..common.len() - 5].clone(), repo.common_dir, repo.common_dir, fmt, mut out)?
+    let folder = inside(repo.common_dir, "worktrees")
+    let entries: Vec<std.sys.DirEntry> = try { std.sys.Fs.list(folder)? } catch {
+        std.sys.IoError { kind: .NotFound, .. } => [],
+        _ => ?,
+    }
+    let linked: Vec<(str, str)> = []
+    for entry in entries {
+        if !(entry.kind is .Dir) { continue }
+        let own = inside(folder, entry.name)
+        let .Some(pointer) = small_file(inside(own, "gitdir")) else { return .Unknown }
+        let path = forward(pointer)
+        if !path.ends_with("/.git") || !std.path.OsPath.from_str(path).is_absolute() { return .Unknown }
+        linked.push((path[..path.len() - 5].clone(), own))
+    }
+    linked.sort_by({ a, b => place_of(a.0).cmp(place_of(b.0)) })
+    for (path, own) in linked {
+        push_worktree(path, own, repo.common_dir, fmt, mut out)?
+        let last = out.len() - 1
+        let locked = small_file(inside(own, "locked"))
+        if locked is .Some(reason) {
+            out.truncate(last)
+            if reason.contains("\n") || reason.contains("\"") { return .Unknown }
+            out.push_str(if reason == "" { "locked\n\n" } else { "locked $reason\n\n" })
+        } else if !is_there("$path/.git") {
+            out.truncate(last)
+            out.push_str("prunable gitdir file points to non-existent location\n\n")
+        }
+    }
+    .Text(out)
+}
+
+/// What git for Windows orders a folder by: in lower case, and before the ones its name starts.
+priv fn place_of(path: str) -> str {
+    if std.path.host_flavor() is .Windows { std.text.ascii_lower_str(path.replace("/", "\u{1}")) } else { path.clone() }
+}
+
+priv fn push_worktree(path: str, own: str, common: str, fmt: git.ObjectFormat, mut out: std.bytes.Bytes) needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    let repo = git.Repo { root: path.clone(), git_dir: own.clone(), common_dir: common.clone(), prefix: "" }
+    let head = resolved(repo, fmt, "HEAD")? ?? git.Oid.zero(fmt)
+    out.push_str("worktree $path\nHEAD ${head.to_hex()}\n")
+    match symbolic_target(repo, fmt, "HEAD")? {
+        .Some(branch) => out.push_str("branch $branch\n\n"),
+        .None => out.push_str("detached\n\n"),
+    }
+}

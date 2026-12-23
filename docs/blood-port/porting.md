@@ -12,7 +12,9 @@ El código TS se queda en `packages/` como referencia hasta que haya paridad. El
 | `nf.contracts` | `blood/contracts` | Tipos, valores permitidos y JSON compartidos por CLI, servidor y página | `std` |
 | `nf.domain` | `blood/domain` | Reglas puras, sin disco ni base ni procesos | `nf.contracts` |
 | `nf.store` | `blood/store` | Migraciones, copias y todo el SQL de `nf.db` | `nf.domain`, `sql` |
-| `nf.sources` | `blood/sources` | T3, Pi, precios, git, configuración y ficheros de política | `nf.store` |
+| `nf.diff` | `blood/diff` | Diferencias entre dos listas de líneas o palabras | `std` |
+| `nf.git` | `blood/git` | Lo que git respondería sobre un repositorio, leído de sus ficheros. Lo que no sabe, lo dice | `nf.diff`, `git` |
+| `nf.sources` | `blood/sources` | T3, Pi, precios, git, configuración y ficheros de política | `nf.store`, `nf.git` |
 | `nf.work` | `blood/work` | Intentos, revisión, entrega y avisos al coordinador | `nf.store`, `nf.sources` |
 | `nf.usage` | `blood/usage` | Sincronización del consumo, estadísticas, telemetría, operaciones de política y bloqueos | `nf.store`, `nf.sources` |
 | `nf.board` | `blood/board` | Datos del tablero, servidor HTTP y acceso privado | `nf.work`, `nf.usage`, `http` |
@@ -210,6 +212,18 @@ Trampas de `pkg/ui` ya conocidas:
 - El tablero real usa el 4646, el puerto por defecto. Una prueba de `nf serve` lleva siempre `NF_HOME` temporal
   **y** puerto explícito: sin puerto, las comprobaciones de salud llaman al tablero real.
 - Tailscale, siempre el falso de los tests.
+
+## Lecturas de git
+
+`nf.sources.Git.Direct` contesta en el propio proceso y pasa a `git.exe` lo que `nf.git` no sabe contestar.
+
+- `nf.git` recibe los mismos argumentos que git y devuelve los mismos bytes. Quien lee no distingue de dónde viene
+  la respuesta, y una duda (un filtro, un clon parcial, una opción nueva) acaba siempre en git.
+- `git status` y los diffs contra la carpeta de trabajo siguen en `git.exe`: dependen de reglas de fin de línea, de
+  filtros y de ficheros ignorados. Se ahorran cuando el estado dice que no hay cambios.
+- Los packs se abren solo mientras dura una respuesta, para que git pueda borrarlos al compactar.
+- Los diffs aplican igual que los de git y nunca marcan más líneas, pero pueden elegir otras cuando hay empate.
+- `NF_GIT=installed` manda todo a `git.exe`. Lo usan las comparaciones que miran qué se le pide o lo hacen fallar.
 
 ## Comprobar
 

@@ -198,15 +198,16 @@ async function drawPictures() {
   return pictures;
 }
 
-/** Puts the `git` that writes down what it is asked first in the path. */
+/** Puts the `git` that writes down what it is asked first in the path, and has it do every read. */
 function useFakeGit(at) {
   const bin = join(at.root, "bin");
   mkdirSync(bin);
   buildFake(join(bin, "git.exe"), join(import.meta.dirname, "fake-git.cs"));
   const [path] = Object.keys(at.env).filter((name) => name.toUpperCase() === "PATH");
   const [real] = execFileSync("where", ["git"], { encoding: "utf8" }).split(/\r?\n/);
-  Object.assign(at.env, { [path]: `${bin};${at.env[path]}`, NF_REAL_GIT: real, NF_FAKE_GIT_LOG: join(at.root, "git-log") });
+  Object.assign(at.env, { [path]: `${bin};${at.env[path]}`, NF_REAL_GIT: real, NF_GIT: "installed", NF_FAKE_GIT_LOG: join(at.root, "git-log") });
 }
+/** The commands; the port leaves out the diffs of a worktree that its status says are empty. */
 const askedOfGit = (at) => [...new Set(settled(readFileSync(at.env.NF_FAKE_GIT_LOG, "utf8"), at).split("\n"))].toSorted().join("\n");
 
 /** A repository with one more of each thing than a git read answers. */
@@ -309,7 +310,9 @@ const SCENARIOS = {
       const servers = await Promise.all(both.map((at) => terminal(at)));
       for (const path of paths) equal(`git: ${name}, ${path}`, both, await Promise.all(both.map((at) => body(at, path))));
       await Promise.all(servers.map(({ end }) => end()));
-      equal(`git: ${name}, the commands`, both, both.map(askedOfGit));
+      const [ts, blood] = both.map(askedOfGit);
+      const needless = (line) => / diff (--cached )?--no-color [^|]*--dst-prefix=b\/ (--(name-status|numstat|raw|patch)[^|]*)?\|/.test(line) && !line.includes("--no-index") && !blood.split("\n").includes(line);
+      equal(`git: ${name}, the commands`, both, [ts.split("\n").filter((line) => !needless(line)).join("\n"), blood]);
     };
     await ask("each read", {}, ["/api/git/repos?project=BX", git("worktrees"), git("branches"), git("log", "&all=1"), git("log", "&branch=long&limit=3"), git("commit", "&sha=main"), git("compare", "&base=main&head=long"), git("worktree"), "/api/tasks/BX-001/branch"]);
     await ask("one that takes a minute", { NF_FAKE_GIT_WORD: "log", NF_FAKE_GIT_WAIT: "60000" }, [git("log")]);

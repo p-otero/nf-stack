@@ -1,0 +1,22 @@
+namespace nf.sources_probe
+
+/// What `nf.git` answers to each line of `file`, a folder and git's words split by tabs: the length
+/// and the text, `-` for nothing and `?` for what it leaves to git; each with the milliseconds it took.
+priv fn raw_answers(file: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError, std.Malformed } {
+    let known = nf.git.Repositories.new()
+    for line in std.text.split(std.sys.Fs.read_text(file)?, "\n") {
+        if line.len() == 0 { continue }
+        let words = std.text.split(line, "\t")
+        let from = std.sys.Clock.now()
+        let answered = nf.git.answer(mut known, words[0], words[1..].to_vec())
+        let took = (std.sys.Clock.now() - from) / 1_000_000
+        match answered {
+            .Text(text) => {
+                std.sys.Stdio.write_out("${text.len()} $took\n")?
+                std.sys.Stdio.write_out(text.view_of())?
+            },
+            .Nothing => std.sys.Stdio.write_out("- $took\n")?,
+            .Unknown => std.sys.Stdio.write_out("? $took\n")?,
+        }
+    }
+}

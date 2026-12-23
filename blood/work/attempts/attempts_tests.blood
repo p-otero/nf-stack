@@ -10,7 +10,7 @@ test "a report records the work of its checkout, and a delivery confirms its evi
     provide { std.sys.Host, nf.sqlite.Sys, nf.store.Notice.Silent } {
         let dir = std.r#test.TempDir.with_prefix("nf-work")?
         defer std.r#test.TempDir.close_quiet(move dir)
-        provide { nf.sqlite.Open(":memory:", nf.store.connection()), nf.store.Records.Live("m"), nf.sources.Git.Installed(nf.sources.read_only_env()) } {
+        provide { nf.sqlite.Open(":memory:", nf.store.connection()), nf.store.Records.Live("m"), nf.sources.Git.Direct(nf.sources.read_only_env()) } {
             provide { nf.store.Migrated(nf.store.Options { home: dir.path().clone() }) } {
                 let Checkout { root, work, base } = new_checkout(dir.path())?
                 let project = new_project(root)?
@@ -44,7 +44,7 @@ test "a repair continues the thread and the commit its attempt ended at" {
     provide { std.sys.Host, nf.sqlite.Sys, nf.store.Notice.Silent } {
         let dir = std.r#test.TempDir.with_prefix("nf-repair")?
         defer std.r#test.TempDir.close_quiet(move dir)
-        provide { nf.sqlite.Open(":memory:", nf.store.connection()), nf.store.Records.Live("m"), nf.sources.Git.Installed(nf.sources.read_only_env()) } {
+        provide { nf.sqlite.Open(":memory:", nf.store.connection()), nf.store.Records.Live("m"), nf.sources.Git.Direct(nf.sources.read_only_env()) } {
             provide { nf.store.Migrated(nf.store.Options { home: dir.path().clone() }) } {
                 let Checkout { root, work, base } = new_checkout(dir.path())?
                 let project = new_project(root)?

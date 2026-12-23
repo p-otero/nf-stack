@@ -1,0 +1,11 @@
+/// What git answers about a repository, read from its files. A question it does not know is left to
+/// the installed git.
+Package {
+    name: "nf.git"
+    src: "."
+    caps: [.Env, .Fs]
+    deps: [
+        Dep { name: "git", source: .Blood, caps: [.Env, .Fs], allow_ffi: true }
+        Dep { name: "nf.diff", source: .Path { path: "../diff" } }
+    ]
+}

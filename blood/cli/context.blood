@@ -31,10 +31,10 @@ priv struct Cli {
 priv bundle Online = { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
 
 /// What a command may use before the store is open.
-priv bundle System = { Online, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, nf.sqlite.Sys, nf.boarddata.Icu, nf.board.ErrorStream }
+priv bundle System = { Online, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, nf.sqlite.Sys, nf.boarddata.Icu, nf.board.ErrorStream, nf.sources.Git }
 
 /// What a command may use once it is.
-priv bundle Work = { System, sql.Db, nf.sqlite.Info, nf.store.Records, nf.sources.Git }
+priv bundle Work = { System, sql.Db, nf.sqlite.Info, nf.store.Records }
 
 /// Nobody can be told that a standard stream is closed.
 priv fn write_out(text: str) needs { std.sys.Stdio } {

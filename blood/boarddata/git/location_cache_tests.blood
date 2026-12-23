@@ -20,7 +20,7 @@ test "an old answer is served until one refresh reads its replacement" {
         now_says(fake, "OPEN")
         let cache = LocationCache.new(TTL_MS)
         defer LocationCache.release(move cache)
-        provide { FakeGh(fake), nf.sources.Git.Installed(nf.sources.read_only_env()) } {
+        provide { FakeGh(fake), nf.sources.Git.Direct(nf.sources.read_only_env()) } {
             assert state_of(cache) == "open"
             now_says(fake, "MERGED")
             cache.refresh()
@@ -51,7 +51,7 @@ test "git answers are kept too, and a question nobody asked is not" {
         defer std.sync.Shared.release_mutex(move fake)
         let cache = LocationCache.new(TTL_MS)
         defer LocationCache.release(move cache)
-        provide { FakeGh(fake), nf.sources.Git.Installed(nf.sources.read_only_env()) } {
+        provide { FakeGh(fake), nf.sources.Git.Direct(nf.sources.read_only_env()) } {
             provide { Located.Cached(cache) } {
                 assert !git_holds(root, feature, "refs/heads/main") && git_first_tag(root, "v*", feature) is .None
             }

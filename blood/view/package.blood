@@ -6,6 +6,7 @@ Package {
     deps: [
         Dep { name: "nf.contracts", source: .Path { path: "../contracts" } }
         Dep { name: "nf.domain", source: .Path { path: "../domain" } }
+        Dep { name: "nf.diff", source: .Path { path: "../diff" } }
         Dep { name: "regex", source: .Blood }
         Dep { name: "syntax", source: .Blood }
     ]

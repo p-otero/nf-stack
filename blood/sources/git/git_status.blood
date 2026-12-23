@@ -13,6 +13,9 @@ pub struct GitStatus {
     /// Changed, conflicted and untracked paths.
     pub uncommitted: i64 = 0,
     pub untracked: Vec<str> = [],
+    /// Whether the index differs from the last commit, and the files from the index.
+    pub staged: bool = false,
+    pub unstaged: bool = false,
 }
 
 priv fn named(value: str, absent: str) -> Option<str> {
@@ -62,6 +65,11 @@ pub fn parse_status(text: str) -> GitStatus {
         if field.starts_with("!") { continue }
         status.uncommitted += 1
         if field.starts_with("?") { status.untracked.push(if field.len() > 2 { field[2..].clone() } else { "" }) }
+        else {
+            let marks = std.bytes.of_str(field)
+            if marks.len() > 3 && marks[2] != '.' { status.staged = true }
+            if marks.len() > 3 && marks[3] != '.' { status.unstaged = true }
+        }
         if field.starts_with("2") { at += 1 }
     }
     status

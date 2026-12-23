@@ -312,7 +312,7 @@ const GITS = {
     mkdirSync(bin);
     buildFake(join(bin, "git.exe"), join(import.meta.dirname, "fake-git.cs"));
     const [real] = execFileSync("where", ["git"], { encoding: "utf8" }).split(/\r?\n/);
-    const refusing = (pattern) => ({ env: (at) => ({ PATH: `${bin};${process.env.PATH}`, Path: `${bin};${process.env.PATH}`, NF_REAL_GIT: real, NF_GIT_REFUSES: pattern, ...at.extra }) });
+    const refusing = (pattern) => ({ env: (at) => ({ PATH: `${bin};${process.env.PATH}`, Path: `${bin};${process.env.PATH}`, NF_REAL_GIT: real, NF_GIT: "installed", NF_GIT_REFUSES: pattern, ...at.extra }) });
     const heads = both.map((at) => {
       const base = commit(at, "a.ts");
       return [base, commit(at, "b.ts")].join(" ");
