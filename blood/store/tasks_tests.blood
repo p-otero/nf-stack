@@ -117,3 +117,33 @@ test "a loop of parent and needs links is refused and named" {
         assert depend(id, dependency, app, .Some(.Needs))?.depends_on == ["T-001"]
     }
 }
+
+priv fn add_and_refuse(project_id: str) needs { Store } fails { nf.contracts.NfError } {
+    transaction { tx => provide { sql.InTx(tx) } {
+        let _ = new_task(project_id, "undone")?
+        fail rejection("conflict", "no")
+    } }?
+}
+
+priv fn add_and_break(project_id: str) needs { Store } fails { nf.contracts.NfError } {
+    transaction { tx => provide { sql.InTx(tx) } {
+        let _ = new_task(project_id, "lost")?
+        exec(sql"PRAGMA defer_foreign_keys = ON")?
+        exec(sql"INSERT INTO task_deps (task_id, depends_on_task_id) VALUES ('none', 'nobody')")?
+    } }?
+}
+
+test "a refusal inside a transaction undoes only its own level, and a commit that fails undoes it all" {
+    provide { nf.sqlite.Sys, nf.sqlite.Open(":memory:", journal_wal: false), std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, Records.Live("m") } {
+        let id = demo()?
+        exec(sql"PRAGMA foreign_keys = ON")?
+        transaction { tx => provide { sql.InTx(tx) } {
+            let _ = new_task(id, "kept")?
+            assert refused(try add_and_refuse(id)) == "conflict: no"
+        } }?
+        assert [task.title.clone() for task in list_tasks(.None, .None)?] == ["kept"]
+        assert refused(try add_and_break(id)) == "store_failed: FOREIGN KEY constraint failed"
+        assert [task.title.clone() for task in list_tasks(.None, .None)?] == ["kept"]
+        assert new_task(id, "after")? == "T-002"
+    }
+}
