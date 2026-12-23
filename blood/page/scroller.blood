@@ -25,6 +25,18 @@ pub struct Area {
     pub h: f32
     pub inner_w: f32
     pub inner_h: f32
+    /// Said when a move leaves the end near, as a list that comes in pages asks for the next one.
+    pub reach: Option<nf.page.Msg> = .None
+}
+
+/// How near its end an area says so.
+priv const NEAR: f32 = 200.0
+
+/// `msg`, which moves the area to `to`, and what the area says when that is near its end.
+pub fn Area.moving(a: Area, to: Offset, move msg: nf.page.Msg) -> nf.page.Msg {
+    let .Some(reach) = a.reach else { return move msg }
+    if to.y + a.h + NEAR < a.inner_h { return move msg }
+    .All([move msg, reach.clone()])
 }
 
 /// How far an arrow key moves an area.
@@ -65,7 +77,7 @@ priv fn answer(a: Area, from: Offset, event: ui.InputEvent) -> ui.Reply<nf.page.
         _ => from,
     })
     if to == from { return .Pass }
-    .Send(.Piece(.Scroll("${a.name}", to)))
+    .Send(a.moving(to, .Piece(.Scroll("${a.name}", to))))
 }
 
 priv const PAGE: f32 = 0.875
@@ -81,7 +93,7 @@ pub fn wheel(a: Area, from: Offset, event: ui.InputEvent) -> ui.Reply<nf.page.Ms
     let across = x.abs() > y.abs()
     let to = a.within(Offset { x: from.x + (if across { x } else { 0.0 }), y: from.y + (if across { 0.0 } else { y }) })
     if to == from { return .Pass }
-    .Send(.Piece(.Scroll("${a.name}", to)))
+    .Send(a.moving(to, .Piece(.Scroll("${a.name}", to))))
 }
 
 /// Everything in the area, drawn whether it can be seen or not.
@@ -228,7 +240,8 @@ priv fn drag(a: Area, b: Bar, from: Offset, start: Offset, event: ui.DragEvent) 
         .Start => .Some(.Piece(.Hold(.Some(Hold { name: "${a.name}", down: b.down, from })))),
         .Move => {
             let by = (if b.down { event.y - event.start_y } else { event.x - event.start_x }) * b.last / (b.room - b.length).max(1.0)
-            .Some(.Piece(.Scroll("${a.name}", a.within(if b.down { Offset { x: start.x, y: start.y + by } } else { Offset { x: start.x + by, y: start.y } }))))
+            let to = a.within(if b.down { Offset { x: start.x, y: start.y + by } } else { Offset { x: start.x + by, y: start.y } })
+            .Some(a.moving(to, .Piece(.Scroll("${a.name}", to))))
         }
         .End | .Cancel => .Some(.Piece(.Hold(.None))),
     }
