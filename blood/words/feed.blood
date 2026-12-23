@@ -139,24 +139,6 @@ priv fn Feed.wrote(mut f: Feed) {
     f.due_ms = .Some(0)
 }
 
-@derive(std.Json)
-priv struct Decision {
-    shown: nf.page.Revision
-    @std.Json(omit_empty: true) comment: Option<str> = .None
-}
-
-priv fn Feed.decide(mut f: Feed, task: str, action: str, shown: Option<nf.page.Revision>, comment: Option<str>) -> Option<Errand> {
-    let .Some(seen) = shown else { return .None }
-    let body = std.json.encode(Decision { shown: seen.clone(), comment: comment.clone() })
-    f.send(.Some("review:$action:$task"), "POST", "/api/tasks/${nf.domain.encode_uri_component(task)}/$action", body)
-}
-
-priv fn task_of_notice(s: nf.page.State, id: str) -> Option<str> {
-    let .Some(board) = s.board else { return .None }
-    for task in board.tasks { if task.notice is .Some(notice) && notice.id == id { return .Some("${task.id}") } }
-    .None
-}
-
 /// Takes what the page asked for since the last turn, and reads the board when it is time.
 pub fn Feed.turn(mut f: Feed, mut s: nf.page.State, now_ms: i64) -> Vec<Errand> {
     let out: Vec<Errand> = []
@@ -168,12 +150,7 @@ pub fn Feed.turn(mut f: Feed, mut s: nf.page.State, now_ms: i64) -> Vec<Errand> 
             }
             .OpenTask(id) => .Some(.Task { id: "$id" }),
             .OpenLink(href) => .Some(.Link { href: "$href" }),
-            .Approve(id) => f.decide(id, "accept", s.revision(id), .None),
-            .Reject(_) => .None,
-            .NotifyAgain(id) => match task_of_notice(s, id) {
-                .Some(task) => f.send(.Some("review:notice:$id"), "POST", "/api/tasks/${nf.domain.encode_uri_component(task)}/notices/${nf.domain.encode_uri_component(id)}/retry", "{}"),
-                .None => .None,
-            },
+            _ => .None,
         }
         if errand is .Some(own) { out.push(own.clone()) }
     }
@@ -181,7 +158,7 @@ pub fn Feed.turn(mut f: Feed, mut s: nf.page.State, now_ms: i64) -> Vec<Errand> 
         let errand: Option<Errand> = match ask {
             .Copy(text) => .Some(.Copy { text: "$text" }),
             .Keep { key, value } => .Some(.Keep { key: "$key", value: "$value" }),
-            .Reject { task, comment } => f.decide(task, "reject", s.rejecting, .Some("$comment")),
+            .Reject { .. } => .None,
             .Call { key, method, path, body } => if path.starts_with("/api/") { f.send(.Some("$key"), method, path, body) } else { .None },
         }
         if errand is .Some(own) { out.push(own.clone()) }

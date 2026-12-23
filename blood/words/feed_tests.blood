@@ -125,50 +125,56 @@ test "a decision says what the person saw, goes once and reads the board again" 
     d.say(.Approve("TDW-005"))
     d.now = 5_000
     assert d.calls() == "3 GET /api/board?project=TDW"
+    assert d.s.detail.approval_of("TDW-005").sending
     d.answer(2, 200, "{\"key\":\"TDW-005\"}")
-    assert d.s.sent_of("accept:TDW-005") is .Some(.Done)
+    assert !d.s.detail.approval_of("TDW-005").sending
     assert d.calls() == "4 GET /api/board?project=TDW"
     d.answer(3, 200, board("before the decision"))
     assert d.title() == "first"
     d.answer(4, 200, board("after"))
     assert d.title() == "after"
-    assert d.s.sent_of("accept:TDW-005") is .None
 }
 
 test "a rejection keeps its words until the server has them" {
     let d = opened()
     d.say(.Reject("TDW-005", ui.Id.none()))
-    d.s.pieces.write("reject", "The \"pier\" is late")
+    d.s.pieces.write("reject", "The \"pier\" is late\nand short")
     d.say(.Piece(.CopyShown(0u64)))
     assert "${d.calls()}".contains("nf-board.reject-drafts")
     d.now = 5_000
     let _ = d.calls()
     d.answer(2, 200, board("newer").replace("20:42", "23:59"))
     d.say(.SendBack)
-    assert d.calls() == "3 POST /api/tasks/TDW-005/reject {\"shown\":{\"attempt\":\"ATT-2\",\"commit\":\"bbb\",\"updatedAt\":\"2026-12-21T20:42:29.000Z\"},\"comment\":\"The \\\"pier\\\" is late\"}"
-    d.answer(3, 409, "{\"error\":\"it moved on\",\"code\":\"task_changed\"}")
-    assert d.s.sent_of("reject:TDW-005") is .Some(.Changed)
+    let said = "{\"shown\":{\"attempt\":\"ATT-2\",\"commit\":\"bbb\",\"updatedAt\":\"2026-12-21T20:42:29.000Z\"},\"comment\":\"The \\\"pier\\\" is late\\nand short\"}"
+    assert d.calls() == "3 POST /api/tasks/TDW-005/reject $said"
+    d.answer(3, 0, "The server does not answer.")
+    assert d.s.reject.desk.error is .Some(_)
+    assert d.s.reject.desk.rejecting
+    d.say(.SendBack)
+    assert "${d.calls()}".contains(" POST /api/tasks/TDW-005/reject $said")
+    d.answer(4, 409, "{\"error\":\"it moved on\",\"code\":\"task_changed\"}")
+    assert d.s.reject.desk.refused_open
+    assert d.s.reject.drafts.comment("TDW-005") == "The \"pier\" is late\nand short"
+}
+
+test "a rejection the server has leaves no words behind" {
+    let d = opened()
     d.say(.Reject("TDW-005", ui.Id.none()))
-    assert d.s.pieces.written("reject") == "The \"pier\" is late"
+    d.s.pieces.write("reject", "Late")
     d.say(.SendBack)
     let _ = d.calls()
-    d.answer(4, 0, "The server does not answer.")
-    assert d.s.sent_of("reject:TDW-005") == .Some(nf.page.Sent.Refused("The server does not answer."))
-    d.say(.Reject("TDW-005", ui.Id.none()))
-    d.say(.SendBack)
-    let _ = d.calls()
-    d.answer(6, 200, "{}")
-    assert d.s.reject_draft("TDW-005") == ""
-    d.say(.Reject("TDW-005", ui.Id.none()))
-    assert d.s.pieces.written("reject") == ""
+    d.answer(2, 200, "{}")
+    assert !d.s.reject.desk.rejecting
+    assert d.s.reject.drafts.comment("TDW-005") == ""
+    assert "${d.calls()}".contains(" GET /api/board?project=TDW")
 }
 
 test "a notice is sent again by the task it belongs to" {
     let d = opened()
     d.say(.NotifyAgain("NTC1"))
     assert d.calls() == "2 POST /api/tasks/TDW-005/notices/NTC1/retry {}"
-    d.answer(2, 409, "")
-    assert d.s.sent_of("notice:NTC1") == .Some(nf.page.Sent.Refused("the notice retry answered 409"))
+    d.answer(2, 409, "{\"error\":\"it was sent\"}")
+    assert d.s.detail.press_of("TDW-005").error == .Some("it was sent")
 }
 
 fn call(key: str, path: str) -> nf.page.Ask { .Call { key: "$key", method: "GET", path: "$path", body: "" } }

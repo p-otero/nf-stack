@@ -1,20 +1,383 @@
-/// A task's detail, over whichever screen it was opened from.
+/// A task's detail, over whichever screen it was opened from: what it remembers and what it asks.
 namespace nf.page.detail
 
-pub struct State {}
+/// What hangs from a button of the detail.
+@derive(Eq, Show)
+pub enum Layer {
+    None
+    Acceptance
+    /// The routes an attempt tried before the one that ran.
+    Routes(str)
+}
+
+/// The picture in view, among those of one attempt.
+@derive(Eq, Show)
+pub struct Viewer {
+    pub attempt: str
+    pub at: u64
+    /// As large as it is, and not as large as fits.
+    pub actual: bool = false
+}
+
+/// A decision to approve on its way, or what went wrong with it.
+@derive(Eq, Show)
+pub struct Approval {
+    pub task: str = ""
+    pub sending: bool = false
+    pub error: str = ""
+}
+
+priv struct Again {
+    task: str
+    press: nf.view.NoticePress
+    answered: bool = false
+}
+
+pub struct State {
+    pub task: str = ""
+    pub full: bool = false
+    pub layer: Layer = .None
+    pub viewer: Option<Viewer> = .None
+    /// Where a live board writes; a snapshot has nowhere.
+    pub channel: Option<nf.view.WriteChannel> = .Some(nf.view.WriteChannel { actions: "/api/tasks", token: "" })
+    pub zone: nf.view.Zone = nf.view.Zone.utc()
+    pub sizes: Vec<nf.page.detail_files.Size> = []
+    /// Where the pieces of the body hang from.
+    pub home: ui.Id = body_home()
+    /// The task the dialog was opened with: the keyboard goes back to its card.
+    first: str = ""
+    seen: bool = false
+    open: Vec<str> = []
+    pinned: bool = false
+    next: Layer = .None
+    due: u64 = 0u64
+    approvals: Vec<Approval> = []
+    again: Vec<Again> = []
+}
 
 @derive(Eq, Show)
 pub enum Msg {
+    /// Opens a task and, once closed, gives the keyboard back to a node.
+    Open(str, ui.Id)
     /// The server's answer to an `Ask.Call` whose key began with `task:`, without that start.
     Answered(str, i64, str)
+    /// Unfolds a part of the detail, or folds it.
+    Toggle(str)
+    Full
+    /// A press on what a layer hangs from, and the pointer over it and out of it.
+    Show(Layer)
+    Over(Layer)
+    Out
+    Due(u64)
+    /// Opens the viewer on a picture of an attempt.
+    View(str, u64)
+    Step(i64)
+    Zoom
+    /// How large a picture is, from the host that loaded it.
+    Picture(nf.page.detail_files.Size)
+    /// The zone the clocks of this window are in.
+    Zone(nf.view.Zone)
+    Channel(Option<nf.view.WriteChannel>)
+    /// From the notice that a task changed to the task.
+    Look
+}
+
+pub const AREA: str = "task-detail"
+pub const VIEWER: str = "task-viewer"
+
+/// Whether it came from the pointer passing by or from the host, and not from a decision.
+pub fn is_quiet(msg: Msg) -> bool {
+    match msg {
+        .Over(_) | .Out | .Due(_) | .Picture(_) | .Zone(_) | .Channel(_) | .Answered(_, _, _) => true,
+        _ => false,
+    }
+}
+
+pub fn index_of(s: nf.page.State, id: str) -> Option<u64> {
+    let .Some(board) = s.board else { return .None }
+    for i in 0..board.tasks.len() { if board.tasks[i].id == id { return .Some(i) } }
+    .None
+}
+
+pub fn State.is_open(s: State, key: str) -> bool {
+    for own in s.open { if own == key { return true } }
+    false
+}
+
+pub fn State.approval_of(s: State, task: str) -> Approval {
+    for own in s.approvals { if own.task == task { return own.clone() } }
+    Approval {}
+}
+
+pub fn State.press_of(s: State, task: str) -> nf.view.NoticePress {
+    for own in s.again { if own.task == task { return own.press.clone() } }
+    nf.view.NoticePress {}
+}
+
+priv fn State.set_approval(mut s: State, move next: Approval) {
+    for i in 0..s.approvals.len() { if s.approvals[i].task == next.task { s.approvals[i] = move next; return } }
+    s.approvals.push(move next)
+}
+
+pub fn root_id() -> ui.Id { ui.key("nf").child("overlay").child("detail").child("place").child("line").child("task").child("inside") }
+
+pub fn head_home() -> ui.Id { root_id().child("head") }
+
+pub fn area_id() -> ui.Id { root_id().child(AREA) }
+
+pub fn body_home() -> ui.Id { area_id().child("down").child("across").child("content").child("sheet") }
+
+pub fn viewer_id() -> ui.Id { ui.key("nf").child("overlay").child("viewer").child("place").child("line").child("box") }
+
+pub fn layer_id() -> ui.Id { ui.key("nf").child("overlay").child("layer").child("place").child("line").child("panel") }
+
+/// The button a layer hangs from.
+pub fn trigger_id(layer: Layer) -> ui.Id {
+    match layer {
+        .None => ui.Id.none(),
+        .Acceptance => nf.page.detail_sheet.hit_id(head_home(), nf.page.detail_head.ACCEPTANCE),
+        .Routes(attempt) => nf.page.detail_sheet.hit_id(body_home(), nf.page.detail_attempts.routes_key(attempt)),
+    }
+}
+
+/// The picture of an attempt's strip that the viewer shows.
+priv fn shown_picture(s: nf.page.State) -> ui.Id {
+    let .Some(viewer) = s.detail.viewer else { return ui.Id.none() }
+    let .Some(at) = index_of(s, s.detail.task) else { return ui.Id.none() }
+    let .Some(board) = s.board else { return ui.Id.none() }
+    let list = nf.page.detail_files.pictures(board.tasks[at], viewer.attempt)
+    if viewer.at >= list.len() { return ui.Id.none() }
+    nf.page.detail_files.thumb_id(body_home(), viewer.attempt, list[viewer.at].id)
+}
+
+/// Shows a task. From inside the dialog, as from a dependency, it takes the place of the one in view.
+pub fn open(mut s: nf.page.State, move id: str, opener: ui.Id, mut cmds: ui.Cmds<nf.page.Msg>) {
+    let inside = s.overlay is .TaskDetail
+    if !inside {
+        s.detail.first = "$id"
+        s.detail.full = false
+        s.opener = opener
+    }
+    s.detail.seen = index_of(s, id) is .Some(_)
+    s.detail.task = move id
+    s.detail.open = []
+    s.detail.drop_layers()
+    s.pieces.scroll(AREA, nf.page.scroller.Offset {})
+    s.overlay = .TaskDetail
+    cmds.focus(if s.detail.seen { area_id() } else { nf.page.dialog.button_id(CLOSE) })
+}
+
+priv const CLOSE: str = "Close"
+
+priv fn State.drop_layers(mut s: State) {
+    s.layer = .None
+    s.next = .None
+    s.pinned = false
+    s.due += 1u64
+    s.viewer = .None
+}
+
+/// The task whose card, row or line gets the keyboard back when nothing else asked for it.
+pub fn State.came_from(s: State) -> str { "${s.first}" }
+
+/// Forgets what was in view, once the dialog is closed.
+pub fn closed(mut s: nf.page.State) {
+    s.detail.first = ""
+    s.detail.task = ""
+    s.detail.drop_layers()
+}
+
+/// Closes only what is over the dialog. True when there was something.
+pub fn back(mut s: nf.page.State, mut cmds: ui.Cmds<nf.page.Msg>) -> bool {
+    if !(s.overlay is .TaskDetail) { return false }
+    if nf.page.reject.back(mut s, mut cmds) { return true }
+    if s.detail.viewer is .Some(_) {
+        cmds.focus(shown_picture(s))
+        s.detail.viewer = .None
+        return true
+    }
+    if s.detail.layer is .None { return false }
+    if s.detail.pinned { cmds.focus(trigger_id(s.detail.layer)) }
+    s.detail.drop_layers()
+    true
+}
+
+/// Asks the server to approve the task as this page shows it.
+pub fn approve(mut s: nf.page.State, id: str) {
+    let .Some(channel) = s.detail.channel else { return }
+    let .Some(at) = index_of(s, id) else { return }
+    let .Some(board) = s.board else { return }
+    if s.detail.approval_of(id).sending { return }
+    let request = nf.view.review_request(channel, id, .Accept, nf.view.TaskRevision.of(board.tasks[at]))
+    s.asks.push(.Call { key: "task:accept:$id", method: "POST", path: "${request.href}", body: "${request.body}" })
+    s.detail.set_approval(Approval { task: "$id", sending: true })
+}
+
+/// Sends the message to a coordinator again; `id` is the task's, or the notice's as a card has it.
+pub fn notify(mut s: nf.page.State, id: str) {
+    let .Some(channel) = s.detail.channel else { return }
+    let .Some(board) = s.board else { return }
+    let found: Option<(str, nf.contracts.TaskNoticeView)> = .None
+    for task in board.tasks {
+        if task.notice is .Some(own) { if task.id == id || own.id == id { found = .Some(("${task.id}", own.clone())) } }
+    }
+    let .Some((task, notice)) = found else { return }
+    let press = s.detail.press_of(task)
+    if press.is_waiting(notice) { return }
+    press.press(notice)
+    let request = nf.view.notice_retry_request(channel, task, notice.id)
+    s.asks.push(.Call { key: "task:notice:$task", method: "POST", path: "${request.href}", body: "${request.body}" })
+    s.detail.forget_press(task)
+    s.detail.again.push(Again { task: move task, press: move press })
+}
+
+priv fn State.forget_press(mut s: State, task: str) {
+    let kept: Vec<Again> = []
+    for own in s.again { if own.task != task { kept.push(Again { task: "${own.task}", press: own.press.clone(), answered: own.answered }) } }
+    s.again = move kept
+}
+
+/// A new board: what was waited for has come, and a task that is no longer in it closes its dialog.
+pub fn loaded(mut s: nf.page.State, mut cmds: ui.Cmds<nf.page.Msg>) -> bool {
+    let kept: Vec<Again> = []
+    for own in s.detail.again {
+        if own.answered && own.press.error is .None { continue }
+        kept.push(Again { task: "${own.task}", press: own.press.clone(), answered: own.answered })
+    }
+    s.detail.again = move kept
+    if !(s.overlay is .TaskDetail) { return false }
+    let here = index_of(s, s.detail.task) is .Some(_)
+    if here && !s.detail.seen { cmds.focus(area_id()) }
+    let gone = s.detail.seen && !here
+    s.detail.seen = here
+    gone
+}
+
+priv fn accepted(mut s: nf.page.State, task: str, status: i64, body: str, mut cmds: ui.Cmds<nf.page.Msg>) {
+    match nf.view.review_outcome(status, body) {
+        .Done => {
+            s.detail.set_approval(Approval { task: "$task" })
+            s.effects.push(.Reload)
+        }
+        .Changed => {
+            s.detail.set_approval(Approval { task: "$task" })
+            nf.page.reject.refuse(mut s, nf.view.RefusedDecision { task: "$task", decision: .Accept, comment: "" }, mut cmds)
+        }
+        .Failed(why) => s.detail.set_approval(Approval { task: "$task", error: "$why" }),
+    }
+}
+
+priv fn notified(mut s: nf.page.State, task: str, status: i64, body: str) {
+    for i in 0..s.detail.again.len() {
+        if s.detail.again[i].task != task { continue }
+        s.detail.again[i].answered = true
+        if nf.view.notice_retry_outcome(status, body) is .Failed(why) { s.detail.again[i].press.failed(why) } else { s.effects.push(.Reload) }
+    }
+}
+
+priv fn answered(mut s: nf.page.State, key: str, status: i64, body: str, mut cmds: ui.Cmds<nf.page.Msg>) {
+    let split = key.find(":") ?? key.len
+    let task = "${key[std.num.min(split + 1u64, key.len)..key.len]}"
+    match key[0u64..split] {
+        "accept" => accepted(mut s, task, status, body, mut cmds),
+        "reject" => nf.page.reject.answered(mut s, task, status, body, mut cmds),
+        "notice" => notified(mut s, task, status, body),
+        _ => {},
+    }
+}
+
+priv const OPENS_MS: i64 = 300
+priv const CLOSES_MS: i64 = 200
+
+priv fn plan(mut s: State, layer: Layer, ms: i64, mut cmds: ui.Cmds<nf.page.Msg>) {
+    if s.pinned || s.next == layer { return }
+    s.next = layer.clone()
+    s.due += 1u64
+    if s.layer != layer { cmds.after(std.time.millis(ms), .Detail(.Due(s.due))) }
+}
+
+priv fn step(mut s: nf.page.State, by: i64) {
+    let .Some(viewer) = s.detail.viewer.clone() else { return }
+    let .Some(at) = index_of(s, s.detail.task) else { return }
+    let .Some(board) = s.board else { return }
+    let to = viewer.at.to_i64() + by
+    if to < 0 || to >= nf.page.detail_files.pictures(board.tasks[at], viewer.attempt).len().to_i64() { return }
+    let x = nf.page.detail_files.strip_at(board.tasks[at], viewer.attempt, to.to_u64(), s.theme().space)
+    s.detail.viewer = .Some(Viewer { attempt: "${viewer.attempt}", at: to.to_u64() })
+    s.pieces.scroll(VIEWER, nf.page.scroller.Offset {})
+    s.pieces.scroll(nf.page.detail_files.strip_name(viewer.attempt), nf.page.scroller.Offset { x, y: 0.0 })
 }
 
 pub fn on(mut s: nf.page.State, move msg: Msg, mut cmds: ui.Cmds<nf.page.Msg>) {
-    let _ = (s.screen, cmds.len())
     match move msg {
-        .Answered(_, _, _) => {},
+        .Open(id, opener) => {
+            s.effects.push(.OpenTask("$id"))
+            open(mut s, move id, opener, mut cmds)
+        }
+        .Answered(key, status, body) => answered(mut s, key, status, body, mut cmds),
+        .Toggle(key) => {
+            let kept: Vec<str> = []
+            for own in s.detail.open { if own != key { kept.push("$own") } }
+            if kept.len() == s.detail.open.len() { kept.push(move key) }
+            s.detail.open = move kept
+        }
+        .Full => s.detail.full = !s.detail.full,
+        .Show(layer) => {
+            if s.detail.pinned && s.detail.layer == layer { s.detail.drop_layers(); return }
+            s.detail.due += 1u64
+            s.detail.next = layer.clone()
+            s.detail.layer = move layer
+            s.detail.pinned = true
+            cmds.focus(layer_id())
+        }
+        .Over(layer) => plan(mut s.detail, layer, OPENS_MS, mut cmds),
+        .Out => plan(mut s.detail, .None, CLOSES_MS, mut cmds),
+        .Due(at) => if at == s.detail.due && !s.detail.pinned { s.detail.layer = s.detail.next.clone() },
+        .View(attempt, at) => {
+            s.detail.drop_layers()
+            s.detail.viewer = .Some(Viewer { attempt: move attempt, at })
+            s.pieces.scroll(VIEWER, nf.page.scroller.Offset {})
+            cmds.focus(viewer_id().child("head").child("zoom").child("hit"))
+        }
+        .Step(by) => step(mut s, by),
+        .Zoom => if s.detail.viewer is .Some(viewer) {
+            s.detail.viewer = .Some(Viewer { attempt: "${viewer.attempt}", at: viewer.at, actual: !viewer.actual })
+            s.pieces.scroll(VIEWER, nf.page.scroller.Offset {})
+        },
+        .Picture(size) => {
+            for i in 0..s.detail.sizes.len() { if s.detail.sizes[i].source == size.source { s.detail.sizes[i] = move size; return } }
+            s.detail.sizes.push(move size)
+        }
+        .Zone(zone) => s.detail.zone = move zone,
+        .Channel(channel) => s.detail.channel = move channel,
+        .Look => nf.page.reject.look(mut s, mut cmds),
     }
 }
 
 /// What `Overlay.TaskDetail` shows.
-pub fn dialog(mut v: ui.View<nf.page.Msg>, s: nf.page.State, t: nf.page.theme.Theme) { let _ = (v.width(), s.screen, t.dark) }
+pub fn dialog(mut v: ui.View<nf.page.Msg>, s: nf.page.State, t: nf.page.theme.Theme) {
+    let .Some(at) = index_of(s, s.detail.task) else {
+        absent(mut v, s, t)
+        return
+    }
+    let .Some(board) = s.board else { return }
+    nf.page.detail_frame.draw(mut v, s, board.tasks[at], t)
+    if s.detail.viewer is .Some(viewer) { nf.page.detail_viewer.draw(mut v, s, board.tasks[at], viewer, t) }
+    if nf.page.reject.is_shown(s) {
+        nf.page.detail_frame.veil(mut v, "over", t.scrim)
+        nf.page.reject.draw(mut v, s, t)
+    }
+}
+
+/// The task is not on the board: because the board is still on its way, or because it never was.
+priv fn absent(mut v: ui.View<nf.page.Msg>, s: nf.page.State, t: nf.page.theme.Theme) {
+    let about = match s.load {
+        .Waiting => "Reading the board…",
+        .Failed(why) => "The board could not be read: $why",
+        .Ready => "This task is not on the board.",
+    }
+    let buttons: Vec<nf.page.dialog.Button> = [nf.page.dialog.Button { text: "$CLOSE", look: .Plain, msg: .Close }]
+    if s.load is .Failed(_) { buttons.push(nf.page.dialog.Button { text: "Retry", look: .Primary, msg: .Retry }) }
+    let frame = nf.page.dialog.Frame { title: "${s.detail.task}", about: "$about", body: 0.0, buttons: move buttons }
+    nf.page.dialog.draw(mut v, frame, t) { mut v => nf.page.controls.gap_h(mut v, "none", 0.0) }
+}
