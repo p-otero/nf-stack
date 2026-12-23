@@ -16,7 +16,7 @@ Package {
         Dep { name: "nf.sources", source: .Path { path: "../sources" }, allow_ffi: true, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
         Dep { name: "nf.usage", source: .Path { path: "../usage" }, allow_ffi: true, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
         Dep { name: "nf.work", source: .Path { path: "../work" }, allow_ffi: true, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
-        Dep { name: "nf.board", source: .Path { path: "../board" }, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+        Dep { name: "nf.board", source: .Path { path: "../board" }, allow_ffi: true, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
         Dep { name: "nf.contracts", source: .Path { path: "../contracts" }, caps: [] }
         Dep { name: "nf.domain", source: .Path { path: "../domain" }, caps: [] }
     ]

@@ -17,10 +17,12 @@ pub fn render_board_snapshot<T: std.Json>(template: str, payload: T) -> str { em
 /// The live page: the same one, pointed at the API `nf serve` answers on.
 pub fn render_board_source<T: std.Json>(template: str, source: T) -> str { embedded(template, data_script("board-source", nf.contracts.encode(source))) }
 
-/// The page an install carries. There is nothing to build it from there, so a missing page or another
-/// file in its place means a broken install.
-pub fn shipped_board_page(path: str) -> str needs { std.sys.Fs } fails { nf.contracts.NfError } {
-    let page = try { read_file(path)? } catch { _ => fail nf_error("board_not_built", "$path cannot be read; reinstall @p.otero/nf-stack") }
-    if !page.contains(BOARD_DATA_MARKER) { fail nf_error("board_not_built", "$path is not an NF Board page; reinstall @p.otero/nf-stack") }
+priv fn read_board_page(path: str, problem: str) -> str needs { std.sys.Fs } fails { nf.contracts.NfError } {
+    let page = try { read_file(path)? } catch { _ => fail nf_error("board_not_built", "$path cannot be read; $problem") }
+    if !page.contains(BOARD_DATA_MARKER) { fail nf_error("board_not_built", "$path is not an NF Board page; $problem") }
     page
 }
+
+/// The page an install carries. There is nothing to build it from there, so a missing page or another
+/// file in its place means a broken install.
+pub fn shipped_board_page(path: str) -> str needs { std.sys.Fs } fails { nf.contracts.NfError } { read_board_page(path, "reinstall @p.otero/nf-stack")? }

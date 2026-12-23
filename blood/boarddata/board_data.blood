@@ -153,8 +153,12 @@ priv fn stage_union(boards: Vec<OpenBoard>) -> Vec<nf.contracts.TaskStage> {
     out
 }
 
-/// The tasks of the selected projects, without the page around them.
-pub fn board_views(cache: BoardCache, options: BoardOptions) -> Vec<nf.contracts.TaskView> needs { BoardReads } fails { nf.contracts.NfError } { board_data(cache, options)?.tasks }
+/// The tasks of the selected projects, without the page around them nor the notices of their decisions.
+pub fn board_views(cache: BoardCache, options: BoardOptions) -> Vec<nf.contracts.TaskView> needs { BoardReads } fails { nf.contracts.NfError } {
+    let tasks = board_data(cache, options)?.tasks
+    for task in mut tasks { task.notice = .None }
+    tasks
+}
 
 priv fn snapshot_ms(at: str) -> i64 needs { std.sys.Clock } fails { nf.contracts.NfError } {
     let .Some(ms) = nf.usage.instant_ms(at) else { fail nf.contracts.NfError { code: "invalid_value", message: "invalid snapshot time '$at'" } }
