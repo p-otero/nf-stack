@@ -1,0 +1,39 @@
+namespace nf.boarddata
+
+/// Where the location of the code is asked: git and GitHub answers, kept or read now.
+pub shareable service Located {
+    fn pull_request(ask: PullRequestAsk) -> Option<PullRequestFact>
+    fn git(root: str, ask: GitAsk) -> GitSays
+}
+
+pub layer Located.Cached(cache: LocationCache): Located needs { Gh, nf.sources.Git, std.sys.Clock } {
+    fn pull_request(ask: PullRequestAsk) -> Option<PullRequestFact> { cache.pull_request(ask) }
+    fn git(root: str, ask: GitAsk) -> GitSays { cache.git(root, ask) }
+}
+
+/// The installed git, except that the quiet questions about `root` are answered by `Located`.
+layer LocatedGit(root: str): nf.sources.Git needs { nf.sources.Git, Located } {
+    fn text_or_none(cwd: str, args: Vec<str>) -> Option<str> {
+        if cwd == root { git_says_text(root, args) } else { nf.sources.Git.text_or_none(cwd, args) }
+    }
+    ..
+}
+
+fn git_says_text(root: str, args: Vec<str>) -> Option<str> needs { Located } {
+    let .Text(text) = Located.git(root, .Text { args: args.clone() }) else { return .None }
+    text
+}
+
+fn git_commit(root: str, name: str) -> Option<str> needs { Located } {
+    let .Text(commit) = Located.git(root, .Ref { name: name.clone() }) else { return .None }
+    commit
+}
+
+fn git_holds(root: str, commit: str, ref_name: str) -> bool needs { Located } {
+    Located.git(root, .Contains { commit: commit.clone(), ref_name: ref_name.clone() }) is .Contains(true)
+}
+
+fn git_first_tag(root: str, pattern: str, commit: str) -> Option<str> needs { Located } {
+    let .Tags(tags) = Located.git(root, .Tags { pattern: pattern.clone(), commit: commit.clone() }) else { return .None }
+    if tags.is_empty() { .None } else { .Some(tags[0].clone()) }
+}

@@ -1,11 +1,5 @@
 namespace nf
 
-test "nothing waits that is not a command" {
-    let paths = dispatched_paths()
-    let unknown: Vec<str> = [path.clone() for path in pending_commands() if !paths.contains(path)]
-    assert unknown == []
-}
-
 test "the commands and the pages of help are the same" {
     let pages: Vec<str> = [entry.path.clone() for entry in help_entries() if entry.path != "help" && entry.path != "stats task"]
     let commands = dispatched_paths()

@@ -1,26 +1,29 @@
 /**
- * Sends the same raw requests to the TypeScript server and to the Blood one, over the same invented
- * board, and compares status, headers and body.
+ * Asks the TypeScript server and the Blood one the same things over two copies of an invented home, and
+ * compares status, headers, bodies, database rows and what each asked of a fake `gh` and `t3`.
  *
- *   node blood/board/fixtures/compare.mjs <dev executable> [--all]
+ *   node blood/board/fixtures/compare.mjs <nf executable> [--all] [--known] [--only wire|data] [--reads <text>] [--home <folder>]
+ *
+ * `--known` prints the differences that are expected. `--home` keeps the invented home for the next run. The executable has to lie inside the checkout.
  */
-import { spawn, spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { connect } from "node:net";
+import { spawnSync } from "node:child_process";
+import { cpSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { parseArgs } from "node:util";
+import { DatabaseSync } from "node:sqlite";
 import { gunzipSync } from "node:zlib";
+import { BIN, raw, send, start, stopAll } from "./servers.mjs";
+import { compareData } from "./compare-data.mjs";
 
-const [exe, ...flags] = process.argv.slice(2);
-if (exe === undefined) throw new Error("usage: compare.mjs <dev executable> [--all]");
-const ROOT = resolve(import.meta.dirname, "../../..");
-const BIN = join(ROOT, "packages/cli/bin/nf.js");
+const { values: flags, positionals } = parseArgs({ allowPositionals: true, options: { all: { type: "boolean" }, known: { type: "boolean" }, only: { type: "string" }, reads: { type: "string" }, home: { type: "string" } } });
+if (positionals.length !== 1) throw new Error("usage: compare.mjs <nf executable> [--all] [--known] [--only wire|data] [--reads <text>] [--home <folder>]");
+const exe = resolve(positionals[0]);
 const dir = realpathSync(mkdtempSync(join(tmpdir(), "nf-compare-")));
 const home = join(dir, "home");
 const bloodHome = join(dir, "blood");
 const cwd = join(dir, "repo");
-for (const path of [home, bloodHome, cwd]) mkdirSync(path);
+for (const path of [home, cwd]) mkdirSync(path);
 const env = {
   ...process.env,
   NF_HOME: home,
@@ -39,75 +42,6 @@ const run = (command, args) => {
   return done.stdout.trim();
 };
 const nf = (...args) => run(process.execPath, [BIN, ...args]);
-
-const children = [];
-function start(command, args, extra) {
-  const child = spawn(command, args, { cwd, env: { ...env, ...extra }, stdio: ["ignore", "pipe", "inherit"] });
-  children.push(child);
-  return new Promise((found, reject) => {
-    let out = "";
-    child.stdout.setEncoding("utf8").on("data", (chunk) => {
-      out += chunk;
-      const port = /http:\/\/localhost:(\d+)\//.exec(out)?.[1];
-      if (port !== undefined) found(Number(port));
-    });
-    child.once("exit", () => reject(new Error(`the server ended: ${out}`)));
-  });
-}
-
-/** Sends bytes and reads one answer; `status` 0 when the server closed without one. */
-function send(port, bytes, headOnly) {
-  return new Promise((done) => {
-    const socket = connect(port, "127.0.0.1");
-    let got = Buffer.alloc(0);
-    const finish = (closed) => {
-      const answer = parse(got, closed, headOnly);
-      if (answer === null) return;
-      socket.destroy();
-      done(answer);
-    };
-    socket.setTimeout(3_000, () => {
-      socket.destroy();
-      done({ status: -1, headers: {}, body: Buffer.alloc(0) });
-    });
-    socket.on("data", (chunk) => {
-      got = Buffer.concat([got, chunk]);
-      finish(false);
-    });
-    socket.on("error", () => undefined);
-    socket.on("close", () => finish(true));
-    socket.write(bytes);
-  });
-}
-
-function parse(got, closed, headOnly) {
-  const none = { status: 0, headers: {}, body: Buffer.alloc(0) };
-  const end = got.indexOf("\r\n\r\n");
-  if (end < 0) return closed ? none : null;
-  const [first, ...lines] = got.subarray(0, end).toString("latin1").split("\r\n");
-  const headers = {};
-  for (const line of lines) {
-    const at = line.indexOf(":");
-    const name = line.slice(0, at).toLowerCase();
-    const value = line.slice(at + 1).trim();
-    headers[name] = headers[name] === undefined ? value : `${headers[name]} & ${value}`;
-  }
-  const status = Number(first.split(" ")[1]);
-  let body = got.subarray(end + 4);
-  if (headOnly || status === 304 || status === 204) {
-    // Wait a moment longer would hide a body that must not be there, so it is compared as it came.
-    return { status, headers, body };
-  }
-  const length = headers["content-length"];
-  if (length === undefined) {
-    if (!closed) return null;
-  } else if (body.length < Number(length)) {
-    return closed ? { ...none, status: -2 } : null;
-  } else {
-    body = body.subarray(0, Number(length));
-  }
-  return { status, headers, body };
-}
 
 /** Headers of the connection, not of the answer. */
 const CONNECTION = ["date", "connection", "keep-alive"];
@@ -142,22 +76,6 @@ function comparable(answer, server, look) {
   text = text.replace(server.token, "TOKEN");
   text = text.replaceAll(String(server.port), "PORT");
   return JSON.stringify({ status: answer.status, headers: Object.fromEntries(Object.entries(headers).toSorted()), body: text });
-}
-
-const CRLF = "\r\n";
-/** A request with `{PORT}` and `{TOKEN}` where a server's own go. */
-function raw(method, path, headers = {}, text = "", options = {}) {
-  const body = Buffer.from(text, "utf8").toString("latin1");
-  const lines = [`${method} ${path} HTTP/1.1`];
-  const all = { Host: "127.0.0.1:{PORT}", ...headers };
-  for (const [name, value] of Object.entries(all)) {
-    if (value === null) continue;
-    for (const one of Array.isArray(value) ? value : [value]) lines.push(`${name}: ${one}`);
-  }
-  if (options.chunked) lines.push("Transfer-Encoding: chunked");
-  else if (body !== "" || options.length) lines.push(`Content-Length: ${String(options.length ?? body.length)}`);
-  const sent = options.chunked && body !== "" ? `${body.length.toString(16)}${CRLF}${body}${CRLF}0${CRLF}${CRLF}` : options.chunked ? `0${CRLF}${CRLF}` : body;
-  return `${lines.join(CRLF)}${CRLF}${CRLF}${sent}`;
 }
 
 function table(attachment, missing) {
@@ -234,7 +152,7 @@ function table(attachment, missing) {
 
 const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
 
-try {
+async function compareWire() {
   run("git", ["init", "-q", "-b", "main"]);
   nf("init", "--prefix", "BX");
   nf("task", "add", "--title", "A jardín <b>", "--goal", "g", "--acceptance", "a");
@@ -244,31 +162,21 @@ try {
     writeFileSync(join(cwd, `${theme}.png`), Buffer.concat([PNG, Buffer.from(theme)]));
     nf("attempt", "attach", "BX-001-A1", "--file", `${theme}.png`, "--kind", "screenshot", "--theme", theme, "--name", "board");
   }
-  const { DatabaseSync } = await import("node:sqlite");
-  const db = new DatabaseSync(join(home, "nf.db"));
-  const [light, dark] = db.prepare("SELECT id, path, sha256 FROM attempt_attachments ORDER BY id").all();
-  const project = db.prepare("SELECT id, prefix FROM projects").get();
-  db.close();
-  rmSync(dark.path);
-
-  const ts = { port: await start(process.execPath, [BIN, "serve", "--port", "0"]) };
-  const fetchText = (server, path) => fetch(`http://127.0.0.1:${String(server.port)}${path}`).then((response) => response.text());
-  let body = await fetchText(ts, "/api/board");
-  // The first telemetry pass writes the store; the fixture is taken once it has.
-  for (let i = 0; i < 40 && JSON.parse(body).sync?.lastRunAt == null; i += 1) {
-    await new Promise((resume) => setTimeout(resume, 100));
-    body = await fetchText(ts, "/api/board");
+  cpSync(home, bloodHome, { recursive: true });
+  let light;
+  let dark;
+  for (const own of [home, bloodHome]) {
+    const db = new DatabaseSync(join(own, "nf.db"));
+    db.prepare("UPDATE attempt_attachments SET path = replace(path, ?, ?)").run(home, own);
+    [light, dark] = db.prepare("SELECT id, path FROM attempt_attachments ORDER BY id").all();
+    db.close();
+    rmSync(dark.path);
   }
-  const projectBody = await fetchText(ts, "/api/board?project=BX");
-  const fixture = join(dir, "fixture.json");
-  const page = join(dir, "page.html");
-  writeFileSync(page, readFileSync(join(ROOT, "packages/board/dist/index.html")));
-  writeFileSync(
-    fixture,
-    JSON.stringify({ body, stable: JSON.stringify(stable(JSON.parse(body))), project_body: projectBody, project_stable: JSON.stringify(stable(JSON.parse(projectBody))), projects: [project], tasks: ["BX-001"], waiting: [], attachments: [light, dark].map(({ id, path, sha256 }) => ({ id, path, sha256 })) }),
-  );
-  const attachmentHome = { NF_HOME: home };
-  const blood = { port: await start(resolve(exe), ["serve", "--port", "0"], { ...attachmentHome, NF_DEV_FIXTURE: fixture, NF_DEV_PAGE: page }) };
+  const [ts, blood] = await Promise.all([
+    start(process.execPath, [BIN, "serve", "--port", "0"], { cwd, env }).then((port) => ({ port })),
+    start(exe, ["serve", "--port", "0"], { cwd, env: { ...env, NF_HOME: bloodHome } }).then((port) => ({ port })),
+  ]);
+  const fetchText = (server, path) => fetch(`http://127.0.0.1:${String(server.port)}${path}`).then((response) => response.text());
   for (const server of [ts, blood]) {
     server.token = /"token":"([^"]+)"/.exec(await fetchText(server, "/"))[1];
     server.etags = {};
@@ -310,22 +218,36 @@ try {
   };
   await Promise.all(Array.from({ length: 12 }, worker));
   console.table(groups);
-  console.log(`${String(cases.length)} requests, statuses ${JSON.stringify(statuses)}, page ${createHash("sha256").update(readFileSync(page)).digest("hex").slice(0, 8)}`);
-  for (const { group, name, known: why, left, right } of known) console.log(`known  ${group}: ${name}: ${why}\n   ts    ${left.slice(0, 300)}\n   blood ${right.slice(0, 300)}`);
+  console.log(`${String(cases.length)} requests, statuses ${JSON.stringify(statuses)}`);
+  if (flags.known) for (const { group, name, known: why, left, right } of known) console.log(`known  ${group}: ${name}: ${why}\n   ts    ${left.slice(0, 300)}\n   blood ${right.slice(0, 300)}`);
   if (silent.length > 0) console.log(`no answer from either in three seconds: ${silent.join("; ")}`);
-  const shown = flags.includes("--all") ? different : different.slice(0, 12);
-  for (const { group, name, left, right } of shown) {
-    const at = [...left].findIndex((char, index) => char !== right[index]);
-    const from = Math.max(0, at - 120);
-    console.log(`DIFFERENT ${group}: ${name}\n   ts    ${left.slice(from, from + 300)}\n   blood ${right.slice(from, from + 300)}`);
+  return different;
+}
+
+const started = performance.now();
+const kept = flags.home === undefined ? join(dir, "data") : resolve(flags.home);
+let cleanup;
+try {
+  const [wire, data] = await Promise.all([
+    flags.only === "data" ? [] : compareWire(),
+    flags.only === "wire" ? { counts: {}, different: [] } : compareData(exe, kept, flags.reads),
+  ]);
+  cleanup = data.cleanup;
+  if (flags.only !== "wire") {
+    console.table(data.counts);
+    console.log(`statuses ${JSON.stringify(data.statuses)}`);
   }
-  console.log(`${String(different.length)} unexpected differences`);
+  const different = [...wire, ...data.different];
+  for (const { group, name, left, right } of flags.all ? different : different.slice(0, 12)) {
+    const other = [...right];
+    const at = [...left].findIndex((char, index) => char !== other[index]);
+    const from = Math.max(0, at - 160);
+    console.log(`DIFFERENT ${group}: ${name}\n   ts    ${[...left].slice(from, from + 420).join("")}\n   blood ${[...right].slice(from, from + 420).join("")}`);
+  }
+  console.log(`${String(different.length)} unexpected differences in ${((performance.now() - started) / 1000).toFixed(0)} s`);
   process.exitCode = different.length === 0 ? 0 : 1;
 } finally {
-  await Promise.all(children.map((child) => new Promise((resume) => {
-    if (child.exitCode !== null) return resume();
-    child.once("exit", resume);
-    child.kill();
-  })));
+  await stopAll();
+  cleanup?.();
   rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 }

@@ -171,8 +171,8 @@ priv fn source_text(e: SourceError) -> str {
 @derive(std.Json)
 priv struct SyncReply {
     kind: str,
-    at: str,
     @std.Json(omit_empty: true) result: Option<nf.contracts.SyncResult> = .None,
+    at: str,
     @std.Json(omit_empty: true) reason: Option<str> = .None,
 }
 
@@ -181,7 +181,7 @@ priv fn sync_reply(ask: Ask) -> Reply needs { BoardSource, Errands } {
     Errands.retry_messages()
     match BoardSource.sync() {
         .Failed { message, .. } => reply_error(ask, 500, message),
-        .Ok { at, result } => reply_json(ask, 200, SyncReply { kind: "ok", at: at.clone(), result: .Some(result.clone()) }),
+        .Ok { at, result } => reply_json(ask, 200, SyncReply { kind: "ok", result: .Some(result.clone()), at: at.clone() }),
         .Skipped { at, reason } => reply_json(ask, 200, SyncReply { kind: "skipped", at: at.clone(), reason: .Some(reason.clone()) }),
     }
 }

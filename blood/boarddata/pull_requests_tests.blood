@@ -1,0 +1,74 @@
+namespace nf.boarddata
+
+priv const LIST_CALL: str = "pr list --repo o/demo --state all --limit 100 --json number,url,state,isDraft,baseRefName,headRefName,mergedAt"
+
+priv fn demo() -> Option<nf.domain.GitHubRepository> { nf.domain.github_repository(.Some(REMOTE)) }
+
+priv fn by_href(pulls: PullRequests, number: i64) -> str needs { Gh } { fact_text(pulls.answer(.Href { repository: demo(), href: "$HUB/pull/$number" })) }
+
+priv fn by_head(pulls: PullRequests, branch: str) -> str needs { Gh } { fact_text(pulls.answer(.Head { repository: demo(), branch: branch.clone() })) }
+
+priv fn fact_text(fact: Option<PullRequestFact>) -> str {
+    if fact is .Some(it) { "${it.href} ${nf.contracts.Literal.text(it.state)} ${it.base_branch ?? "-"}" } else { "none" }
+}
+
+test "one query per repository answers every href and branch of it, the newest first" {
+    let fake = std.sync.Shared.new_mutex(GhState { list: listed([pull(9, "MERGED", "feature/y", "main", false), pull(8, "OPEN", "feature/x", "main", true), pull(7, "OPEN", "feature/x", "main", false), pull(3, "CLOSED", "feature/y", "main", false)]) })
+    defer std.sync.Shared.release_mutex(move fake)
+    fake.with_mutex(|mut gh: GhState| -> () { gh.tokens.insert("o", "owner-token") })
+    let pulls = PullRequests.new()
+    defer PullRequests.release(move pulls)
+    provide { FakeGh(fake) } {
+        assert by_href(pulls, 7) == "$HUB/pull/7 open main"
+        assert by_href(pulls, 9) == "$HUB/pull/9 merged main"
+        assert by_head(pulls, "feature/x") == "$HUB/pull/8 draft main"
+        assert by_head(pulls, "feature/y") == "$HUB/pull/9 merged main"
+        assert by_head(pulls, "feature/missing") == "none"
+    }
+    assert asked(fake) == ["--version", "token of o", "$LIST_CALL as owner-token"]
+}
+
+test "an href older than the batch costs one lookup" {
+    let fake = std.sync.Shared.new_mutex(GhState { list: listed([pull(7, "OPEN", "feature/x", "main", false)]), view: .Some("{\"state\":\"MERGED\",\"isDraft\":false,\"baseRefName\":\"release\"}") })
+    defer std.sync.Shared.release_mutex(move fake)
+    let pulls = PullRequests.new()
+    defer PullRequests.release(move pulls)
+    provide { FakeGh(fake) } {
+        assert by_href(pulls, 1) == "$HUB/pull/1 merged release"
+        assert by_href(pulls, 1) == "$HUB/pull/1 merged release"
+        assert by_href(pulls, 7) == "$HUB/pull/7 open main"
+    }
+    assert [call.clone() for call in asked(fake) if call.starts_with("pr ")] == [LIST_CALL.clone(), "pr view $HUB/pull/1 --json state,isDraft,baseRefName"]
+}
+
+test "without gh, an account or a readable answer there are no facts" {
+    let fake = std.sync.Shared.new_mutex(GhState { installed: false, view: .Some("{\"state\":\"OPEN\",\"isDraft\":false,\"baseRefName\":\"main\"}") })
+    defer std.sync.Shared.release_mutex(move fake)
+    provide { FakeGh(fake) } {
+        let nothing = PullRequests.new()
+        assert by_href(nothing, 7) == "none" && by_head(nothing, "feature/x") == "none"
+        PullRequests.release(move nothing)
+        assert asked(fake).is_empty()
+        for list in [Option<str>.None, .Some("not JSON"), .Some("{}"), .Some("[{\"number\":1}]")] {
+            fake.with_mutex(|mut gh: GhState| -> () {
+                gh.installed = true
+                gh.list = list.clone()
+            })
+            let pulls = PullRequests.new()
+            assert by_href(pulls, 7) == "none" && by_head(pulls, "feature/x") == "none"
+            PullRequests.release(move pulls)
+        }
+    }
+    assert [call.clone() for call in asked(fake) if call.starts_with("pr view")].is_empty()
+}
+
+test "a repository that is not on GitHub is never looked up by branch" {
+    let fake = std.sync.Shared.new_mutex(GhState { list: listed([pull(7, "OPEN", "feature/x", "main", false)]) })
+    defer std.sync.Shared.release_mutex(move fake)
+    let pulls = PullRequests.new()
+    defer PullRequests.release(move pulls)
+    provide { FakeGh(fake) } {
+        assert pulls.answer(.Head { repository: nf.domain.github_repository(.Some("https://example.test/o/demo.git")), branch: "feature/x" }) is .None
+    }
+    assert asked(fake).is_empty()
+}

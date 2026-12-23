@@ -18,7 +18,8 @@ pub service Info {
 /// One serialized connection. `free` holds the handle while no transaction is open, so a
 /// transaction owns the connection and every other caller waits for it.
 priv struct Conn {
-    priv db: u64,
+    /// 0 while the connection is closed.
+    priv db: std.sync.Atomic<u64>,
     priv busy_ns: u64,
     priv free: std.sync.Channel<u64>,
     priv tx: std.sync.Atomic<u64>,
@@ -38,7 +39,20 @@ priv fn open_handle(path: str, options: Options) -> u64 needs { Sys } fails { sq
     db
 }
 
-priv fn conn_open(path: str, options: Options) -> Conn needs { Sys } fails { sql.Error } {
+priv fn conn_closed(options: Options) -> Conn {
+    Conn {
+        db: std.sync.Atomic.new<u64>(0),
+        busy_ns: options.busy_ms.to_u64() * 1_000_000,
+        free: std.sync.Channel.new<u64>(1),
+        tx: std.sync.Atomic.new<u64>(0),
+        next: std.sync.Atomic.new<u64>(1),
+    }
+}
+
+priv fn conn_handle(c: Conn) -> u64 { std.sync.Atomic.load(c.db, std.sync.Ordering.Acquire) }
+
+priv fn conn_connect(c: Conn, path: str, options: Options) needs { Sys } fails { sql.Error } {
+    if conn_handle(c) != 0 { return }
     let db = open_handle(path, options)?
     let _ = Sys.busy_timeout(db, options.busy_ms.to_i32())
     if options.journal_wal && !options.read_only {
@@ -48,24 +62,38 @@ priv fn conn_open(path: str, options: Options) -> Conn needs { Sys } fails { sql
             fail e
         }
     }
-    let free = std.sync.Channel.new<u64>(1)
-    let _ = std.sync.Channel.try_send<u64>(free, db)
-    Conn {
-        db,
-        busy_ns: options.busy_ms.to_u64() * 1_000_000,
-        free: move free,
-        tx: std.sync.Atomic.new<u64>(0),
-        next: std.sync.Atomic.new<u64>(1),
+    std.sync.Atomic.store(c.db, db, std.sync.Ordering.Release)
+    let _ = std.sync.Channel.try_send<u64>(c.free, db)
+}
+
+priv fn conn_disconnect(c: Conn) needs { Sys } {
+    let held: Result<u64, sql.Error> = try take(c)
+    if held is .Ok(db) {
+        std.sync.Atomic.store(c.db, 0, std.sync.Ordering.Release)
+        let _ = Sys.close(db)
     }
 }
 
+priv fn conn_open(path: str, options: Options) -> Conn needs { Sys } fails { sql.Error } {
+    let c = conn_closed(options)
+    let opened: Result<(), sql.Error> = try conn_connect(c, path, options)
+    if opened is .Err(e) {
+        let why = e
+        conn_close(move c)
+        fail why
+    }
+    c
+}
+
 priv fn conn_close(move c: Conn) needs { Sys } {
-    let Conn { db, free, .. } = move c
+    let db = conn_handle(c)
+    let Conn { free, .. } = move c
     let _ = std.sync.Channel.into_vec<u64>(move free)
-    let _ = Sys.close(db)
+    if db != 0 { let _ = Sys.close(db) }
 }
 
 priv fn take(c: Conn) -> u64 fails { sql.Error } {
+    if conn_handle(c) == 0 { fail sql.Error.Connection }
     match std.sync.Channel.recv_timeout<u64>(c.free, c.busy_ns) {
         .Ok(db) => db,
         .Err(e) => match e {
@@ -76,7 +104,7 @@ priv fn take(c: Conn) -> u64 fails { sql.Error } {
 }
 
 priv fn give(c: Conn) {
-    let _ = std.sync.Channel.try_send<u64>(c.free, c.db)
+    let _ = std.sync.Channel.try_send<u64>(c.free, conn_handle(c))
 }
 
 priv fn require_tx(c: Conn, tx_id: u64) fails { sql.Error } {
@@ -93,7 +121,7 @@ priv fn conn_run(c: Conn, tx: sql.TxScope, kind: sql.BatchKind, s: str, params: 
         }
         .In(tx_id) => {
             require_tx(c, tx_id)?
-            run_statement(c.db, kind, s, params)?
+            run_statement(conn_handle(c), kind, s, params)?
         }
     }
 }
@@ -132,20 +160,20 @@ priv fn end_tx(c: Conn) {
 
 priv fn conn_commit(c: Conn, tx_id: u64) needs { Sys } fails { sql.Error } {
     require_tx(c, tx_id)?
-    run_script(c.db, "COMMIT")?
+    run_script(conn_handle(c), "COMMIT")?
     end_tx(c)
 }
 
 /// SQLite rolls back by itself on some errors, so an ended transaction is not a failure here.
 priv fn conn_rollback(c: Conn, tx_id: u64) needs { Sys } fails { sql.Error } {
     require_tx(c, tx_id)?
-    let out: Result<(), sql.Error> = if Sys.autocommit(c.db) == 0 { try run_script(c.db, "ROLLBACK") } else { .Ok(()) }
+    let out: Result<(), sql.Error> = if Sys.autocommit(conn_handle(c)) == 0 { try run_script(conn_handle(c), "ROLLBACK") } else { .Ok(()) }
     end_tx(c)
     out?
 }
 
 priv fn conn_message(c: Conn) -> str needs { Sys } {
-    let Option.Some(text) = Sys.error_message(c.db) else { return "" }
+    let Option.Some(text) = Sys.error_message(conn_handle(c)) else { return "" }
     match (try text.to_str()) { .Ok(s) => s, .Err(_) => "" }
 }
 

@@ -69,10 +69,9 @@ priv fn dispatch(command: str, rest: Vec<str>) -> Dispatched fails { UsageError 
 
 priv fn run_command(cli: Cli, path: str, argv: Vec<str>) needs { System } fails { UsageError, ExitStatus, nf.contracts.NfError } {
     match path {
-        "board" => board(argv)?,
-        "serve" => serve(argv)?,
-        "serve status" => serve_status(argv)?,
-        "serve stop" => serve_stop(argv)?,
+        "serve" => serve(cli, argv)?,
+        "serve status" => serve_status(cli, argv)?,
+        "serve stop" => serve_stop(cli, argv)?,
         "policy show" => policy_show(cli, argv)?,
         "policy apply" => policy_apply(cli, argv)?,
         "skills link" => skills_link(cli, argv)?,
@@ -83,6 +82,7 @@ priv fn run_command(cli: Cli, path: str, argv: Vec<str>) needs { System } fails 
             } else {
                 let input = read_input(cli, path, argv)?
                 over_store(cli, path, input)?
+                if keeps_board_on(path) { keep_board_on(cli) }
             }
         },
     }
