@@ -1,0 +1,115 @@
+/// What to copy from a frame's texts, with the spaces and line breaks the page draws between them.
+/// `web/page/text.js` follows the same rules for a selection.
+namespace nf.words
+
+priv const MONO_ADVANCE: f32 = 0.6
+
+/// Where an item is in the window, whatever it is scrolled inside of.
+pub fn TextFrame.place(f: TextFrame, at: u64) -> ui.Rect {
+    let it = f.items[at]
+    let g = f.groups[it.group.to_u64()]
+    ui.Rect.new(it.x + g.x - g.off_x, it.y + g.y - g.off_y, it.w, it.h)
+}
+
+priv fn readable(it: TextItem) -> bool { it.kind == KIND_TEXT && (it.flags & UNSEEN) == 0u8 }
+
+priv fn holds(r: ui.Rect, x: f32, y: f32) -> bool { x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h }
+
+priv fn same_line(a: ui.Rect, b: ui.Rect) -> bool {
+    (a.y + a.h).min(b.y + b.h) - a.y.max(b.y) > 0.5 * a.h.min(b.h)
+}
+
+priv fn TextFrame.words(f: TextFrame, bytes: [u8], at: u64) -> str {
+    let it = f.items[at]
+    let start = it.byte_off.to_u64()
+    if (it.flags & GUTTER) != 0u8 { "" } else { std.text.from_utf8_lossy(bytes[start..start + it.byte_len.to_u64()]) }
+}
+
+/// `b` goes on with the text of `a` because its first word did not fit in the line above.
+priv fn TextFrame.wrapped(f: TextFrame, bytes: [u8], a: u64, b: u64) -> bool {
+    let up = f.items[a]
+    let down = f.items[b]
+    if up.face == nf.page.metrics.MONO || up.box != down.box || up.face != down.face || up.size != down.size { return false }
+    let first = f.place(a)
+    let next = f.place(b)
+    if (first.x - next.x).abs() >= 1.0 || (next.y - first.y - first.h).abs() >= 0.5 * first.h { return false }
+    let word = " "
+    for part in f.words(bytes, b).split(" ") {
+        word.push(part)
+        break
+    }
+    first.w + nf.page.metrics.width(word, up.size, up.face) > up.room + 0.5
+}
+
+/// The first and last items to copy for a point: a whole line of code, or the text there with the
+/// lines it is wrapped in.
+pub fn TextFrame.under(f: TextFrame, bytes: [u8], x: f32, y: f32) -> Option<(u64, u64)> {
+    let hit: Option<u64> = .None
+    for i in 0u64..f.items.len() {
+        let it = f.items[i]
+        let g = f.groups[it.group.to_u64()]
+        if !readable(it) || !holds(ui.Rect.new(g.x, g.y, g.w, g.h), x, y) { continue }
+        let at = f.place(i)
+        let row = ui.Rect.new(at.x, at.y, if it.face == nf.page.metrics.MONO { 1.0e6 } else { at.w }, at.h)
+        if holds(row, x, y) { hit = .Some(i) }
+    }
+    let .Some(found) = hit else { return .None }
+    let first = found
+    let last = found
+    while first > 0u64 && f.joined(bytes, first - 1u64, first) { first -= 1u64 }
+    while last + 1u64 < f.items.len() && f.joined(bytes, last, last + 1u64) { last += 1u64 }
+    .Some((first, last))
+}
+
+priv fn TextFrame.joined(f: TextFrame, bytes: [u8], a: u64, b: u64) -> bool {
+    let left = f.items[a]
+    let right = f.items[b]
+    if !readable(left) || !readable(right) || left.group != right.group { return false }
+    let code = left.face == nf.page.metrics.MONO && right.face == nf.page.metrics.MONO
+    code && left.box == right.box && same_line(f.place(a), f.place(b)) || f.wrapped(bytes, a, b)
+}
+
+/// The texts from one item to another in reading order, whichever comes first.
+pub fn TextFrame.text(f: TextFrame, bytes: [u8], from: u64, to: u64) -> str {
+    let out = ""
+    let last: Option<u64> = .None
+    for i in std.num.min<u64>(from, to)..std.num.max<u64>(from, to) + 1u64 {
+        if !readable(f.items[i]) { continue }
+        if last is .Some(before) { out.push(f.between(bytes, before, i)) }
+        out.push(f.words(bytes, i))
+        last = .Some(i)
+    }
+    out
+}
+
+priv fn TextFrame.between(f: TextFrame, bytes: [u8], a: u64, b: u64) -> str {
+    let first = f.place(a)
+    let next = f.place(b)
+    if !same_line(first, next) || next.x < first.x { return if f.wrapped(bytes, a, b) { " " } else { "\n" } }
+    let left = f.words(bytes, a)
+    let right = f.words(bytes, b)
+    let it = f.items[a]
+    let gap = next.x - first.x - first.w
+    if left == "" || right == "" || left.ends_with(" ") || right.starts_with(" ") { return "" }
+    if it.face == nf.page.metrics.MONO && f.items[b].face == nf.page.metrics.MONO {
+        return " ".repeat((gap.max(0.0) / (MONO_ADVANCE * it.size)).round().to_u64())
+    }
+    if gap < 0.12 * it.size { "" } else { " " }
+}
+
+/// Where those texts are, inside the scroll areas that show them.
+pub fn TextFrame.marks(f: TextFrame, first: u64, last: u64) -> Vec<ui.Rect> {
+    let out: Vec<ui.Rect> = []
+    for i in first..last + 1u64 {
+        let it = f.items[i]
+        if !readable(it) || (it.flags & GUTTER) != 0u8 { continue }
+        let r = f.place(i)
+        let g = f.groups[it.group.to_u64()]
+        let x = r.x.max(g.x)
+        let y = r.y.max(g.y)
+        let w = (r.x + r.w).min(g.x + g.w) - x
+        let h = (r.y + r.h).min(g.y + g.h) - y
+        if w > 0.0 && h > 0.0 { out.push(ui.Rect.new(x, y, w, h)) }
+    }
+    out
+}

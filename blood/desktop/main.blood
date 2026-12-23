@@ -4,11 +4,6 @@ namespace nf.desktop
 @derive(Copy, Eq, Show)
 struct Win {}
 
-priv const FONTS: [(u8, str); 6] = [
-    (16u8, "geist-400.ttf"), (17u8, "geist-500.ttf"), (18u8, "geist-600.ttf"),
-    (19u8, "geist-650.ttf"), (20u8, "geist-mono-400.ttf"), (21u8, "nf-icons.ttf"),
-]
-
 /// Values of the command line's `--name value` pairs.
 priv fn option(name: str) -> Option<str> needs { std.sys.Env } {
     let at: u64 = 0u64
@@ -49,35 +44,97 @@ priv fn window(title: str, w: f32, h: f32, dark: bool, mut sh: ui.app.Shell<Win,
     sh.window_with(Win {}, title, ui.app.WindowSpec {
         kind: .Standard { initial_size: ui.app.Size.new(w, h), min: .Some(ui.app.Size.new(360.0, 480.0)) }
         theme: if dark { .Dark } else { .Light }
-        capacity: 4096u64
     })
+}
+
+/// Loads the pictures the last frame asked for.
+priv fn load_pictures(mut r: ui.app.Runner<Win, nf.page.Msg>, mut f: Frame, folder: str) needs { ui.WindowHost, std.sys.Fs } {
+    if !f.pictures.waiting { return }
+    let _ = r.with_window(Win {}) { mut own => f.pictures.load(folder, mut own) }
+    r.invalidate(Win {})
+}
+
+/// Copies `text`, or what the pointer is over when it is one of the two keys.
+priv fn copy(mut r: ui.app.Runner<Win, nf.page.Msg>, mut f: Frame, text: str) needs { ui.WindowHost } {
+    let copied: Option<str> = .Some("$text")
+    if text == HERE || text == UP_TO {
+        let .Some(info) = r.window(Win {}) else { return }
+        let .Some(at) = r.find_slot(Win {}) else { return }
+        let slot = r.take_slot(at)
+        let .Some(own) = move slot else { return }
+        copied = f.copying.take(own.session.scene, info, text == UP_TO)
+        r.restore_slot(at, move own)
+        f.copying.until_ns = r.now_ns() + SHOWN_NS
+        r.invalidate(Win {})
+    }
+    let .Some(words) = move copied else { return }
+    let _ = r.with_window(Win {}) { mut own =>
+        if own.clipboard_write(words) { let _ = own.a11y_announce("Copied", true) }
+    }
+}
+
+/// Ctrl+C belongs to a field while it has the keyboard, and a copy is shown for a moment.
+priv fn follow_copying(mut r: ui.app.Runner<Win, nf.page.Msg>, mut c: Copying) needs { ui.WindowHost } {
+    let .Some(at) = r.find_slot(Win {}) else { return }
+    let slot = r.take_slot(at)
+    let .Some(own) = move slot else { return }
+    let focused = own.session.scene.focused()
+    let typing = false
+    for i in 0u64..own.session.scene.slab.v.fields.len() {
+        let node = own.session.scene.slab.v.fields[i].node.to_u64()
+        if own.session.scene.slab.v.decl.id[node] == focused { typing = true }
+    }
+    r.restore_slot(at, move own)
+    let over = c.marks.len() > 0u64 && r.now_ns() > c.until_ns
+    if over { c.marks.clear() }
+    if over || typing != c.typing {
+        c.typing = typing
+        r.invalidate(Win {})
+    }
 }
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     let board = option("--board") ?? beside("board.json", "blood/page/fixtures/board.json")
-    let fonts = option("--fonts") ?? beside("fonts", "blood/assets/fonts")
+    let fonts = fonts_folder()
+    let pictures = option("--pictures") ?? "."
     if option("--shots") is .Some(list) {
         let good = false
         provide { ui.WindowHost } { good = shots(list, board, fonts) }
         return if good { 0u8 } else { 1u8 }
     }
+    let theme_key = option("--theme-key") ?? PERSONALIZE
     let state = nf.page.State.open(.Some("TDW"))
     state.scheme = scheme_named(option("--scheme") ?? "")
     let loaded = false
-    provide { ui.WindowHost } {
+    let look_at: u64 = 0u64
+    let f = Frame.open()
+    provide { ui.WindowHost, Registry } {
+        state.system_dark = windows_dark(theme_key)
         let r = ui.app.Runner.open<Win, nf.page.Msg>()
         defer r.close()
+        r.set_idle_wait_ms(THEME_WAIT_MS)
         for (face, file) in FONTS { r.font(face, "$fonts/$file") }
         while r.next(mut state,
             |s, mut sh| window(s.title(), 1440.0, 900.0, s.dark(), mut sh),
-            |_id, s, mut v| nf.page.draw(s, mut v),
+            |_id, s, mut v| f.draw(s, mut v),
             nf.page.on) {
             if !loaded {
                 loaded = true
                 let _ = r.send(mut state, Win {}, board_message(board), nf.page.on)
             }
+            if r.now_ns() >= look_at {
+                look_at = r.now_ns() + THEME_WAIT_MS * 1_000_000u64
+                let dark = windows_dark(theme_key)
+                if dark != state.system_dark { let _ = r.send(mut state, Win {}, .SystemDark(dark), nf.page.on) }
+            }
+            load_pictures(mut r, mut f, pictures)
+            follow_copying(mut r, mut f.copying)
             for effect in state.take_effects() {
                 if effect is .Reload { let _ = r.send(mut state, Win {}, board_message(board), nf.page.on) }
+                if effect is .OpenLink(href) {
+                    if href == HERE || href == UP_TO { copy(mut r, mut f, href) }
+                    if after(href, "copy:") is .Some(text) { copy(mut r, mut f, text) }
+                }
             }
         }
     }
