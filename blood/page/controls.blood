@@ -93,14 +93,20 @@ pub fn Skin.style(k: Skin) -> ui.Style {
     }
 }
 
-/// A row's place in a menu, for its arrow keys.
-@derive(Copy)
+/// A row's place in a menu, for its arrow keys and for the letters that go to an option.
 pub struct Row {
     pub menu: ui.Id
     pub at: u64
     pub count: u64
     /// Left and Right walk it instead of Up and Down.
     pub across: bool = false
+    /// What each row says, and the letters typed so far.
+    pub names: Vec<str> = []
+    pub typed: str = ""
+}
+
+pub fn Row.of(menu: ui.Id, at: u64, names: Vec<str>, typed: str) -> Row {
+    Row { menu, at, count: names.len(), names: [own.clone() for own in names], typed: "$typed" }
 }
 
 /// A press target named `label` with `face` drawn over it. The target's id is `key/hit`.

@@ -1,0 +1,35 @@
+/// The picture of a board that `nf board` saves: it shows and copies, and has no server to ask.
+namespace nf.page.tests
+
+fn Desk.picture(width: f32) -> Desk {
+    let d = Desk { w: ui.Scene.open<nf.page.Msg>(4096u64, width, 4000.0), s: nf.page.State.open(.None), sh: ui.FakeShell {} }
+    d.w.prefer(.Instant)
+    d.s.freeze()
+    d.send(.Load(board()))
+    move d
+}
+
+/// Everything the page says to a reader.
+fn Desk.words(d: Desk) -> str { std.text.from_utf8_lossy(d.w.a11y.curr.bytes[0u64..d.w.a11y.curr.bytes.len()]) }
+
+test "the picture of a board has no Git, no project menu and nothing that writes" {
+    for width in [1440.0f32, 390.0f32] {
+        let d = Desk.picture(width)
+        let words = d.words()
+        for absent in ["Git", "Project: ", "Approve TDW-005", "Reject TDW-005"] { assert !words.contains(absent) }
+        for there in ["All projects", "Snapshot"] { assert words.contains(there) }
+        if width > 768.0 { assert words.contains("Copy nf task accept TDW-005") }
+        d.send(.Go(.Git))
+        assert d.s.screen is .Tasks
+        d.send(.Project(.Some("TDW")))
+        assert d.s.project is .None
+    }
+}
+
+test "the palette of a picture offers its screens and no projects" {
+    let d = Desk.picture(1440.0)
+    d.key(.Char { ch: 'k' }, ui.Mods { cmd: true })
+    let words = d.words()
+    assert words.contains("Telemetry")
+    assert !words.contains("Lumen Notes")
+}

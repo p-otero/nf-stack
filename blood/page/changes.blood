@@ -121,6 +121,15 @@ priv fn settle(mut s: nf.page.State, again: bool) {
     fill(mut s)
 }
 
+priv fn read_again(mut s: nf.page.State) {
+    let paths = s.git.task.reads.poll(s.now_ms)
+    ask(mut s, paths)
+    settle(mut s, false)
+}
+
+/// The page is in view again.
+pub fn seen(mut s: nf.page.State) { if s.git.task.live && s.git.task.task != "" { read_again(mut s) } }
+
 priv fn State.stamp(g: State, href: str) -> str {
     let at = g.reads.find(href) ?? return "$href#"
     "$href#${g.reads.reads[at].turn}"
@@ -191,9 +200,7 @@ pub fn on(mut s: nf.page.State, move act: Act, mut cmds: ui.Cmds<nf.page.Msg>) {
         .Poll(turn) => {
             if turn != s.git.task.turn || s.git.task.task == "" { return }
             if s.overlay is .None { hide(mut s); return }
-            let paths = s.git.task.reads.poll(s.now_ms)
-            ask(mut s, paths)
-            settle(mut s, false)
+            if !s.hidden { read_again(mut s) }
             arm(turn, mut cmds)
         }
         .History => visit(mut s, .None, mut cmds),

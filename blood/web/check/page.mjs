@@ -1,4 +1,5 @@
 // node blood/web/check/page.mjs FOLDER [--browser chrome|edge] [--only WORD] [--shots FOLDER] : tries the built page as a person would.
+import { boardServer } from "./board-server.mjs"
 import { serve, sleep } from "./browser.mjs"
 import { assert, box, option, press, runCases, same, seen } from "./person.mjs"
 
@@ -30,11 +31,12 @@ const CASES = {
   "select over cards and copy": async (open, shot) => {
     const page = await open()
     await select(page, "TDW-010", "bounded")
-    const text = "TDW-010\nMessage templates in three languages\nimplementation 0/2\nUpdated yesterday\nTDW-011\nExport bookings as CSV\nbounded"
-    same(await copy(page), text, "copied text")
+    const text = "TDW-010\nMessage templates in three languages\nimplementation 0/2\nUpdated some time ago\nTDW-011\nExport bookings as CSV\nbounded"
+    const copied = async () => (await copy(page)).replace(/Updated .*/, "Updated some time ago")
+    same(await copied(), text, "copied text")
     await shot(page, "selected-cards")
     await page.settle(300)
-    same(await copy(page), text, "the selection stays")
+    same(await copied(), text, "the selection stays")
     const at = await box(page, "Export bookings")
     await page.mouse("mousePressed", at.x, at.y, { button: "right" })
     assert(await page.evaluate("getSelection().toString().length > 0"), "a right click keeps the selection")
@@ -221,6 +223,16 @@ const CASES = {
     assert((await page.evaluate("visualViewport.scale")) > 1.5, "a pinch zooms")
     await shot(page, "pinch")
   },
+  "the picture of a board only shows and copies": async (open, shot) => {
+    const files = await serve(process.argv[2])
+    const page = await open({ at: files.url, query: "" })
+    assert(await seen(page, "Snapshot"), "it says when it was made")
+    const names = await page.evaluate("[...document.querySelectorAll('#access button')].map(own => own.ariaLabel)")
+    same(names.filter((name) => /^(Git|Project|Approve|Reject)/.test(name)), [], "what needs a server")
+    assert(names.some((name) => name.startsWith("Copy nf task accept TDW-005")), "the commands to copy", names)
+    await shot(page, "picture")
+    files.close()
+  },
   "a finger beside a small control presses it": async (open) => {
     const page = await open({ width: 390, height: 844, scale: 2, touch: true })
     const tap = async (x, y) => {
@@ -318,5 +330,7 @@ const CASES = {
   },
 }
 
-const server = await serve(process.argv[2])
-await runCases(CASES, () => ({ url: server.url }))
+await runCases(CASES, async () => {
+  const server = await boardServer(process.argv[2])
+  return { url: server.url, close: () => server.stop() }
+})

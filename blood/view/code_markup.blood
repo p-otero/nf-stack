@@ -1,0 +1,181 @@
+namespace nf.view
+
+/// What an HTML page is in the middle of when a line ends.
+@derive(Eq, Copy)
+priv enum MarkupPart { Text, Tag, Comment, Notice, Declaration, Script, Style }
+
+priv struct MarkupContext {
+    part: MarkupPart = .Text,
+    /// The tag being written.
+    tag: str = "",
+    /// The quote of an attribute's value that has not closed.
+    quote: u8 = 0,
+    /// An attribute's value comes next.
+    value: bool = false,
+    style: StyleContext = StyleContext {},
+    script: ScriptContext = ScriptContext { tags: false, types: false },
+    lexer: syntax.Lexer = syntax.start("js"),
+}
+
+priv fn is_tag_byte(c: u8) -> bool { is_word_byte(c) || c == '-' || c == ':' || c == '.' }
+
+priv fn stands_at(line: str, at: u64, what: str) -> bool {
+    if at + what.len() > line.len() { return false }
+    for i in 0..what.len() { if line.byte(at + i) != what.byte(i) { return false } }
+    true
+}
+
+priv fn find_from(line: str, from: u64, what: str) -> Option<u64> {
+    for at in from..line.len() { if stands_at(line, at, what) { return .Some(at) } }
+    .None
+}
+
+/// Past the first `what` from `from`, or the end of the line when it is not there.
+priv fn MarkupContext.until(mut context: MarkupContext, line: str, from: u64, what: str) -> u64 {
+    let .Some(at) = find_from(line, from, what) else { return line.len() }
+    context.part = .Text
+    at + what.len()
+}
+
+priv fn MarkupContext.opened(mut context: MarkupContext, name: str) {
+    context.tag = nf.domain.js_lower(name)
+    context.part = .Tag
+    context.value = false
+}
+
+priv fn MarkupContext.closed(mut context: MarkupContext) {
+    context.part = .Text
+    if context.tag == "script" {
+        context.part = .Script
+        context.script = ScriptContext { tags: false, types: false }
+        context.lexer = syntax.start("js")
+    }
+    if context.tag == "style" {
+        context.part = .Style
+        context.style = StyleContext {}
+    }
+}
+
+/// Text up to the next tag, with its entities.
+priv fn MarkupContext.text(mut context: MarkupContext, line: str, from: u64, mut spans: Vec<CodeSpan>) -> u64 {
+    let at = from
+    while at < line.len() {
+        let c = line.byte(at)
+        if c == '&' {
+            if entity_end(line, at) is .Some(end) {
+                push_span(mut spans, at, end, .Some(.String))
+                at = end
+                continue
+            }
+        }
+        if c != '<' {
+            at += 1
+            continue
+        }
+        if stands_at(line, at, "<!--") {
+            context.part = .Comment
+            return at
+        }
+        if stands_at(line, at, "<!") {
+            context.part = .Notice
+            return at
+        }
+        if stands_at(line, at, "<?") {
+            context.part = .Declaration
+            return at
+        }
+        let start = if stands_at(line, at, "</") { at + 2 } else { at + 1 }
+        if !is_letter(byte_at(line, start)) {
+            at += 1
+            continue
+        }
+        let end = start
+        while end < line.len() && is_tag_byte(line.byte(end)) { end += 1 }
+        push_span(mut spans, at, end, .Some(.Tag))
+        context.opened(if start == at + 2 { "" } else { "${line[start..end]}" })
+        return end
+    }
+    at
+}
+
+/// Past the `;` of the entity at `from`, when there is one.
+priv fn entity_end(line: str, from: u64) -> Option<u64> {
+    let end = from + 1
+    if byte_at(line, end) == '#' { end += 1 }
+    let start = end
+    while end < line.len() && is_word_byte(line.byte(end)) && line.byte(end) < 0x80 && line.byte(end) != '_' { end += 1 }
+    if end > start && byte_at(line, end) == ';' { .Some(end + 1) } else { .None }
+}
+
+/// One piece of a tag: an attribute, its value or the end.
+priv fn MarkupContext.piece(mut context: MarkupContext, line: str, at: u64, mut spans: Vec<CodeSpan>) -> u64 {
+    let c = line.byte(at)
+    if context.quote != 0 || context.value && (c == '"' || c == '\'') {
+        let quote = if context.quote != 0 { context.quote } else { c }
+        let end = if context.quote != 0 { at } else { at + 1 }
+        while end < line.len() && line.byte(end) != quote { end += 1 }
+        context.quote = if end < line.len() { 0 } else { quote }
+        context.value = context.quote != 0
+        end = if end < line.len() { end + 1 } else { end }
+        push_span(mut spans, at, end, .Some(.String))
+        return end
+    }
+    if c <= ' ' { return at + 1 }
+    if c == '>' || c == '/' && byte_at(line, at + 1) == '>' {
+        let end = if c == '>' { at + 1 } else { at + 2 }
+        push_span(mut spans, at, end, .Some(.Tag))
+        context.closed()
+        return end
+    }
+    if c == '=' {
+        push_span(mut spans, at, at + 1, .Some(.Punctuation))
+        context.value = true
+        return at + 1
+    }
+    let end = at + 1
+    while end < line.len() && line.byte(end) > ' ' && line.byte(end) != '>' && (context.value || line.byte(end) != '=' && line.byte(end) != '/') { end += 1 }
+    push_span(mut spans, at, end, .Some(if context.value { .String } else { .Property }))
+    context.value = false
+    end
+}
+
+/// The part of the line that is a script or a style sheet.
+priv fn MarkupContext.inner(mut context: MarkupContext, line: str, from: u64, mut spans: Vec<CodeSpan>) -> u64 {
+    let end = find_from(line, from, if context.part == .Script { "</script" } else { "</style" })
+    let to = end ?? line.len()
+    let piece = "${line[from..to]}"
+    if context.part == .Style { colour_style(mut context.style, piece, from, mut spans) } else {
+        let found: Vec<syntax.Span> = []
+        syntax.lex_line(mut context.lexer, piece, mut found)
+        let held: Vec<CodeSpan> = []
+        colour_script(mut context.script, piece, found, mut held)
+        for own in held { push_span(mut spans, own.from + from, own.to + from, .Some(own.tone)) }
+    }
+    if end is .Some(_) { context.part = .Text }
+    to
+}
+
+priv fn colour_markup(mut context: MarkupContext, line: str, mut spans: Vec<CodeSpan>) {
+    let at: u64 = 0
+    if line == "" && (context.part == .Script || context.part == .Style) { let _ = context.inner(line, 0, mut spans) }
+    while at < line.len() {
+        let from = at
+        match context.part {
+            .Text => at = context.text(line, at, mut spans),
+            .Tag => at = context.piece(line, at, mut spans),
+            .Script | .Style => at = context.inner(line, at, mut spans),
+            .Comment => {
+                at = context.until(line, at, "-->")
+                push_span(mut spans, from, at, .Some(.Comment))
+            }
+            .Notice => {
+                at = context.until(line, at, ">")
+                push_span(mut spans, from, at, .Some(.Comment))
+            }
+            .Declaration => {
+                at = context.until(line, at, "?>")
+                push_span(mut spans, from, at, .Some(.Punctuation))
+            }
+        }
+    }
+}

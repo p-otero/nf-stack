@@ -374,3 +374,43 @@ test "a history of thousands of commits draws only what is in sight, and asks fo
     assert asks.len() == 1u64
     assert asks[0] is .Call { path, .. } && path.contains("cursor=p9")
 }
+
+test "letters go to a choice of the open list, and add up until a pause" {
+    let y = Yard.wide()
+    assert y.click(trigger_at("Branch"))
+    y.d.key(.Char { ch: 'f' }, ui.Mods {})
+    assert y.d.w.focused() == choice_of(1u64)
+    y.d.key(.Char { ch: 'e' }, ui.Mods {})
+    assert y.d.w.focused() == choice_of(1u64)
+    assert y.d.s.typed == "fe"
+    y.d.wait(800u64)
+    assert y.d.s.typed == ""
+    y.d.key(.Char { ch: 'm' }, ui.Mods {})
+    assert y.d.w.focused() == choice_of(0u64)
+}
+
+test "the keyboard stays on the picker while the history of another branch comes" {
+    for width in [1440.0f32, 390.0f32] {
+        let y = Yard.open(width, 844.0, false, [], [])
+        let place = history_at(width > 768.0).child("head").child("scope")
+        let pickers = (if width > 768.0 { place.child("pick") } else { place }).child("pickers")
+        let trigger = pickers.child("line").child("Branch").child("hit")
+        assert y.click(trigger)
+        y.held = ["/log?"]
+        assert y.click(pickers.child("drop").child("hang").child("menu").child("git-options").child("across").child("rows").child("item1").child("hit"))
+        assert y.d.w.rect_of(commit_at(width > 768.0, TOP)) is .None
+        assert y.d.w.focused() == trigger
+        assert y.d.told(trigger)
+    }
+}
+
+test "a finger gets rows of 44 pixels" {
+    let y = Yard.wide()
+    y.d.s.touch = true
+    y.d.w.invalidate()
+    y.d.show()
+    let .Some(row) = y.d.w.rect_of(commit_at(true, TOP)) else { assert false; return }
+    assert row.h == 44.0
+    let .Some(item) = y.d.w.rect_of(ui.key("nf").child("shell").child("sidebar").child("inside").child("screens").child("nav").child("Work").child("items").child("Inbox")) else { assert false; return }
+    assert item.h == 44.0
+}

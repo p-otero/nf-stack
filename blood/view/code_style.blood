@@ -1,0 +1,229 @@
+namespace nf.view
+
+/// What part of a style sheet the words stand in.
+@derive(Eq, Copy)
+priv enum StylePart { Selector, Rule, Name, Value }
+
+/// A style sheet read line by line.
+priv struct StyleContext {
+    part: StylePart = .Selector,
+    /// The statement is about to begin.
+    fresh: bool = true,
+    comment: bool = false,
+    /// The rule being written, without its `@`.
+    rule: str = "",
+    /// The open blocks, by the rule that opened each.
+    blocks: Vec<str> = [],
+    /// The open brackets of the statement: `(`, `[`, or `:` after a colon inside them.
+    open: Vec<u8> = [],
+}
+
+priv fn is_style_word(c: u8) -> bool { is_word_byte(c) && c != '$' || c == '-' }
+
+priv fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+priv fn byte_at(line: str, at: u64) -> u8 { if at < line.len() { line.byte(at) } else { 0 } }
+
+priv fn style_word_end(line: str, from: u64) -> u64 {
+    let end = from
+    while end < line.len() && is_style_word(line.byte(end)) { end += 1 }
+    end
+}
+
+/// Past the closing quote of what opens at `from`, or the end of the line.
+priv fn quoted_end(line: str, from: u64) -> u64 {
+    let quote = line.byte(from)
+    let end = from + 1
+    while end < line.len() && line.byte(end) != quote { end += if line.byte(end) == '\\' { 2 } else { 1 } }
+    if end + 1 < line.len() { end + 1 } else { line.len() }
+}
+
+priv fn starts_number(line: str, at: u64) -> bool {
+    let c = line.byte(at)
+    let next = if c == '-' || c == '+' { at + 1 } else { at }
+    let first = byte_at(line, next)
+    is_digit(first) || first == '.' && is_digit(byte_at(line, next + 1))
+}
+
+priv fn number_end(line: str, from: u64) -> u64 {
+    let end = from + 1
+    while end < line.len() && (is_style_word(line.byte(end)) || line.byte(end) == '.' || line.byte(end) == '%') { end += 1 }
+    end
+}
+
+/// Whether the statement at `from` is a declaration: it reaches its end before a block opens.
+priv fn is_declaration(line: str, from: u64) -> bool {
+    let at = from
+    let colon = false
+    while at < line.len() {
+        let c = line.byte(at)
+        if c == '"' || c == '\'' {
+            at = quoted_end(line, at)
+            continue
+        }
+        if c == '{' { return false }
+        if c == ';' || c == '}' { return colon }
+        if c == ':' && at > from && !colon {
+            colon = true
+            if at + 1 >= line.len() { return true }
+        }
+        at += 1
+    }
+    colon && byte_at(line, style_word_end(line, from)) == ':' && !line.ends_with(",")
+}
+
+priv fn StyleContext.within(context: StyleContext) -> u8 { if context.open.is_empty() { 0 } else { context.open[context.open.len() - 1] } }
+
+priv fn StyleContext.in_frames(context: StyleContext) -> bool { !context.blocks.is_empty() && context.blocks[context.blocks.len() - 1].ends_with("keyframes") }
+
+/// The next statement of the block begins.
+priv fn StyleContext.rest(mut context: StyleContext) {
+    context.fresh = true
+    context.part = .Selector
+    context.rule = ""
+    context.open.clear()
+}
+
+priv fn StyleContext.begin(mut context: StyleContext, line: str, at: u64) {
+    if !context.fresh { return }
+    context.fresh = false
+    if line.byte(at) == '@' {
+        context.part = .Rule
+        context.rule = nf.domain.js_lower("${line[at + 1..style_word_end(line, at + 1)]}")
+    } else if !context.blocks.is_empty() && is_declaration(line, at) { context.part = .Name } else { context.part = .Selector }
+}
+
+priv fn StyleContext.rule_word(context: StyleContext, word: str, next: u8) -> CodeTone {
+    match context.within() {
+        '(' => if next == ':' { return .Property },
+        ':' => return .Number,
+        _ => {},
+    }
+    if word == "and" || word == "or" { return .Punctuation }
+    if context.rule.ends_with("keyframes") { return .Function }
+    if context.rule == "namespace" { return .Type }
+    .Keyword
+}
+
+priv fn StyleContext.selector_word(context: StyleContext, line: str, from: u64, word: str) -> CodeTone {
+    let before: u8 = if from > 0 { line.byte(from - 1) } else { 0 }
+    if before == '.' || before == ':' { return .Type }
+    if context.in_frames() { return .Keyword }
+    match context.within() {
+        '[' => {
+            if before == '=' { return .Number }
+            if before == '[' || before == '|' { return .Property }
+            .Keyword
+        }
+        _ => .Tag,
+    }
+}
+
+priv fn StyleContext.word(context: StyleContext, line: str, from: u64, end: u64) -> Option<CodeTone> {
+    let word = "${line[from..end]}"
+    let next = byte_at(line, end)
+    if word.starts_with("--") { return .None }
+    match context.part {
+        .Selector => .Some(context.selector_word(line, from, word)),
+        .Rule => .Some(if next == '(' && word != "and" && word != "or" && word != "not" { if word == "url" { .Number } else { .Keyword } } else { context.rule_word(word, next) }),
+        .Name => .Some(.Property),
+        .Value => .Some(if next == '(' && nf.domain.js_lower(word) != "url" { .Keyword } else { .Number }),
+    }
+}
+
+/// The address of a `url(…)` without quotes, which goes to its bracket.
+priv fn bare_address(line: str, from: u64, end: u64) -> Option<(u64, u64)> {
+    if nf.domain.js_lower("${line[from..end]}") != "url" || byte_at(line, end) != '(' { return .None }
+    let start = end + 1
+    while start < line.len() && line.byte(start) <= ' ' { start += 1 }
+    if start >= line.len() || line.byte(start) == '"' || line.byte(start) == '\'' { return .None }
+    let to = start
+    while to < line.len() && line.byte(to) != ')' { to += 1 }
+    .Some((start, to))
+}
+
+/// One mark of punctuation. Gives whether it has a colour.
+priv fn StyleContext.mark(mut context: StyleContext, line: str, at: u64) -> bool {
+    let c = line.byte(at)
+    match c {
+        '{' => {
+            context.blocks.push("${context.rule}")
+            context.rest()
+        }
+        '}' => {
+            if !context.blocks.is_empty() { context.blocks.truncate(context.blocks.len() - 1) }
+            context.rest()
+        }
+        ';' => if context.open.is_empty() { context.rest() },
+        '(' => context.open.push('('),
+        '[' => context.open.push('['),
+        ')' => {
+            while context.within() == ':' { context.open.truncate(context.open.len() - 1) }
+            if !context.open.is_empty() { context.open.truncate(context.open.len() - 1) }
+        }
+        ']' => if !context.open.is_empty() { context.open.truncate(context.open.len() - 1) },
+        ':' => {
+            if context.part == .Name { context.part = .Value }
+            if context.part == .Rule && context.within() == '(' { context.open.push(':') }
+            if context.part == .Selector && (byte_at(line, at + 1) == ':' || at > 0 && line.byte(at - 1) == ':') { return false }
+        }
+        '.' => return false,
+        '+' => if context.part == .Selector { return false },
+        '~' => if byte_at(line, at + 1) != '=' { return false },
+        _ => {},
+    }
+    true
+}
+
+priv fn colour_style(mut context: StyleContext, line: str, offset: u64, mut spans: Vec<CodeSpan>) {
+    let at: u64 = 0
+    while at < line.len() {
+        let c = line.byte(at)
+        if context.comment || c == '/' && byte_at(line, at + 1) == '*' {
+            let end = if context.comment { at } else { at + 2 }
+            while end < line.len() && !(line.byte(end) == '*' && byte_at(line, end + 1) == '/') { end += 1 }
+            context.comment = end >= line.len()
+            end = if context.comment { line.len() } else { end + 2 }
+            push_span(mut spans, at + offset, end + offset, .Some(.Comment))
+            at = end
+            continue
+        }
+        if c <= ' ' {
+            at += 1
+            continue
+        }
+        if c != '}' && c != ';' { context.begin(line, at) }
+        let end = at + 1
+        let tone: Option<CodeTone> = .None
+        if c == '"' || c == '\'' {
+            end = quoted_end(line, at)
+            tone = .Some(.String)
+        } else if c == '@' {
+            end = style_word_end(line, at + 1)
+            tone = .Some(.Keyword)
+        } else if c == '#' {
+            end = style_word_end(line, at + 1)
+            tone = .Some(if context.part == .Selector { .Function } else { .Number })
+        } else if c == '!' {
+            end = style_word_end(line, at + 1)
+            tone = .Some(.Keyword)
+        } else if starts_number(line, at) && !(c == '+' && context.part == .Selector) {
+            end = number_end(line, at)
+            if context.part == .Selector && end + 1 < line.len() && line.byte(end) == '+' && is_digit(line.byte(end + 1)) { end = number_end(line, end) }
+            tone = .Some(.Number)
+        } else if is_style_word(c) && !(c == '-' && !is_style_word(byte_at(line, at + 1))) {
+            end = style_word_end(line, at)
+            tone = context.word(line, at, end)
+            if bare_address(line, at, end) is .Some((from, to)) {
+                push_span(mut spans, at + offset, end + offset, tone)
+                push_span(mut spans, end + offset, end + 1 + offset, .Some(.Punctuation))
+                push_span(mut spans, from + offset, to + offset, .Some(.String))
+                context.open.push('(')
+                at = to
+                continue
+            }
+        } else if context.mark(line, at) { tone = .Some(.Punctuation) }
+        push_span(mut spans, at + offset, end + offset, tone)
+        at = end
+    }
+}

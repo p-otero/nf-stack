@@ -81,6 +81,11 @@ pub enum Msg {
     Pick(i64)
     Run(u64)
     Pan(f32)
+    /// The letters typed so far in an open list, and that no more came.
+    Typed(str)
+    Untyped(u64)
+    /// Whether the page is in view.
+    Seen(bool)
     Piece(pieces.Act)
     All(Vec<Msg>)
     /// A choice kept on an earlier visit, by the names `Ask.Keep` used.
@@ -125,6 +130,10 @@ pub struct State {
     pub picked: u64 = 0u64
     pub effects: Vec<Effect> = []
     pub asks: Vec<Ask> = []
+    pub typed: str = ""
+    typing: u64 = 0u64
+    /// Nobody sees the page: what repeats by itself waits.
+    pub hidden: bool = false
     pub pieces: pieces.State = pieces.State {}
     pub reject: reject.State = reject.State {}
     pub inbox: inbox.State = inbox.State {}
@@ -322,7 +331,7 @@ priv fn by_hand(msg: Msg) -> bool {
         for own in list { if by_hand(own) { return true } }
         return false
     }
-    !(msg is .Piece(_) || msg is .Load(_) || msg is .Fail(_) || msg is .SystemDark(_) || msg is .Clock(_) || msg is .Zone(_) || msg is .Answered(_, _, _) || msg is .Choose(_, _))
+    !(msg is .Piece(_) || msg is .Load(_) || msg is .Fail(_) || msg is .SystemDark(_) || msg is .Clock(_) || msg is .Zone(_) || msg is .Seen(_) || msg is .Untyped(_) || msg is .Answered(_, _, _) || msg is .Choose(_, _))
 }
 
 pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
@@ -369,6 +378,16 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if s.screen is .Git { git.on(mut s, .Opened, mut cmds) }
         }
         .Rail => s.rail = !s.rail,
+        .Typed(text) => {
+            s.typed = move text
+            s.typing += 1u64
+            cmds.after(std.time.millis(typing.PAUSE_MS), .Untyped(s.typing))
+        }
+        .Untyped(at) => if at == s.typing { s.typed = "" },
+        .Seen(seen) => {
+            s.hidden = !seen
+            if seen { changes.seen(mut s) }
+        }
         .Open(overlay, opener, landing) => {
             if s.overlay == overlay { close(mut s, mut cmds); return }
             if s.overlay is .None { s.opener = opener }

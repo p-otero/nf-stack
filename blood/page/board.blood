@@ -94,9 +94,9 @@ priv fn choice_msg(overlay: Overlay, value: Option<str>) -> Msg {
     if overlay is .Profile { .Profile(value.clone()) } else { .Model(value.clone()) }
 }
 
-priv fn option_row(mut v: ui.View<Msg>, row: controls.Row, t: theme.Theme, text: str, picked: bool, w: f32, h: f32, pad: f32, move msg: Msg) {
+priv fn option_row(mut v: ui.View<Msg>, move row: controls.Row, t: theme.Theme, text: str, picked: bool, w: f32, h: f32, pad: f32, move msg: Msg) {
     let flags = ui.SELECTABLE | (if picked { ui.SELECTED } else { 0u8 })
-    controls.menu_row(mut v, "item${row.at}", text, w, h, controls.Skin.ghost(t, t.popover, t.shape.control_at(h)), move msg, flags, .Some(row)) { mut v =>
+    controls.menu_row(mut v, "item${row.at}", text, w, h, controls.Skin.ghost(t, t.popover, t.shape.control_at(h)), move msg, flags, .Some(move row)) { mut v =>
         controls.gap_w(mut v, "lead", pad)
         controls.clipped(mut v, "text", text, 14.0, metrics.REGULAR, t.ink, 20.0, w - 2.0 * pad - 24.0)
         v.spacer("rest", .Fill, .Fixed(1.0))
@@ -123,10 +123,11 @@ priv fn choice(mut v: ui.View<Msg>, s: State, c: Choice, t: theme.Theme, sp: the
                     v.describe(ui.EXPANDED, c.name)
                     v.key(.Escape, ui.Mods {}, .Close)
                     let inner = w - 2.0 - 2.0 * sp.inline
-                    option_row(mut v, controls.Row { menu, at: 0u64, count }, t, c.anyone, picked == 0u64, inner, sp.control_small, sp.item_pad_x, choice_msg(c.overlay, .None))
+                    let names: Vec<str> = ["${c.anyone}"]
+                    for own in c.options { names.push("$own") }
+                    option_row(mut v, controls.Row.of(menu, 0u64, names, s.typed), t, c.anyone, picked == 0u64, inner, sp.control_small, sp.item_pad_x, choice_msg(c.overlay, .None))
                     for i in 0..c.options.len() {
-                        let row = controls.Row { menu, at: i + 1u64, count }
-                        option_row(mut v, row, t, c.options[i], picked == i + 1u64, inner, sp.control_small, sp.item_pad_x, choice_msg(c.overlay, .Some("${c.options[i]}")))
+                        option_row(mut v, controls.Row.of(menu, i + 1u64, names, s.typed), t, c.options[i], picked == i + 1u64, inner, sp.control_small, sp.item_pad_x, choice_msg(c.overlay, .Some("${c.options[i]}")))
                     }
                 }
             }

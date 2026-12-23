@@ -1,0 +1,263 @@
+namespace nf.view
+
+/// Markdown by blocks: a list, a quote, a heading and the head of a table each take one colour, and
+/// only paragraphs and cells have colours inside.
+priv struct Prose {
+    lines: Vec<str>,
+    out: Vec<Vec<CodeSpan>>,
+    at: u64 = 0,
+}
+
+priv fn margin_of(line: str) -> u64 {
+    let at: u64 = 0
+    while at < line.len() && line.byte(at) == ' ' { at += 1 }
+    if byte_at(line, at) == '\t' { at + 4 } else { at }
+}
+
+priv fn is_empty_line(line: str) -> bool {
+    for i in 0..line.len() { if line.byte(i) > ' ' { return false } }
+    true
+}
+
+priv fn first_of(line: str) -> u64 {
+    let at: u64 = 0
+    while at < line.len() && line.byte(at) <= ' ' { at += 1 }
+    at
+}
+
+/// How many times `c` stands from `from` on.
+priv fn run_of(line: str, from: u64, c: u8) -> u64 {
+    let end = from
+    while end < line.len() && line.byte(end) == c { end += 1 }
+    end - from
+}
+
+/// Where the text of a list's item begins, when the line begins one.
+priv fn item_indent(line: str) -> Option<u64> {
+    let at = first_of(line)
+    if at >= line.len() || is_rule(line) { return .None }
+    let c = line.byte(at)
+    let end = at
+    if c == '-' || c == '*' || c == '+' { end = at + 1 } else {
+        while end < line.len() && is_digit(line.byte(end)) { end += 1 }
+        if end == at || end - at > 9 || byte_at(line, end) != '.' && byte_at(line, end) != ')' { return .None }
+        end += 1
+    }
+    if end < line.len() && line.byte(end) != ' ' && line.byte(end) != '\t' { return .None }
+    let text = end
+    while text < line.len() && line.byte(text) == ' ' && text < end + 4 { text += 1 }
+    .Some(if text >= line.len() { end + 1 } else { text })
+}
+
+/// A line of three or more `-`, `*` or `_`.
+priv fn is_rule(line: str) -> bool {
+    let at = first_of(line)
+    let c = byte_at(line, at)
+    if c != '-' && c != '*' && c != '_' || margin_of(line) > 3 { return false }
+    let count: u64 = 0
+    for i in at..line.len() { if line.byte(i) == c { count += 1 } else if line.byte(i) > ' ' { return false } }
+    count > 2
+}
+
+/// The line under a heading written in two lines.
+priv fn is_underline(line: str) -> bool {
+    let at = first_of(line)
+    let c = byte_at(line, at)
+    if c != '=' && c != '-' || margin_of(line) > 3 { return false }
+    is_empty_line("${line[at + run_of(line, at, c)..]}")
+}
+
+priv fn is_heading(line: str) -> bool {
+    let at = first_of(line)
+    let count = run_of(line, at, '#')
+    count > 0 && count < 7 && margin_of(line) < 4 && byte_at(line, at + count) <= ' '
+}
+
+/// The mark that opens a fenced block, and how many it has.
+priv fn fence_of(line: str) -> Option<(u8, u64)> {
+    let at = first_of(line)
+    let c = byte_at(line, at)
+    if c != '`' && c != '~' || margin_of(line) > 3 { return .None }
+    let count = run_of(line, at, c)
+    if count < 3 || c == '`' && find_from(line, at + count, "`") is .Some(_) { return .None }
+    .Some((c, count))
+}
+
+priv fn is_table_rule(line: str) -> bool {
+    if find_from(line, 0, "|") is .None || find_from(line, 0, "-") is .None { return false }
+    for i in 0..line.len() {
+        let c = line.byte(i)
+        if c != '|' && c != '-' && c != ':' && c > ' ' { return false }
+    }
+    true
+}
+
+/// HTML that stands as a block of its own.
+priv fn is_markup(line: str) -> bool {
+    let at = first_of(line)
+    if byte_at(line, at) != '<' || margin_of(line) > 3 { return false }
+    let next = byte_at(line, at + 1)
+    if next == '!' || next == '?' { return true }
+    let from = if next == '/' { at + 2 } else { at + 1 }
+    let end = from
+    while end < line.len() && is_tag_byte(line.byte(end)) && line.byte(end) != ':' { end += 1 }
+    end > from && !is_digit(line.byte(from)) && (end >= line.len() || line.byte(end) <= ' ' || line.byte(end) == '>' || line.byte(end) == '/')
+}
+
+/// Whether the line ends the paragraph before it.
+priv fn breaks(line: str) -> bool {
+    if is_empty_line(line) || is_heading(line) || is_rule(line) || fence_of(line) is .Some(_) { return true }
+    let at = first_of(line)
+    if margin_of(line) > 3 { return false }
+    let c = line.byte(at)
+    if c == '>' { return true }
+    if item_indent(line) is .Some(_) { return !is_empty_line("${line[at + 1..]}") && (!is_digit(c) || c == '1' && !is_digit(byte_at(line, at + 1))) }
+    is_markup(line)
+}
+
+priv fn Prose.line(p: Prose, by: u64) -> str { if p.at + by < p.lines.len() { "${p.lines[p.at + by]}" } else { "" } }
+
+/// The whole line in one colour.
+priv fn Prose.all(mut p: Prose, tone: CodeTone) {
+    let line = p.line(0)
+    let from = first_of(line)
+    push_span(mut p.out[p.at], from, line.len(), .Some(tone))
+    p.at += 1
+}
+
+priv fn Prose.fence(mut p: Prose, mark: u8, count: u64) {
+    let line = p.line(0)
+    let from = first_of(line)
+    push_span(mut p.out[p.at], from, from + count, .Some(.Punctuation))
+    let info = from + count
+    while info < line.len() && line.byte(info) <= ' ' { info += 1 }
+    push_span(mut p.out[p.at], info, line.len(), .Some(.Function))
+    p.at += 1
+    while p.at < p.lines.len() {
+        let own = p.line(0)
+        if fence_of(own) is .Some((c, more)) && c == mark && more >= count && is_empty_line("${own[first_of(own) + more..]}") {
+            p.all(.Punctuation)
+            return
+        }
+        push_span(mut p.out[p.at], 0, own.len(), .Some(.Number))
+        p.at += 1
+    }
+}
+
+/// A list goes on while its lines are inside an item, begin another one or carry on its paragraph.
+priv fn Prose.list(mut p: Prose, first: u64) {
+    let inside = first
+    let blank = false
+    while p.at < p.lines.len() {
+        let line = p.line(0)
+        if is_empty_line(line) {
+            blank = true
+            p.at += 1
+            continue
+        }
+        let item = item_indent(line)
+        if margin_of(line) < inside {
+            if item is .Some(next) && margin_of(line) < 4 { inside = next } else if blank || breaks(line) { return }
+        }
+        blank = false
+        p.all(.Punctuation)
+    }
+}
+
+priv fn Prose.quote(mut p: Prose) {
+    while p.at < p.lines.len() {
+        let line = p.line(0)
+        if is_empty_line(line) || byte_at(line, first_of(line)) != '>' && breaks(line) { return }
+        p.all(.Keyword)
+    }
+}
+
+/// HTML goes on to an empty line, and a comment to its end.
+priv fn Prose.markup(mut p: Prose) {
+    let line = p.line(0)
+    let comment = "${line[first_of(line)..]}".starts_with("<!--")
+    while p.at < p.lines.len() {
+        let own = p.line(0)
+        if comment {
+            let ends = find_from(own, 0, "-->") is .Some(_)
+            p.all(.Comment)
+            if ends { return }
+        } else {
+            if is_empty_line(own) { return }
+            p.at += 1
+        }
+    }
+}
+
+priv fn Prose.table(mut p: Prose) {
+    p.all(.Keyword)
+    p.all(.Punctuation)
+    while p.at < p.lines.len() && !breaks(p.line(0)) {
+        let line = p.line(0)
+        let from: u64 = 0
+        for i in 0..line.len() + 1 {
+            if i < line.len() && (line.byte(i) != '|' || i > 0 && line.byte(i - 1) == '\\') { continue }
+            for own in inline_colours("${line[from..i]}") { push_span(mut p.out[p.at], own.from + from, own.to + from, .Some(own.tone)) }
+            if i < line.len() { push_span(mut p.out[p.at], i, i + 1, .Some(.Punctuation)) }
+            from = i + 1
+        }
+        p.at += 1
+    }
+}
+
+/// `[name]: address "title"`.
+priv fn Prose.reference(mut p: Prose) -> bool {
+    let line = p.line(0)
+    let from = first_of(line)
+    if byte_at(line, from) != '[' || margin_of(line) > 3 { return false }
+    let .Some(end) = find_from(line, from, "]:") else { return false }
+    let at = end + 2
+    while at < line.len() && line.byte(at) <= ' ' { at += 1 }
+    if at >= line.len() { return false }
+    push_span(mut p.out[p.at], from, end + 1, .Some(.Function))
+    push_span(mut p.out[p.at], end + 1, end + 2, .Some(.Punctuation))
+    let to = at
+    while to < line.len() && line.byte(to) > ' ' { to += 1 }
+    push_span(mut p.out[p.at], at, to, .Some(.String))
+    while to < line.len() && line.byte(to) <= ' ' { to += 1 }
+    push_span(mut p.out[p.at], to, line.len(), .Some(.String))
+    p.at += 1
+    true
+}
+
+priv fn Prose.paragraph(mut p: Prose) {
+    let end = p.at + 1
+    while end < p.lines.len() && !(is_underline(p.lines[end]) || breaks(p.lines[end])) { end += 1 }
+    if end < p.lines.len() && is_underline(p.lines[end]) {
+        while p.at <= end { p.all(.Keyword) }
+        return
+    }
+    let text = std.text.join([p.lines[i].clone() for i in p.at..end], "\n")
+    let start: u64 = 0
+    let spans = inline_colours(text)
+    for i in p.at..end {
+        let stop = start + p.lines[i].len()
+        for own in spans {
+            let (from, to) = (if own.from > start { own.from } else { start }, if own.to < stop { own.to } else { stop })
+            if from < to { push_span(mut p.out[i], from - start, to - start, .Some(own.tone)) }
+        }
+        start = stop + 1
+    }
+    p.at = end
+}
+
+priv fn prose_colours(lines: Vec<str>) -> Vec<Vec<CodeSpan>> {
+    let p = Prose { lines: [own.clone() for own in lines], out: [[] for _ in 0..lines.len()] }
+    while p.at < p.lines.len() {
+        let line = p.line(0)
+        if is_empty_line(line) { p.at += 1 } else if margin_of(line) > 3 {
+            push_span(mut p.out[p.at], 0, line.len(), .Some(.Number))
+            p.at += 1
+        } else if fence_of(line) is .Some((mark, count)) { p.fence(mark, count) } else if is_heading(line) { p.all(.Keyword) } else if is_rule(line) {
+            p.all(.Punctuation)
+        } else if item_indent(line) is .Some(inside) { p.list(inside) } else if line.byte(first_of(line)) == '>' { p.quote() } else if is_markup(line) { p.markup() } else if p.at + 1 < p.lines.len() && find_from(line, 0, "|") is .Some(_) && is_table_rule(p.line(1)) {
+            p.table()
+        } else if !p.reference() { p.paragraph() }
+    }
+    move p.out
+}

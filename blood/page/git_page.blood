@@ -300,7 +300,7 @@ priv fn history(mut v: ui.View<nf.page.Msg>, s: nf.page.State, own: Sheet, t: nf
         return
     }
     if reads.pending(own.place.log) {
-        if !own.wide { nf.page.git_panes.history_bones(mut v, t, w, tall, true); return }
+        if !own.wide && branches(s, own).is_empty() { nf.page.git_panes.history_bones(mut v, t, w, tall, true); return }
         v.stack("history", ui.Box { w: .Fixed(w), h: .Fixed(tall) }) { mut v =>
             nf.page.git_panes.history_bones(mut v, t, w, tall, false)
             v.row("head", ui.Box { w: .Fill, h: .Hug, style: v.style(ui.Style { pad: ui.Insets { left: sp.item_pad_x + 1.0, right: 0.0, top: sp.item_pad_y + 1.0, bottom: 0.0 } }) }) { mut v => coming_scope(mut v, s, own, t, w) }
@@ -317,7 +317,11 @@ priv fn history(mut v: ui.View<nf.page.Msg>, s: nf.page.State, own: Sheet, t: nf
 /// Its place is that of the pickers of a history that was read, so that the keyboard stays on them.
 priv fn coming_scope(mut v: ui.View<nf.page.Msg>, s: nf.page.State, own: Sheet, t: nf.page.theme.Theme, w: f32) {
     let sp = t.space
-    v.row("scope", ui.Box { w: .Hug, h: .Hug }) { mut v => pick(mut v, s, own, t, w - 2.0 * sp.item_pad_x, own.w - sp.item_pad_x, t.card, false) }
+    if !own.wide {
+        v.row("scope", ui.Box { w: .Hug, h: .Hug }) { mut v => nf.page.git_pickers.draw(mut v, s, branches(s, own), w - 2.0 * sp.item_pad_x, own.w - sp.item_pad_x, t, t.card) }
+        return
+    }
+    v.row("scope", ui.Box { w: .Hug, h: .Hug }) { mut v => pick(mut v, s, own, t, w - 2.0 * sp.item_pad_x, own.w - sp.item_pad_x, t.card, true) }
 }
 
 priv fn pane(mut v: ui.View<nf.page.Msg>, s: nf.page.State, own: Sheet, t: nf.page.theme.Theme, w: f32, tall: f32) {

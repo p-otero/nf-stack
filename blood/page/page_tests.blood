@@ -182,3 +182,22 @@ test "a click outside an open select only closes it" {
     assert d.s.overlay is .None
     assert d.s.take_effects().is_empty()
 }
+
+test "letters go to an option of a select" {
+    let d = Desk.open(1440.0, 900.0)
+    assert d.click(select("Profile").child("trigger").child("hit"))
+    d.key(.Char { ch: 'i' }, ui.Mods {})
+    assert d.w.focused() == nf.page.item_id(select("Profile").child("drop").child("menu"), 2u64)
+}
+
+test "a button gets the ring of the keyboard, and only the one that has it" {
+    let d = Desk.open(1440.0, 900.0)
+    let own = bar().child("appearance").child("hit")
+    d.w.invalidate()
+    let _ = d.w.step_with(d.s, mut d.sh, ui.OutlineText {}) { s, mut v => nf.page.draw(s, mut v); nf.page.ring(mut v, own) }
+    let ringed: Vec<ui.Id> = []
+    for i in 0u64..d.w.slab.v.decl.style.len() {
+        if d.w.slab.v.decl.styles[d.w.slab.v.decl.style[i].to_u64()].focus_for == own { ringed.push(d.w.slab.v.decl.id[i]) }
+    }
+    assert ringed == [own]
+}

@@ -1,0 +1,201 @@
+namespace nf.view
+
+/// A run of `*`, `_` or `~` that may open or close an emphasis.
+priv struct EmphasisRun {
+    mark: u8,
+    from: u64,
+    to: u64,
+    opens: bool,
+    closes: bool,
+}
+
+priv struct Inline {
+    text: str,
+    at: u64 = 0,
+    out: Vec<CodeSpan> = [],
+    runs: Vec<EmphasisRun> = [],
+    /// The open brackets, from which a link may begin.
+    brackets: Vec<u64> = [],
+}
+
+priv fn is_mark(c: u8) -> bool { c >= '!' && c <= '/' || c >= ':' && c <= '@' || c >= '[' && c <= '`' || c >= '{' && c <= '~' }
+
+priv fn Inline.put(mut l: Inline, to: u64, tone: CodeTone) {
+    if to > l.at { l.out.push(CodeSpan { from: l.at, to, tone }) }
+    l.at = to
+}
+
+/// Code between two runs of the same number of ticks.
+priv fn Inline.code(mut l: Inline) {
+    let count = run_of(l.text, l.at, '`')
+    let end = l.at + count
+    while end < l.text.len() {
+        if l.text.byte(end) != '`' {
+            end += 1
+            continue
+        }
+        let more = run_of(l.text, end, '`')
+        if more == count {
+            l.put(l.at + count, .Punctuation)
+            l.put(end, .Number)
+            l.put(end + count, .Punctuation)
+            return
+        }
+        end += more
+    }
+    l.at += count
+}
+
+/// Past an address in angle brackets, or past a tag.
+priv fn Inline.angle(mut l: Inline) {
+    let end = l.at + 1
+    while end < l.text.len() && l.text.byte(end) != '>' && l.text.byte(end) != '<' { end += 1 }
+    if byte_at(l.text, end) != '>' {
+        l.at += 1
+        return
+    }
+    let inner = "${l.text[l.at + 1..end]}"
+    if inner.starts_with("!--") {
+        let close = find_from(l.text, l.at, "-->")
+        if close is .Some(at) { l.put(at + 3, .Comment) } else { l.at += 1 }
+        return
+    }
+    let address = !inner.contains(" ") && !inner.contains("\n") && (inner.contains(":") || inner.contains("@")) && !inner.starts_with("/")
+    if address {
+        l.put(l.at + 1, .Punctuation)
+        l.put(end, .String)
+        l.put(end + 1, .Punctuation)
+    } else if is_letter(byte_at(inner, 0)) || inner.starts_with("/") { l.at = end + 1 } else { l.at += 1 }
+}
+
+/// Past the `(address "title")` or the `[name]` after a link's text.
+priv fn link_end(text: str, from: u64) -> u64 {
+    let c = byte_at(text, from)
+    if c == '[' {
+        let end = from + 1
+        while end < text.len() && text.byte(end) != ']' && text.byte(end) != '[' { end += 1 }
+        return if byte_at(text, end) == ']' { end + 1 } else { from }
+    }
+    if c != '(' { return from }
+    let depth: u64 = 0
+    let end = from
+    let quote: u8 = 0
+    while end < text.len() {
+        let own = text.byte(end)
+        if quote != 0 { if own == quote { quote = 0 } } else if own == '"' && text.byte(end - 1) <= ' ' { quote = own } else if own == '(' { depth += 1 } else if own == ')' {
+            depth -= 1
+            if depth == 0 { return end + 1 }
+        } else if own == ' ' {
+            let next = end
+            while byte_at(text, next) == ' ' { next += 1 }
+            let after = byte_at(text, next)
+            if after != '"' && after != '\'' && after != '(' && after != ')' { return from }
+        }
+        end += 1
+    }
+    from
+}
+
+priv fn Inline.close(mut l: Inline) {
+    let top = l.brackets.len()
+    if top == 0 {
+        l.at += 1
+        return
+    }
+    let from = l.brackets[top - 1]
+    l.brackets.truncate(top - 1)
+    let end = link_end(l.text, l.at + 1)
+    if end == l.at + 1 && l.at < from + 2 {
+        l.at += 1
+        return
+    }
+    let image = from > 0 && l.text.byte(from - 1) == '!'
+    let start = if image { from - 1 } else { from }
+    l.out = [own for own in l.out if own.from < start]
+    l.runs = [EmphasisRun { ..own } for own in l.runs if own.from < start]
+    l.at = start
+    l.put(end, .String)
+    if !image { l.brackets.clear() }
+}
+
+priv fn count_of(text: str, from: u64, to: u64, c: u8) -> u64 {
+    let out: u64 = 0
+    for i in from..to { if text.byte(i) == c { out += 1 } }
+    out
+}
+
+/// An address that stands by itself.
+priv fn Inline.address(mut l: Inline) -> bool {
+    if l.at > 0 && is_word_byte(l.text.byte(l.at - 1)) { return false }
+    if !stands_at(l.text, l.at, "http://") && !stands_at(l.text, l.at, "https://") && !stands_at(l.text, l.at, "www.") { return false }
+    let end = l.at
+    while end < l.text.len() && l.text.byte(end) > ' ' && l.text.byte(end) != '<' { end += 1 }
+    let more = true
+    while more && end > l.at {
+        let c = l.text.byte(end - 1)
+        let extra = c == ')' && count_of(l.text, l.at, end, '(') < count_of(l.text, l.at, end, ')')
+        more = extra || c == '.' || c == ',' || c == ':' || c == ';' || c == '!' || c == '?' || c == '*' || c == '_' || c == '~' || c == '\'' || c == '"'
+        if more { end -= 1 }
+    }
+    if end < l.at + 5 { return false }
+    l.put(end, .String)
+    true
+}
+
+priv fn Inline.run(mut l: Inline, mark: u8) {
+    let count = run_of(l.text, l.at, mark)
+    let (from, to) = (l.at, l.at + count)
+    l.at = to
+    let before: u8 = if from > 0 { l.text.byte(from - 1) } else { ' ' }
+    let after: u8 = if to < l.text.len() { l.text.byte(to) } else { ' ' }
+    let left = after > ' ' && (!is_mark(after) || before <= ' ' || is_mark(before))
+    let right = before > ' ' && (!is_mark(before) || after <= ' ' || is_mark(after))
+    if mark == '~' {
+        if count == 2 { l.runs.push(EmphasisRun { mark, from, to, opens: left, closes: right }) }
+        return
+    }
+    let word = mark == '_'
+    l.runs.push(EmphasisRun { mark, from, to, opens: left && (!word || !right || is_mark(before)), closes: right && (!word || !left || is_mark(after)) })
+}
+
+/// Pairs the runs and colours the marks of each pair.
+priv fn Inline.pair(mut l: Inline) {
+    for i in 0..l.runs.len() {
+        let more = l.runs[i].closes
+        while more {
+            more = false
+            for back in 0..i {
+                let k = i - 1 - back
+                let (a, b) = (l.runs[k].to - l.runs[k].from, l.runs[i].to - l.runs[i].from)
+                if b == 0 || a == 0 || l.runs[k].mark != l.runs[i].mark || !l.runs[k].opens { continue }
+                if (l.runs[k].closes || l.runs[i].opens) && (a + b) % 3 == 0 && !(a % 3 == 0 && b % 3 == 0) { continue }
+                let use: u64 = if a > 1 && b > 1 { 2 } else { 1 }
+                l.out.push(CodeSpan { from: l.runs[k].to - use, to: l.runs[k].to, tone: .Punctuation })
+                l.out.push(CodeSpan { from: l.runs[i].from, to: l.runs[i].from + use, tone: .Punctuation })
+                l.runs[k].to -= use
+                l.runs[i].from += use
+                for between in k + 1..i { l.runs[between].opens = false }
+                more = true
+                break
+            }
+        }
+    }
+}
+
+/// The colours inside a paragraph or a cell, in order.
+priv fn inline_colours(text: str) -> Vec<CodeSpan> {
+    let l = Inline { text: "$text" }
+    while l.at < text.len() {
+        let c = text.byte(l.at)
+        let next = byte_at(text, l.at + 1)
+        if c == '\\' && next == '\n' { l.put(l.at + 1, .Punctuation) } else if c == '\\' && is_mark(next) { l.put(l.at + 2, .Number) } else if c == '`' { l.code() } else if c == '<' { l.angle() } else if c == '&' {
+            if entity_end(text, l.at) is .Some(end) { l.put(end, .String) } else { l.at += 1 }
+        } else if c == '[' {
+            l.brackets.push(l.at)
+            l.at += 1
+        } else if c == ']' { l.close() } else if c == '*' || c == '_' || c == '~' { l.run(c) } else if (c == 'h' || c == 'w') && l.address() {} else { l.at += 1 }
+    }
+    l.pair()
+    l.out.sort_by(|a, b| a.from.cmp(b.from))
+    move l.out
+}
