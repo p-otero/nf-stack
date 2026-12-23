@@ -20,6 +20,8 @@ pub enum Act {
     Hold(Option<nf.page.scroller.Hold>)
     /// Brings a row into view and gives it the keyboard.
     Land(str, nf.page.scroller.Offset, ui.Id)
+    /// Brings the caret of a text area into view.
+    Follow(str, nf.page.area.Follow)
     Tip(nf.page.tips.Act)
     Copy(str)
     CopyShown(u64)
@@ -66,6 +68,12 @@ pub fn State.scroll(mut s: State, name: str, to: nf.page.scroller.Offset) {
     s.offsets.push(("$name", to))
 }
 
+/// The text area whose words `act` changes, for a screen that keeps them somewhere else too.
+pub fn written_by(act: Act) -> Option<str> {
+    let .Write(name, change) = act else { return .None }
+    if change is .Edit(_) || change is .Break { .Some("$name") } else { .None }
+}
+
 pub fn on(mut s: nf.page.State, move act: Act, mut cmds: ui.Cmds<nf.page.Msg>) {
     match move act {
         .Write(name, change) => {
@@ -84,6 +92,7 @@ pub fn on(mut s: nf.page.State, move act: Act, mut cmds: ui.Cmds<nf.page.Msg>) {
             if name != "" { s.pieces.scroll(name, to) }
             cmds.focus(row)
         }
+        .Follow(name, own) => nf.page.area.follow(mut s, name, own),
         .Tip(change) => s.pieces.tip.on(move change, mut cmds),
         .Copy(text) => {
             s.pieces.copied = "$text"
