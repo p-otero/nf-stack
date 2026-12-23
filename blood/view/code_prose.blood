@@ -135,9 +135,11 @@ priv fn Prose.fence(mut p: Prose, mark: u8, count: u64) {
     p.at += 1
     while p.at < p.lines.len() {
         let own = p.line(0)
-        if fence_of(own) is .Some((c, more)) && c == mark && more >= count && is_empty_line("${own[first_of(own) + more..]}") {
-            p.all(.Punctuation)
-            return
+        if fence_of(own) is .Some((c, more)) {
+            if c == mark && more >= count && is_empty_line("${own[first_of(own) + more..]}") {
+                p.all(.Punctuation)
+                return
+            }
         }
         push_span(mut p.out[p.at], 0, own.len(), .Some(.Number))
         p.at += 1

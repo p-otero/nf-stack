@@ -80,7 +80,7 @@ const CASES = {
     same([sent.headers["content-type"], sent.headers.origin], ["application/json", server.url.slice(0, -1)], "its headers")
     assert(sent.headers["x-nf-board-token"]?.length > 40, "its token")
     assert(task.status === "done" && task.updatedAt !== was, "the server took it", task.status)
-    assert(reads(server) > before, "and the board was read")
+    await until("the board to be read", async () => reads(server) > before, 1000)
   },
   "a rejection keeps its words when the task changed": async (open, server, shot) => {
     const page = await open()

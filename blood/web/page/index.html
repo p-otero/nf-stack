@@ -31,7 +31,7 @@
   :is(#access, #access-overlay) :is(input, textarea)::placeholder { color: #505050; opacity: 1 }
   :root[data-scheme=dark] :is(#access, #access-overlay) :is(input, textarea)::placeholder { color: #b1b1b1 }
   :is(#access, #access-overlay) textarea { overflow: hidden; resize: none; white-space: pre }
-  @media (max-width: 767px) { :is(#access, #access-overlay) :is(input, textarea) { font-size: 16px } }
+  @media (pointer: coarse) { :is(#access, #access-overlay) :is(input, textarea) { font-size: 16px } }
   .words { position: absolute; inset: 0; overflow: clip; contain: strict; color: transparent; forced-color-adjust: none }
   #words-overlay { pointer-events: none }
   #words-overlay > * { pointer-events: auto }
