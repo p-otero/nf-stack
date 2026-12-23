@@ -77,6 +77,7 @@ const list = (d, key, items, at, step) => {
   const lines = [`${pad}${key}:${comment(d, 0.35)}`];
   const inner = at + (d.chance(0.15) ? 0 : step);
   for (const one of items) lines.push(...gap(d, inner), ...blockCandidate(d, one, inner));
+  if (d.chance(0.12)) lines.push(`${" ".repeat(inner + 3)}# hanging`);
   if (d.chance(0.12)) lines.push(`${" ".repeat(inner)}# after the list`);
   return lines;
 };

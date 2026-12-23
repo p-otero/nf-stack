@@ -145,6 +145,7 @@ const apply = (text, change = (proposal) => JSON.stringify(proposal), policy = n
     mkdirSync(home, { recursive: true });
     if (text !== null) writeFileSync(file, text);
     if (made % 9 === 0) writeFileSync(`${file}.bak-20261116T100000Z`, "older");
+    if (made % 18 === 0) writeFileSync(`${file}.bak-20261116T100000Z-2`, "later");
     const proposal = proposalFor(dice(Number(state)), policy ?? { profiles: {} }, file, text === null ? null : hash(text));
     write(join(home, "given.json"), change(proposal, file));
   }
