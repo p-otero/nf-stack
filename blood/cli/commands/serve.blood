@@ -2,31 +2,129 @@ namespace nf
 
 priv const DEFAULT_BOARD_PORT: i64 = 4646
 
-priv fn private_modes() -> Vec<str> { ["on", "off", "status"] }
+/// What the board's server takes from the machine besides what any command may use.
+priv bundle Serving = { System, std.sys.Signals }
 
-priv fn serve(argv: Vec<str>) fails { UsageError, nf.contracts.NfError } {
+/// Whether this process is the server `nf serve --background` leaves behind: it has no console, so
+/// what it says goes to its log.
+priv fn is_background_server(argv: Vec<str>) -> bool {
+    argv.len() > 0 && argv[0] == "serve" && argv.any({ word => word.starts_with("--${nf.board.BACKGROUND_SERVER_FLAG}=") })
+}
+
+/// `nf` and its machine as the board's own commands see them.
+priv fn board_caller(cli: Cli, auto_start: Option<bool>) -> nf.board.Caller needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let cwd = nf.sources.resolve_path(".")
+    nf.board.Caller {
+        home: nf.board.absolute_from(cwd, cli.home),
+        cwd,
+        env: nf.board.read_env(),
+        version: VERSION,
+        program: own_program(),
+        auto_start,
+    }
+}
+
+priv fn write_printed(cli: Cli, printed: nf.board.Printed) needs { std.sys.Stdio } { write_out("${if cli.json { printed.json } else { printed.text }}\n") }
+
+/// What `nf serve` says while it goes on running.
+priv layer Terminal(cli: Cli): nf.board.Announcer needs { std.sys.Stdio } {
+    fn announce(printed: nf.board.Printed) { write_printed(cli, printed) }
+}
+
+priv fn serve_args(argv: Vec<str>) -> Args fails { UsageError } {
     let a = parse(argv, "serve", 0)?
     if a.text("private") is .Some(mode) {
         if a.has("port") || a.flag("background") {
-            fail UsageError {
-                message: "--private takes no --port or --background: it follows the board's port",
-            }
+            fail UsageError { message: "--private takes no --port or --background: it follows the board's port" }
         }
-        if !private_modes().contains(mode) {
-            fail UsageError { message: "--private takes ${std.text.join(private_modes(), "|")}, not '$mode'" }
-        }
+        if nf.board.read_private_mode(mode) is .None { fail UsageError { message: nf.board.bad_private_mode(mode) } }
     } else {
         let _ = port_value(a.text("port"), DEFAULT_BOARD_PORT, 0)?
     }
-    fail not_ported("serve")
+    a
 }
 
-priv fn serve_status(argv: Vec<str>) fails { UsageError, nf.contracts.NfError } {
+/// Serves the store of this home until it is told to end.
+priv fn serve_store(cli: Cli, caller: nf.board.Caller, request: nf.board.ServeRequest, sync_interval_ms: Option<i64>) needs { Serving, nf.board.Announcer, nf.board.Launcher } fails { nf.contracts.NfError } {
+    let store = nf.store.Options { home: cli.home.clone(), keep: nf.sources.backup_keep(), program: caller.program.clone() }
+    let machine = nf.store.machine_id(cli.home)?
+    let prices = price_files(cli.home, true)
+    let t3_state = nf.sources.t3_state_path()
+    let target = nf.usage.SyncTarget { store: store.clone(), machine: machine.clone(), prices: prices.clone(), t3_state: t3_state.clone(), pi_sessions: pi_sessions() }
+    let live = nf.boarddata.LiveBoard.new(nf.boarddata.LiveOptions { store, t3_state, prices, sync_interval_ms })
+    defer nf.boarddata.LiveBoard.release(move live)
+    let locations = nf.boarddata.LocationCache.new(nf.boarddata.LOCATION_TTL_MS)
+    defer nf.boarddata.LocationCache.release(move locations)
+    provide {
+        nf.sources.Git.Installed(nf.sources.read_only_env()),
+        nf.boarddata.Gh.Installed(nf.sources.read_only_env()),
+        nf.sqlite.SharedDb.File(nf.store.db_path(cli.home), nf.store.connection()),
+        nf.store.Records.Live(machine),
+        nf.work.T3Sender.Cli(nf.work.t3_cli()),
+        nf.usage.SyncWork.OfStore(target),
+    } {
+        try {
+            provide { nf.boarddata.Located.Cached(locations), nf.store.Connection.Live } {
+                provide { nf.boarddata.BoardSource.Live(live, locations) } { nf.board.serve_board(caller, request)? }
+            }
+        } catch {
+            nf.contracts.NfError { code, message } => fail nf.contracts.NfError { code, message },
+            e => fail nf.contracts.NfError { code: "serve_failed", message: "$e" },
+        }
+    }
+}
+
+priv fn run_server(cli: Cli, caller: nf.board.Caller, port: i64, move loaded: Option<str>) needs { Serving, nf.board.Announcer, nf.board.Launcher } fails { nf.contracts.NfError } {
+    let template = board_template()?
+    let machine = nf.sources.load_machine_config(cli.home)?
+    serve_store(cli, caller, nf.board.ServeRequest { port, loaded: move loaded, template }, machine.sync_interval_ms)?
+}
+
+priv fn serve(cli: Cli, argv: Vec<str>) needs { System } fails { UsageError, nf.contracts.NfError } {
+    let a = serve_args(argv)?
+    let caller = board_caller(cli, .None)
+    if a.text("private") is .Some(text) && nf.board.read_private_mode(text) is .Some(mode) {
+        write_printed(cli, nf.board.private_command(caller, mode)?)
+        return
+    }
+    let port = port_value(a.text("port"), DEFAULT_BOARD_PORT, 0)?
+    provide { nf.board.Launcher.Processes(caller) } {
+        if a.flag("background") {
+            let asked: Option<i64> = if a.has("port") { .Some(port) } else { .None }
+            if nf.board.start_in_background(caller, asked, a.flag("unless-stopped"))? is .Some(printed) { write_printed(cli, printed) }
+            return
+        }
+        provide { std.sys.Signals.Live } {
+            let loaded = a.text(nf.board.BACKGROUND_SERVER_FLAG)
+            if loaded is .Some(_) {
+                provide { nf.board.Announcer.Log(caller.home) } { run_server(cli, caller, port, move loaded)? }
+            } else {
+                provide { Terminal(cli) } { run_server(cli, caller, port, move loaded)? }
+            }
+        }
+    }
+}
+
+priv fn serve_status(cli: Cli, argv: Vec<str>) needs { System } fails { UsageError, nf.contracts.NfError } {
     let _ = parse(argv, "serve status", 0)?
-    fail not_ported("serve status")
+    let machine = nf.sources.load_machine_config(cli.home)?
+    write_printed(cli, nf.board.board_status(board_caller(cli, machine.serve_auto_start)))
 }
 
-priv fn serve_stop(argv: Vec<str>) fails { UsageError, nf.contracts.NfError } {
+priv fn serve_stop(cli: Cli, argv: Vec<str>) needs { System } fails { UsageError, nf.contracts.NfError } {
     let _ = parse(argv, "serve stop", 0)?
-    fail not_ported("serve stop")
+    write_printed(cli, nf.board.stop_board(board_caller(cli, .None))?)
+}
+
+/// The writes of a coordinator that leave the board running.
+priv fn keeps_board_on(path: str) -> bool {
+    match path { "task add" | "task deliver" | "attempt start" | "coordinator register" => true, _ => false }
+}
+
+/// A configuration that cannot be read never starts a server.
+priv fn keep_board_on(cli: Cli) needs { System } {
+    let machine: Option<nf.sources.ResolvedMachineConfig> = try nf.sources.load_machine_config(cli.home)
+    let auto_start: Option<bool> = if machine is .Some(own) { own.serve_auto_start } else { .Some(false) }
+    let caller = board_caller(cli, auto_start)
+    provide { nf.board.Launcher.Processes(caller) } { nf.board.keep_board_on(caller) }
 }

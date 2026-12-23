@@ -34,6 +34,8 @@ pub enum Act {
     /// A control took the keyboard and `moves` bring it into view, after a moment if it is `late`.
     Look { owner: ui.Id, moves: Vec<nf.page.place.Shift>, late: bool }
     Looked(u64)
+    /// Brings the caret of a text area into view.
+    Follow(str, nf.page.area.Follow)
     Tip(nf.page.tips.Act)
     Copy(str)
     CopyShown(u64)
@@ -105,6 +107,12 @@ pub fn State.settle(mut s: State) {
     s.looks += 1u64
 }
 
+/// The text area whose words `act` changes, for a screen that keeps them somewhere else too.
+pub fn written_by(act: Act) -> Option<str> {
+    let .Write(name, change) = act else { return .None }
+    if change is .Edit(_) || change is .Break { .Some("$name") } else { .None }
+}
+
 pub fn on(mut s: nf.page.State, move act: Act, mut cmds: ui.Cmds<nf.page.Msg>) {
     match move act {
         .Write(name, change) => {
@@ -142,6 +150,7 @@ pub fn on(mut s: nf.page.State, move act: Act, mut cmds: ui.Cmds<nf.page.Msg>) {
             let moves = s.pieces.waiting.clone()
             s.pieces.shift(moves)
         },
+        .Follow(name, own) => nf.page.area.follow(mut s, name, own),
         .Tip(change) => s.pieces.tip.on(move change, mut cmds),
         .Copy(text) => {
             s.pieces.copied = "$text"

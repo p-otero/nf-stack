@@ -17,6 +17,8 @@ pub struct BoardData {
     pub inbox: nf.contracts.InboxView,
     pub projects: Vec<ProjectName>,
     pub generatedAt: str,
+    pub telemetry: Option<nf.view.BoardTelemetry> = .None,
+    pub sync: Option<nf.contracts.SyncView> = .None,
 }
 
 @derive(Eq, Show)

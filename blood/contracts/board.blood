@@ -296,7 +296,8 @@ pub struct TaskView {
     @std.Json(omit_empty: true) pub labels: Option<Vec<str>> = .None,
     @std.Json(omit_empty: true) pub attachments: Option<Vec<AttachmentView>> = .None,
     @std.Json(omit_empty: true) pub links: Option<Vec<TaskLink>> = .None,
-    @std.Json(omit_empty: true) pub notice: Option<TaskNoticeView> = .None,
     @std.Json(omit_empty: true) pub location: Option<TaskLocation> = .None,
     pub updatedAt: str,
+    /// Last: the board adds it to the finished view.
+    @std.Json(omit_empty: true) pub notice: Option<TaskNoticeView> = .None,
 }

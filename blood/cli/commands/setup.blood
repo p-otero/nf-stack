@@ -29,8 +29,70 @@ priv fn availability_text(policy: nf.sources.PolicyAvailability) -> str {
     }
 }
 
+priv const LIVE_BOARD_MS: i64 = 30_000
+priv const LIVE_HEALTH_MS: i64 = 5_000
+
+/// The port in `nf serve: http://localhost:<port>/`, once a whole line says it.
+priv fn served_port(printed: str) -> Option<i64> {
+    let opening = "nf serve: http://localhost:"
+    for line in printed.split("\n") {
+        if !line.starts_with(opening) { continue }
+        let end = line.find("/ ") ?? continue
+        let port: Option<i64> = try std.num.parse_i64(line[opening.len()..end])
+        if port is .Some(_) { return port }
+    }
+    .None
+}
+
+/// Checks that the board on `port` is nf's and serves this home.
+priv fn check_health(port: i64, home: str) needs { System } fails { nf.sources.Failed } {
+    let .Nf { health } = nf.board.port_holder(port, LIVE_HEALTH_MS) else { fail nf.sources.Failed { message: "/api/health did not answer for nf" } }
+    let expected = nf.sources.resolve_path(home)
+    if nf.sources.resolve_path(health.nfHome) != expected {
+        fail nf.sources.Failed { message: "/api/health serves NF_HOME ${health.nfHome}, expected $expected" }
+    }
+}
+
+priv fn ended_text(child: std.sys.Exit) -> str { match child { .Code { code } => "$code", _ => "null" } }
+
+/// Waits until the server says its port, ends or runs out of time.
+priv fn await_port(mut child: std.sys.IoChild, mut printed: std.bytes.Bytes) -> i64 needs { System } fails { nf.sources.Failed } {
+    let until = std.sys.Clock.now() + LIVE_BOARD_MS.to_u64() * 1_000_000
+    loop {
+        if served_port(std.text.from_utf8_lossy(printed.view_of())) is .Some(port) { return port }
+        let now = std.sys.Clock.now()
+        if now >= until { fail nf.sources.Failed { message: "nf serve did not answer within ${LIVE_BOARD_MS}ms" } }
+        let read: Result<u64, std.sys.IoError> = try child.read_stdout_within(mut printed, until - now)
+        if read is .Ok(0) {
+            let _ = try child.read_stderr_some(mut printed)
+            let ended: Result<Option<std.sys.Exit>, std.sys.IoError> = try child.wait_within(until - now)
+            let code = if ended is .Ok(.Some(exit)) { ended_text(exit) } else { "null" }
+            fail nf.sources.Failed { message: "nf serve exited with code $code\n${nf.domain.js_trim(std.text.from_utf8_lossy(printed.view_of()))}" }
+        }
+        if read is .Err(e) && !(e.kind is .TimedOut) { fail nf.sources.Failed { message: "$e" } }
+    }
+}
+
 /// Starts a board on a free port, reads its health and stops it.
-priv fn live_board() -> str fails { nf.contracts.NfError } { fail not_ported("setup") }
+priv fn live_board(options: nf.sources.SetupOptions) -> str needs { System } fails { nf.sources.Failed } {
+    let command = std.sys.command(options.command)
+    command.args = ["serve", "--port", "0"]
+    command.cwd = options.cwd.clone()
+    command.env = .Some(options.env.clone())
+    let started: Result<std.sys.IoChild, std.sys.IoError> = try std.sys.spawn_io(command, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true })
+    match move started {
+        .Err(e) => fail nf.sources.Failed { message: "$e" },
+        .Ok(child) => {
+            let printed = std.bytes.Bytes.new()
+            let found: Result<i64, nf.sources.Failed> = try await_port(mut child, mut printed)
+            let checked: Result<(), nf.sources.Failed> = if found is .Ok(port) { try check_health(port, options.home) } else { .Ok(()) }
+            child.abort()
+            let port = found?
+            checked?
+            "/api/health ok on port $port, server stopped"
+        }
+    }
+}
 
 priv fn setup(cli: Cli, argv: Vec<str>) needs { System } fails { UsageError, nf.contracts.NfError } {
     let _ = parse(argv, "setup", 0)?
@@ -52,7 +114,7 @@ priv fn setup(cli: Cli, argv: Vec<str>) needs { System } fails { UsageError, nf.
             setup_row("status", registration_text(status)),
             setup_row("policy", availability_text(policy)),
             setup_row("store", nf.sources.resolve_path(cli.home)),
-            setup_row("live board", live_board()?),
+            setup_row("live board", live_board(options)?),
         ])
         let advice: Vec<str> = []
         if status is .Unregistered { advice.push(advice_row("nf init", "register this checkout")) }
@@ -63,7 +125,6 @@ priv fn setup(cli: Cli, argv: Vec<str>) needs { System } fails { UsageError, nf.
         if advice.len() > 0 { write_section("next", advice) }
         write_out("nf setup: done\n")
     } catch {
-        nf.contracts.NfError { code, message } => fail nf.contracts.NfError { code, message },
         e => fail setup_failed(e),
     }
 }

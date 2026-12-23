@@ -82,6 +82,7 @@ priv fn run_on_store(cli: Cli, path: str, input: Input) needs { Work } fails { U
         "import" => import_tasks(cli, a)?,
         "sync" => sync(cli, input)?,
         "stats" => stats(cli, a)?,
+        "board" => board(cli, a)?,
         "t3 init" => t3_init(cli, a)?,
         "policy check" => policy_check(cli, input)?,
         "policy propose" => policy_propose(cli, input)?,

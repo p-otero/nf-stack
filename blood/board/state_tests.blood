@@ -111,3 +111,13 @@ test "the log keeps whole lines of its newest half" {
         assert kept.ends_with("line 2999 with some words to fill the log quickly\n")
     }
 }
+
+test "the last line of the log is the cause of a crash, not its backtrace" {
+    provide { Machine } {
+        let dir = std.r#test.TempDir.with_prefix("nf-log")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        prepare_state(dir.path())?
+        write_file(log_file(dir.path()), "started\nblood trap: overflow in nf.main at main.blood:3\nbacktrace:\n  #0 nf.main\n  #1 main\n")?
+        assert last_log_line(dir.path()) == "blood trap: overflow in nf.main at main.blood:3"
+    }
+}

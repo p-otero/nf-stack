@@ -1,0 +1,74 @@
+namespace nf.boarddata
+
+pub const TASK_CHANGED: str = "task_changed"
+
+pub struct BoardAccept {
+    pub reason: Option<str> = .None,
+    pub approved_by_user: bool = false,
+    pub themes: Option<Vec<nf.contracts.AttachmentTheme>> = .None,
+    pub ui_change: Option<nf.domain.UiChange> = .None,
+}
+
+/// A decision and the notice that wakes the project's coordinator, not yet sent.
+pub struct BoardDecision {
+    pub task: nf.contracts.Task,
+    pub notice: nf.contracts.CoordinatorNotice,
+}
+
+priv fn last_commit(attempts: Vec<nf.contracts.Attempt>) -> Option<str> {
+    let found: Option<str> = .None
+    for attempt in attempts { if !attempt.commits.is_empty() { found = .Some(attempt.commits[attempt.commits.len() - 1].clone()) } }
+    found
+}
+
+/// Refuses the decision when the task no longer is as the page showed it.
+priv fn require_shown(project_id: str, ref_text: str, shown: Option<nf.board.Shown>) needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let .Some(seen) = shown else { return }
+    let task = nf.store.get_task(project_id, ref_text)?
+    let attempts = nf.store.list_attempts(project_id, ref_text)?
+    let latest: Option<str> = if attempts.is_empty() { .None } else { .Some(attempts[attempts.len() - 1].key.clone()) }
+    if seen.attempt != latest || seen.commit != last_commit(attempts) || seen.updatedAt != task.updated_at {
+        fail nf.contracts.NfError { code: TASK_CHANGED, message: "${task.key} changed after the board showed it; nothing was recorded, look at it again" }
+    }
+}
+
+priv fn with_notice(project_id: str, ref_text: str, decision: nf.store.TaskDecision, text: str) -> BoardDecision needs { nf.store.Store } fails { nf.contracts.NfError } {
+    let notice = nf.store.enqueue_notice(project_id, ref_text, nf.store.EnqueueNoticeInput {
+        task_event_id: decision.event_id.clone(),
+        thread_id: nf.store.notice_recipient(project_id, decision.task.id)?,
+        text: text.clone(),
+    })?
+    BoardDecision { task: decision.task.clone(), notice }
+}
+
+priv fn accept_shown(project_id: str, ref_text: str, opts: BoardAccept, shown: Option<nf.board.Shown>) -> BoardDecision needs { nf.store.Store } fails { nf.contracts.NfError } {
+    require_shown(project_id, ref_text, shown)?
+    let comment = nf.domain.opt_text(opts.reason)
+    let decision = nf.store.accept_task(project_id, ref_text, nf.store.AcceptOptions {
+        actor: .User,
+        reason: comment.clone(),
+        approved_by_user: opts.approved_by_user,
+        themes: opts.themes.clone(),
+        ui_change: opts.ui_change.clone(),
+    })?
+    let key = decision.task.key.clone()
+    with_notice(project_id, ref_text, decision, if comment is .Some(text) { "$key approved on the board: $text" } else { "$key approved on the board." })?
+}
+
+/// Approves a task from the board: the acceptance and the notice commit in one transaction.
+/// `nf task accept` keeps the path that sends nothing.
+pub fn accept_task_on_board(project_id: str, ref_text: str, opts: BoardAccept, shown: Option<nf.board.Shown>) -> BoardDecision needs { nf.store.Store } fails { nf.contracts.NfError } {
+    nf.store.transaction { tx => provide { sql.InTx(tx) } { accept_shown(project_id, ref_text, opts, shown)? } }?
+}
+
+priv fn reject_shown(project_id: str, ref_text: str, comment: str, shown: Option<nf.board.Shown>) -> BoardDecision needs { nf.store.Store } fails { nf.contracts.NfError } {
+    require_shown(project_id, ref_text, shown)?
+    let note = nf.domain.text("rejection comment", .Some(comment.clone()))?
+    let decision = nf.store.reject_review(project_id, ref_text, note, .User)?
+    with_notice(project_id, ref_text, decision, "${decision.task.key} rejected on the board: $note")?
+}
+
+/// Rejects a review from the board, with its comment, and queues the coordinator's notice.
+pub fn reject_review_on_board(project_id: str, ref_text: str, comment: str, shown: Option<nf.board.Shown>) -> BoardDecision needs { nf.store.Store } fails { nf.contracts.NfError } {
+    nf.store.transaction { tx => provide { sql.InTx(tx) } { reject_shown(project_id, ref_text, comment, shown)? } }?
+}

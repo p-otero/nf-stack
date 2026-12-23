@@ -1,0 +1,27 @@
+/// What the board shows, read from the store, T3, git and GitHub, and the decisions taken on it.
+Package {
+    name: "nf.boarddata"
+    src: "."
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    ffi: Ffi {
+        symbols: ["ucal_getDefaultTimeZone"]
+        windows: Link { libs: ["icu"] }
+    }
+    deps: [
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "image", source: .Blood }
+        Dep { name: "sql", source: .Blood, caps: [.Clock] }
+        Dep { name: "nf.sqlite", source: .Path { path: "../sqlite" }, allow_ffi: true, caps: [.Clock] }
+        Dep { name: "nf.store", source: .Path { path: "../store" }, allow_ffi: true, caps: [.Clock, .Fs, .Random, .Stdio] }
+        Dep { name: "nf.sources", source: .Path { path: "../sources" }, allow_ffi: true, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+        Dep { name: "nf.usage", source: .Path { path: "../usage" }, allow_ffi: true, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+        Dep { name: "nf.work", source: .Path { path: "../work" }, allow_ffi: true, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+        Dep { name: "nf.board", source: .Path { path: "../board" }, allow_ffi: true, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+        Dep { name: "nf.contracts", source: .Path { path: "../contracts" }, caps: [] }
+        Dep { name: "nf.domain", source: .Path { path: "../domain" }, caps: [] }
+    ]
+    batches: [
+        Batch { name: "nf.boarddata", include: ["blood/boarddata/*.blood"], exclude: ["blood/boarddata/*_tests.blood"] }
+        Batch { name: "tests", marks: [.Test, .Leaf], include: ["blood/boarddata/*_tests.blood"] }
+    ]
+}

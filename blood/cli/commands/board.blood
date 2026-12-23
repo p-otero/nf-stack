@@ -1,0 +1,61 @@
+namespace nf
+
+@derive(std.Json)
+priv struct BoardFile { path: str, tasks: u64, bytes: u64 }
+
+/// `2026-11-15T22:50:00.000Z` as `20261115T225000Z`, which any file system takes.
+priv fn file_stamp(at: str) -> str {
+    let whole = "${at[..19]}"
+    "${whole.replace("-", "").replace(":", "")}Z"
+}
+
+priv fn board_file(cli: Cli, a: Args, project: nf.contracts.Project, at: str) -> str {
+    if a.text("out") is .Some(path) { return path }
+    let extension = if a.flag("json-only") { "json" } else { "html" }
+    child_path(child_path(cli.home, "boards"), "${project.name}-${file_stamp(at)}.$extension")
+}
+
+priv fn write_board(path: str, text: str) needs { std.sys.Fs } fails { nf.contracts.NfError } {
+    try {
+        std.sys.Fs.make_dir_all(parent_folder(nf.sources.resolve_path(path)))?
+        std.sys.write_text(path, text)?
+    } catch { e => fail nf.contracts.NfError { code: "store_failed", message: "$e" } }
+}
+
+/// How many tasks the board has, and its page or their JSON.
+priv fn board_text(cache: nf.boarddata.BoardCache, options: nf.boarddata.BoardOptions, json_only: bool) -> (u64, str) needs { nf.boarddata.BoardReads, std.sys.Process } fails { nf.contracts.NfError } {
+    if json_only {
+        let views = nf.boarddata.board_views(cache, options)?
+        return (views.len(), "${nf.contracts.encode_pretty(views)}\n")
+    }
+    let data = nf.boarddata.board_data(cache, options)?
+    (data.tasks.len(), nf.sources.render_board_snapshot(board_template()?, data))
+}
+
+/// `nf board`: one page with the data of now inside, or only its tasks with `--json-only`.
+priv fn board(cli: Cli, a: Args) needs { Work } fails { nf.contracts.NfError } {
+    let project = current_project(cli)?
+    let at = nf.domain.iso_text(std.sys.Clock.wall().ns / 1_000_000)
+    let path = board_file(cli, a, project, at)
+    let options = nf.boarddata.BoardOptions {
+        project_id: .Some(project.id.clone()),
+        at,
+        home: cli.home.clone(),
+        t3_state: nf.sources.t3_state_path(),
+        prices: cached_prices(cli.home)?,
+    }
+    let cache = nf.boarddata.BoardCache.new()
+    defer nf.boarddata.BoardCache.release(move cache)
+    let locations = nf.boarddata.LocationCache.new(nf.boarddata.LOCATION_TTL_MS)
+    defer nf.boarddata.LocationCache.release(move locations)
+    let (tasks, text) = provide { nf.boarddata.Gh.Installed(nf.sources.read_only_env()) } {
+        try {
+            provide { nf.boarddata.Located.Cached(locations), nf.store.Connection.Live } { board_text(cache, options, a.flag("json-only"))? }
+        } catch {
+            nf.contracts.NfError { code, message } => fail nf.contracts.NfError { code, message },
+            e => fail nf.contracts.NfError { code: "store_failed", message: "$e" },
+        }
+    }
+    write_board(path, text)?
+    emit(cli, BoardFile { path: path.clone(), tasks, bytes: text.len() }, path)
+}

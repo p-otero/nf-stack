@@ -170,3 +170,14 @@ test "a row out of the window comes into view when the keyboard goes to it" {
     assert d.w.focused() == table_row("TDW-1039")
     assert d.in_sight(d.w.focused())
 }
+
+test "a tooltip of a target with several spots goes when the pointer is on none" {
+    let d = Desk.open(1440.0, 900.0)
+    let spot = nf.page.tips.Spot { x: 10.0, y: 10.0, w: 40.0, h: 20.0 }
+    d.send(.Piece(.Tip(.Over("6 tasks with a verdict", spot))))
+    d.wait(1000u64)
+    assert d.s.pieces.tip.shown
+    d.send(.Piece(.Tip(.Away)))
+    assert !d.s.pieces.tip.shown
+    assert d.s.pieces.tip.text == ""
+}

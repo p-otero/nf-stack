@@ -1,5 +1,6 @@
 /// Offscreen pictures of the page through the native renderer. Each line of the file `--shots` names says
 /// `out.png width height scheme` and then what to do: `rail`, `compact`, `corners:none`, `projects`, `query:text`…
+/// A file named in a step is relative to the folder the program runs in, as a colon ends its name.
 namespace nf.desktop
 
 priv fn after(word: str, prefix: str) -> Option<str> {
@@ -36,7 +37,58 @@ priv fn typed(text: str) -> nf.page.area.Change {
     nf.page.area.Change { operation: .Commit, anchor: 0u64, caret: 0u64, text: "$text", time_ns: 0u64, basis: .None }
 }
 
+/// `pick:question:option`, `write:question:some_words|another_line`, `unfold:question`, `again:message`, `search:words`.
+priv fn inbox_message(word: str) -> Option<nf.page.Msg> {
+    let parts = word.split(":")
+    if after(word, "pick:") is .Some(_) { return .Some(.Inbox(.Pick("${parts[1]}", "${parts[2]}"))) }
+    if after(word, "write:") is .Some(_) {
+        return .Some(.Piece(.Write(nf.page.inbox_card.field_name(parts[1]), .Edit(typed(parts[2].replace("_", " ").replace("|", "\n"))))))
+    }
+    if after(word, "unfold:") is .Some(question) { return .Some(.Inbox(.Unfold("$question"))) }
+    if after(word, "again:") is .Some(message) { return .Some(.Inbox(.Again("$message"))) }
+    if after(word, "search:") is .Some(words) { return .Some(.All([.Inbox(.Search("$words")), .Inbox(.Find)])) }
+    match word {
+        "inbox" => .Some(.Go(.Inbox)),
+        "history" => .Some(.Inbox(.Show(true, ui.Id.none()))),
+        "send" => .Some(.Inbox(.Send)),
+        _ => .None,
+    }
+}
+
+/// `load:file` brings another board, and `answer:status:file:key` the server's answer to a call.
+priv fn file_message(word: str) -> Option<nf.page.Msg> needs { std.sys.Fs } {
+    if after(word, "load:") is .Some(path) { return .Some(board_message(path)) }
+    let .Some(rest) = after(word, "answer:") else { return .None }
+    let parts = rest.split(":")
+    let path = parts[1]
+    let .Some(bytes) = (try std.sys.Fs.read(path)).ok() else { return .None }
+    let key = "${rest[parts[0].len + path.len + 2u64..rest.len]}"
+    .Some(.Answered(key, (try std.num.parse_i64(parts[0])).ok() ?? 0, std.text.from_utf8_lossy(bytes)))
+}
+
+/// The steps of Telemetry: `tele-group:Model`, `tele-cache:Model`, `tele-sort:tasks`, `tele-over:cost,0,300,40`
+/// (chart, place, x and y in it), `tele-key:cost,2` (chart and how many times to the next place).
+priv fn telemetry_message(word: str) -> Option<nf.page.Msg> {
+    if word == "telemetry" { return .Some(.Go(.Telemetry)) }
+    if after(word, "tele-group:") is .Some(by) { return .Some(.Telemetry(.Group(if by == "Model" { .Model } else if by == "Coordinator" { .Coordinator } else { .Strategy }))) }
+    if after(word, "tele-cache:") is .Some(by) { return .Some(.Telemetry(.Cache(if by == "Model" { .Models } else { .Contexts }))) }
+    if after(word, "tele-sort:") is .Some(id) {
+        return .Some(.Piece(.Sort("${nf.page.telemetry_table.NAME}", nf.page.table.Sort { column: "$id", direction: .Ascending })))
+    }
+    if after(word, "tele-over:") is .Some(own) {
+        let parts: Vec<str> = ["$part" for part in own.split(",")]
+        return .Some(.Telemetry(.Chart("telemetry-${parts[0]}", .Over(number(parts[1], 0).to_u64(), number(parts[2], 0), number(parts[3], 0)))))
+    }
+    if after(word, "tele-key:") is .Some(own) {
+        let parts: Vec<str> = ["$part" for part in own.split(",")]
+        return .Some(.Telemetry(.Chart("telemetry-${parts[0]}", .Step { by: number(parts[1], 0).to_i64(), count: 1000u64 })))
+    }
+    .None
+}
+
 priv fn step_message(word: str) -> Option<nf.page.Msg> {
+    if inbox_message(word) is .Some(msg) { return .Some(move msg) }
+    if telemetry_message(word) is .Some(msg) { return .Some(move msg) }
     let none = ui.Id.none()
     if after(word, "query:") is .Some(text) { return .Some(.Query("$text")) }
     if after(word, "find:") is .Some(text) { return .Some(.Find("$text")) }
@@ -66,7 +118,6 @@ priv fn step_message(word: str) -> Option<nf.page.Msg> {
         "dialog" => .Some(.Reject("TDW-005", none)),
         "dialog-empty" => .Some(.SendBack),
         "dialog-text" => .Some(.Piece(.Write("${nf.page.reject.DRAFT}", .Edit(typed("The berth layer hides the pontoon numbers. Draw the numbers above it and check the map on a phone."))))),
-        "inbox" => .Some(.Go(.Inbox)),
         _ => .None,
     }
 }
@@ -79,10 +130,11 @@ priv fn shot(line: str, board: str, fonts: str) -> bool needs { ui.WindowHost, s
     let h = number(words[2], 900)
     let state = nf.page.State.open(.Some("TDW"))
     state.scheme = scheme_named(words[3])
+    state.inbox.live = !words.contains("snapshot")
     let steps: Vec<nf.page.Msg> = []
     if !line.contains(" loading") { steps.push(board_message(board)) }
     for i in 4u64..words.len() {
-        if step_message(words[i]) is .Some(msg) { steps.push(move msg) }
+        if file_message(words[i]) is .Some(msg) { steps.push(move msg) } else if step_message(words[i]) is .Some(msg) { steps.push(move msg) }
     }
     let r = ui.app.Runner.open_headless<Win, nf.page.Msg>(ui.BackingScale.Scale1x)
     defer r.close()

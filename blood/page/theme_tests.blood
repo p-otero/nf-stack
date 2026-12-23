@@ -84,7 +84,7 @@ test "corners and spacing are the stylesheet's, whichever are put together" {
                 for own in declared(css, density) { vars.push(own.clone()) }
                 if value != "" { for own in declared(css, "[data-radius=\"$value\"]") { vars.push(own.clone()) } }
                 let shape = Shape.of(corners, sp)
-                let ours: [(str, f32); 28] = [
+                let ours: [(str, f32); 30] = [
                     ("--radius", shape.card), ("--control-radius", shape.control), ("--choice-radius", shape.choice)
                     ("--surface-radius", shape.surface), ("--floating-radius", shape.floating), ("--gap-inline", sp.inline)
                     ("--gap-items", sp.items), ("--gap-group", sp.group), ("--gap-section", sp.section)
@@ -93,6 +93,7 @@ test "corners and spacing are the stylesheet's, whichever are put together" {
                     ("--item-padding-x", sp.item_pad_x), ("--item-padding-y", sp.item_pad_y), ("--board-column-max-width", sp.column)
                     ("--sidebar-width", sp.sidebar), ("--floating-offset", sp.floating_offset), ("--type-caption-size", sp.caption.size)
                     ("--type-caption-leading", sp.caption.line), ("--type-body-size", sp.body.size), ("--type-body-leading", sp.body.line)
+                    ("--type-title-sm-size", sp.title_small.size), ("--type-title-sm-leading", sp.title_small.line)
                     ("--type-title-size", sp.title.size), ("--type-title-leading", sp.title.line), ("--type-display-sm-size", sp.display.size)
                     ("--type-display-sm-leading", sp.display.line)
                 ]

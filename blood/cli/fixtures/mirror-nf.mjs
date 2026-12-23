@@ -20,7 +20,7 @@ const WORLD = realpathSync.native(tmpdir());
 const SCRATCH = process.env.NF_MIRROR_SCRATCH;
 
 /** These write outside the home, or look at its backups: both sides then run in the same place. */
-const IN_PLACE = [/^clean\b/, /^backup\b/, /^policy\b/, /^t3 init\b/, /^skills link\b/, /^setup\b/];
+const IN_PLACE = [/^clean\b/, /^backup\b/, /^policy\b/, /^t3 init\b/, /^skills link\b/, /^setup\b/, /^board\b/];
 const wordsOf = (args) => args.slice(0, 2).join(" ");
 
 /** Links are copied and removed as links: what they lead to stays out of it. */
@@ -47,6 +47,7 @@ const STAMP = /\d{8}T\d{6}Z(?:-\d+)?/g;
 /** Differences both teams know about; a call that only differs in these is counted apart. */
 const KNOWN = [
   ["the words of `JSON.parse`", /json: (?:not valid JSON|Expected [^\n]*|Unexpected [^\n]*|Unterminated [^\n]*|Bad [^\n]*)/g, "json: <syntax>"],
+  ["the bytes of a thumbnail", /data:image\/jpeg;base64,[A-Za-z0-9+/=]+/g, "<thumbnail>"],
 ];
 
 /** Dates outside ISO 8601 that `Date.parse` of V8 still takes. */
@@ -98,7 +99,7 @@ const filesIn = (dir) =>
           const bytes = readFileSync(path);
           // TypeScript writes the policy again with its YAML library; Blood edits the text in place.
           if (/policy\.yaml$/.test(name)) return `file ${name} ${policyIn(bytes.toString("utf8"))}`;
-          return `file ${name} ${bytes.length < 50_000 && !name.includes(".git") ? bytes.toString("latin1") : createHash("sha256").update(bytes).digest("hex")}`;
+          return `file ${name} ${name.endsWith(".html") || (bytes.length < 50_000 && !name.includes(".git")) ? bytes.toString("latin1") : createHash("sha256").update(bytes).digest("hex")}`;
         })
         .sort()
     : [];
@@ -170,10 +171,6 @@ const inPlace = ({ args, env, home, runTs, runBlood }) => {
 
 /** `together` starts the executable without waiting, so both sides can run at the same time. */
 const mirrored = ({ args, env, cwd, runTs, runBlood, together }) => {
-  if (args[0] === "board") {
-    record({ op: "board", args, skipped: "answered by TypeScript: the board is ported elsewhere" });
-    return runTs(env);
-  }
   const home = resolve(cwd, env.NF_HOME);
   const words = args.join(" ");
   if (IN_PLACE.some((pattern) => pattern.test(words)) && !args.includes("--help")) return inPlace({ args, env, home, runTs, runBlood });

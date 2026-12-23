@@ -21,6 +21,8 @@ pub struct State {
 pub enum Act {
     Over(str, Spot)
     Out(Spot)
+    /// Off every target, for one that has several spots.
+    Away
     Rested(u64)
 }
 
@@ -37,6 +39,7 @@ pub fn State.on(mut s: State, move act: Act, mut cmds: ui.Cmds<nf.page.Msg>) {
             if !warm { cmds.after(std.time.millis(REST_MS), .Piece(.Tip(.Rested(s.timer)))) }
         }
         .Out(spot) => if s.spot == spot { s.text = ""; s.shown = false; s.timer += 1u64 },
+        .Away => if s.text != "" || s.shown { s.text = ""; s.shown = false; s.timer += 1u64 },
         .Rested(timer) => if timer == s.timer && s.text != "" { s.shown = true },
     }
 }

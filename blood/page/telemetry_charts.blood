@@ -1,0 +1,489 @@
+/// The four charts of Telemetry and the cost of each kind of context.
+namespace nf.page.telemetry_charts
+
+priv const SMALL: nf.page.theme.Type = nf.page.theme.SMALL
+priv const META: nf.page.theme.Type = nf.page.theme.META
+priv const REGULAR: u8 = nf.page.metrics.REGULAR
+priv const MEDIUM: u8 = nf.page.metrics.MEDIUM
+
+pub const COST: str = "telemetry-cost"
+pub const POINTS: str = "telemetry-points"
+pub const CACHE: str = "telemetry-cache"
+pub const DAYS: str = "telemetry-days"
+
+/// The most a chart takes of the page before it scrolls by itself.
+priv const COST_MOST: f32 = 408.0
+priv const CACHE_MOST: f32 = 312.0
+
+/// How much more of it shows under its room, as in the React board.
+priv const OVER: f32 = 4.0
+
+/// How far the labels under a plot are from it.
+priv const UNDER: f32 = 5.0
+priv const UNDER_DAYS: f32 = 11.0
+
+/// Gap between small things that belong together.
+priv const NEAR: f32 = 4.0
+
+/// What a chart is drawn with: where it is, how wide, and on which colour.
+@derive(Copy)
+pub struct Room {
+    pub w: f32
+    pub base: ui.Color
+}
+
+priv fn note(mut v: ui.View<nf.page.Msg>, text: str, w: f32, t: nf.page.theme.Theme) {
+    nf.page.prose.draw(mut v, "empty", text, SMALL, REGULAR, t.quiet, w)
+}
+
+priv fn note_height(text: str, w: f32) -> f32 { nf.page.prose.height(text, SMALL, REGULAR, w) }
+
+/// Where a tooltip hangs from: the mouse and the row's middle, or the middle of the chart with the arrows.
+priv fn spot(chart: nf.view.BarChart, f: nf.page.chart.Focus, at: u64, by_mouse: bool, standing: bool) -> (f32, f32) {
+    let own = chart.centres[at].to_f32()
+    if standing { return (own, if by_mouse { f.y } else { (chart.plot.y + chart.height).to_f32() / 2.0 }) }
+    (if by_mouse { f.x } else { (chart.plot.x + chart.width).to_f32() / 2.0 }, own)
+}
+
+/// The band of the row in view, under its bars.
+priv fn cursor(mut v: ui.View<nf.page.Msg>, chart: nf.view.BarChart, at: u64, standing: bool, t: nf.page.theme.Theme) {
+    let count = chart.centres.len().to_f64()
+    let flat = ui.CornerRadii.new(0.0, 0.0, 0.0, 0.0)
+    let plot = chart.plot
+    let rect = if standing {
+        nf.view.Rect { x: chart.centres[at] - plot.width / count / 2.0, y: plot.y, width: plot.width / count, height: plot.height }
+    } else {
+        nf.view.Rect { x: plot.x, y: chart.centres[at] - plot.height / count / 2.0, width: plot.width, height: plot.height / count }
+    }
+    nf.page.chart.block(mut v, "cursor", rect, flat, t.muted)
+}
+
+/// A chart of lying bars with the words around it.
+priv struct Lying {
+    name: str
+    label: str
+    chart: nf.view.BarChart
+    names: Vec<str>
+    titles: Vec<str>
+    entries: Vec<Vec<nf.page.chart.Entry>>
+    inks: Vec<Vec<ui.Color>>
+    most: f32
+}
+
+priv fn said(title: str, entries: Vec<nf.page.chart.Entry>) -> str {
+    let parts: Vec<str> = ["${entry.name} ${entry.value}" for entry in entries]
+    "$title: ${std.text.join(parts, ", ")}"
+}
+
+priv fn lying(mut v: ui.View<nf.page.Msg>, s: nf.page.State, own: Lying, t: nf.page.theme.Theme) {
+    let w = own.chart.width.to_f32()
+    let h = own.chart.height.to_f32()
+    let f = nf.page.chart.focus_of(s.telemetry.charts, own.name)
+    let shown = f.shown(own.names.len())
+    let words = if shown is .Some((at, _)) { said(own.titles[at], own.entries[at]) } else { "" }
+    let surface = nf.page.chart.Surface { name: "${own.name}", label: "${own.label}", w, h, count: own.names.len(), right: -1 }
+    if h <= own.most {
+        nf.page.chart.surface(mut v, surface, f, words, t, |x, y| { nf.view.row_at(own.chart, x.to_f64(), y.to_f64(), false) }) { mut v => lying_face(mut v, own, f, shown, t) }
+        return
+    }
+    let area = nf.page.scroller.Area { name: "${own.name}-scroll", label: "${own.label}", w, h: h.min(own.most + OVER), inner_w: w, inner_h: h }
+    surface.area = .Some(area.clone())
+    surface.from = area.at(s)
+    v.stack("${own.name}-room", ui.Box { w: .Fixed(w), h: .Fixed(own.most) }) { mut v =>
+        nf.page.scroller.draw(mut v, s, area, t) { mut v =>
+            nf.page.chart.surface(mut v, surface, f, words, t, |x, y| { nf.view.row_at(own.chart, x.to_f64(), y.to_f64(), false) }) { mut v => lying_face(mut v, own, f, shown, t) }
+        }
+    }
+}
+
+priv fn lying_face(mut v: ui.View<nf.page.Msg>, own: Lying, f: nf.page.chart.Focus, shown: Option<(u64, bool)>, t: nf.page.theme.Theme) {
+    let chart = own.chart
+    let xs: Vec<f64> = [tick.at for tick in chart.ticks]
+    let base = t.edge_on(t.stat)
+    nf.page.chart.grid(mut v, "grid", ui.Size { w: chart.width.to_f32(), h: chart.height.to_f32() }, chart.plot, nf.page.chart.across(chart.ticks, chart.width), [], base)
+    if shown is .Some((at, _)) { cursor(mut v, chart, at, false, t) }
+    nf.page.chart.bars(mut v, chart, .Right) { row, series => own.inks[row][series] }
+    for i in 0..own.names.len() { nf.page.chart.aside(mut v, i, own.names[i], chart.plot.x, chart.centres[i], t) }
+    nf.page.chart.under(mut v, [tick.text.clone() for tick in chart.ticks], xs, chart.width, (chart.plot.y + chart.plot.height).to_f32() + UNDER, t)
+    if shown is .Some((at, by_mouse)) {
+        let (x, y) = spot(chart, f, at, by_mouse, false)
+        nf.page.chart.entries_tip(mut v, chart.plot, x, y, own.titles[at], own.entries[at], t)
+    }
+}
+
+pub fn cost_height(view: nf.contracts.TelemetryView, w: f32) -> f32 {
+    let own = nf.view.cost_chart(view, w.to_f64())
+    if own.rows.is_empty() { note_height(NO_COST, w) } else { own.chart.height.to_f32().min(COST_MOST) }
+}
+
+priv const NO_COST: str = "No task cost recorded for this grouping."
+
+/// What each entity cost until its tasks were accepted.
+pub fn cost(mut v: ui.View<nf.page.Msg>, s: nf.page.State, view: nf.contracts.TelemetryView, entity: str, r: Room, t: nf.page.theme.Theme) {
+    let own = nf.view.cost_chart(view, r.w.to_f64())
+    if own.rows.is_empty() { note(mut v, NO_COST, r.w, t); return }
+    let base = t.chart(0u64)
+    let repairs = t.chart(1u64)
+    let entries: Vec<Vec<nf.page.chart.Entry>> = [[
+        nf.page.chart.Entry { ink: base, name: "base", value: nf.view.format_cost(row.base) }
+        nf.page.chart.Entry { ink: repairs, name: "repairs", value: nf.view.format_cost(row.repair) }
+    ] for row in own.rows]
+    let rows: Vec<str> = [said(own.rows[i].full, entries[i]) for i in 0..own.rows.len()]
+    lying(mut v, s, Lying {
+        name: COST, label: "Cost to acceptance per $entity", names: [row.label.clone() for row in own.rows], titles: [row.full.clone() for row in own.rows]
+        entries, inks: [[base, repairs] for _ in own.rows], most: COST_MOST, chart: own.chart.clone()
+    }, t)
+    nf.page.chart.table(mut v, "Cost to acceptance per $entity, as a table", rows)
+}
+
+priv const NO_CACHE: str = "No cached input recorded yet."
+
+pub fn cache_height(view: nf.contracts.TelemetryView, by: nf.view.CacheGrouping, w: f32) -> f32 {
+    let own = nf.view.cache_chart(view, by, w.to_f64())
+    if own.rows.is_empty() { note_height(NO_CACHE, w) } else { own.chart.height.to_f32().min(CACHE_MOST) }
+}
+
+/// How much of the input came from the cache.
+pub fn cache(mut v: ui.View<nf.page.Msg>, s: nf.page.State, view: nf.contracts.TelemetryView, by: nf.view.CacheGrouping, r: Room, t: nf.page.theme.Theme) {
+    let own = nf.view.cache_chart(view, by, r.w.to_f64())
+    if own.rows.is_empty() { note(mut v, NO_CACHE, r.w, t); return }
+    let each = if by is .Contexts { "context mode" } else { "model" }
+    let inks: Vec<ui.Color> = [nf.page.telemetry_marks.entity_ink(t, .Some(row.color)) for row in own.rows]
+    let entries: Vec<Vec<nf.page.chart.Entry>> = [
+        [nf.page.chart.Entry { ink: inks[i], name: "cache read share", value: nf.view.format_percent(own.rows[i].share) }] for i in 0..own.rows.len()
+    ]
+    let rows: Vec<str> = [said(own.rows[i].label, entries[i]) for i in 0..own.rows.len()]
+    lying(mut v, s, Lying {
+        name: CACHE, label: "Cache read share per $each", names: [row.label.clone() for row in own.rows], titles: [row.label.clone() for row in own.rows]
+        entries, inks: [[ink] for ink in inks], most: CACHE_MOST, chart: own.chart.clone()
+    }, t)
+    nf.page.chart.table(mut v, "Cache read share per $each, as a table", rows)
+}
+
+priv const NO_DAYS: str = "No day has usage yet."
+
+/// The day a date is read on; see `nf.view.format_day`.
+priv fn viewer() -> nf.view.Zone { nf.page.telemetry.viewer() }
+
+/// The words of a legend in lines of `w`: which ones start a line.
+priv fn legend_lines(texts: Vec<str>, w: f32, sp: nf.page.theme.Space) -> Vec<Vec<u64>> {
+    let out: Vec<Vec<u64>> = []
+    let used: f32 = 0.0
+    for i in 0..texts.len() {
+        let own = nf.page.metrics.width(texts[i], SMALL.size, REGULAR) + (if i < 2u64 { DOT + NEAR } else { 0.0 })
+        if out.is_empty() || used + sp.items + own > w {
+            out.push([i])
+            used = own
+        } else {
+            out[out.len() - 1u64].push(i)
+            used += sp.items + own
+        }
+    }
+    move out
+}
+
+priv const DOT: f32 = 8.0
+
+pub fn days_height(view: nf.contracts.TelemetryView, w: f32, sp: nf.page.theme.Space) -> f32 {
+    let own = nf.view.daily_chart(view, w.to_f64(), viewer())
+    let lines = legend_lines(own.legend, w, sp).len().to_f32()
+    lines * SMALL.line + (lines - 1.0) * sp.items + sp.items + (if own.rows.is_empty() { note_height(NO_DAYS, w) } else { own.chart.height.to_f32() })
+}
+
+/// What each day cost, and in its legend all of them together.
+pub fn days(mut v: ui.View<nf.page.Msg>, s: nf.page.State, view: nf.contracts.TelemetryView, r: Room, t: nf.page.theme.Theme) {
+    let sp = t.space
+    let own = nf.view.daily_chart(view, r.w.to_f64(), viewer())
+    let inks: Vec<ui.Color> = [t.chart(0u64), t.chart(1u64)]
+    legend(mut v, own.legend, r.w, inks, t)
+    nf.page.controls.gap_h(mut v, "gap", sp.items)
+    if own.rows.is_empty() { note(mut v, NO_DAYS, r.w, t); return }
+    let f = nf.page.chart.focus_of(s.telemetry.charts, DAYS)
+    let shown = f.shown(own.rows.len())
+    let words = if shown is .Some((at, _)) { said(own.rows[at].label, day_entries(own.rows[at], inks)) } else { "" }
+    let surface = nf.page.chart.Surface {
+        name: DAYS, label: "Cost per day, workers and coordination apart", w: own.chart.width.to_f32(), h: own.chart.height.to_f32(), count: own.rows.len()
+    }
+    nf.page.chart.surface(mut v, surface, f, words, t, |x, y| { nf.view.row_at(own.chart, x.to_f64(), y.to_f64(), true) }) { mut v => days_face(mut v, own, f, shown, inks, t) }
+    nf.page.chart.table(mut v, "Cost per day, as a table", [said(row.label, day_entries(row, inks)) for row in own.rows])
+}
+
+priv fn day_entries(row: nf.view.DailyRow, inks: Vec<ui.Color>) -> Vec<nf.page.chart.Entry> {
+    [
+        nf.page.chart.Entry { ink: inks[0], name: "workers", value: nf.view.format_cost(row.workers) }
+        nf.page.chart.Entry { ink: inks[1], name: "coordination", value: nf.view.format_cost(row.coordination) }
+    ]
+}
+
+priv fn legend(mut v: ui.View<nf.page.Msg>, texts: Vec<str>, w: f32, inks: Vec<ui.Color>, t: nf.page.theme.Theme) {
+    let sp = t.space
+    nf.page.chart.unseen(mut v, "legend-name", "Cost per day series")
+    v.col("legend", ui.Box { w: .Fixed(w), h: .Hug, gap: sp.items }) { mut v =>
+        for line in legend_lines(texts, w, sp) {
+            v.row_at("line", line[0], ui.Box { w: .Fill, h: .Fixed(SMALL.line), align: .Center, gap: sp.items }) { mut v =>
+                for i in line { series(mut v, i, texts[i], if i < inks.len() { .Some(inks[i]) } else { .None }, t) }
+            }
+        }
+    }
+}
+
+priv fn series(mut v: ui.View<nf.page.Msg>, i: u64, text: str, ink: Option<ui.Color>, t: nf.page.theme.Theme) {
+    v.row_at("series", i, ui.Box { w: .Hug, h: .Fill, align: .Center, gap: NEAR }) { mut v =>
+        if ink is .Some(own) { nf.page.controls.dot(mut v, "dot", DOT, own) }
+        nf.page.controls.line(mut v, "text", text, SMALL.size, REGULAR, if ink is .Some(_) { t.ink } else { t.quiet }, SMALL.line)
+    }
+}
+
+priv fn days_face(mut v: ui.View<nf.page.Msg>, own: nf.view.DailyChart, f: nf.page.chart.Focus, shown: Option<(u64, bool)>, inks: Vec<ui.Color>, t: nf.page.theme.Theme) {
+    let chart = own.chart
+    nf.page.chart.grid(mut v, "grid", ui.Size { w: chart.width.to_f32(), h: chart.height.to_f32() }, chart.plot, [], nf.page.chart.along(chart.ticks, chart.height), t.edge_on(t.stat))
+    if shown is .Some((at, _)) { cursor(mut v, chart, at, true, t) }
+    nf.page.chart.bars(mut v, chart, .Up) { _row, series => inks[series] }
+    nf.page.chart.beside(mut v, chart.ticks, chart.plot.x, chart.height, t)
+    nf.page.chart.under(mut v, [row.label.clone() for row in own.rows], chart.centres, chart.width, (chart.plot.y + chart.plot.height).to_f32() + UNDER_DAYS, t)
+    if shown is .Some((at, by_mouse)) {
+        let (x, y) = spot(chart, f, at, by_mouse, true)
+        nf.page.chart.entries_tip(mut v, chart.plot, x, y, own.rows[at].label, day_entries(own.rows[at], inks), t)
+    }
+}
+
+priv const NO_POINTS: str = "No accepted task has both a price and a first-pass verdict yet."
+priv const CHIP: f32 = 26.0
+priv const LOGO: f32 = 14.0
+
+priv fn chip_width(point: nf.view.ScatterPoint, w: f32, sp: nf.page.theme.Space) -> f32 {
+    let mark = if nf.page.telemetry_marks.vendor_of(point.key) is .Some(_) { LOGO + NEAR } else { 0.0 }
+    (nf.page.metrics.width(point.label, SMALL.size, REGULAR) + mark + DOT + NEAR + 2.0 * sp.items + 2.0).min(w)
+}
+
+/// The points in lines of `w`.
+priv fn chip_lines(points: Vec<nf.view.ScatterPoint>, w: f32, sp: nf.page.theme.Space) -> Vec<Vec<u64>> {
+    let out: Vec<Vec<u64>> = []
+    let used: f32 = 0.0
+    for i in 0..points.len() {
+        let own = chip_width(points[i], w, sp)
+        if out.is_empty() || used + NEAR + own > w {
+            out.push([i])
+            used = own
+        } else {
+            out[out.len() - 1u64].push(i)
+            used += NEAR + own
+        }
+    }
+    move out
+}
+
+pub fn points_height(view: nf.contracts.TelemetryView, w: f32, sp: nf.page.theme.Space) -> f32 {
+    let own = nf.view.scatter_chart(view, w.to_f64())
+    if own.points.is_empty() { return note_height(NO_POINTS, w) + sp.items }
+    let lines = chip_lines(own.points, w, sp).len().to_f32()
+    own.height.to_f32() + sp.items + lines * CHIP + (lines - 1.0) * NEAR
+}
+
+/// The cost of an accepted task against how often it was accepted at once.
+pub fn points(mut v: ui.View<nf.page.Msg>, s: nf.page.State, view: nf.contracts.TelemetryView, entity: str, r: Room, t: nf.page.theme.Theme) {
+    let own = nf.view.scatter_chart(view, r.w.to_f64())
+    if own.points.is_empty() { note(mut v, NO_POINTS, r.w, t); return }
+    let f = nf.page.chart.focus_of(s.telemetry.charts, POINTS)
+    let shown = f.shown(own.points.len())
+    let words = if shown is .Some((at, _)) { "${own.points[at].label}: ${std.text.join(nf.view.scatter_tooltip(own.points[at]), ", ")}" } else { "" }
+    let surface = nf.page.chart.Surface {
+        name: POINTS, label: "Cost per accepted task against first-pass rate per $entity", w: own.width.to_f32(), h: own.height.to_f32(), count: own.points.len()
+    }
+    nf.page.chart.surface(mut v, surface, f, words, t, |x, y| { point_at(own.points, x, y) }) { mut v => points_face(mut v, own, shown, r.base, t) }
+    nf.page.controls.gap_h(mut v, "gap", t.space.items)
+    chips(mut v, own.points, entity, r, t)
+    let rows: Vec<str> = [
+        "${point.label}: cost / accepted task ${nf.view.format_axis(point.cost)}, first pass ${nf.view.format_axis(point.first_pass)}, tasks ${nf.view.format_axis(point.tasks.to_f64())}"
+        for point in own.points
+    ]
+    nf.page.chart.table(mut v, "Cost per accepted task and first pass per $entity, as a table", rows)
+}
+
+/// The point under the pointer: the last one drawn is on top.
+priv fn point_at(points: Vec<nf.view.ScatterPoint>, x: f32, y: f32) -> Option<u64> {
+    for back in 0..points.len() {
+        let i = points.len() - 1u64 - back
+        let dx = points[i].x - x.to_f64()
+        let dy = points[i].y - y.to_f64()
+        if dx * dx + dy * dy <= points[i].radius * points[i].radius { return .Some(i) }
+    }
+    .None
+}
+
+/// The lines that cross on the point in view keep one grey in both schemes, as in the React board.
+priv fn cross_ink() -> ui.Color { ui.Color.from_rgb(0xCCCCCCu32, 1.0) }
+
+/// How much of a point's colour fills it.
+priv const FILLED: f32 = 0.45
+
+/// Points per canvas: each one is two strokes.
+priv const LOT: u64 = 100u64
+
+priv fn points_face(mut v: ui.View<nf.page.Msg>, own: nf.view.ScatterChart, shown: Option<(u64, bool)>, base: ui.Color, t: nf.page.theme.Theme) {
+    let size = ui.Size { w: own.width.to_f32(), h: own.height.to_f32() }
+    let xs: Vec<f64> = [tick.at for tick in own.cost_ticks]
+    nf.page.chart.grid(mut v, "grid", size, own.plot, nf.page.chart.across(own.cost_ticks, own.width), nf.page.chart.along(own.rate_ticks, own.height), t.edge_on(base))
+    nf.page.chart.beside(mut v, own.rate_ticks, own.plot.x, own.height, t)
+    nf.page.chart.under(mut v, [tick.text.clone() for tick in own.cost_ticks], xs, own.width, (own.plot.y + own.plot.height).to_f32() + UNDER, t)
+    for lot in 0..(own.points.len() + LOT - 1u64) / LOT {
+        v.canvas_static("dots$lot", size) { mut c =>
+            let end = std.num.min((lot + 1u64) * LOT, own.points.len())
+            for i in lot * LOT..end { fill(mut c, own.points[i], base, t) }
+            for i in lot * LOT..end { ring(mut c, own.points[i], t) }
+        }
+        v.decorative()
+    }
+    for i in 0..own.points.len() {
+        let point = own.points[i]
+        let .Some(vendor) = nf.page.telemetry_marks.vendor_of(point.key) else { continue }
+        let half = point.logo / 2.0
+        let spot = nf.page.chart.open(mut v, "logo$i", (point.x - half).to_f32(), (point.y - half).to_f32())
+        nf.page.telemetry_marks.logo(mut v, "mark", vendor, point.logo.to_f32(), t)
+        v.end(move spot)
+    }
+    if shown is .Some((at, _)) {
+        let point = own.points[at]
+        nf.page.chart.grid(mut v, "cross", size, own.plot, [point.x], [point.y], cross_ink())
+        nf.page.chart.lines_tip(mut v, own.plot, point.x.to_f32(), point.y.to_f32(), point.label, nf.view.scatter_tooltip(point), t)
+    }
+}
+
+/// The fill is a solid mix, since the native window blends a clear ink paler than a browser. The rings come
+/// after every fill, so a covered point keeps its edge.
+priv fn fill(mut c: ui.canvas.Ctx, point: nf.view.ScatterPoint, base: ui.Color, t: nf.page.theme.Theme) {
+    let ink = nf.page.telemetry_marks.entity_ink(t, point.color)
+    nf.page.drawing.dot(mut c, nf.page.drawing.at(point.x.to_f32(), point.y.to_f32()), point.radius.to_f32(), nf.page.theme.over(base, ink, FILLED))
+}
+
+priv fn ring(mut c: ui.canvas.Ctx, point: nf.view.ScatterPoint, t: nf.page.theme.Theme) {
+    let ink = nf.page.telemetry_marks.entity_ink(t, point.color)
+    nf.page.drawing.dot(mut c, nf.page.drawing.at(point.x.to_f32(), point.y.to_f32()), point.radius.to_f32() + 0.5, ink, .Some(1.0))
+}
+
+priv fn chips(mut v: ui.View<nf.page.Msg>, points: Vec<nf.view.ScatterPoint>, entity: str, r: Room, t: nf.page.theme.Theme) {
+    nf.page.chart.unseen(mut v, "chips-name", "Points per $entity")
+    v.col("chips", ui.Box { w: .Fixed(r.w), h: .Hug, gap: NEAR }) { mut v =>
+        for line in chip_lines(points, r.w, t.space) {
+            v.row_at("line", line[0], ui.Box { w: .Fill, h: .Fixed(CHIP), gap: NEAR }) { mut v =>
+                for i in line { chip(mut v, i, points[i], r, t) }
+            }
+        }
+    }
+}
+
+priv fn chip(mut v: ui.View<nf.page.Msg>, i: u64, point: nf.view.ScatterPoint, r: Room, t: nf.page.theme.Theme) {
+    let sp = t.space
+    let w = chip_width(point, r.w, sp)
+    let style = v.style(ui.Style { bg: .Some(r.base), border_w: 1.0, border: .Some(t.edge_on(r.base)), radius: t.shape.chip_at(CHIP) })
+    v.row_at("chip", i, ui.Box { w: .Fixed(w), h: .Fixed(CHIP), align: .Center, style }) { mut v =>
+        nf.page.controls.gap_w(mut v, "lead", sp.items + 1.0)
+        nf.page.controls.dot(mut v, "dot", DOT, nf.page.telemetry_marks.entity_ink(t, point.color))
+        nf.page.controls.gap_w(mut v, "gap", NEAR)
+        let room = w - 2.0 * sp.items - 2.0 - DOT - NEAR
+        if nf.page.telemetry_marks.vendor_of(point.key) is .Some(vendor) {
+            nf.page.telemetry_marks.logo(mut v, "logo", vendor, LOGO, t)
+            nf.page.controls.gap_w(mut v, "beside", NEAR)
+            room -= LOGO + NEAR
+        }
+        nf.page.controls.clipped(mut v, "text", point.label, SMALL.size, REGULAR, t.ink, SMALL.line, room)
+        nf.page.controls.hidden(mut v, "all", nf.view.scatter_title(point))
+    }
+}
+
+priv const NO_CONTEXTS: str = "No attempt recorded a context transfer yet."
+priv const HEADING: str = "Cost per accepted task, repairs apart"
+priv const NAME: nf.page.theme.Type = nf.page.theme.Type { size: 16.0, line: 24.0 }
+priv const BAR: f32 = 8.0
+
+/// Letter spacing of a heading in capitals, as a part of its size.
+priv const TRACKING: f32 = 0.12
+
+priv fn verdict_width(own: nf.view.ContextCost, sp: nf.page.theme.Space) -> f32 {
+    let mark = if own.sample is .Some(badge) { NEAR + nf.page.telemetry_marks.tag_width(badge.text, sp) } else { 0.0 }
+    nf.page.metrics.width(own.first_pass, SMALL.size, REGULAR) + NEAR + nf.page.metrics.width("first pass", SMALL.size, REGULAR) + mark
+}
+
+priv fn fits(first: f32, second: f32, w: f32, sp: nf.page.theme.Space) -> bool { first + sp.inline + second <= w + 0.01 }
+
+priv fn foot_height(own: nf.view.ContextCost) -> f32 { if own.sample is .Some(_) { nf.page.telemetry_marks.TAG } else { SMALL.line } }
+
+/// The heights of a context's two lines of words, each of which breaks when its ends do not fit.
+priv fn context_lines(own: nf.view.ContextCost, w: f32, sp: nf.page.theme.Space) -> (f32, f32) {
+    let head = fits(nf.page.metrics.width(own.mode, NAME.size, MEDIUM), nf.page.metrics.width(own.counts, SMALL.size, REGULAR), w, sp)
+    let foot = fits(nf.page.metrics.width(own.cost, SMALL.size, REGULAR), verdict_width(own, sp), w, sp)
+    (NAME.line + (if head { 0.0 } else { sp.inline + SMALL.line }), foot_height(own) + (if foot { 0.0 } else { sp.inline + SMALL.line }))
+}
+
+pub fn contexts_height(view: nf.contracts.TelemetryView, w: f32, sp: nf.page.theme.Space) -> f32 {
+    let all = nf.view.context_costs(view)
+    if all.is_empty() { return META.line + sp.items + note_height(NO_CONTEXTS, w) }
+    let total = META.line
+    for own in all {
+        let (head, foot) = context_lines(own, w, sp)
+        total += sp.items + head + foot + BAR + 2.0 * NEAR
+    }
+    total
+}
+
+/// What a task cost in each kind of context.
+pub fn contexts(mut v: ui.View<nf.page.Msg>, view: nf.contracts.TelemetryView, w: f32, t: nf.page.theme.Theme) {
+    let sp = t.space
+    let all = nf.view.context_costs(view)
+    v.col("contexts", ui.Box { w: .Fixed(w), h: .Hug, gap: sp.items }) { mut v =>
+        v.row("heading", ui.Box { w: .Fill, h: .Fixed(META.line) }) { mut v =>
+            nf.page.controls.hidden(mut v, "name", HEADING)
+            letters(mut v, nf.domain.js_upper(HEADING), t)
+        }
+        if all.is_empty() { note(mut v, NO_CONTEXTS, w, t) }
+        for own in all { context(mut v, own, w, t) }
+    }
+}
+
+priv fn letters(mut v: ui.View<nf.page.Msg>, text: str, t: nf.page.theme.Theme) {
+    v.row("letters", ui.Box { w: .Hug, h: .Fill, gap: TRACKING * META.size }) { mut v =>
+        v.decorative()
+        for i in 0..text.len { nf.page.controls.line(mut v, "letter$i", text[i..i + 1u64], META.size, MEDIUM, t.quiet, META.line) }
+    }
+}
+
+priv fn context(mut v: ui.View<nf.page.Msg>, own: nf.view.ContextCost, w: f32, t: nf.page.theme.Theme) {
+    let (head, foot) = context_lines(own, w, t.space)
+    v.col(own.mode, ui.Box { w: .Fixed(w), h: .Hug, gap: NEAR }) { mut v =>
+        ends(mut v, "head", w, head, head > NAME.line, t, |mut v| {
+            nf.page.controls.line(mut v, "mode", own.mode, NAME.size, MEDIUM, t.ink, NAME.line)
+        }, |mut v| {
+            nf.page.controls.line(mut v, "counts", own.counts, SMALL.size, REGULAR, t.quiet, SMALL.line)
+        })
+        nf.page.telemetry_marks.track(mut v, w, BAR, [(own.base_width, t.chart(0u64)), (own.repair_width, t.chart(1u64))], t)
+        ends(mut v, "foot", w, foot, foot > foot_height(own), t, |mut v| {
+            nf.page.controls.line(mut v, "cost", own.cost, SMALL.size, REGULAR, t.quiet, SMALL.line)
+        }, |mut v| { verdict(mut v, own, t) })
+    }
+}
+
+/// Two things at the ends of a line, or one under the other when it is `broken`.
+priv fn ends(
+    mut v: ui.View<nf.page.Msg>, key: str, w: f32, h: f32, broken: bool, t: nf.page.theme.Theme
+    first: |mut ui.View<nf.page.Msg>| -> (), second: |mut ui.View<nf.page.Msg>| -> (),
+) {
+    if broken {
+        v.col(key, ui.Box { w: .Fixed(w), h: .Fixed(h), gap: t.space.inline }) { mut v =>
+            first(mut v)
+            second(mut v)
+        }
+    } else {
+        v.row(key, ui.Box { w: .Fixed(w), h: .Fixed(h), align: .Center, justify: .SpaceBetween }) { mut v =>
+            first(mut v)
+            second(mut v)
+        }
+    }
+}
+
+priv fn verdict(mut v: ui.View<nf.page.Msg>, own: nf.view.ContextCost, t: nf.page.theme.Theme) {
+    v.row("verdict", ui.Box { w: .Hug, h: .Fixed(foot_height(own)), align: .Center, gap: NEAR }) { mut v =>
+        nf.page.controls.line(mut v, "rate", own.first_pass, SMALL.size, REGULAR, t.ink, SMALL.line)
+        nf.page.controls.line(mut v, "words", "first pass", SMALL.size, REGULAR, t.quiet, SMALL.line)
+        if own.sample is .Some(badge) { nf.page.telemetry_marks.sample(mut v, badge, t, t.space) }
+    }
+}
