@@ -41,7 +41,7 @@ priv fn really_inside(home: str, path: str) -> bool needs { std.sys.Fs } {
 priv fn file_really_inside(home: str, file: str) -> bool needs { std.sys.Fs } {
     let folder = parent_folder(file)
     if resolved(home) is .Some(real_home) && resolved(folder) is .Some(real) {
-        inside_home(real_home, child_path(real, file[folder.len()..].clone()))
+        inside_home(real_home, normal_path("$real${file[folder.len()..]}"))
     } else {
         false
     }
