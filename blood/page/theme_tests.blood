@@ -82,11 +82,7 @@ test "corners and spacing are the stylesheet's, whichever are put together" {
             for (corners, value) in [(Corners.Default, ""), (.None, "none"), (.Small, "sm"), (.Medium, "md"), (.Large, "lg"), (.Full, "full")] {
                 let vars = at_root(css)
                 for own in declared(css, density) { vars.push(own.clone()) }
-                if value == "" {
-                    for (name, own) in at_root(css) { if name.ends_with("radius") { vars.push((name.clone(), own.clone())) } }
-                } else {
-                    for own in declared(css, "[data-radius=\"$value\"]") { vars.push(own.clone()) }
-                }
+                if value != "" { for own in declared(css, "[data-radius=\"$value\"]") { vars.push(own.clone()) } }
                 let shape = Shape.of(corners, sp)
                 let ours: [(str, f32); 28] = [
                     ("--radius", shape.card), ("--control-radius", shape.control), ("--choice-radius", shape.choice)
@@ -109,6 +105,19 @@ test "corners and spacing are the stylesheet's, whichever are put together" {
             }
         }
     }
+}
+
+test "the density brings its own corners, and a chosen one wins over it" {
+    let (roomy, compact) = (Space.of(false), Space.of(true))
+    let own = Shape.of(.Default, compact)
+    assert own.card == 8.0
+    assert own.control == 8.0
+    assert own.choice == 4.0
+    assert own.surface == 12.0
+    assert own.floating == 12.0
+    assert Shape.of(.Default, roomy) == Shape.of(.Large, roomy)
+    assert Shape.of(.Large, compact).card == 16.0
+    for corners in [Corners.None, .Small, .Medium] { assert Shape.of(corners, compact) == Shape.of(corners, roomy) }
 }
 
 test "a corner never passes half its height, and dots stay round" {
