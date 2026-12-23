@@ -243,3 +243,5 @@ pub fn last_log_line(home: str) -> str needs { std.sys.Fs } {
     let lines = trim_end(read_log(home)).split("\n")
     "${lines[lines.len() - 1]}"
 }
+
+priv fn pause_ms(ms: i64) needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.Duration { ns: ms * 1_000_000 }) }

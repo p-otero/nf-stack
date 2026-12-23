@@ -1,0 +1,182 @@
+namespace nf.board
+
+priv struct FakeState {
+    /// Whether Tailscale serves nf's entry on port 5151, and under which name.
+    entry: Option<str> = .None,
+    /// How many `serve --bg` calls get no answer.
+    unanswered: u64 = 0,
+    refusal: str = "",
+    /// Turns private access off in this home while `serve --bg` runs.
+    turned_off: str = "",
+    calls: Vec<str> = [],
+}
+
+priv fn entry_left(state: std.sync.Shared<std.sync.Mutex<FakeState>>) -> Option<str> { std.sync.Shared.with_mutex(state, |mut s: FakeState| -> Option<str> { s.entry.clone() }) }
+
+priv fn calls_of(state: std.sync.Shared<std.sync.Mutex<FakeState>>) -> Vec<str> { std.sync.Shared.with_mutex(state, |mut s: FakeState| -> Vec<str> { s.calls.clone() }) }
+
+priv fn serve_json(entry: Option<str>) -> str {
+    match entry {
+        .Some(host) => "{\"TCP\":{\"5151\":{\"HTTP\":true}},\"Web\":{\"$host:5151\":$PROXY}}",
+        .None => "{}",
+    }
+}
+
+priv layer StatefulTailscale(state: std.sync.Shared<std.sync.Mutex<FakeState>>): std.sys.Process needs { std.sys.Fs } {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        let args = std.text.join(cmd.args, " ")
+        let late = std.sync.Shared.with_mutex(state, |mut s: FakeState| -> bool {
+            s.calls.push(args.clone())
+            let hangs = args.starts_with("serve --bg") && s.unanswered > 0
+            if hangs { s.unanswered -= 1 }
+            hangs
+        })
+        if late { fail std.sys.io(.TimedOut, cmd.program) }
+        std.sync.Shared.with_mutex(state, |mut s: FakeState| -> std.sys.Output {
+            if args == "status --json" { return scripted(0, status_json("Running", "null"), "") }
+            if args == "serve status --json" { return scripted(0, serve_json(s.entry), "") }
+            if !s.refusal.is_empty() { return scripted(1, "", s.refusal) }
+            s.entry = if args.starts_with("serve --bg") { .Some("$BOX") } else { .None }
+            if args.starts_with("serve --bg") && !s.turned_off.is_empty() { let _ = try clear_private(s.turned_off) }
+            scripted(0, "", "")
+        })
+    }
+    fn self_path() -> str fails { std.sys.IoError } { "nf" }
+    fn pid() -> u32 { 7 }
+    fn kill(_pid: u64, _sig: i32) fails { std.os.Errno } { () }
+    fn ignore_sigpipe() { () }
+    fn exit(_code: u8) { () }
+}
+
+priv fn changes_of(state: std.sync.Shared<std.sync.Mutex<FakeState>>) -> str {
+    std.sync.Shared.with_mutex(state, |mut s: FakeState| -> str {
+        let kept: Vec<str> = []
+        for call in s.calls { if !call.contains("status") { kept.push(call.clone()) } }
+        std.text.join(kept, ", ")
+    })
+}
+
+priv struct Bench {
+    home: str,
+    env: Vec<EnvEntry>,
+}
+
+priv fn bench_in(dir: str, retry_ms: str) -> Bench needs { std.sys.Fs } fails { nf.contracts.NfError } {
+    let command = child_path(dir, "tailscale")
+    write_file(command, "")?
+    prepare_state(dir)?
+    Bench { home: "$dir", env: [EnvEntry { name: "NF_TAILSCALE_CLI", value: command }, EnvEntry { name: "NF_TAILSCALE_RETRY_MS", value: "$retry_ms" }] }
+}
+
+test "the retry delays come from the environment, at least a second each" {
+    let given: Vec<EnvEntry> = [EnvEntry { name: "NF_TAILSCALE_RETRY_MS", value: "5, x,2500,-1" }]
+    assert retry_delays(given) == [1000, 2500]
+    let none: Vec<EnvEntry> = []
+    assert retry_delays(none) == [30_000, 60_000, 120_000, 300_000]
+}
+
+test "a claim publishes the board, moves a changed port and pauses on release" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let dir = std.r#test.TempDir.with_prefix("nf-claim-")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let bench = bench_in(dir.path(), "")?
+        let state: std.sync.Shared<std.sync.Mutex<FakeState>> = std.sync.Shared.new_mutex(FakeState {})
+        defer std.sync.Shared.release_mutex(move state)
+        provide { StatefulTailscale(state) } {
+            let cli = TailscaleCli { env: bench.env.clone() }
+            assert attempt_claim(bench.home, cli, 5151, true).line is .None
+            write_private(bench.home, PrivateRecord { host: "$BOX", port: 4999 })?
+            assert attempt_claim(bench.home, cli, 5151, false).line is .None
+            assert changes_of(state) == ""
+            assert attempt_claim(bench.home, cli, 5151, true).line == .Some("private access at http://$BOX:5151/")
+            assert read_private(bench.home) == .Some(PrivateRecord { host: "$BOX", port: 5151 })
+            assert read_published_port(bench.home) == .Some(5151)
+            assert ports_to_release(bench.home, 4646) == [4646, 5151]
+            assert release_entry(bench.home, bench.env, 4646) is .None
+            assert release_entry(bench.home, bench.env, 5151) == .Some("private access paused until the board starts again")
+            assert read_published_port(bench.home) is .None
+            assert changes_of(state) == "serve --bg --http=5151 http://127.0.0.1:5151, serve --http=5151 off"
+            assert release_entry(bench.home, bench.env, 5151) is .None
+        }
+    }
+}
+
+test "private access turned off while the board published takes the entry away" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let dir = std.r#test.TempDir.with_prefix("nf-claim-off-")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let bench = bench_in(dir.path(), "")?
+        let state: std.sync.Shared<std.sync.Mutex<FakeState>> = std.sync.Shared.new_mutex(FakeState { turned_off: bench.home.clone() })
+        defer std.sync.Shared.release_mutex(move state)
+        write_private(bench.home, PrivateRecord { host: "$BOX", port: 5151 })?
+        provide { StatefulTailscale(state) } {
+            assert attempt_claim(bench.home, TailscaleCli { env: bench.env.clone() }, 5151, true).line is .None
+        }
+        assert read_published_port(bench.home) is .None
+        assert entry_left(state) is .None
+    }
+}
+
+test "the board retries a claim nobody answered and removes the entry when it stops" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.SystemStdio, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("nf-claim-retry-")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let bench = bench_in(dir.path(), "1000")?
+        let state: std.sync.Shared<std.sync.Mutex<FakeState>> = std.sync.Shared.new_mutex(FakeState { unanswered: 1 })
+        defer std.sync.Shared.release_mutex(move state)
+        write_private(bench.home, PrivateRecord { host: "$BOX", port: 5151 })?
+        let stopping: std.sync.Channel<bool> = std.sync.Channel.new(1)
+        defer std.sync.Channel.release(move stopping)
+        provide { StatefulTailscale(state) } {
+            let entry = BoardEntry { home: bench.home.clone(), env: bench.env.clone(), port: 5151, background: true }
+            scope {
+                let running = fork { entry.run(stopping) }
+                assert await_private_claim(bench.home, .Some(7), 5151, 5000) == .Retrying
+                assert read_private_retry(bench.home) == .Some(PrivateRetryRecord { port: 5151, reason: "tailscale did not answer" })
+                let until = now_ms() + 5000
+                while read_private_retry(bench.home) is .Some(_) && now_ms() < until { pause_ms(20) }
+                stopping.close()
+                let _ = std.tasks.Task.join(move running)
+            }
+        }
+        let log = read_log(bench.home)
+        assert log.contains("pid 7 private access is not available: tailscale serve failed: tailscale did not answer\n")
+        assert log.contains("pid 7 private access at http://$BOX:5151/\n")
+        assert log.contains("pid 7 private access paused until the board starts again\n")
+        assert entry_left(state) is .None
+    }
+}
+
+test "an entry that cannot be removed says how to do it" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let dir = std.r#test.TempDir.with_prefix("nf-release-")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let bench = bench_in(dir.path(), "")?
+        write_published_port(bench.home, 5151)?
+        let state: std.sync.Shared<std.sync.Mutex<FakeState>> = std.sync.Shared.new_mutex(FakeState { entry: .Some("$BOX"), refusal: "not allowed" })
+        defer std.sync.Shared.release_mutex(move state)
+        provide { StatefulTailscale(state) } {
+            assert release_entry(bench.home, bench.env, 5151) == .Some("could not remove the Tailscale entry on port 5151: tailscale serve failed: not allowed; remove it with 'tailscale serve --http=5151 off'")
+        }
+        assert read_published_port(bench.home) == .Some(5151)
+    }
+}
+
+test "the tailnet origin holds only on the recorded port, and the owner is asked once" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let dir = std.r#test.TempDir.with_prefix("nf-owner-")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let bench = bench_in(dir.path(), "")?
+        let state: std.sync.Shared<std.sync.Mutex<FakeState>> = std.sync.Shared.new_mutex(FakeState {})
+        defer std.sync.Shared.release_mutex(move state)
+        provide { StatefulTailscale(state), PrivateAccess.Tailnet(bench.home, bench.env) } {
+            assert PrivateAccess.origin(5151) is .None
+            write_private(bench.home, PrivateRecord { host: "$BOX", port: 5151 })?
+            assert PrivateAccess.origin(5151) == .Some("http://$BOX:5151")
+            assert PrivateAccess.origin(5152) is .None
+            assert PrivateAccess.owner() == .Some("owner@example.test")
+            assert PrivateAccess.owner() == .Some("owner@example.test")
+        }
+        assert calls_of(state) == ["status --json"]
+    }
+}
