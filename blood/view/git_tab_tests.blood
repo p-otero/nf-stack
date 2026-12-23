@@ -10,9 +10,12 @@ test "a selection made by hand holds in the checkout it was made in" {
     assert selects_in_pane(.WorkingTree, false)
 }
 
+priv fn bare(id: str, move parents: Vec<str>) -> HistoryCommit {
+    HistoryCommit { id: id.clone(), parents, message: "", date: "" }
+}
+
 test "pressing the selected row opens it" {
-    let row = |id: str, parents: Vec<str>| HistoryCommit { id: id.clone(), parents: parents.clone(), message: "", date: "" }
-    let graph = CommitGraph.new([row("m", ["a", "b"]), row("b", ["a"]), row("a", [])])
+    let graph = CommitGraph.new([bare("m", ["a", "b"]), bare("b", ["a"]), bare("a", [])])
     assert row_press(graph, 0, .None) == .Select
     assert row_press(graph, 0, .Some("m")) == .ToggleMerge
     assert row_press(graph, 2, .Some("a")) == .ToggleDetails
