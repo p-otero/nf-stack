@@ -49,6 +49,9 @@ const KNOWN = [
   ["the words of `JSON.parse`", /json: (?:not valid JSON|Expected [^\n]*|Unexpected [^\n]*|Unterminated [^\n]*|Bad [^\n]*)/g, "json: <syntax>"],
 ];
 
+/** Dates outside ISO 8601 that `Date.parse` of V8 still takes. */
+const LOOSE_DATE = /--reset-at (?:\d+\/|[A-Z][a-z]+ \d)/;
+
 /** New ids become their order of appearance, the moments of the run one word, and each home another. */
 const settle = (lines, { known, homes, since }) => {
   const forms = homes.flatMap((home) => [...[3, 2, 1, 0].map((times) => escaped(home, times)), home.replaceAll("\\", "/")]).flatMap((form) => [form, latin1(form)]);
@@ -75,6 +78,13 @@ const settle = (lines, { known, homes, since }) => {
 };
 
 const SKIPPED = /(?:^|[\\/])(?:nf\.db(?:-wal|-shm)?|index|\.git[\\/]logs.*)$/;
+const policyIn = (text) => {
+  try {
+    return JSON.stringify(parseYaml(text));
+  } catch {
+    return text;
+  }
+};
 const filesIn = (dir) =>
   existsSync(dir)
     ? readdirSync(dir, { recursive: true, withFileTypes: true })
@@ -87,7 +97,7 @@ const filesIn = (dir) =>
           if (/backups[\\/].*\.db$/.test(name)) return `backup ${name}`;
           const bytes = readFileSync(path);
           // TypeScript writes the policy again with its YAML library; Blood edits the text in place.
-          if (/policy\.yaml$/.test(name)) return `file ${name} ${JSON.stringify(parseYaml(bytes.toString("utf8")))}`;
+          if (/policy\.yaml$/.test(name)) return `file ${name} ${policyIn(bytes.toString("utf8"))}`;
           return `file ${name} ${bytes.length < 50_000 && !name.includes(".git") ? bytes.toString("latin1") : createHash("sha256").update(bytes).digest("hex")}`;
         })
         .sort()
@@ -109,22 +119,31 @@ const copyHome = (home, work) => {
   }
 };
 
+/** A task that is still open is as old as the moment each side looked at it. */
+const ELAPSED = /(?<=_ms(?:_excluding_blocks)?":)\d+/g;
+const alike = (one, other) => {
+  if (one === other) return true;
+  if (one === undefined || other === undefined || one.replaceAll(ELAPSED, "#") !== other.replaceAll(ELAPSED, "#")) return false;
+  const [a, b] = [one, other].map((line) => [...line.matchAll(ELAPSED)].map(([text]) => Number(text)));
+  return a.every((ms, index) => Math.abs(ms - b[index]) < 5000);
+};
+
 const compare = ({ args, before, since, homes, ts, blood }) => {
   const seen = before.join("\n").concat("\n", args.join("\n"));
   const known = new Set([ID, INSTANT].flatMap((pattern) => [...seen.matchAll(pattern)].map(([text]) => text)));
   const lines = ({ result, state, sent }) => settle([`exit ${result.code}`, `out ${result.out}`, `err ${result.err}`, ...state, ...sent], { known, homes, since });
   let [a, b] = [lines(ts), lines(blood)];
-  const equal = () => a.length === b.length && a.every((line, index) => line === b[index]);
-  let excused;
+  const equal = () => a.length === b.length && a.every((line, index) => alike(line, b[index]));
+  let excused = LOOSE_DATE.test(args.join(" ")) && !equal() ? "a date only V8 reads" : undefined;
   for (const [name, pattern, words] of KNOWN) {
     if (equal()) break;
     [a, b] = [a, b].map((side) => side.map((line) => line.replaceAll(pattern, words)));
     if (equal()) excused = name;
   }
-  const at = a.findIndex((line, index) => line !== b[index]);
-  const same = equal();
+  const at = a.findIndex((line, index) => !alike(line, b[index]));
+  const same = excused !== undefined || equal();
   record({
-    op: wordsOf(args), args, same, excused, code: blood.result.code, wrote: before.join("\n") !== blood.state.join("\n"), json: args.includes("--json"),
+    op: wordsOf(args), args, same, excused, code: blood.result.code, wrote: before.join("\n") !== blood.state.join("\n"), json: args.includes("--json"), said: blood.result.err.slice(0, 200),
     ...(same ? {} : { ts: a[at === -1 ? b.length : at] ?? "nothing", blood: b[at === -1 ? a.length : at] ?? "nothing" }),
   });
 };
@@ -206,7 +225,9 @@ export const main = async (args, io, env = process.env, cwd = process.cwd()) => 
   const input = (await io.readStdin()) ?? "";
   const runTs = async (own) => {
     const result = { code: 0, out: "", err: "" };
-    result.code = await tsMain([...args], { out: (text) => (result.out += latin1(text)), err: (text) => (result.err += latin1(text)), readStdin: async () => input }, own, cwd);
+    const before = process.cwd();
+    process.chdir(cwd);
+    result.code = await tsMain([...args], { out: (text) => (result.out += latin1(text)), err: (text) => (result.err += latin1(text)), readStdin: async () => input }, own, cwd).finally(() => process.chdir(before));
     return result;
   };
   const answer = await mirrored({

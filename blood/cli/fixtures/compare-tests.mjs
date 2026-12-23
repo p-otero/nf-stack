@@ -40,7 +40,8 @@ const FILES = [
 const only = new RegExp(process.env.ONLY ?? "");
 const share = (name, file, of, names) => Array.from({ length: of }, (_, runner) => ({ name, file, runner, of, names }));
 const jobs = [
-  ...(existsSync(join(here, "workflow-cases.mjs")) ? share("workflow-cases", join(here, "workflow-cases.mjs"), 8, "") : []),
+  ...share("workflow-cases", join(here, "workflow-cases.mjs"), 13, ""),
+  ...share("workflow-json", join(here, "workflow-cases.mjs"), 7, "^(?:projects|tasks|attempts|questions|policy)"),
   ...FILES.flatMap(([name, of, names = ""]) => share(name, join(tests, `${name}.test.ts`), of, names)),
 ].filter(({ name }) => only.test(name));
 
@@ -72,6 +73,7 @@ const run = (job, index) =>
         NF_PRICES: join(user, "prices.json"),
         NF_PI_SESSIONS: join(user, "sessions"),
         NF_T3_CLI: join(user, "no-t3.cmd"),
+        NF_CASES_JSON: job.name === "workflow-json" ? "1" : "",
         NF_MIRROR_EXE: exe,
         NF_MIRROR_LOG: log,
         NF_MIRROR_SCRATCH: scratch,
@@ -123,6 +125,8 @@ for (const [why, calls] of tally(compared.filter((call) => call.excused !== unde
 if (process.env.OPS !== undefined)
   for (const [op, calls] of tally(compared, (call) => call.op.replace(/ (?:[A-Z]+-\d+.*|-.*)$/, "")))
     console.log(`${op.padEnd(26)}${String(calls.length).padStart(5)} calls, ${calls.filter((call) => call.json).length} json, ${calls.filter((call) => call.code !== 0).length} refused, ${calls.filter((call) => call.wrote).length} wrote, ${calls.filter((call) => !call.same).length} different`);
+if (process.env.REFUSALS !== undefined)
+  for (const [said, calls] of tally(compared.filter((call) => call.code !== 0), (call) => `${call.op.replace(/ (?:[A-Z]+-\d+.*|-.*)$/, "")}: ${call.said.trim()}`)) console.log(`REFUSED ${String(calls.length).padStart(4)} ${said}`);
 for (const [name, runs] of tally(results, ({ name }) => name)) {
   const [count, failed] = [runs.reduce((sum, one) => sum + one.count, 0), runs.reduce((sum, one) => sum + one.failures.length, 0)];
   const calls = compared.filter((call) => call.name === name);
