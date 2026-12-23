@@ -584,6 +584,9 @@ describe("corners", () => {
     await nf("attempt report T-001-A1 --kind checkpoint", { input: "no commit here" });
     git(repo, "checkout", "-q", "-f", "main");
     await both("attempt show T-001-A1");
+    git(repo, "merge", "-q", "--ff-only", second);
+    await each(both, [["attempt", "start", "T-003", ...START, "--base-commit", base], ["attempt", "update", "T-003-A1", "--add-commit", second, "--add-commit", first]]);
+    await nf("attempt report T-003-A1 --kind checkpoint", { input: "recorded backwards" });
     await each(both, [["attempt", "start", "T-002", ...START, "--base-commit", base], "attempt update T-002-A1 --branch gone", "attempt finish T-002-A1 --status failed", ["attempt", "start", "T-002", ...START, "--repair-of", "T-002-A1"], "review decide T-002"]);
     inStore(home, "UPDATE attempts SET branch = NULL WHERE key = 'T-002-A2'");
     await each(both, ["review decide T-002", ["review", "decide", "T-002", "--base", base]]);

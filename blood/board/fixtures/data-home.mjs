@@ -11,11 +11,12 @@ const from = (path) => import(pathToFileURL(join(ROOT, path)).href);
 const CSC = join(process.env.SystemRoot ?? "C:\\Windows", "Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe");
 const WHO = { GIT_AUTHOR_NAME: "Fixture", GIT_AUTHOR_EMAIL: "fixture@example.test", GIT_COMMITTER_NAME: "Fixture", GIT_COMMITTER_EMAIL: "fixture@example.test" };
 
-/** A `gh.exe` that comes before the real one when `bin` opens the path. */
-export function buildFakeGh(bin) {
-  const built = spawnSync(CSC, ["/nologo", `/out:${join(bin, "gh.exe")}`, join(import.meta.dirname, "fake-gh.cs")], { encoding: "utf8" });
+export function buildTool(out, source) {
+  const built = spawnSync(CSC, ["/nologo", `/out:${out}`, source], { encoding: "utf8" });
   if (built.status !== 0) throw new Error(`csc: ${built.stdout}`);
 }
+/** A `gh.exe` that comes before the real one when `bin` opens the path. */
+export const buildFakeGh = (bin) => buildTool(join(bin, "gh.exe"), join(import.meta.dirname, "fake-gh.cs"));
 
 let clock = Date.parse("2026-11-20T08:00:00Z") / 1000;
 export function git(cwd, ...args) {
