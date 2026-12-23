@@ -6,15 +6,41 @@ priv fn normal_path(path: str) -> str { std.path.normalize_in(std.path.host_flav
 /// `path.join(dir, name)` of Node.
 priv fn child_path(dir: str, name: str) -> str { normal_path(std.path.join_in(std.path.host_flavor(), dir, name)) }
 
-/// `$NF_HOME`, default `~/.nf`.
-priv fn nf_home() -> str needs { std.sys.Env } {
-    let given = std.sys.Env.var("NF_HOME") ?? ""
-    if given.is_empty() { child_path(std.sys.home_dir() ?? "", ".nf") } else { given }
+priv fn user_home() -> str needs { std.sys.Env } { std.sys.home_dir() ?? "" }
+
+/// The program that runs, with its links resolved.
+priv fn own_program() -> str needs { std.sys.Fs, std.sys.Process } {
+    let path: Result<str, std.sys.IoError> = try std.sys.Process.self_path()
+    let .Ok(program) = path else { return "" }
+    nf.sources.real_path(program)
 }
 
-/// `$NF_BACKUP_KEEP`; a value that is not a positive integer keeps the default.
-priv fn backup_keep() -> u64 needs { std.sys.Env } {
-    let .Some(given) = std.sys.Env.var("NF_BACKUP_KEEP") else { return nf.store.BACKUP_KEEP_DEFAULT }
-    let .Some(keep) = js_integer(given, 1, MAX_INTEGER) else { return nf.store.BACKUP_KEEP_DEFAULT }
-    keep.to_u64()
+/// The folder that holds nf's skills: the installed package or the checkout the program lies in. A Blood
+/// program cannot carry files, so they are read from there.
+priv fn package_root() -> str needs { std.sys.Fs, std.sys.Process } {
+    let folder = parent_folder(own_program())
+    let start = folder.clone()
+    loop {
+        if nf.sources.path_exists(child_path(child_path(folder, "skills"), "nf-meta")) { return folder }
+        let above = parent_folder(folder)
+        if above == folder || above.is_empty() { return start }
+        folder = above
+    }
+}
+
+priv fn skills_dir() -> str needs { std.sys.Fs, std.sys.Process } { child_path(package_root(), "skills") }
+
+/// The policy a machine starts from, which ships with the skills.
+priv fn policy_template() -> str needs { std.sys.Fs, std.sys.Process } {
+    child_path(child_path(child_path(skills_dir(), "nf-meta"), "references"), "policy.example.yaml")
+}
+
+/// `dist/model-traits.yaml` of an installed package, or the file itself in a checkout.
+priv fn model_traits_file() -> str needs { std.sys.Fs, std.sys.Process } {
+    let root = package_root()
+    let shipped = child_path(child_path(root, "dist"), "model-traits.yaml")
+    if nf.sources.path_exists(shipped) { return shipped }
+    let path = root
+    for name in ["packages", "core", "src", "policy", "model-traits.yaml"] { path = child_path(path, name) }
+    path
 }

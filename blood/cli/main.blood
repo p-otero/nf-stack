@@ -1,9 +1,9 @@
 namespace nf
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Stdio } {
     let argv: Vec<str> = []
     while std.sys.Env.arg(argv.len()) is .Some(word) { argv.push(word) }
-    provide { nf.sqlite.Sys } { run(argv) }
+    provide { nf.sqlite.Sys, std.sys.Net.Live, std.sys.Poll.Live, std.sys.TlsRoots.Live, std.sys.Dns.Live, http.DnsLookup } { run(argv) }
 }
 
 priv fn usage_exit(message: str) -> u8 needs { std.sys.Stdio } {
@@ -12,7 +12,7 @@ priv fn usage_exit(message: str) -> u8 needs { std.sys.Stdio } {
 }
 
 /// Runs one command line and returns the exit code of the process.
-priv fn run(argv: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, nf.sqlite.Sys } {
+priv fn run(argv: Vec<str>) -> u8 needs { System } {
     if argv.len() == 0 {
         write_out("${help_index()}\n")
         return 2
@@ -35,7 +35,7 @@ priv fn run(argv: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock
         return print_help(words)
     }
     let globals = scan_globals(rest)
-    let cli = Cli { json: globals.json, project: globals.project.clone(), home: nf_home() }
+    let cli = Cli { json: globals.json, project: globals.project.clone(), home: nf.sources.nf_home() }
     try {
         let found = dispatch(command, rest)?
         run_command(cli, found.path, found.argv)?

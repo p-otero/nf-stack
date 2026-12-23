@@ -16,7 +16,7 @@ const TEST = "NF_MIRROR_TEST";
 export const inTest = (name) => {
   process.env[TEST] = name;
 };
-const record = (entry) => appendFileSync(LOG, `${JSON.stringify({ ...entry, test: process.env[TEST] })}\n`);
+export const record = (entry) => appendFileSync(LOG, `${JSON.stringify({ ...entry, test: process.env[TEST] })}\n`);
 
 const realNow = Date.now;
 let frozen;
@@ -50,7 +50,7 @@ const ask = async (request) => {
   }
 };
 
-const rowsOf = (file) => {
+export const rowsOf = (file) => {
   const db = new DatabaseSync(file, { readOnly: true });
   try {
     const tables = db.prepare("SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all();
@@ -59,7 +59,7 @@ const rowsOf = (file) => {
     db.close();
   }
 };
-const filesUnder = (dir) =>
+export const filesUnder = (dir) =>
   existsSync(dir)
     ? readdirSync(dir, { recursive: true, withFileTypes: true })
         .filter((entry) => entry.isFile())
@@ -69,12 +69,12 @@ const filesUnder = (dir) =>
     : [];
 
 /** `cpSync` ends the process on Windows when a path is not ASCII. */
-const copyTree = (from, to) => {
+export const copyTree = (from, to) => {
   if (!statSync(from).isDirectory()) return copyFileSync(from, to);
   mkdirSync(to);
   for (const name of readdirSync(from)) copyTree(join(from, name), join(to, name));
 };
-const removeTree = (path) => {
+export const removeTree = (path) => {
   if (statSync(path).isDirectory()) {
     for (const name of readdirSync(path)) removeTree(join(path, name));
     rmdirSync(path);
@@ -82,7 +82,7 @@ const removeTree = (path) => {
 };
 
 /** A copy of the store as committed; undefined while somebody writes in it. */
-const copyStore = (file) => {
+export const copyStore = (file) => {
   const home = mkdtempSync(join(tmpdir(), "nf-mirror-"));
   const db = new DatabaseSync(file, { timeout: 0 });
   try {
@@ -122,7 +122,7 @@ const comparable = (lines, known, homes) => {
 };
 
 /** The fake `t3` of `env`, in a folder of the same name and with a log of its own. */
-const launcherFor = (env, dir) => {
+export const launcherFor = (env, dir) => {
   const values = { NF_T3_CLI: env.NF_T3_CLI ?? "", T3CODE_CLI_PATH: env.T3CODE_CLI_PATH ?? "" };
   const name = values.NF_T3_CLI !== "" ? "NF_T3_CLI" : "T3CODE_CLI_PATH";
   const log = process.env.NF_FAKE_T3_LOG;
@@ -135,7 +135,7 @@ const launcherFor = (env, dir) => {
   writeFileSync(own, `@echo off\r\nset "NF_FAKE_T3_LOG=${mine}"\r\nset "NF_FAKE_T3_CONFIG=${config}"\r\n${readFileSync(values[name], "utf8")}`);
   return { values: { ...values, [name]: own }, log, mine };
 };
-const linesOf = (file) => (file !== undefined && existsSync(file) ? readFileSync(file, "utf8").split("\n").filter((line) => line !== "") : []);
+export const linesOf = (file) => (file !== undefined && existsSync(file) ? readFileSync(file, "utf8").split("\n").filter((line) => line !== "") : []);
 
 /** The same JSON with its keys in alphabetical order. */
 const sorted = (text) =>

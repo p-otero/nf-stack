@@ -1,0 +1,118 @@
+namespace nf
+
+/// What a command line says and what was read for it before the store opens, so a refused command leaves no
+/// store behind.
+priv struct Input {
+    args: Args,
+    text: str = "",
+    source: str = "",
+    git: Option<nf.sources.GitInfo> = .None,
+    prices: Option<nf.sources.PriceBook> = .None,
+    lint: Option<nf.domain.BriefLintResult> = .None,
+}
+
+/// How many loose words the commands take that check nothing before the store opens.
+priv fn loose_words(path: str) -> u64 {
+    match path {
+        "project set" | "question ask" | "status" | "task add" | "task next" | "policy status" | "route list" | "backup" => 0,
+        "attempt detach" => 2,
+        _ => 1,
+    }
+}
+
+priv fn read_input(cli: Cli, path: str, argv: Vec<str>) -> Input needs { System, nf.sources.Git } fails { UsageError, nf.contracts.NfError } {
+    match path {
+        "init" => init_input(argv)?,
+        "coordinator register" => Input { args: parse(without_bare_project(argv), path, 0)? },
+        "question list" => question_list_input(argv)?,
+        "task list" => task_list_input(argv)?,
+        "task check" => task_check_input(argv)?,
+        "task deliver" => task_deliver_input(argv)?,
+        "attempt start" => Input { args: parse_start(argv)? },
+        "attempt update" => attempt_update_input(argv)?,
+        "attempt report" => attempt_report_input(argv)?,
+        "attempt reconcile" => attempt_reconcile_input(argv)?,
+        "attempt show" => attempt_show_input(argv)?,
+        "sync" => sync_input(cli, argv)?,
+        "stats" => stats_input(argv)?,
+        "t3 init" => t3_init_input(argv)?,
+        "policy check" | "policy propose" => catalog_input(path, argv)?,
+        "policy resolve" => policy_resolve_input(cli, argv)?,
+        "route block" => route_block_input(argv)?,
+        "route unblock" => route_unblock_input(argv)?,
+        "route probe-result" => route_probe_result_input(argv)?,
+        "clean" => clean_input(argv)?,
+        _ => Input { args: parse(argv, path, loose_words(path))? },
+    }
+}
+
+/// Every command that works on the store.
+priv fn run_on_store(cli: Cli, path: str, input: Input) needs { Work } fails { UsageError, ExitStatus, nf.contracts.NfError } {
+    let a = input.args
+    match path {
+        "init" => init(cli, input)?,
+        "project set" => project_set(cli, a)?,
+        "coordinator register" => coordinator_register(cli, a)?,
+        "question ask" => question_ask(cli, a)?,
+        "question list" => question_list(cli, a)?,
+        "question withdraw" => question_withdraw(cli, a)?,
+        "question answered" => question_answered(cli, a)?,
+        "status" => status(cli)?,
+        "task add" => task_add(cli, a)?,
+        "task list" => task_list(cli, a)?,
+        "task show" => task_show(cli, a)?,
+        "task next" => task_next(cli)?,
+        "task set" => task_set(cli, a)?,
+        "task approve" => task_approve(cli, a)?,
+        "task accept" => task_accept(cli, a)?,
+        "task reject" => task_reject(cli, a)?,
+        "task intervene" => task_intervene(cli, a)?,
+        "task check" => task_check(cli, a)?,
+        "task depend" => task_depend(cli, a)?,
+        "task deliver" => task_deliver(cli, a)?,
+        "attempt start" => attempt_start(cli, a)?,
+        "attempt update" => attempt_update(cli, a)?,
+        "attempt finish" => attempt_finish(cli, a)?,
+        "attempt report" => attempt_report(cli, input)?,
+        "attempt reconcile" => attempt_reconcile(cli, a)?,
+        "attempt attach" => attempt_attach(cli, a)?,
+        "attempt detach" => attempt_detach(cli, a)?,
+        "attempt show" => attempt_show(cli, a)?,
+        "brief lint" => brief_lint_recorded(cli, input)?,
+        "import" => import_tasks(cli, a)?,
+        "sync" => sync(cli, input)?,
+        "stats" => stats(cli, a)?,
+        "t3 init" => t3_init(cli, a)?,
+        "policy check" => policy_check(cli, input)?,
+        "policy propose" => policy_propose(cli, input)?,
+        "policy status" => policy_status(cli)?,
+        "policy resolve" => policy_resolve(cli, input)?,
+        "review decide" => review_decide(cli, a)?,
+        "route block" => route_block(cli, a)?,
+        "route unblock" => route_unblock(cli, a)?,
+        "route list" => route_list(cli)?,
+        "route probe-result" => route_probe_result(cli, a)?,
+        "backup" => backup(cli)?,
+        "clean" => clean(cli, a)?,
+        _ => fail UsageError { message: "unknown command '$path'" },
+    }
+}
+
+/// Opens the store, migrated, for one command and closes it after it.
+priv fn over_store(cli: Cli, path: str, input: Input) needs { System, nf.sources.Git } fails { UsageError, ExitStatus, nf.contracts.NfError } {
+    let options = nf.store.Options { home: cli.home.clone(), keep: nf.sources.backup_keep(), program: own_program() }
+    let database = nf.store.database(options)?
+    let machine = nf.store.machine_id(cli.home)?
+    try {
+        provide { nf.store.Notice.Stderr } {
+            provide { nf.sqlite.Open(database, nf.store.connection()), nf.store.Records.Live(machine) } {
+                provide { nf.store.Migrated(options) } { run_on_store(cli, path, input)? }
+            }
+        }
+    } catch {
+        UsageError { message } => fail UsageError { message },
+        ExitStatus { code } => fail ExitStatus { code },
+        nf.contracts.NfError { code, message } => fail nf.contracts.NfError { code, message },
+        e => fail nf.store.sql_error(e),
+    }
+}

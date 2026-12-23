@@ -27,6 +27,15 @@ priv struct Cli {
     home: str,
 }
 
+/// What a request to the price catalog takes.
+priv bundle Online = { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
+
+/// What a command may use before the store is open.
+priv bundle System = { Online, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, nf.sqlite.Sys }
+
+/// What a command may use once it is.
+priv bundle Work = { System, sql.Db, nf.sqlite.Info, nf.store.Records, nf.sources.Git }
+
 /// Nobody can be told that a standard stream is closed.
 priv fn write_out(text: str) needs { std.sys.Stdio } {
     let _: Result<(), std.sys.IoError> = try std.sys.Stdio.write_out(std.bytes.of_str(text))
@@ -57,4 +66,38 @@ priv fn read_file(path: str) -> Option<str> needs { std.sys.Fs } {
     let read: Result<Vec<u8>, std.sys.IoError> = try std.sys.Fs.read(path)
     let .Ok(bytes) = read else { return .None }
     .Some(std.text.from_utf8_lossy(bytes))
+}
+
+priv fn no_project(message: str) -> nf.contracts.NfError { nf.contracts.NfError { code: "no_project", message: message.clone() } }
+
+/// The project of a checkout nobody registered by its path: the only one with the same remote.
+priv fn project_of_remote(remote: str) -> Option<nf.contracts.Project> needs { Work } fails { nf.contracts.NfError } {
+    let same: Vec<nf.contracts.Project> = []
+    for project in nf.store.list_projects()? {
+        if project.remote_url == .Some(remote.clone()) { same.push(project.clone()) }
+    }
+    if same.len() == 1 { .Some(same[0].clone()) } else { .None }
+}
+
+/// The project of `--project` or `NF_PROJECT`, else of the Git checkout that contains the current folder.
+priv fn current_project(cli: Cli) -> nf.contracts.Project needs { Work } fails { nf.contracts.NfError } {
+    let named = cli.project.clone() ?? std.sys.Env.var("NF_PROJECT") ?? ""
+    if !named.is_empty() { return nf.store.resolve_project(named)? }
+    let here = nf.sources.resolve_path(".")
+    if nf.sources.git_info(here) is .Some(git) {
+        if nf.store.find_project_by_path(git.root)? is .Some(found) { return found }
+        if filled(git.remote_url) is .Some(remote) {
+            if project_of_remote(remote)? is .Some(found) { return found }
+        }
+        fail no_project("${git.root} is not registered; run 'nf init' there (or pass --project)")
+    }
+    let .Some(found) = nf.store.find_project_by_path(here)? else {
+        fail no_project("not inside a registered Git project; run 'nf init' in the repo or pass --project")
+    }
+    found
+}
+
+/// The project a view covers: none with `--all-projects`.
+priv fn scope_project(cli: Cli, a: Args) -> Option<str> needs { Work } fails { nf.contracts.NfError } {
+    if a.flag("all-projects") { .None } else { .Some(current_project(cli)?.id) }
 }

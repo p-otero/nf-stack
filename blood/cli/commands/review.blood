@@ -1,0 +1,62 @@
+namespace nf
+
+/// The machine policy, or none when this machine has none; a broken one still fails.
+priv fn machine_policy(home: str) -> Option<nf.contracts.Policy> needs { std.sys.Fs } fails { nf.contracts.NfError } {
+    try { .Some(nf.sources.load_policy(home)?) } catch {
+        nf.contracts.NfError { code, message } => {
+            if code != "no_policy" { fail nf.contracts.NfError { code, message } }
+            .None
+        },
+    }
+}
+
+priv fn project_config(cli: Cli, project: nf.contracts.Project) -> nf.sources.ResolvedProjectConfig needs { std.sys.Fs } {
+    (try nf.sources.load_project_config(cli.home, project.prefix)).ok() ?? nf.sources.default_project_config()
+}
+
+priv struct Decided {
+    task: nf.contracts.Task,
+    attempts: Vec<nf.contracts.Attempt>,
+    decision: nf.contracts.ReviewDecision,
+}
+
+/// The decision `nf review decide` and `nf task deliver` record for a task as it stands.
+priv fn decide_task(cli: Cli, project: nf.contracts.Project, key: str, base: Option<str>, head: Option<str>, actor: nf.contracts.ActorRole) -> Decided needs { Work } fails { nf.contracts.NfError } {
+    let task = nf.store.get_task(project.id, key)?
+    let attempts = nf.store.list_attempts(project.id, key)?
+    let gate: Option<nf.contracts.ReviewGate> = if machine_policy(cli.home)? is .Some(policy) { policy.review_gate.clone() } else { .None }
+    let decision = nf.work.decide_review(nf.work.ReviewDecisionInput {
+        task: task.clone(),
+        attempts: attempts.clone(),
+        root: project.root_path.clone(),
+        gate,
+        base: base.clone(),
+        head: head.clone(),
+        actor,
+    })?
+    let from: Option<str> = decision.base.clone() ?? .None
+    let to: Option<str> = decision.head.clone() ?? .None
+    if base is .None && from is .Some(start) && to is .Some(end) {
+        let branch = project_config(cli, project).default_branch
+        if nf.work.merged_main(project.root_path, start, end, attempts, branch) is .Some(main) {
+            let given = if head is .Some(name) { " --head $name" } else { "" }
+            write_err("note: the branch contains main up to $main; to measure only its own change run 'nf review decide ${task.key} --base $main$given'\n")
+        }
+    }
+    Decided { task, attempts, decision }
+}
+
+priv fn note_uncommitted(attempt: nf.contracts.Attempt, attempts: Vec<nf.contracts.Attempt>) needs { Work } {
+    if nf.work.uncommitted_work(attempt, attempts) is .Some(note) { write_err("note: $note\n") }
+}
+
+priv fn review_decide(cli: Cli, a: Args) needs { Work } fails { UsageError, nf.contracts.NfError } {
+    let project = current_project(cli)?
+    let head = a.text("head")
+    let key = a.pos(0, "task")?
+    let done = decide_task(cli, project, key, a.text("base"), head, a.actor(.Coordinator)?)?
+    if head is .None {
+        if nf.work.subject_of(done.attempts) is .Some(subject) { note_uncommitted(subject, done.attempts) }
+    }
+    emit(cli, done.decision, review_decision_text(done.task.key, done.decision))
+}

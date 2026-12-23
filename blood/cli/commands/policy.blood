@@ -1,66 +1,161 @@
 namespace nf
 
-priv struct Catalog {
-    text: str,
-    source: str,
+@derive(std.Json)
+priv struct PolicyView {
+    home: str,
+    file: str,
+    created: bool,
+    policy: nf.contracts.Policy,
 }
 
-priv fn read_catalog(file: Option<str>) -> Catalog needs { std.sys.Fs, std.sys.Stdio } fails { UsageError, nf.contracts.NfError } {
-    let .Some(path) = file else {
+@derive(std.Json)
+priv struct ProfileView {
+    home: str,
+    file: str,
+    created: bool,
+    profile: str,
+    @std.Json(flatten: true) entry: nf.contracts.ProfilePolicy,
+}
+
+priv fn policy_show(cli: Cli, argv: Vec<str>) needs { System } fails { UsageError, nf.contracts.NfError } {
+    let a = parse(argv, "policy show", 1)?
+    let template = policy_template()
+    let ensured = nf.sources.ensure_policy_file(cli.home, template)?
+    let file = ensured.file.clone()
+    let policy = nf.sources.load_policy(cli.home)?
+    let made = if ensured.created { "created $file from $template\n" } else { "" }
+    let head = "$made${policy_location_text(cli.home, file)}\n"
+    let .Some(name) = a.text("profile") else {
+        let human = "$head${policy_text(policy)}"
+        emit(cli, PolicyView { home: cli.home.clone(), file, created: ensured.created, policy }, human)
+        return
+    }
+    let .Some(entry) = policy.profiles.lookup(name) else {
+        let known: Vec<str> = [profile.clone() for (profile, _) in policy.profiles.entries()]
+        fail nf.contracts.NfError {
+            code: "unknown_profile",
+            message: "profile '$name' is not in $file (${std.text.join(known, "|")})",
+        }
+    }
+    let human = "$head${profile_text(name, entry)}"
+    emit(cli, ProfileView { home: cli.home.clone(), file, created: ensured.created, profile: name, entry: entry.clone() }, human)
+}
+
+priv fn catalog_input(path: str, argv: Vec<str>) -> Input needs { std.sys.Fs, std.sys.Stdio } fails { UsageError, nf.contracts.NfError } {
+    let args = parse(argv, path, 0)?
+    let .Some(file) = args.text("file") else {
         let .Some(text) = read_stdin() else {
             fail UsageError {
                 message: "no catalog to check: pipe the orchestrator_capabilities JSON on stdin or pass --file",
             }
         }
-        return Catalog { text, source: "stdin" }
+        return Input { args, text, source: "stdin" }
     }
-    let .Some(text) = read_file(path) else {
-        fail nf.contracts.NfError { code: "bad_catalog", message: "$path cannot be read" }
+    let .Some(text) = read_file(file) else {
+        fail nf.contracts.NfError { code: "bad_catalog", message: "$file cannot be read" }
     }
-    Catalog { text, source: path.clone() }
+    Input { args, text, source: file }
 }
 
-priv fn policy_show(argv: Vec<str>) fails { UsageError, nf.contracts.NfError } {
-    let _ = parse(argv, "policy show", 1)?
-    fail not_ported("policy show")
+priv fn payload_of(input: Input) -> nf.usage.CatalogPayload {
+    nf.usage.CatalogPayload {
+        environment: input.args.text("env") ?? nf.contracts.LOCAL_ENVIRONMENT,
+        source: input.source.clone(),
+        text: input.text.clone(),
+    }
 }
 
-priv fn policy_check(argv: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { UsageError, nf.contracts.NfError } {
-    let a = parse(argv, "policy check", 0)?
-    let _ = read_catalog(a.text("file"))?
-    fail not_ported("policy check")
+priv fn policy_check(cli: Cli, input: Input) needs { Work } fails { nf.contracts.NfError } {
+    let result = nf.usage.check_policy(cli.home, payload_of(input))?
+    emit(cli, result, policy_check_text(result))
 }
 
-priv fn policy_propose(argv: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { UsageError, nf.contracts.NfError } {
-    let a = parse(argv, "policy propose", 0)?
-    let _ = read_catalog(a.text("file"))?
-    fail not_ported("policy propose")
+@derive(std.Json)
+priv struct ProposalView {
+    @std.Json(flatten: true) proposal: nf.sources.PolicyProposal,
+    proposal_file: str,
 }
 
-priv fn policy_apply(cli: Cli, argv: Vec<str>) needs { std.sys.Fs } fails { UsageError, nf.contracts.NfError } {
+priv fn policy_propose(cli: Cli, input: Input) needs { Work } fails { nf.contracts.NfError } {
+    let prices = current_prices(cli.home)?
+    let traits_file = model_traits_file()
+    if input.args.flag("init") {
+        let made = nf.usage.init_policy(nf.usage.InitInput {
+            home: cli.home.clone(),
+            payload: payload_of(input),
+            template: policy_template(),
+            prices,
+            traits_file,
+        })?
+        emit(cli, made, "created ${made.file}\n${policy_text(made.policy)}")
+        return
+    }
+    let nf.usage.ProposeResult { file, proposal } = nf.usage.propose_policy(nf.usage.ProposeInput {
+        home: cli.home.clone(),
+        payload: payload_of(input),
+        prices,
+        traits_file,
+        reorder: input.args.flag("reorder"),
+    })?
+    let human = policy_proposal_text(proposal, file)
+    emit(cli, ProposalView { proposal, proposal_file: file }, human)
+}
+
+priv fn policy_apply(cli: Cli, argv: Vec<str>) needs { System } fails { UsageError, nf.contracts.NfError } {
     let a = parse(argv, "policy apply", 0)?
-    let file = a.text("file") ?? child_path(cli.home, "policy.proposal.json")
-    if read_file(file) is .None {
+    let file = a.text("file") ?? nf.sources.proposal_file(cli.home)
+    let .Some(text) = read_file(file) else {
         fail nf.contracts.NfError {
             code: "no_proposal",
             message: "$file not found; run 'nf policy propose' first (or pass --file)",
         }
     }
-    fail not_ported("policy apply")
+    let result = nf.sources.apply_policy(nf.sources.ApplyInput {
+        home: cli.home.clone(),
+        template: policy_template(),
+        text,
+        source: file,
+        now: std.sys.Clock.wall(),
+    })?
+    emit(cli, result, policy_apply_text(result))
 }
 
-priv fn policy_status(argv: Vec<str>) fails { UsageError, nf.contracts.NfError } {
-    let _ = parse(argv, "policy status", 0)?
-    fail not_ported("policy status")
+/// The exit code of a catalog that is not fresh.
+priv const STALE_CATALOG: u8 = 3
+
+priv fn policy_status(cli: Cli) needs { Work } fails { ExitStatus, nf.contracts.NfError } {
+    let result = nf.usage.policy_status(cli.home)?
+    emit(cli, result, policy_status_text(result))
+    if !(result.state is .Ok) { fail ExitStatus { code: STALE_CATALOG } }
 }
 
-priv fn policy_resolve(argv: Vec<str>) fails { UsageError, nf.contracts.NfError } {
-    let a = parse(argv, "policy resolve", 1)?
-    let _ = a.pos(0, "profile")?
-    for ref in a.texts("exclude") {
-        if nf.contracts.parse_route_ref(ref) is .None {
-            fail UsageError { message: "--exclude takes provider:model, got '$ref'" }
+priv fn policy_resolve_input(cli: Cli, argv: Vec<str>) -> Input needs { System } fails { UsageError, nf.contracts.NfError } {
+    let args = parse(argv, "policy resolve", 1)?
+    let _ = args.pos(0, "profile")?
+    for given in args.texts("exclude") {
+        if nf.contracts.parse_route_ref(given) is .None {
+            fail UsageError { message: "--exclude takes provider:model, got '$given'" }
         }
     }
-    fail not_ported("policy resolve")
+    Input { args, prices: .Some(current_prices(cli.home)?) }
+}
+
+priv fn policy_resolve(cli: Cli, input: Input) needs { Work } fails { UsageError, nf.contracts.NfError } {
+    let a = input.args
+    let .Some(prices) = input.prices else { return }
+    let profile = a.pos(0, "profile")?
+    let result = nf.usage.resolve_candidate(cli.home, nf.usage.ResolveInput {
+        profile: profile.clone(),
+        environment: a.text("env") ?? nf.contracts.LOCAL_ENVIRONMENT,
+        exclude: a.texts("exclude"),
+        prices: prices.clone(),
+        approved: a.flag("approved"),
+    })?
+    emit(cli, result, policy_resolve_text(result))
+    if result.eligible is .Some(_) && result.target is .Some(_) { return }
+    let tried: Vec<str> = [nf.contracts.route_key(verdict.candidate.provider, verdict.candidate.model) for verdict in result.verdicts]
+    fail nf.contracts.NfError {
+        code: "no_candidate",
+        message: "no eligible candidate for profile '$profile' (tried ${std.text.join(tried, ", ")})",
+    }
 }

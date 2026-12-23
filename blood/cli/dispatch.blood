@@ -67,60 +67,23 @@ priv fn dispatch(command: str, rest: Vec<str>) -> Dispatched fails { UsageError 
     fail UsageError { message: "unknown command '$command'" }
 }
 
-priv fn run_command(cli: Cli, path: str, argv: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, nf.sqlite.Sys } fails { UsageError, ExitStatus, nf.contracts.NfError } {
+priv fn run_command(cli: Cli, path: str, argv: Vec<str>) needs { System } fails { UsageError, ExitStatus, nf.contracts.NfError } {
     match path {
-        "init" => init(argv)?,
-        "project set" => project_set(argv)?,
-        "coordinator register" => coordinator_register(argv)?,
-        "question ask" => question_ask(argv)?,
-        "question list" => question_list(argv)?,
-        "question withdraw" => question_withdraw(argv)?,
-        "question answered" => question_answered(argv)?,
-        "status" => status(argv)?,
-        "task add" => task_add(argv)?,
-        "task list" => task_list(argv)?,
-        "task show" => task_show(argv)?,
-        "task next" => task_next(argv)?,
-        "task set" => task_set(argv)?,
-        "task approve" => task_approve(argv)?,
-        "task accept" => task_accept(argv)?,
-        "task reject" => task_reject(argv)?,
-        "task intervene" => task_intervene(argv)?,
-        "task check" => task_check(argv)?,
-        "task depend" => task_depend(argv)?,
-        "task deliver" => task_deliver(argv)?,
-        "attempt start" => attempt_start(argv)?,
-        "attempt update" => attempt_update(argv)?,
-        "attempt finish" => attempt_finish(argv)?,
-        "attempt report" => attempt_report(argv)?,
-        "attempt reconcile" => attempt_reconcile(argv)?,
-        "attempt attach" => attempt_attach(argv)?,
-        "attempt detach" => attempt_detach(argv)?,
-        "attempt show" => attempt_show(argv)?,
-        "brief lint" => brief_lint(cli, argv)?,
-        "import" => import_tasks(argv)?,
-        "sync" => sync(argv)?,
-        "stats" => stats(argv)?,
         "board" => board(argv)?,
         "serve" => serve(argv)?,
         "serve status" => serve_status(argv)?,
         "serve stop" => serve_stop(argv)?,
-        "t3 init" => t3_init(argv)?,
-        "policy show" => policy_show(argv)?,
-        "policy check" => policy_check(argv)?,
-        "policy propose" => policy_propose(argv)?,
+        "policy show" => policy_show(cli, argv)?,
         "policy apply" => policy_apply(cli, argv)?,
-        "policy status" => policy_status(argv)?,
-        "policy resolve" => policy_resolve(argv)?,
-        "review decide" => review_decide(argv)?,
-        "route block" => route_block(argv)?,
-        "route unblock" => route_unblock(argv)?,
-        "route list" => route_list(argv)?,
-        "route probe-result" => route_probe_result(argv)?,
-        "backup" => backup(cli, argv)?,
-        "clean" => clean(argv)?,
-        "skills link" => skills_link(argv)?,
-        "setup" => setup(argv)?,
-        _ => fail UsageError { message: "unknown command '$path'" },
+        "skills link" => skills_link(cli, argv)?,
+        "setup" => setup(cli, argv)?,
+        _ => provide { nf.sources.Git.Installed(nf.sources.read_only_env()) } {
+            if path == "brief lint" {
+                brief_lint(cli, argv)?
+            } else {
+                let input = read_input(cli, path, argv)?
+                over_store(cli, path, input)?
+            }
+        },
     }
 }

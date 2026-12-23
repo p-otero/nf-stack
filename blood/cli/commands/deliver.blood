@@ -1,0 +1,93 @@
+namespace nf
+
+priv fn task_deliver_input(argv: Vec<str>) -> Input fails { UsageError } {
+    let args = parse(argv, "task deliver", 1)?
+    let _ = args.pos(0, "task")?
+    let _ = pass_value(args.text("pass"))?
+    let _ = args.actor(.Coordinator)?
+    Input { args }
+}
+
+/// The URL a `--pr` value records: a full one, or a number of the project's GitHub repository.
+priv fn pull_request_url(value: str, project: nf.contracts.Project) -> str fails { UsageError } {
+    let .Some(href) = nf.domain.pull_request_href(value, project.remote_url) else {
+        fail UsageError { message: "--pr needs a pull request URL, or a number and a GitHub origin remote" }
+    }
+    href
+}
+
+@derive(std.Json)
+priv struct UnverifiedItem {
+    position: i64,
+    text: str,
+    proposed: Option<str>,
+}
+
+@derive(std.Json)
+priv struct StaleItem {
+    @std.Json(flatten: true) item: nf.contracts.AcceptanceItem,
+    proposed: Option<str>,
+}
+
+@derive(std.Json)
+priv struct DeliveryView {
+    task: nf.contracts.Task,
+    attempt: nf.contracts.Attempt,
+    passed: Vec<i64>,
+    unverified: Vec<UnverifiedItem>,
+    stale: Vec<StaleItem>,
+    decision: Option<nf.contracts.ReviewDecision>,
+    decision_error: Option<str>,
+    next: Vec<str>,
+}
+
+priv fn delivery_view(delivered: nf.work.DeliveredTask, outcome: Outcome) -> DeliveryView {
+    let unverified: Vec<UnverifiedItem> = []
+    let stale: Vec<StaleItem> = []
+    for pending in pending_items(delivered) {
+        let PendingItem { item, proposed } = pending.clone()
+        if nf.domain.is_stale_result(item) {
+            stale.push(StaleItem { item, proposed })
+        } else {
+            unverified.push(UnverifiedItem { position: item.position, text: item.text, proposed })
+        }
+    }
+    let (decision, decision_error): (Option<nf.contracts.ReviewDecision>, Option<str>) = match outcome {
+        .Decided(found) => (.Some(found.clone()), .None),
+        .Undecided { message, .. } => (.None, .Some(message.clone())),
+    }
+    DeliveryView {
+        task: delivered.task.clone(),
+        attempt: delivered.attempt.clone(),
+        passed: delivered.passed.clone(),
+        unverified,
+        stale,
+        decision,
+        decision_error,
+        next: next_steps(delivered, outcome),
+    }
+}
+
+priv fn task_deliver(cli: Cli, a: Args) needs { Work } fails { UsageError, nf.contracts.NfError } {
+    let actor = a.actor(.Coordinator)?
+    let pass = pass_value(a.text("pass"))?
+    let project = current_project(cli)?
+    let pr_url: Option<str> = if a.text("pr") is .Some(value) { .Some(pull_request_url(value, project)?) } else { .None }
+    let delivered = nf.work.deliver_task(project.id, a.pos(0, "task")?, nf.work.DeliverTaskInput {
+        attempt: a.text("attempt"),
+        pr_url,
+        pass,
+        t3_state: nf.sources.t3_state_path(),
+        actor,
+    })?
+    let key = delivered.task.key.clone()
+    let outcome: Outcome = try { .Decided(decide_task(cli, project, key, .None, .None, actor)?.decision) } catch {
+        nf.contracts.NfError { code, message } => .Undecided { message, retry: nf.work.review_decide_retry(key, code) },
+    }
+    let attempt = delivered.attempt.clone()
+    if attempt.mechanism is .DelegateTask && attempt.thread_id is .None {
+        write_err("note: T3 names no thread for ${attempt.key}; record it with 'nf attempt update ${attempt.key} --thread-id <thread>'\n")
+    }
+    note_uncommitted(attempt, nf.store.list_attempts(project.id, key)?)
+    emit(cli, delivery_view(delivered, outcome), delivery_text(delivered, outcome))
+}

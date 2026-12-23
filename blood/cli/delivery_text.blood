@@ -12,7 +12,7 @@ priv struct PendingItem {
     proposed: Option<str>,
 }
 
-priv fn pending_items(delivered: DeliveredTask) -> Vec<PendingItem> {
+priv fn pending_items(delivered: nf.work.DeliveredTask) -> Vec<PendingItem> {
     let out: Vec<PendingItem> = []
     for item in delivered.task.acceptance {
         if !nf.domain.needs_check(item) { continue }
@@ -27,7 +27,7 @@ priv fn is_failing(item: nf.contracts.AcceptanceItem) -> bool {
 }
 
 /// What to run next, in order.
-priv fn next_steps(delivered: DeliveredTask, outcome: Outcome) -> Vec<str> {
+priv fn next_steps(delivered: nf.work.DeliveredTask, outcome: Outcome) -> Vec<str> {
     let key = delivered.task.key.clone()
     for item in delivered.task.acceptance {
         if is_failing(item) { return ["nf attempt start $key --repair-of ${delivered.attempt.key}"] }
@@ -60,7 +60,7 @@ priv fn proposed_text(proposed: Option<str>) -> str {
     if proposed is .Some(evidence) { "  (proposed: $evidence)" } else { "" }
 }
 
-priv fn delivery_text(delivered: DeliveredTask, outcome: Outcome) -> str {
+priv fn delivery_text(delivered: nf.work.DeliveredTask, outcome: Outcome) -> str {
     let task = delivered.task.clone()
     let attempt = delivered.attempt.clone()
     let url: Option<str> = attempt.pr_url.clone() ?? .None

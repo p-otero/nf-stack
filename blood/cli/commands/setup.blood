@@ -1,0 +1,69 @@
+namespace nf
+
+priv fn setup_failed(e: nf.sources.Failed) -> nf.contracts.NfError { nf.contracts.NfError { code: "setup_failed", message: e.message.clone() } }
+
+priv fn setup_row(label: str, text: str) -> str { "  ${pad_end(label, 12)}$text" }
+
+priv fn advice_row(command: str, text: str) -> str { "  ${pad_end(command, 26)}$text" }
+
+priv fn write_section(title: str, lines: Vec<str>) needs { std.sys.Stdio } { write_out("$title\n${std.text.join(lines, "\n")}\n\n") }
+
+/// `nf` as this process was started, so the checks exercise the installed program.
+priv fn setup_options(home: str) -> nf.sources.SetupOptions needs { System } {
+    let env: Vec<str> = ["$name=$value" for (name, value) in std.sys.Env.vars()]
+    nf.sources.SetupOptions { command: own_program(), args: [], home: home.clone(), cwd: nf.sources.resolve_path("."), env }
+}
+
+priv fn registration_text(status: nf.sources.ProjectRegistration) -> str {
+    match status {
+        .Registered(note) => "ok ($note)",
+        .Unregistered => "this project is not registered yet: run nf init",
+    }
+}
+
+priv fn availability_text(policy: nf.sources.PolicyAvailability) -> str {
+    match policy {
+        .Ok(note) => note.clone(),
+        .Missing => "no policy.yaml yet: run /nf-autoconfigure in T3",
+        .Stale(_) => "policy catalog stale: run /nf-autoconfigure in T3",
+    }
+}
+
+/// Starts a board on a free port, reads its health and stops it.
+priv fn live_board() -> str fails { nf.contracts.NfError } { fail not_ported("setup") }
+
+priv fn setup(cli: Cli, argv: Vec<str>) needs { System } fails { UsageError, nf.contracts.NfError } {
+    let _ = parse(argv, "setup", 0)?
+    write_out("nf setup  $VERSION\n\n")
+    try {
+        let tools = nf.sources.check_tools()?
+        write_section("prerequisites", [
+            setup_row("git", "${tools.git}  (required)"),
+            setup_row("gh", "${tools.gh ?? "absent"}  (optional: pull request state on the board)"),
+        ])
+        let skills = nf.sources.link_skills(nf.sources.LinkOptions { home: user_home(), skills_dir: skills_dir() })?
+        write_section("skills", ["  ${link_result_text(result)}" for result in skills])
+        let options = setup_options(cli.home)
+        let version = nf.sources.check_version(options)?
+        let status = nf.sources.check_status(options)?
+        let policy = nf.sources.check_policy(options)?
+        write_section("checks", [
+            setup_row("version", version),
+            setup_row("status", registration_text(status)),
+            setup_row("policy", availability_text(policy)),
+            setup_row("store", nf.sources.resolve_path(cli.home)),
+            setup_row("live board", live_board()?),
+        ])
+        let advice: Vec<str> = []
+        if status is .Unregistered { advice.push(advice_row("nf init", "register this checkout")) }
+        if !(policy is .Ok(_)) { advice.push(advice_row("/nf-autoconfigure", "routing policy for this machine")) }
+        if skills.any({ result => result.action is .Skipped }) {
+            advice.push(advice_row("nf skills link --force", "replace the skill targets it skipped"))
+        }
+        if advice.len() > 0 { write_section("next", advice) }
+        write_out("nf setup: done\n")
+    } catch {
+        nf.contracts.NfError { code, message } => fail nf.contracts.NfError { code, message },
+        e => fail setup_failed(e),
+    }
+}

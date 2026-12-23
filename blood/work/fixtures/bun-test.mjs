@@ -1,10 +1,10 @@
 import { isDeepStrictEqual, inspect } from "node:util";
 
-const root = { name: "", before: [], after: [], afterAll: [], tests: [], parent: null };
+const root = { name: "", before: [], after: [], beforeAll: [], afterAll: [], tests: [], parent: null };
 let scope = root;
 
 export const describe = (name, body) => {
-  scope = { name, before: [], after: [], afterAll: [], tests: [], parent: scope };
+  scope = { name, before: [], after: [], beforeAll: [], afterAll: [], tests: [], parent: scope };
   scope.parent.tests.push(scope);
   body();
   scope = scope.parent;
@@ -13,6 +13,7 @@ export const test = (name, body) => scope.tests.push({ name, body });
 export const it = test;
 export const beforeEach = (body) => scope.before.push(body);
 export const afterEach = (body) => scope.after.push(body);
+export const beforeAll = (body) => scope.beforeAll.push(body);
 export const afterAll = (body) => scope.afterAll.push(body);
 export const setDefaultTimeout = () => {};
 
@@ -85,18 +86,20 @@ expect.stringMatching = (wanted) => matcher((v) => typeof v === "string" && (typ
 export const runAll = async (started, { runner, of, only }) => {
   const failures = [];
   let [count, turn] = [0, 0];
-  const run = async (group, name, before, after) => {
+  const run = async (group, name, before, after, above = []) => {
+    const groups = [...above, group];
     const [ups, downs] = [[...before, ...group.before], [...group.after, ...after]];
     for (const entry of group.tests) {
       const full = [name, entry.name].filter((part) => part !== "").join(" > ");
       if (entry.tests !== undefined) {
-        await run(entry, full, ups, downs);
+        await run(entry, full, ups, downs, groups);
         continue;
       }
       if (!only.test(full) || turn++ % of !== runner) continue;
       count += 1;
       started(full);
       try {
+        for (const up of groups.flatMap((one) => one.beforeAll.splice(0))) await up();
         for (const up of ups) await up();
         await entry.body();
       } catch (error) {
