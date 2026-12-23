@@ -1,0 +1,116 @@
+// node blood/web/check/live.mjs FOLDER [--browser chrome|edge] [--only WORD] [--shots FOLDER] : the built page against an invented server.
+import { boardServer } from "./board-server.mjs"
+import { sleep, until } from "./browser.mjs"
+import { assert, press, runCases, same, seen } from "./person.mjs"
+
+const folder = process.argv[2]
+const reads = (server) => server.count("GET", "/api/board")
+const posts = (server) => server.heard.filter((own) => own.method === "POST")
+const shows = (page, words, ms = 9000) => until(`"${words}" to show`, () => seen(page, words), ms)
+const hide = (page, hidden) => page.evaluate(`Object.defineProperty(document, 'hidden', { value: ${hidden}, configurable: true }); document.dispatchEvent(new Event('visibilitychange'))`)
+const say = async (page, text) => {
+  await page.call("Input.insertText", { text })
+  await page.settle(200)
+}
+
+const CASES = {
+  "reads the board every five seconds, and not while hidden": async (open, server, shot) => {
+    const page = await open()
+    await shows(page, "Harbour map")
+    const [first] = server.heard
+    same([first.path, first.headers.accept, first.headers["x-nf-board-token"]], ["/api/board?project=TDW", "application/json", undefined], "the read")
+    server.task("TDW-005").title = "Quay map"
+    await shows(page, "Quay map")
+    const [a, b] = server.heard.map((own) => own.at)
+    assert(b - a > 4900 && b - a < 6500, "the time between two reads", b - a)
+    await hide(page, true)
+    const before = reads(server)
+    await sleep(6500)
+    same(reads(server), before, "reads while hidden")
+    await hide(page, false)
+    await until("a read as soon as it is seen", () => reads(server) > before, 1000)
+  },
+  "approves once, says what was seen and reads the board at once": async (open, server) => {
+    const page = await open()
+    await shows(page, "Approve")
+    const task = server.task("TDW-005"), was = task.updatedAt, before = reads(server)
+    server.rules["/api/tasks/TDW-005/accept"] = async () => { await sleep(400) }
+    await press(page, "Approve")
+    await press(page, "Approve")
+    await until("the task to leave review", async () => !(await seen(page, "Approve")), 3000)
+    const [sent, ...more] = posts(server)
+    same([sent.path, more.length], ["/api/tasks/TDW-005/accept", 0], "the decision")
+    same([sent.headers["content-type"], sent.headers.origin], ["application/json", server.url.slice(0, -1)], "its headers")
+    assert(sent.headers["x-nf-board-token"]?.length > 40, "its token")
+    assert(task.status === "done" && task.updatedAt !== was, "the server took it", task.status)
+    assert(reads(server) > before, "and the board was read")
+  },
+  "a rejection keeps its words when the task changed": async (open, server, shot) => {
+    const page = await open()
+    await shows(page, "Reject")
+    await press(page, "Reject")
+    await say(page, "The pier is missing")
+    server.touch(server.task("TDW-005"))
+    await sleep(5500)
+    await press(page, "Send back to working")
+    await until("an answer", () => posts(server).length === 1)
+    await page.settle(400)
+    same(server.task("TDW-005").status, "review", "the task")
+    await press(page, "Reject")
+    assert(await seen(page, "The pier is missing"), "the comment is still there")
+    await shot(page, "kept-comment")
+    await press(page, "Send back to working")
+    await until("the task to go back", () => server.task("TDW-005").status === "working", 3000)
+    await until("the card to go", async () => !(await seen(page, "Approve")), 3000)
+  },
+  "no server, one that breaks and one that comes back": async (open, server, shot) => {
+    server.rules["/api/board"] = () => [500, { error: "the store is locked" }]
+    const page = await open()
+    await shows(page, "the store is locked")
+    await shot(page, "broken")
+    server.rules["/api/board"] = () => [200, '{"tasks":']
+    await shows(page, "The board's answer is not in a form")
+    delete server.rules["/api/board"]
+    await press(page, "Retry")
+    await shows(page, "Harbour map", 1500)
+    await server.stop()
+    await sleep(7500)
+    assert(await seen(page, "Harbour map"), "the board stays while the server is away")
+    server.task("TDW-005").title = "Quay map"
+    await server.start()
+    await shows(page, "Quay map")
+  },
+  "a server that starts again takes decisions": async (open, server) => {
+    const page = await open()
+    await shows(page, "Approve")
+    await server.stop()
+    await server.start()
+    await press(page, "Approve")
+    await until("the decision", () => server.task("TDW-005").status === "done", 4000)
+    const tokens = posts(server).map((own) => own.headers["x-nf-board-token"])
+    same([tokens.length, new Set(tokens).size], [2, 2], "one refusal and one new token")
+  },
+  "a late answer from before a decision is not shown": async (open, server) => {
+    const page = await open()
+    await shows(page, "Approve")
+    let held = 0
+    server.rules["/api/board"] = async () => {
+      if (held++) return undefined
+      const old = JSON.stringify({ ...server.board, tasks: server.board.tasks.filter((own) => own.id.startsWith("TDW")) })
+      await sleep(2500)
+      return [200, old]
+    }
+    await until("the slow read to leave", () => held === 1, 7000)
+    await press(page, "Approve")
+    await until("the card to go", async () => !(await seen(page, "Approve")), 2000)
+    for (let i = 0; i < 12; i++) {
+      await sleep(250)
+      assert(!(await seen(page, "Approve")), "the old board came back")
+    }
+  },
+}
+
+await runCases(CASES, async () => {
+  const server = await boardServer(folder)
+  return { url: server.url, extra: [server], close: () => server.stop() }
+})

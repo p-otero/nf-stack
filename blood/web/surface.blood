@@ -4,6 +4,9 @@ struct State {
     model: nf.page.State
     surface: ui.web.Surface<nf.page.Msg>
     text: nf.words.TextFrame
+    feed: nf.words.feed.Feed
+    /// What `turn_page` could not hand over yet, as its buffer was too small.
+    said: str
 }
 
 @export("open_surface")
@@ -12,6 +15,8 @@ pub fn open_surface(width: f32, height: f32, reduced: bool) -> u64 {
         model: nf.page.State.open(.Some("TDW"))
         surface: ui.web.Surface.open<nf.page.Msg>(width, height, reduced)
         text: nf.words.TextFrame.empty()
+        feed: nf.words.feed.Feed.open(true)
+        said: ""
     })
 }
 
@@ -47,48 +52,74 @@ priv fn on(mut s: nf.page.State, move msg: nf.page.Msg, move cmds: ui.Cmds<nf.pa
     move queue
 }
 
-priv fn tell(handle: u64, move msg: nf.page.Msg) -> bool {
+priv fn State.tell(mut s: State, move msg: nf.page.Msg) {
+    ui.dispatch_with(mut s.surface.win, mut s.model, move msg, nf.page.draw, on)
+    s.surface.win.invalidate()
+}
+
+/// Says that the page shows the picture of a board, which is read once.
+@export("still_page")
+pub fn still_page(handle: u64) -> bool {
     let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
     defer { std.hot.box_put<State>(handle, move s) }
-    let queue = ui.Cmds.new<nf.page.Msg>()
-    nf.page.on(mut s.model, move msg, mut queue)
-    s.surface.win.invalidate()
+    s.feed = nf.words.feed.Feed.open(false)
     true
 }
 
-@export("load_board")
-pub fn load_board(handle: u64, json: [u8]) -> bool { tell(handle, .Load(std.text.from_utf8_lossy(json))) }
-
-@export("fail_board")
-pub fn fail_board(handle: u64, why: [u8]) -> bool { tell(handle, .Fail(std.text.from_utf8_lossy(why))) }
-
 @export("system_dark")
-pub fn system_dark(handle: u64, dark: bool) -> bool { tell(handle, .SystemDark(dark)) }
-
-/// What the page around the canvas needs: `dark` or `light`, the window's title, then one line per
-/// effect, a word and its argument. An effect is handed over once.
-@export("read_page")
-pub fn read_page(handle: u64, mut out: [u8]) -> u32 {
-    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+pub fn system_dark(handle: u64, dark: bool) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
     defer { std.hot.box_put<State>(handle, move s) }
-    let lines: Vec<str> = [if s.model.dark() { "dark" } else { "light" }, s.model.title()]
-    for effect in s.model.take_effects() { lines.push(effect_line(effect)) }
-    let text = std.text.join(lines, "\n")
-    let bytes: [u8] = text
-    if bytes.len() > out.len() { return 0u32 }
-    for i in 0u64..bytes.len() { out[i] = bytes[i] }
-    bytes.len().to_u32()
+    s.tell(.SystemDark(dark))
+    true
 }
 
-priv fn effect_line(effect: nf.page.Effect) -> str {
-    match effect {
-        .Reload => "reload",
-        .OpenTask(id) => "task $id",
-        .OpenLink(href) => "link ${href.replace("\\", "\\\\").replace("\n", "\\n")}",
-        .Approve(id) => "approve $id",
-        .Reject(id) => "reject $id",
-        .NotifyAgain(id) => "notify $id",
+/// Whether the page is in view, and whether to read the board at once, as when the connection is back.
+@export("see_page")
+pub fn see_page(handle: u64, seen: bool, hurry: bool) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.feed.see(seen)
+    if hurry { s.feed.hurry() }
+    true
+}
+
+/// The server's answer to the request `id`; status 0 says that there was none.
+@export("answer_page")
+pub fn answer_page(handle: u64, id: u32, status: u32, now_ms: f64, body: [u8]) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.feed.answer(id.to_i64(), status.to_i64(), std.text.from_utf8_lossy(body), now_ms.to_i64())
+    loop {
+        let .Some(msg) = s.feed.next(mut s.model) else { return true }
+        s.tell(move msg)
     }
+}
+
+/// What the page around the canvas needs, by lines: `dark` or `light`, the window's title, the
+/// milliseconds until the next turn, 0 when a frame is due or nothing when it can sleep, and then what the page asks for as JSON. Returns the
+/// bytes it takes: a text longer than `out` waits for a call with more room.
+@export("turn_page")
+pub fn turn_page(handle: u64, now_ms: f64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    if s.said == "" {
+        let asked: Vec<str> = []
+        for errand in s.feed.turn(mut s.model, now_ms.to_i64()) { asked.push(std.json.encode(errand)) }
+        while s.feed.next(mut s.model) is .Some(msg) { s.tell(msg.clone()) }
+        let stirred = s.feed.stirs()
+        if stirred { s.surface.win.invalidate() }
+        let rest = if stirred { "0" } else { match s.feed.rest_ms(now_ms.to_i64()) { .Some(ms) => "$ms", .None => "" } }
+        let lines: Vec<str> = [if s.model.dark() { "dark" } else { "light" }, s.model.title(), move rest]
+        for own in asked { lines.push("$own") }
+        s.said = std.text.join(lines, "\n")
+    }
+    let bytes: [u8] = s.said
+    let size = bytes.len()
+    if size > out.len() { return size.to_u32() }
+    for i in 0u64..size { out[i] = bytes[i] }
+    s.said = ""
+    size.to_u32()
 }
 
 @export("read_surface_text")

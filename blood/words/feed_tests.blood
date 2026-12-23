@@ -1,0 +1,204 @@
+/// The calls of an invented board: when it is read, and what late, broken and missing answers do.
+namespace nf.words.feed.tests
+
+struct Desk { f: nf.words.feed.Feed, s: nf.page.State, now: i64 = 0 }
+
+fn Desk.open() -> Desk { Desk { f: nf.words.feed.Feed.open(true), s: nf.page.State.open(.Some("TDW")) } }
+
+fn Desk.say(mut d: Desk, move msg: nf.page.Msg) {
+    let queue = ui.Cmds.new<nf.page.Msg>()
+    nf.page.on(mut d.s, move msg, mut queue)
+}
+
+fn Desk.hear(mut d: Desk) { while d.f.next(mut d.s) is .Some(msg) { d.say(msg.clone()) } }
+
+/// The calls of this turn, one per line: id, method, path and body.
+fn Desk.calls(mut d: Desk) -> str {
+    let out: Vec<str> = []
+    for errand in d.f.turn(mut d.s, d.now) {
+        if errand is .Send { request: r } { out.push(std.text.join(["${r.id}", "${r.method}", "${r.path}", "${r.body}"], " ").trim()) } else { out.push("$errand") }
+    }
+    d.hear()
+    std.text.join(out, "\n")
+}
+
+fn Desk.answer(mut d: Desk, id: i64, status: i64, body: str) {
+    d.f.answer(id, status, body, d.now)
+    d.hear()
+}
+
+fn board(title: str) -> str {
+    let old = "{\"id\":\"ATT-1\",\"kind\":\"work\",\"status\":\"succeeded\",\"configured\":{\"provider\":\"codex\",\"model\":\"m\"},\"startedAt\":\"2026-12-21T20:00:00.000Z\",\"commits\":[\"aaa\",\"bbb\"]}"
+    let last = "{\"id\":\"ATT-2\",\"kind\":\"work\",\"status\":\"succeeded\",\"configured\":{\"provider\":\"codex\",\"model\":\"m\"},\"startedAt\":\"2026-12-21T21:00:00.000Z\"}"
+    let notice = "{\"id\":\"NTC1\",\"state\":\"failed\",\"delivery\":null,\"reason\":\"it is off\"}"
+    let task = "{\"id\":\"TDW-005\",\"title\":\"$title\",\"project\":\"Tidewater\",\"status\":\"review\",\"dependsOn\":[],\"acceptance\":[],\"attempts\":[$old,$last],\"notice\":$notice,\"updatedAt\":\"2026-12-21T20:42:29.000Z\"}"
+    "{\"tasks\":[$task],\"stages\":[],\"inbox\":{\"questions\":[],\"messages\":[],\"coordinators\":[],\"waiting\":{}},\"projects\":[{\"prefix\":\"TDW\",\"name\":\"Tidewater\"}],\"generatedAt\":\"2026-12-22T20:42:29.000Z\"}"
+}
+
+fn Desk.title(d: Desk) -> str {
+    if !(d.s.load is .Ready) { return "${d.s.load}" }
+    match d.s.board { .Some(board) => "${board.tasks[0u64].title}", .None => "none" }
+}
+
+fn opened() -> Desk {
+    let d = Desk.open()
+    assert d.calls() == "1 GET /api/board?project=TDW"
+    d.answer(1, 200, board("first"))
+    move d
+}
+
+test "the board is read every five seconds after its last answer, and not twice at a time" {
+    let d = Desk.open()
+    assert d.calls() == "1 GET /api/board?project=TDW"
+    d.now = 60_000
+    assert d.calls() == ""
+    d.answer(1, 200, board("first"))
+    assert d.title() == "first"
+    d.now = 64_999
+    assert d.calls() == ""
+    assert d.f.rest_ms(d.now) == .Some(1)
+    d.now = 65_000
+    assert d.calls() == "2 GET /api/board?project=TDW"
+}
+
+test "a hidden page waits, and reads at once when it is seen" {
+    let d = opened()
+    d.f.see(false)
+    d.now = 90_000
+    assert d.calls() == ""
+    assert d.f.rest_ms(d.now) is .None
+    d.f.see(true)
+    assert d.calls() == "2 GET /api/board?project=TDW"
+}
+
+test "without a board the page says what is wrong, and goes on by itself when the server is back" {
+    let d = Desk.open()
+    let _ = d.calls()
+    d.answer(1, 0, "The server does not answer.")
+    assert d.s.load == nf.page.Load.Failed("The server does not answer.")
+    d.now = 5_000
+    assert d.calls() == "2 GET /api/board?project=TDW"
+    d.answer(2, 404, "{\"error\":\"project 'TDW' is not registered\"}")
+    assert d.s.load == nf.page.Load.Failed("project 'TDW' is not registered")
+    d.say(.Retry)
+    assert d.calls() == "3 GET /api/board?project=TDW"
+    d.answer(3, 500, "<html>")
+    assert d.s.load == nf.page.Load.Failed("the board API answered 500")
+    d.now = 20_000
+    let _ = d.calls()
+    d.answer(4, 200, board("back"))
+    assert d.title() == "back"
+}
+
+test "a board in view stays when the server fails or answers what the page cannot read" {
+    let d = opened()
+    let id: i64 = 1
+    for (status, body) in [(0i64, "gone"), (500i64, "{\"error\":\"boom\"}"), (200i64, "{\"tasks\":7}"), (200i64, "half a bo")] {
+        d.now += 5_000
+        id += 1
+        assert d.calls() == "$id GET /api/board?project=TDW"
+        d.answer(id, status, body)
+        assert d.title() == "first"
+    }
+}
+
+test "another project shows its last board, or a wait, until its own comes" {
+    let d = opened()
+    d.say(.Project(.None))
+    assert d.calls() == "2 GET /api/board"
+    assert d.s.load is .Waiting
+    d.answer(2, 200, board("all"))
+    d.say(.Project(.Some("TDW")))
+    assert d.calls() == "3 GET /api/board?project=TDW"
+    assert d.title() == "first"
+    d.say(.Project(.None))
+    assert d.calls() == "4 GET /api/board"
+    d.answer(3, 200, board("late"))
+    assert d.title() == "all"
+}
+
+test "a decision says what the person saw, goes once and reads the board again" {
+    let d = opened()
+    d.say(.Approve("TDW-005"))
+    let seen = "{\"shown\":{\"attempt\":\"ATT-2\",\"commit\":\"bbb\",\"updatedAt\":\"2026-12-21T20:42:29.000Z\"}"
+    assert d.calls() == "2 POST /api/tasks/TDW-005/accept $seen}"
+    d.say(.Approve("TDW-005"))
+    d.now = 5_000
+    assert d.calls() == "3 GET /api/board?project=TDW"
+    d.answer(2, 200, "{\"key\":\"TDW-005\"}")
+    assert d.s.sent_of("accept:TDW-005") is .Some(.Done)
+    assert d.calls() == "4 GET /api/board?project=TDW"
+    d.answer(3, 200, board("before the decision"))
+    assert d.title() == "first"
+    d.answer(4, 200, board("after"))
+    assert d.title() == "after"
+    assert d.s.sent_of("accept:TDW-005") is .None
+}
+
+test "a rejection keeps its words until the server has them" {
+    let d = opened()
+    d.say(.Reject("TDW-005", ui.Id.none()))
+    d.s.pieces.write("reject", "The \"pier\" is late")
+    d.say(.Piece(.CopyShown(0u64)))
+    assert "${d.calls()}".contains("nf-board.reject-drafts")
+    d.now = 5_000
+    let _ = d.calls()
+    d.answer(2, 200, board("newer").replace("20:42", "23:59"))
+    d.say(.SendBack)
+    assert d.calls() == "3 POST /api/tasks/TDW-005/reject {\"shown\":{\"attempt\":\"ATT-2\",\"commit\":\"bbb\",\"updatedAt\":\"2026-12-21T20:42:29.000Z\"},\"comment\":\"The \\\"pier\\\" is late\"}"
+    d.answer(3, 409, "{\"error\":\"it moved on\",\"code\":\"task_changed\"}")
+    assert d.s.sent_of("reject:TDW-005") is .Some(.Changed)
+    d.say(.Reject("TDW-005", ui.Id.none()))
+    assert d.s.pieces.written("reject") == "The \"pier\" is late"
+    d.say(.SendBack)
+    let _ = d.calls()
+    d.answer(4, 0, "The server does not answer.")
+    assert d.s.sent_of("reject:TDW-005") == .Some(nf.page.Sent.Refused("The server does not answer."))
+    d.say(.Reject("TDW-005", ui.Id.none()))
+    d.say(.SendBack)
+    let _ = d.calls()
+    d.answer(6, 200, "{}")
+    assert d.s.reject_draft("TDW-005") == ""
+    d.say(.Reject("TDW-005", ui.Id.none()))
+    assert d.s.pieces.written("reject") == ""
+}
+
+test "a notice is sent again by the task it belongs to" {
+    let d = opened()
+    d.say(.NotifyAgain("NTC1"))
+    assert d.calls() == "2 POST /api/tasks/TDW-005/notices/NTC1/retry {}"
+    d.answer(2, 409, "")
+    assert d.s.sent_of("notice:NTC1") == .Some(nf.page.Sent.Refused("the notice retry answered 409"))
+}
+
+fn call(key: str, path: str) -> nf.page.Ask { .Call { key: "$key", method: "GET", path: "$path", body: "" } }
+
+test "only the newest read of a name is heard, and the same one is not made twice" {
+    let d = opened()
+    d.s.asks = [call("git:log", "/api/git/log?branch=a"), call("git:log", "/api/git/log?branch=a"), call("git:log", "/api/git/log?branch=b"), call("git:x", "https://elsewhere.example/")]
+    assert d.calls() == "2 GET /api/git/log?branch=a\n3 GET /api/git/log?branch=b"
+    d.f.answer(3, 200, "b", 0)
+    assert d.f.next(mut d.s) == .Some(nf.page.Msg.Answered("git:log", 200, "b"))
+    d.f.answer(2, 200, "a", 0)
+    assert d.f.next(mut d.s) is .None
+    assert d.f.waits() == false
+}
+
+test "after a write a read on its way is made again" {
+    let d = opened()
+    d.s.asks = [call("task:branch", "/api/tasks/TDW-005/branch"), .Call { key: "telemetry:sync", method: "POST", path: "/api/sync", body: "" }]
+    let _ = d.calls()
+    d.answer(3, 200, "{}")
+    d.s.asks = [call("task:branch", "/api/tasks/TDW-005/branch")]
+    assert d.calls() == "4 GET /api/tasks/TDW-005/branch\n5 GET /api/board?project=TDW"
+}
+
+test "the picture of a board is read once" {
+    let d = Desk.open()
+    d.f = nf.words.feed.Feed.open(false)
+    let _ = d.calls()
+    d.answer(1, 200, board("first"))
+    d.now = 90_000
+    d.f.hurry()
+    assert d.calls() == ""
+}

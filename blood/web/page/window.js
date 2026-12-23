@@ -1,6 +1,7 @@
 import { openWindow as openSurface } from './surface.js'
 import { EV } from './abi.js'
 import { contrasted, onContrast } from './contrast.js'
+import { boardServer } from './server.js'
 import { shapes } from './shapes.js'
 import { textLayer } from './text.js'
 
@@ -32,6 +33,12 @@ const relayed = (e, takes) => {
   return { mods, code }
 }
 
+/** A press on words focuses their area, and the app only moves the keyboard while the surface or a control has it. */
+const takeKeyboard = surface => {
+  const active = document.activeElement
+  if (!surface.contains(active) || active.classList.contains('area')) surface.focus({ preventScroll: true })
+}
+
 /** Lets a press become a selection: once text is being selected the app no longer has the pointer. */
 const selectByPointer = (surface, ownsDrag) => {
   let press = null
@@ -56,6 +63,7 @@ const selectByPointer = (surface, ownsDrag) => {
   listen('pointerup', e => {
     if (press?.id !== e.pointerId) return
     if (press.selecting) e.stopImmediatePropagation()
+    else if (getSelection().isCollapsed) takeKeyboard(surface)
     press = null
   })
   surface.addEventListener('selectstart', e => { if (ownsDrag()) e.preventDefault() })
@@ -71,14 +79,15 @@ export async function openWindow(bytes, width, height, reduced) {
   const surface = document.getElementById('surface')
   const pending = []
   const dark = matchMedia('(prefers-color-scheme: dark)'), still = matchMedia('(prefers-reduced-motion: reduce)')
-  const page = blood.blood_alloc(PAGE_BYTES, 16) >>> 0
+  const room = size => ({ ptr: blood.blood_alloc(size, 16) >>> 0, size })
+  const server = boardServer()
   const pictures = new Map()
-  let shown = ''
+  let page = room(PAGE_BYTES), alarm = 0
 
   const relay = item => {
     if (item) {
       pending.push(item)
-      if (!surface.contains(document.activeElement)) surface.focus({ preventScroll: true })
+      if (item.mods || getSelection().isCollapsed) takeKeyboard(surface)
     }
     surface.dispatchEvent(new KeyboardEvent('keydown', { key: RELAY, bubbles: true, cancelable: true }))
   }
@@ -112,35 +121,36 @@ export async function openWindow(bytes, width, height, reduced) {
     new Uint8Array(blood.memory.buffer, ptr, data.length).set(data)
     try { return call(ptr, data.length) } finally { blood.blood_free(ptr, size) }
   }
-  const load = async () => {
-    try {
-      const response = await fetch('board.json')
-      if (!response.ok) throw Error(`HTTP ${response.status}`)
-      const text = await response.text()
-      withText(text, (ptr, len) => blood.load_board(handle, ptr, len))
-    } catch (error) {
-      withText(error instanceof Error ? error.message : String(error), (ptr, len) => blood.fail_board(handle, ptr, len))
-    }
+  const answer = (id, status, text) => {
+    if (ui.dead) return
+    withText(text, (ptr, len) => blood.answer_page(handle, id, status, Date.now(), ptr, len))
     relay()
   }
-  const carryOut = effect => {
-    const at = effect.indexOf(' ')
-    const name = at < 0 ? effect : effect.slice(0, at)
-    const value = at < 0 ? '' : effect.slice(at + 1).replace(/\\(.)/g, (_, char) => char === 'n' ? '\n' : char)
-    if (name === 'reload') load()
-    else if (name === 'link' && value.startsWith('copy:')) navigator.clipboard?.writeText(value.slice(5)).catch(() => {})
-    else if (name === 'link' && /^https?:/.test(value)) window.open(value, '_blank', 'noopener,noreferrer')
-    else surface.dispatchEvent(new CustomEvent('nf', { detail: { name, value } }))
+  const errands = {
+    Send: ({ request: { id, method, path, body } }) => server.ask(method, path, body).then(({ status, text }) => answer(id, status, text)),
+    Copy: ({ text }) => navigator.clipboard?.writeText(text).catch(() => {}),
+    Link: ({ href }) => { if (/^https?:/.test(href)) window.open(href, '_blank', 'noopener,noreferrer') },
   }
+  /** Carries out what the page asks for, now and when it says that it has more. */
   const settle = () => {
-    const length = blood.read_page(handle, page, PAGE_BYTES)
-    const text = decoder.decode(new Uint8Array(blood.memory.buffer, page, length))
-    if (text === '' || text === shown) return
-    const [scheme, title, ...effects] = text.split('\n')
-    shown = `${scheme}\n${title}`
-    document.documentElement.dataset.scheme = scheme
-    document.title = title
-    for (const effect of effects) carryOut(effect)
+    if (ui.dead) return
+    clearTimeout(alarm)
+    const take = () => blood.turn_page(handle, Date.now(), page.ptr, page.size)
+    let length = take()
+    if (length > page.size) {
+      blood.blood_free(page.ptr, page.size)
+      page = room(length)
+      length = take()
+    }
+    const [scheme, title, rest, ...asked] = decoder.decode(new Uint8Array(blood.memory.buffer, page.ptr, length)).split('\n')
+    if (rest === '0') relay()
+    else if (rest) alarm = setTimeout(settle, Number(rest))
+    if (document.documentElement.dataset.scheme !== scheme) document.documentElement.dataset.scheme = scheme
+    if (document.title !== title) document.title = title
+    for (const line of asked) {
+      const [[name, value]] = Object.entries(JSON.parse(line))
+      errands[name]?.(value)
+    }
   }
   /** Runs once the frame is painted: what it calls may move the memory the frame is read from. */
   const placed = (at, length) => () => {
@@ -182,8 +192,18 @@ export async function openWindow(bytes, width, height, reduced) {
   surface.addEventListener('pointermove', e => { if (e.isTrusted) pointer = e.pointerType === 'touch' ? [-16, -16] : [e.clientX, e.clientY] }, { capture: true })
   surface.addEventListener('pointerleave', () => { pointer = [-16, -16] })
   selectByPointer(surface, () => blood.owns_drag(handle) !== 0)
+  document.addEventListener('visibilitychange', () => {
+    blood.see_page(handle, !document.hidden, false)
+    settle()
+  })
+  window.addEventListener('online', () => {
+    blood.see_page(handle, !document.hidden, true)
+    settle()
+  })
   blood.system_dark(handle, dark.matches)
-  load()
+  blood.see_page(handle, !document.hidden, false)
+  if (!server.live) blood.still_page(handle)
+  settle()
 
   return {
     get dead() { return ui.dead },
