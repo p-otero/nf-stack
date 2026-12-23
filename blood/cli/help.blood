@@ -1,0 +1,56 @@
+namespace nf
+
+/// Every page, in the order `nf help --all` prints them.
+priv fn help_entries() -> Vec<HelpEntry> {
+    let out: Vec<HelpEntry> = []
+    for group in [project_help(), task_help(), task_review_help(), attempt_help(), attempt_report_help(), ops_help(), policy_help(), route_help(), system_help()] {
+        for entry in group { out.push(entry.clone()) }
+    }
+    out
+}
+
+priv fn help_index() -> str { render_index([entry.clone() for entry in help_entries() if !entry.path.contains(" ")]) }
+
+/// The whole manual, printed by `nf help --all`.
+priv fn help_all() -> str { "${help_index()}\n\n${render_all(help_entries())}" }
+
+/// What `nf help` or `--help` asks for.
+@derive(Eq, Show)
+priv enum HelpResolution {
+    Page(str),
+    UnknownSubcommand { command: str, name: str, valid: Vec<str> },
+    UnknownCommand,
+}
+
+priv fn page_at(entries: Vec<HelpEntry>, path: str) -> Option<HelpEntry> {
+    for entry in entries {
+        if entry.path == path { return .Some(entry.clone()) }
+    }
+    .None
+}
+
+priv fn page_of(entries: Vec<HelpEntry>, entry: HelpEntry) -> HelpResolution {
+    .Page(render_page(entry, children_of(entries, entry)))
+}
+
+priv fn children_of(entries: Vec<HelpEntry>, entry: HelpEntry) -> Vec<HelpEntry> {
+    [candidate.clone() for candidate in entries if parent_path(candidate.path) == entry.path]
+}
+
+/// The page whose path is the longest documented prefix of `words`.
+priv fn resolve_help(words: Vec<str>) -> HelpResolution {
+    let entries = help_entries()
+    let .Some(command) = page_at(entries, words[0]) else { return .UnknownCommand }
+    if words.len() > 1 && !words[1].starts_with("-") {
+        if page_at(entries, "${command.path} ${words[1]}") is .Some(subcommand) { return page_of(entries, subcommand) }
+        let children = children_of(entries, command)
+        if children.len() > 0 {
+            return .UnknownSubcommand {
+                command: command.path.clone(),
+                name: words[1].clone(),
+                valid: [last_name(child.path) for child in children],
+            }
+        }
+    }
+    page_of(entries, command)
+}

@@ -1,0 +1,67 @@
+namespace nf
+
+priv fn help_page(path: str) -> str {
+    match resolve_help(path.split(" ")) {
+        .Page(page) => page,
+        _ => "",
+    }
+}
+
+/// The `--names` written in `text`.
+priv fn flags_in(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for part in text.split("--") {
+        let end = 0u64
+        while end < part.len() && is_flag_byte(part.byte(end)) { end += 1 }
+        if end > 0 { out.push(part[..end].clone()) }
+    }
+    out
+}
+
+priv fn is_flag_byte(b: u8) -> bool { b >= 'a' && b <= 'z' || b >= '0' && b <= '9' || b == '-' }
+
+test "every flag a command accepts is documented or explicitly hidden" {
+    let undocumented: Vec<str> = []
+    let checked = 0u64
+    for entry in help_entries() {
+        let spec_path = entry.spec ?? entry.path
+        let .Some(spec) = command_options(spec_path) else { continue }
+        checked += 1
+        let flags = flags_in(help_page(entry.path))
+        for option in with_common(spec) {
+            if !flags.contains(option.name) && !hidden_flags(entry.path).contains(option.name) {
+                undocumented.push("${entry.path}: --${option.name}")
+            }
+        }
+    }
+    assert checked > 50
+    assert undocumented == []
+}
+
+test "hidden flags stay out of the help" {
+    let found: Vec<str> = []
+    let hidden = 0u64
+    for entry in help_entries() {
+        let page = help_page(entry.path)
+        for flag in hidden_flags(entry.path) {
+            hidden += 1
+            if page.contains("--$flag") { found.push("${entry.path}: --$flag") }
+        }
+    }
+    assert hidden > 0
+    assert found == []
+    assert !help_page("task approve").contains("--approved-by-user")
+}
+
+test "a command page documents only that command" {
+    let page = help_page("task set")
+    assert page.contains("nf task set - ")
+    assert !page.contains("--mechanism")
+    assert !page.contains("nf task add - ")
+}
+
+test "the manual carries every page" {
+    let all = help_all()
+    assert all.len() > 20_000
+    for entry in help_entries() { assert all.contains("nf ${entry.path} - ${entry.summary}") }
+}

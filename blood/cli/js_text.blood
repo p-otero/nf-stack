@@ -1,0 +1,32 @@
+namespace nf
+
+priv fn spaces(n: u64) -> str { std.text.repeat(" ", n) }
+
+/// `text.padEnd(width)` in JavaScript.
+priv fn pad_end(text: str, width: u64) -> str {
+    let units = nf.domain.utf16_len(text)
+    if units >= width { text.clone() } else { "$text${spaces(width - units)}" }
+}
+
+/// `text.padStart(width)` in JavaScript.
+priv fn pad_start(text: str, width: u64) -> str {
+    let units = nf.domain.utf16_len(text)
+    if units >= width { text.clone() } else { "${spaces(width - units)}$text" }
+}
+
+/// The runs of `text` between white space, as `split(/\s+/)` without its empty ends.
+priv fn words_of(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let from = 0u64
+    let at = 0u64
+    while at < text.len() {
+        let decoded = std.text.decode_char(text, at)
+        if nf.domain.is_js_space(decoded.c) {
+            if at > from { out.push(text[from..at].clone()) }
+            from = at + decoded.len
+        }
+        at += decoded.len
+    }
+    if at > from { out.push(text[from..at].clone()) }
+    out
+}
