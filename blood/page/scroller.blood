@@ -25,6 +25,18 @@ pub struct Area {
     pub h: f32
     pub inner_w: f32
     pub inner_h: f32
+    /// Said when a move leaves the end near, as a list that comes in pages asks for the next one.
+    pub reach: Option<nf.page.Msg> = .None
+}
+
+/// How near its end an area says so.
+priv const NEAR: f32 = 200.0
+
+/// `msg`, which moves the area to `to`, and what the area says when that is near its end.
+pub fn Area.moving(a: Area, to: Offset, move msg: nf.page.Msg) -> nf.page.Msg {
+    let .Some(reach) = a.reach else { return move msg }
+    if to.y + a.h + NEAR < a.inner_h { return move msg }
+    .All([move msg, reach.clone()])
 }
 
 /// How far an arrow key moves an area.
@@ -66,7 +78,7 @@ priv fn answer(a: Area, from: Offset, event: ui.InputEvent) -> ui.Reply<nf.page.
         _ => from,
     })
     if to == from { return .Pass }
-    .Send(.Piece(.Scroll("${a.name}", to)))
+    .Send(a.moving(to, .Piece(.Scroll("${a.name}", to))))
 }
 
 priv const PAGE: f32 = 0.875
@@ -82,7 +94,7 @@ pub fn wheel(a: Area, from: Offset, event: ui.InputEvent) -> ui.Reply<nf.page.Ms
     let across = x.abs() > y.abs()
     let to = a.within(Offset { x: from.x + (if across { x } else { 0.0 }), y: from.y + (if across { 0.0 } else { y }) })
     if to == from { return .Pass }
-    .Send(.Piece(.Scroll("${a.name}", to)))
+    .Send(a.moving(to, .Piece(.Scroll("${a.name}", to))))
 }
 
 /// Everything in the area, drawn whether it can be seen or not.
@@ -140,12 +152,24 @@ priv const SPARE: u64 = 4u64
 /// As [[draw]] for a list, with only the rows in sight declared: ten thousand cost what thirty do.
 /// `row` declares row `i` as one node as tall as `rows` says.
 pub fn list(mut v: ui.View<nf.page.Msg>, s: nf.page.State, a: Area, t: nf.page.theme.Theme, rows: Rows, row: |mut ui.View<nf.page.Msg>, u64| -> ()) {
+    silent_list(mut v, s, a, t, rows, row)
+    let from = a.at(s)
+    if a.moves() && t.place.page is .None { v.on_input { move event => answer(a, from, event) } }
+}
+
+/// The rows in sight, and a few past each edge.
+pub fn Area.sight(a: Area, from: Offset, rows: Rows) -> (u64, u64) {
+    let anchor = rows.at(from.y)
+    (if anchor > SPARE { anchor - SPARE } else { 0u64 }, std.num.min(rows.at(from.y + a.h) + 1u64 + SPARE, rows.count()))
+}
+
+/// A [[list]] that hears nothing: whoever draws it follows with its own `v.on_input`, wheel included.
+pub fn silent_list(mut v: ui.View<nf.page.Msg>, s: nf.page.State, a: Area, t: nf.page.theme.Theme, rows: Rows, row: |mut ui.View<nf.page.Msg>, u64| -> ()) {
     let from = a.at(s)
     let last = a.last()
     let count = rows.count()
     let anchor = rows.at(from.y)
-    let first = if anchor > SPARE { anchor - SPARE } else { 0u64 }
-    let end = std.num.min(rows.at(from.y + a.h) + 1u64 + SPARE, count)
+    let (first, end) = a.sight(from, rows)
     let clip = v.style(ui.Style { clip_children: true })
     v.stack(a.name, ui.Box { w: .Fixed(a.w), h: .Fixed(a.h), style: clip }) { mut v =>
         v.row("across", ui.Box { w: .Fixed(if last.x > 0.0 { a.inner_w - from.x } else { a.w }), h: .Fill, justify: if last.x > 0.0 { .End } else { .Start } }) { mut v =>
@@ -157,7 +181,6 @@ pub fn list(mut v: ui.View<nf.page.Msg>, s: nf.page.State, a: Area, t: nf.page.t
         }
         bars(mut v, s, a, t, from)
     }
-    if a.moves() && t.place.page is .None { v.on_input { move event => answer(a, from, event) } }
 }
 
 @derive(Copy)
@@ -222,7 +245,8 @@ priv fn drag(a: Area, b: Bar, from: Offset, start: Offset, event: ui.DragEvent) 
         .Start => .Some(.Piece(.Hold(.Some(Hold { name: "${a.name}", down: b.down, from })))),
         .Move => {
             let by = (if b.down { event.y - event.start_y } else { event.x - event.start_x }) * b.last / (b.room - b.length).max(1.0)
-            .Some(.Piece(.Scroll("${a.name}", a.within(if b.down { Offset { x: start.x, y: start.y + by } } else { Offset { x: start.x + by, y: start.y } }))))
+            let to = a.within(if b.down { Offset { x: start.x, y: start.y + by } } else { Offset { x: start.x + by, y: start.y } })
+            .Some(a.moving(to, .Piece(.Scroll("${a.name}", to))))
         }
         .End | .Cancel => .Some(.Piece(.Hold(.None))),
     }

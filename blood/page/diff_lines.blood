@@ -1,0 +1,495 @@
+/// The rows of a diff. A line is one text to select with its colours, numbers and marks painted
+/// over it, so a line costs the same however many pieces it has.
+namespace nf.page.diff
+
+priv const MONO: u8 = nf.page.metrics.MONO
+priv const REGULAR: u8 = nf.page.metrics.REGULAR
+priv const MEDIUM: u8 = nf.page.metrics.MEDIUM
+priv const ADVANCE: f32 = 0.6
+priv const TAB: u64 = 4u64
+/// Read by the copy and by a screen reader, and seen through the painted pieces.
+priv const UNSEEN: f32 = 0.001
+/// Past this many characters a line is painted where it is in view, and copied up to here.
+priv const LONGEST: u64 = 2000u64
+priv const BAR: f32 = 3.0
+priv const RING: f32 = 2.0
+
+/// Where everything of a diff goes in a box `w` wide.
+pub struct Plan {
+    pub rows: nf.page.scroller.Rows
+    pub inner: f32
+    w: f32
+    kind: nf.page.theme.Type
+    ch: f32
+    number: f32
+    pad: f32
+    wrap: bool
+    split: bool
+}
+
+pub fn heights(sp: nf.page.theme.Space) -> nf.view.DiffMetrics {
+    let kind = sp.dense()
+    let gap = sp.control_small.max(kind.line) + 4.0
+    nf.view.DiffMetrics {
+        line: kind.line.to_f64(), gap: gap.to_f64(), notice: gap.to_f64()
+        header: (sp.control + 2.0 * sp.inline + 2.0 + sp.items).to_f64()
+    }
+}
+
+pub fn State.plan(d: State, t: nf.page.theme.Theme, w: f32) -> Plan {
+    let sp = t.space
+    let kind = sp.dense()
+    let ch = kind.size * ADVANCE
+    let digits = "${d.doc.highest_line}"
+    let number = digits.len().to_f32() * ch + 2.0 * sp.inline
+    let split = d.doc.layout is .Split
+    let code = number + 2.0 * ch + d.doc.longest.to_f32() * ch + 2.0 * sp.inline
+    let inner = if d.wrap { w } else if split { w.max(2.0 * code) } else { w.max(number + code) }
+    let p = Plan { rows: nf.page.scroller.Rows { tops: [0.0] }, inner, w, kind, ch, number, pad: sp.inline, wrap: d.wrap, split }
+    let sizes = heights(sp)
+    let y: f32 = 0.0
+    let tops: Vec<f32> = [0.0f32]
+    for row in d.doc.rows {
+        y += if d.wrap { d.wrapped_height(p, row, sizes) } else { sizes.height(row.kind).to_f32() }
+        tops.push(y)
+    }
+    p.rows = nf.page.scroller.Rows { tops: move tops }
+    move p
+}
+
+priv fn State.wrapped_height(d: State, p: Plan, row: nf.view.DiffRow, sizes: nf.view.DiffMetrics) -> f32 {
+    if !(row.kind is .Line) && !(row.kind is .Pair) { return sizes.height(row.kind).to_f32() }
+    let file = d.doc.files[row.file]
+    let room = p.columns(lone(d, row.file) is .Some(_))
+    let most: u64 = 1u64
+    for at in if row.kind is .Pair { [row.left, row.right] } else { [row.left, -1] } {
+        if file.line(row, at) is .Some(line) { most = std.num.max(most, broken(line.text, room).len()) }
+    }
+    most.to_f32() * p.kind.line
+}
+
+/// The columns of code that fit in a side.
+priv fn Plan.columns(p: Plan, alone: bool) -> u64 {
+    let side = if p.split && !alone { p.inner / 2.0 } else { p.inner }
+    std.num.max(((side - p.code_x() - p.pad / 2.0) / p.ch).floor().to_i64(), 8).to_u64()
+}
+
+priv fn Plan.gutter_x(p: Plan) -> f32 { if p.split { p.number } else { 2.0 * p.number } }
+
+/// Where the code starts in a side.
+priv fn Plan.code_x(p: Plan) -> f32 { p.gutter_x() + 2.0 * p.ch + p.pad }
+
+/// The only side a new or a deleted file has, which takes all the width.
+priv fn lone(d: State, file: u64) -> Option<u64> {
+    match nf.view.DiffSides.of(d.doc.files[file].diff) {
+        .Both => .None,
+        .Old => .Some(0u64),
+        .New => .Some(1u64),
+    }
+}
+
+/// The pieces of a line that is wrapped: at a space where it can, and anywhere when a word is too long.
+priv fn broken(text: str, room: u64) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    if text.len() <= room && !text.contains("\t") { return [(0u64, text.len())] }
+    let start: u64 = 0u64
+    let col: u64 = 0u64
+    let after: u64 = 0u64
+    let after_col: u64 = 0u64
+    let at: u64 = 0u64
+    while at < text.len() {
+        let ch = text.byte(at)
+        let size = std.text.decode_char(text, at).len
+        let wide = if ch == '\t' { TAB - col % TAB } else { 1u64 }
+        if col + wide > room && ch != ' ' && at > start {
+            let cut = if after > start { after } else { at }
+            col = if after > start { col - after_col } else { 0u64 }
+            out.push((start, cut))
+            start = cut
+            after = cut
+            after_col = 0u64
+        }
+        col += wide
+        at += size
+        if ch == ' ' || ch == '\t' { after = at; after_col = col }
+    }
+    out.push((start, text.len()))
+    move out
+}
+
+/// The box of the rows, with its own scroll and its keys.
+pub fn lines(mut v: ui.View<nf.page.Msg>, s: nf.page.State, name: str, d: State, p: Plan, t: nf.page.theme.Theme, h: f32) {
+    let area = nf.page.scroller.Area { name: "$name", label: "${d.source.label}", w: p.w, h, inner_w: p.inner, inner_h: p.rows.height() }
+    let from = area.at(s)
+    let home = d.active ?? d.first_stop(p, from.y)
+    nf.page.scroller.silent_list(mut v, s, area, t, p.rows) { mut v, i => row(mut v, s, name, d, p, t, from, home, i) }
+    v.on_input { move event => heard(name, d, p, area, from, home, event) }
+    if !d.focused { return }
+    for (key, cell) in [(ui.KeyIn.Home, d.edge(false)), (ui.KeyIn.End, d.edge(true))] {
+        if cell is .Some(to) { v.key(key, ui.Mods { cmd: true }, .Piece(.Diff("$name", go(area, p, from, to, false)))) }
+    }
+}
+
+priv fn State.first_stop(d: State, p: Plan, y: f32) -> Cell {
+    if d.doc.rows.is_empty() { return Cell { row: 0u64, col: 0u64 } }
+    for row in p.rows.at(y)..d.doc.rows.len() {
+        if p.rows.tops[row] < y { continue }
+        for col in 0u64..2u64 { if d.stops(Cell { row, col }) { return Cell { row, col } } }
+    }
+    Cell { row: 0u64, col: 0u64 }
+}
+
+priv fn State.edge(d: State, last: bool) -> Option<Cell> {
+    let count = d.doc.rows.len()
+    for i in 0..count {
+        let row = if last { count - 1u64 - i } else { i }
+        for col in 0u64..2u64 { if d.stops(Cell { row, col }) { return .Some(Cell { row, col }) } }
+    }
+    .None
+}
+
+/// The next row that takes the keyboard, on this side or on the other one where this has no line.
+priv fn State.step(d: State, from: Cell, by: i64) -> Option<Cell> {
+    let last = d.doc.rows.len().to_i64() - 1
+    let row = from.row.to_i64()
+    let way: i64 = if by < 0 { -1 } else { 1 }
+    let found: Option<Cell> = .None
+    let left = by.abs()
+    while row + way >= 0 && row + way <= last {
+        row += way
+        left -= 1
+        let own = Cell { row: row.to_u64(), col: from.col }
+        let other = Cell { row: row.to_u64(), col: 1u64 - from.col }
+        if d.stops(own) { found = .Some(own) } else if d.stops(other) { found = .Some(other) }
+        if left <= 0 && found is .Some(_) { return found }
+    }
+    found
+}
+
+priv fn go(area: nf.page.scroller.Area, p: Plan, from: nf.page.scroller.Offset, to: Cell, extend: bool) -> Act {
+    let at = area.reveal(from, p.rows.tops[to.row], p.rows.tops[to.row + 1u64])
+    .Go { cell: to, x: at.x, y: at.y, extend }
+}
+
+/// To a hunk, which lands in the middle of the view, or to the first line of a file, under its name.
+priv fn State.jump(d: State, p: Plan, area: nf.page.scroller.Area, from: nf.page.scroller.Offset, key: u32) -> Option<Act> {
+    let current: i64 = match d.active {
+        .Some(cell) => cell.row.to_i64(),
+        .None => d.above(p, from.y),
+    }
+    if key == 'j' || key == 'k' {
+        let row = d.doc.next_hunk(current, key == 'k') ?? return .None
+        let middle = p.rows.tops[row] + (p.rows.tops[row + 1u64] - p.rows.tops[row]) / 2.0 - area.h / 2.0
+        let at = area.within(nf.page.scroller.Offset { x: from.x, y: middle })
+        return .Some(.Go { cell: d.side_of(row), x: at.x, y: at.y, extend: false })
+    }
+    let file = d.doc.next_file(if key == 'p' { d.before_first(current) } else { current }, key == 'p') ?? return .None
+    let y = area.within(nf.page.scroller.Offset { x: from.x, y: p.rows.tops[d.doc.file_start[file]] }).y
+    let row = d.doc.first_line(file) ?? return .Some(.Open { file, y })
+    .Some(.Go { cell: d.side_of(row), x: from.x, y, extend: false })
+}
+
+/// On the first line of a file, the way back is to the file before and not to this one again.
+priv fn State.before_first(d: State, current: i64) -> i64 {
+    if current < 0 { return current }
+    let file = d.doc.rows[current.to_u64()].file
+    if d.doc.first_line(file) == .Some(current.to_u64()) { d.doc.file_start[file].to_i64() + 1 } else { current }
+}
+
+/// The row before the first one whole in view; -1 before them all.
+priv fn State.above(d: State, p: Plan, y: f32) -> i64 {
+    if d.doc.rows.is_empty() { return -1 }
+    let row = p.rows.at(y)
+    if p.rows.tops[row] >= y { row.to_i64() - 1 } else { row.to_i64() }
+}
+
+/// The side of a row where a jump lands: the new one, or the old where there is no other.
+priv fn State.side_of(d: State, row: u64) -> Cell {
+    let new = Cell { row, col: 1u64 }
+    if d.stops(new) { new } else { Cell { row, col: 0u64 } }
+}
+
+priv fn heard(
+    name: str, d: State, p: Plan, area: nf.page.scroller.Area, from: nf.page.scroller.Offset, home: Cell, event: ui.InputEvent,
+) -> ui.Reply<nf.page.Msg> {
+    match event.kind {
+        .Wheel { .. } => return nf.page.scroller.wheel(area, from, event),
+        .Focus => return .Send(.Piece(.Diff("$name", .Focus(true)))),
+        .Blur => return .Send(.Piece(.Diff("$name", .Focus(false)))),
+        .Down { button, .. } => {
+            if !(button is .Left) { return .Pass }
+            let act = d.touched(p, from, event) ?? return .Pass
+            return .Send(.Piece(.Diff("$name", act)))
+        }
+        _ => {},
+    }
+    let .Key { key, .. } = event.kind else { return .Pass }
+    if event.mods.cmd || event.mods.ctrl || event.mods.opt || d.doc.rows.is_empty() { return .Pass }
+    let extend = event.mods.shift
+    let page = nf.page.rows.page(area.h, p.kind.line).to_i64()
+    let to: Option<Cell> = match key {
+        .Down => d.step(home, 1),
+        .Up => d.step(home, -1),
+        .PageDown => d.step(home, page),
+        .PageUp => d.step(home, 0 - page),
+        .Left | .Home => .Some(Cell { row: home.row, col: 0u64 }),
+        .Right | .End => .Some(Cell { row: home.row, col: 1u64 }),
+        _ => .None,
+    }
+    if to is .Some(cell) {
+        if cell != home && d.stops(cell) { return .Send(.Piece(.Diff("$name", go(area, p, from, cell, extend)))) }
+        let across: f32 = if key is .Left { 0.0 - nf.page.scroller.STEP } else if key is .Right { nf.page.scroller.STEP } else { 0.0 }
+        let at = area.within(nf.page.scroller.Offset { x: from.x + across, y: from.y })
+        return if at == from { .Take } else { .Send(.Piece(.Scroll("$name", at))) }
+    }
+    match key {
+        .Escape => if d.anchor is .Some(_) { .Send(.Piece(.Diff("$name", .Clear))) } else { .Pass },
+        .Enter => .Send(.Piece(.Diff("$name", d.press(home, extend)))),
+        .Char { ch } => {
+            if ch == ' ' { return .Send(.Piece(.Diff("$name", d.press(home, extend)))) }
+            if ch != 'j' && ch != 'k' && ch != 'n' && ch != 'p' { return .Pass }
+            let act = d.jump(p, area, from, ch) ?? return .Take
+            .Send(.Piece(.Diff("$name", act)))
+        }
+        _ => .Pass,
+    }
+}
+
+priv fn State.press(d: State, cell: Cell, extend: bool) -> Act {
+    if d.doc.rows[cell.row].kind is .Gap { .Gap(cell.row) } else { .Pick { cell, extend } }
+}
+
+/// What a press of the pointer touches; nothing on a file's own line.
+priv fn State.touched(d: State, p: Plan, from: nf.page.scroller.Offset, event: ui.InputEvent) -> Option<Act> {
+    let y = event.y + from.y
+    if d.doc.rows.is_empty() || y >= p.rows.height() { return .None }
+    let row = p.rows.at(y)
+    let x = event.x + from.x
+    let half = p.inner / 2.0
+    let two = d.doc.rows[row].kind is .Pair && lone(d, d.doc.rows[row].file) is .None
+    let right = two && x >= half
+    let alone: u64 = if d.doc.rows[row].kind is .Pair { lone(d, d.doc.rows[row].file) ?? 0u64 } else { 0u64 }
+    let cell = Cell { row, col: if right { 1u64 } else { alone } }
+    if !d.stops(cell) { return .None }
+    let left = x - (if right { half } else { 0.0 }) < p.code_x()
+    .Some(.Touch { cell, left, extend: event.mods.shift })
+}
+
+/// What of a side is lit: the cell with the keyboard, and the lines picked.
+@derive(Copy)
+priv struct Lit {
+    ring: bool
+    picked: bool
+}
+
+priv fn State.lit(d: State, home: Cell, cell: Cell) -> Lit {
+    let picked = if d.picked() is .Some((first, last, col)) { cell.col == col && cell.row >= first && cell.row <= last && d.is_line(cell) } else { false }
+    Lit { ring: d.focused && d.ring && home == cell, picked }
+}
+
+priv fn row(
+    mut v: ui.View<nf.page.Msg>, s: nf.page.State, name: str, d: State, p: Plan, t: nf.page.theme.Theme
+    from: nf.page.scroller.Offset, home: Cell, i: u64,
+) {
+    let at = d.doc.rows[i]
+    let h = p.rows.tops[i + 1u64] - p.rows.tops[i]
+    match at.kind {
+        .File => header(mut v, s, name, d, p, t, from.x, at.file, h),
+        .Notice => notice(mut v, d, p, t, from.x, at.file, h),
+        .Gap => gap(mut v, name, d, p, t, from.x, i, h, d.lit(home, Cell { row: i, col: 0u64 })),
+        .Line => {
+            let file = d.doc.files[at.file]
+            side(mut v, "line$i", d, p, t, from.x, at.file, file.line(at, at.left), file.line(at, at.right), p.inner, h, d.lit(home, Cell { row: i, col: 0u64 }), false)
+        }
+        .Pair => pair(mut v, d, p, t, from.x, i, h, home),
+    }
+}
+
+priv fn pair(mut v: ui.View<nf.page.Msg>, d: State, p: Plan, t: nf.page.theme.Theme, x: f32, i: u64, h: f32, home: Cell) {
+    let at = d.doc.rows[i]
+    let file = d.doc.files[at.file]
+    let same = at.left == at.right
+    if lone(d, at.file) is .Some(col) {
+        side(mut v, "line$i", d, p, t, x, at.file, file.line(at, if col == 0u64 { at.left } else { at.right }), .None, p.inner, h, d.lit(home, Cell { row: i, col }), col == 0u64)
+        return
+    }
+    let half = p.inner / 2.0
+    v.row("line$i", ui.Box { w: .Fixed(p.inner), h: .Fixed(h) }) { mut v =>
+        let (old, new) = (file.line(at, at.left), file.line(at, at.right))
+        side(mut v, "old", d, p, t, x, at.file, old, if same { .None } else { new }, half, h, d.lit(home, Cell { row: i, col: 0u64 }), true)
+        side(mut v, "new", d, p, t, x - half, at.file, new, if same { .None } else { old }, half, h, d.lit(home, Cell { row: i, col: 1u64 }), false)
+    }
+}
+
+priv fn paint(mut v: ui.View<nf.page.Msg>, x: f32, y: f32, w: f32, h: f32, fill: ui.Color, radius: f32 = 0.0) {
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w, h), fill, radius })
+}
+
+priv fn ring(mut v: ui.View<nf.page.Msg>, x: f32, w: f32, h: f32, t: nf.page.theme.Theme) {
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, 0.0, w, h), fill: ui.Color.clear(), border_w: RING, border_color: t.ring })
+}
+
+priv fn write(mut v: ui.View<nf.page.Msg>, text: str, x: f32, y: f32, w: f32, kind: nf.page.theme.Type, ink: ui.Color) {
+    let _ = v.paint_text(text, ui.PaintText { at: ui.Rect.new(x, y, w, kind.line), color: ink, font: ui.Font.sized(kind.size, MONO) })
+}
+
+/// One line of code on one side; `x` is how far the side is scrolled out on the left.
+priv fn side(
+    mut v: ui.View<nf.page.Msg>, key: str, d: State, p: Plan, t: nf.page.theme.Theme, x: f32, file: u64
+    line: Option<nf.view.DiffLine>, partner: Option<nf.view.DiffLine>, w: f32, h: f32, lit: Lit, old: bool,
+) {
+    let .Some(own) = line else {
+        v.rect(key, ui.Box { w: .Fixed(w), h: .Fixed(h), style: v.style(ui.Style { bg: .Some(t.muted) }) })
+        v.decorative()
+        return
+    }
+    let change: Option<nf.page.theme.Change> = match own.kind {
+        .Added => .Some(t.added()),
+        .Removed => .Some(t.removed()),
+        .Context => .None,
+    }
+    let bg: Option<ui.Color> = if change is .Some(c) { .Some(c.line) } else { .None }
+    let code = p.code_x()
+    let style = v.style(ui.Style { bg, pad: ui.Insets { left: code, right: 0.0, top: 0.0, bottom: 0.0 } })
+    let parts: Vec<(u64, u64)> = [(0u64, own.text.len())]
+    if p.wrap { parts = broken(own.text, p.columns(!p.split || lone(d, file) is .Some(_))) }
+    v.col(key, ui.Box { w: .Fixed(w), h: .Fixed(h), style }) { mut v =>
+        let marks = changed(own, partner)
+        if change is .Some(c) {
+            paint(mut v, p.gutter_x(), 0.0, 2.0 * p.ch, h, c.gutter)
+            if !marks.is_empty() { pieces(mut v, [], marks, own.text, parts, p, t, .Some(c.strong), x) }
+        }
+        numbers(mut v, own, p, t, change, old)
+        pieces(mut v, d.spans(file, own), marks, own.text, parts, p, t, .None, x)
+        if lit.picked { paint(mut v, 0.0, 0.0, BAR, h, t.ring) }
+        if lit.ring { ring(mut v, x.max(0.0), (w - x.max(0.0)).min(p.w), h, t) }
+        v.describe(0u8, if own.no_newline { "${own.spoken()}, no newline at end of file" } else { own.spoken() })
+        words(mut v, own.text, parts, p, t)
+    }
+}
+
+priv fn numbers(mut v: ui.View<nf.page.Msg>, own: nf.view.DiffLine, p: Plan, t: nf.page.theme.Theme, change: Option<nf.page.theme.Change>, old: bool) {
+    let shown: Vec<i64> = [own.old_line, own.new_line]
+    if p.split { shown = [if old { own.old_line } else { own.new_line }] }
+    for i in 0..shown.len() {
+        if shown[i] <= 0 { continue }
+        let digits = "${shown[i]}"
+        let long = digits.len().to_f32() * p.ch
+        write(mut v, digits, i.to_f32() * p.number + p.number - p.pad - long, 0.0, long + p.pad / 2.0, p.kind, t.ink)
+    }
+    let .Some(own_change) = change else { return }
+    write(mut v, if own.kind is .Added { "+" } else { "-" }, p.gutter_x() + p.ch / 2.0, 0.0, 2.0 * p.ch, p.kind, own_change.ink)
+}
+
+/// The words that changed against the line it is paired with.
+priv fn changed(own: nf.view.DiffLine, partner: Option<nf.view.DiffLine>) -> Vec<nf.view.TextRange> {
+    let .Some(other) = partner else { return [] }
+    if own.kind is .Context || other.kind is .Context { return [] }
+    let removed = own.kind is .Removed
+    let found = if removed { nf.view.intraline(own.text, other.text) } else { nf.view.intraline(other.text, own.text) }
+    let .Some(ranges) = found else { return [] }
+    if removed { ranges.old.clone() } else { ranges.new.clone() }
+}
+
+/// Paints the coloured pieces of a line, or with `mark` what goes behind those that changed, only where they are
+/// in view. In a browser each rectangle over a text painted before it costs a copy of the whole window.
+priv fn pieces(
+    mut v: ui.View<nf.page.Msg>, spans: Vec<nf.view.CodeSpan>, marks: Vec<nf.view.TextRange>, text: str, parts: Vec<(u64, u64)>
+    p: Plan, t: nf.page.theme.Theme, mark: Option<ui.Color>, x: f32,
+) {
+    let code = p.code_x()
+    let first = ((x - code) / p.ch).floor().max(0.0).to_u64()
+    let last = ((x + p.w - code) / p.ch).ceil().max(0.0).to_u64()
+    let cut = nf.view.code_pieces(text, spans, marks)
+    let from: u64 = 0u64
+    for n in 0..parts.len() {
+        let (start, end) = parts[n]
+        let y = n.to_f32() * p.kind.line
+        let col: u64 = 0u64
+        for i in from..cut.len() {
+            let piece = cut[i]
+            if piece.to <= start { from = i + 1u64; continue }
+            if piece.from >= end { break }
+            let ink = if piece.tone is .Some(tone) { t.code(tone) } else { t.ink }
+            let begun = col
+            col = run(mut v, text, std.num.max(piece.from, start), std.num.min(piece.to, end), col, first, last, code, y, p, if mark is .None { .Some(ink) } else { .None })
+            if piece.changed && mark is .Some(fill) {
+                paint(mut v, code + begun.to_f32() * p.ch, y, (col - begun).to_f32() * p.ch, p.kind.line, fill, nf.page.theme.TINY_ROUND)
+            }
+        }
+    }
+}
+
+/// Paints `text[from..to]` from the column `col`, without `ink` nothing, and says the column after it.
+priv fn run(
+    mut v: ui.View<nf.page.Msg>, text: str, from: u64, to: u64, col: u64, first: u64, last: u64, code: f32, y: f32, p: Plan, ink: Option<ui.Color>,
+) -> u64 {
+    let at = from
+    let now = col
+    let start = from
+    let start_col = col
+    while at < to {
+        let ch = text.byte(at)
+        let size = std.text.decode_char(text, at).len
+        if ch == '\t' || now < first || now >= last {
+            if at > start && ink is .Some(own) { write(mut v, text[start..at], code + start_col.to_f32() * p.ch, y, (now - start_col).to_f32() * p.ch + p.pad / 2.0, p.kind, own) }
+            now += if ch == '\t' { TAB - now % TAB } else { 1u64 }
+            at += size
+            start = at
+            start_col = now
+            continue
+        }
+        now += 1u64
+        at += size
+    }
+    if at > start && ink is .Some(own) { write(mut v, text[start..at], code + start_col.to_f32() * p.ch, y, (now - start_col).to_f32() * p.ch + p.pad / 2.0, p.kind, own) }
+    now
+}
+
+/// The same line as text, for the pointer to select and for a copy.
+priv fn words(mut v: ui.View<nf.page.Msg>, text: str, parts: Vec<(u64, u64)>, p: Plan, t: nf.page.theme.Theme) {
+    let ink = ui.Color { r: t.ink.r, g: t.ink.g, b: t.ink.b, a: UNSEEN }
+    let style = v.style(nf.page.controls.ink_style(p.kind.size, MONO, ink))
+    for n in 0..parts.len() {
+        let (start, end) = parts[n]
+        if end == start { continue }
+        let stop = start_of_char(text, std.num.min(end, start + LONGEST))
+        v.text_box("code$n", text[start..stop], .Fixed((stop - start).to_f32() * p.ch + p.pad / 2.0), .Fixed(p.kind.line), style)
+    }
+}
+
+/// The last place up to `at` that does not cut a character.
+priv fn start_of_char(text: str, at: u64) -> u64 {
+    let own = at
+    while own > 0u64 && own < text.len() && text.byte(own) >= 0x80u8 && text.byte(own) < 0xC0u8 { own -= 1u64 }
+    own
+}
+
+/// The lines left out before a hunk, with its header and the button that shows them.
+priv fn gap(mut v: ui.View<nf.page.Msg>, name: str, d: State, p: Plan, t: nf.page.theme.Theme, x: f32, i: u64, h: f32, lit: Lit) {
+    let at = d.doc.rows[i]
+    let file = d.doc.files[at.file]
+    let own = file.gaps[at.gap.to_u64()]
+    let text = file.gap_header(at.gap.to_u64())
+    let sp = t.space
+    v.row("gap$i", ui.Box { w: .Fixed(p.inner), h: .Fixed(h), align: .Center, style: v.style(ui.Style { bg: .Some(t.muted) }) }) { mut v =>
+        if lit.ring { ring(mut v, x, p.w, h, t) }
+        nf.page.controls.gap_w(mut v, "lead", sp.inline)
+        if own.expandable && own.count > 0 {
+            let label = nf.view.expand_text(own.count)
+            let skin = nf.page.controls.Skin.ghost(t, t.muted, t.shape.control_at(sp.control_small))
+            nf.page.controls.text_button(mut v, "show", label, label, sp.control_small, sp.control_pad, t.ink, skin, .Piece(.Diff("$name", .Gap(i))))
+            nf.page.controls.gap_w(mut v, "after", sp.inline)
+        }
+        if text != "" { nf.page.controls.line(mut v, "gutter", text, p.kind.size, MONO, t.quiet, p.kind.line) }
+    }
+}
+
+/// What stands for a file without lines to show.
+priv fn notice(mut v: ui.View<nf.page.Msg>, d: State, p: Plan, t: nf.page.theme.Theme, x: f32, file: u64, h: f32) {
+    let .Some(own) = d.doc.files[file].diff.notice() else { return }
+    v.row("notice$file", ui.Box { w: .Fixed(p.inner), h: .Fixed(h), align: .Center }) { mut v =>
+        nf.page.controls.gap_w(mut v, "lead", x + t.space.item_pad_x)
+        nf.page.controls.line(mut v, "text", own.text(), p.kind.size, REGULAR, t.quiet, p.kind.line)
+    }
+}

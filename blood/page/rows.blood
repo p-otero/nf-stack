@@ -51,8 +51,17 @@ pub fn answer(w: Walk, at: u64, event: ui.InputEvent, under: bool = false) -> ui
     let .Some(next) = target(w, at, key) else { return .Pass }
     let to = nearest(w, at, next, event.rect.y)
     if to == at { return .Pass }
-    let name = match w.area { .Some(area) => area.name.clone(), .None => "" }
-    .Send(.Piece(.Land(name, w.landing(to), w.scope.child(w.names[to]).child("hit"))))
+    w.land(to)
+}
+
+/// Brings row `to` into view and gives it the keyboard.
+pub fn Walk.land(w: Walk, to: u64) -> ui.Reply<nf.page.Msg> {
+    let row = w.scope.child(w.names[to]).child("hit")
+    let at = w.landing(to)
+    match w.area {
+        .Some(area) => .Send(area.moving(at, .Piece(.Land("${area.name}", at, row)))),
+        .None => .Send(.Piece(.Land("", at, row))),
+    }
 }
 
 priv fn placed(w: Walk, at: u64, event: ui.InputEvent, under: bool) -> ui.Reply<nf.page.Msg> {

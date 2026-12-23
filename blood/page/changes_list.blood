@@ -1,0 +1,200 @@
+/// The rows of a task's changes: everything, the uncommitted work, and the commits of the branch.
+namespace nf.page.changes_list
+
+priv const REGULAR: u8 = nf.page.metrics.REGULAR
+priv const MEDIUM: u8 = nf.page.metrics.MEDIUM
+priv const ICON: f32 = 16.0
+priv const MOST_LINES: u64 = 2u64
+/// Between the letters of the title of the commits, in parts of their size.
+priv const APART: f32 = 0.12
+
+/// The area that the detail scrolls in, and how far down in it the list starts. A wheel over a row and a
+/// row out of sight move that area.
+pub struct Within {
+    pub area: Option<nf.page.scroller.Area> = .None
+    pub y: f32 = 0.0
+}
+
+/// One row, measured.
+priv struct Row {
+    own: nf.view.ChangeItem
+    title: Vec<nf.page.metrics.Span>
+    badges: nf.page.changes_line.Lines
+    room: f32
+    y: f32
+    h: f32
+}
+
+pub struct List {
+    rows: Vec<Row>
+    /// Where the title of the commits is, and how many there are.
+    commits_y: f32
+    commits: u64
+    pub h: f32
+}
+
+priv fn trailing_width(own: nf.view.ChangeItem, sp: nf.page.theme.Space) -> f32 {
+    if own.additions == "" { return 0.0 }
+    let kind = sp.caption
+    nf.page.metrics.width("${own.additions} ${own.deletions}", kind.size, REGULAR)
+}
+
+pub fn List.of(g: nf.page.changes.State, changes: nf.view.TaskChanges, now: i64, w: f32, sp: nf.page.theme.Space) -> List {
+    let out = List { rows: [], commits_y: 0.0, commits: changes.commits.len(), h: 0.0 }
+    let y: f32 = 0.0
+    let first = if changes.shows_worktree() { 2u64 } else { 1u64 }
+    for own in changes.items(now) {
+        if out.rows.len() == first { y = out.head(y, sp) }
+        let tail = trailing_width(own, sp)
+        let room = w - 2.0 * sp.item_pad_x - ICON - sp.items - (if tail > 0.0 { tail + sp.items } else { 0.0 })
+        let title = nf.page.metrics.lines(own.title, sp.body.size, MEDIUM, room)
+        let bits: Vec<nf.page.changes_line.Bit> = [.Badge(badge.clone()) for badge in own.badges]
+        let badges = nf.page.changes_line.Lines.of(move bits, g, MEDIUM, room, sp.inline, sp)
+        let under = badges.height(sp.inline)
+        let h = 2.0 * sp.item_pad_y + std.num.min(title.len(), MOST_LINES).to_f32() * sp.body.line + sp.inline + sp.dense().line + (if under > 0.0 { sp.inline + under } else { 0.0 })
+        out.rows.push(Row { own: own.clone(), title: move title, badges: move badges, room, y, h })
+        y += h
+    }
+    if out.rows.len() == first { y = out.head(y, sp) }
+    out.h = y
+    move out
+}
+
+priv fn List.head(mut l: List, y: f32, sp: nf.page.theme.Space) -> f32 {
+    l.commits_y = y + sp.group
+    l.commits_y + nf.page.theme.META.line + sp.inline
+}
+
+pub fn draw(mut v: ui.View<nf.page.Msg>, s: nf.page.State, l: List, within: Within, t: nf.page.theme.Theme, base: ui.Color, w: f32) {
+    let sp = t.space
+    let picked = s.git.task.selected()
+    let tops: Vec<f32> = [within.y + row.y for row in l.rows]
+    tops.push(within.y + l.h)
+    let from = match within.area { .Some(area) => area.at(s), .None => nf.page.scroller.Offset {} }
+    let view = match within.area { .Some(area) => area.h, .None => l.h }
+    let walk = nf.page.rows.Walk {
+        scope: v.scope_id().child("list"), names: [row.own.id.clone() for row in l.rows], area: within.area.clone(), rows: nf.page.scroller.Rows { tops: move tops }
+        from, page: nf.page.rows.page(view, l.rows[0].h), band: nf.page.band(mut v, sp)
+    }
+    v.col("list", ui.Box { w: .Fixed(w), h: .Fixed(l.h) }) { mut v =>
+        v.describe(0u8, "Changes")
+        let last = l.rows.len() - l.commits
+        for i in 0..last { row(mut v, l, walk, i, picked, t, base, w) }
+        nf.page.controls.gap_h(mut v, "above", sp.group)
+        title(mut v, "Commits", l.commits, t)
+        nf.page.controls.gap_h(mut v, "below", sp.inline)
+        for i in last..l.rows.len() { row(mut v, l, walk, i, picked, t, base, w) }
+    }
+}
+
+/// Small capitals with room between them, read as the words they are.
+priv fn title(mut v: ui.View<nf.page.Msg>, text: str, count: u64, t: nf.page.theme.Theme) {
+    let kind = nf.page.theme.META
+    let apart = kind.size * APART
+    let shown = "${nf.domain.js_upper(text)} $count"
+    v.stack("commits", ui.Box { w: .Fill, h: .Fixed(kind.line) }) { mut v =>
+        let x = t.space.item_pad_x
+        for i in 0..shown.len {
+            let letter = shown[i..i + 1u64]
+            let wide = nf.page.metrics.width(letter, kind.size, MEDIUM)
+            let _ = v.paint_text(letter, ui.PaintText { at: ui.Rect.new(x, 0.0, wide + 1.0, kind.line), color: t.quiet, font: ui.Font.sized(kind.size, MEDIUM) })
+            x += wide + apart
+        }
+        nf.page.controls.hidden(mut v, "heading", "$text $count")
+        v.spacer("fill", .Fill, .Fill)
+    }
+}
+
+priv fn mark(id: str, t: nf.page.theme.Theme) -> (str, ui.Color) {
+    if id == nf.view.ALL_CHANGES { return (nf.page.icon.LAYERS, t.quiet) }
+    if id == nf.view.WORKTREE_CHANGES { return (nf.page.icon.CIRCLE_DOT, t.tint(.Warning).solid) }
+    (nf.page.icon.GIT_COMMIT, t.quiet)
+}
+
+/// What a reader hears of a row.
+priv fn spoken(own: nf.view.ChangeItem) -> str {
+    let out = "${own.title}, ${own.subtitle}"
+    for more in [own.when.clone(), own.additions.clone(), own.deletions.clone()] { if more != "" { out.push(", $more") } }
+    for badge in own.badges { out.push(", ${badge.text}") }
+    move out
+}
+
+priv fn row(mut v: ui.View<nf.page.Msg>, l: List, walk: nf.page.rows.Walk, i: u64, picked: str, t: nf.page.theme.Theme, base: ui.Color, w: f32) {
+    let own = l.rows[i]
+    let here = own.own.id == picked
+    let hover = nf.page.theme.over(base, t.muted, HOVER)
+    let skin = nf.page.controls.Skin { fill: if here { t.muted } else { base }, hover: if here { t.muted } else { hover }, radius: t.shape.control_at(own.h) }
+    v.stack(own.own.id, ui.Box { w: .Fixed(w), h: .Fixed(own.h) }) { mut v =>
+        v.button_box("hit", spoken(own.own), .Fill, .Fill, v.style(skin.style()), .Git(.Task(.Choose(own.own.id.clone()))))
+        v.describe(ui.SELECTABLE | (if here { ui.SELECTED } else { 0u8 }), "")
+        v.on_input { move event => nf.page.rows.answer(walk, i, event) }
+        v.row("face", ui.Box { w: .Fill, h: .Fill, gap: t.space.items }) { mut v =>
+            v.decorative()
+            face(mut v, own, if here { t.muted } else { base }, t)
+        }
+    }
+}
+
+priv const HOVER: f32 = 0.6
+
+priv fn face(mut v: ui.View<nf.page.Msg>, own: Row, base: ui.Color, t: nf.page.theme.Theme) {
+    let sp = t.space
+    let (icon, ink) = mark(own.own.id, t)
+    nf.page.controls.gap_w(mut v, "lead", sp.item_pad_x - sp.items)
+    v.col("mark", ui.Box { w: .Fixed(ICON), h: .Hug }) { mut v =>
+        nf.page.controls.gap_h(mut v, "above", sp.item_pad_y + (sp.body.line - ICON) / 2.0)
+        nf.page.controls.glyph(mut v, "icon", icon, ICON, ink)
+    }
+    v.col("words", ui.Box { w: .Fixed(own.room), h: .Hug, gap: sp.inline }) { mut v =>
+        nf.page.controls.gap_h(mut v, "above", sp.item_pad_y - sp.inline)
+        name(mut v, own, t)
+        under(mut v, own.own, own.room, t)
+        if !own.badges.lines.is_empty() { badges(mut v, own, base, t) }
+    }
+    if own.own.additions != "" {
+        v.col("trail", ui.Box { w: .Hug, h: .Fill, justify: .Center }) { mut v => counts(mut v, own.own, t) }
+    }
+}
+
+priv fn name(mut v: ui.View<nf.page.Msg>, own: Row, t: nf.page.theme.Theme) {
+    let kind = t.space.body
+    let text = own.own.title
+    v.col("title", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        for i in 0..std.num.min(own.title.len(), MOST_LINES) {
+            let end = if i + 1u64 == MOST_LINES { text.len } else { own.title[i].to }
+            nf.page.controls.clipped(mut v, "line$i", text[own.title[i].from..end], kind.size, MEDIUM, t.ink, kind.line, own.room)
+        }
+    }
+}
+
+priv fn under(mut v: ui.View<nf.page.Msg>, own: nf.view.ChangeItem, room: f32, t: nf.page.theme.Theme) {
+    let sp = t.space
+    let kind = sp.dense()
+    if own.when == "" { nf.page.controls.clipped(mut v, "under", own.subtitle, kind.size, REGULAR, t.quiet, kind.line, room); return }
+    v.row("under", ui.Box { w: .Fill, h: .Fixed(kind.line), gap: sp.inline }) { mut v =>
+        nf.page.controls.line(mut v, "hash", own.subtitle, kind.size, nf.page.metrics.MONO, t.quiet, kind.line)
+        nf.page.controls.line(mut v, "when", own.when, kind.size, REGULAR, t.quiet, kind.line)
+    }
+}
+
+priv fn badges(mut v: ui.View<nf.page.Msg>, own: Row, base: ui.Color, t: nf.page.theme.Theme) {
+    let sp = t.space
+    v.col("badges", ui.Box { w: .Fill, h: .Hug, gap: sp.inline }) { mut v =>
+        for line in 0..own.badges.lines.len() {
+            v.row_at("line", line, ui.Box { w: .Fill, h: .Fixed(nf.page.marks.PILL), gap: sp.inline }) { mut v =>
+                for i in own.badges.lines[line] {
+                    let badge = own.own.badges[i]
+                    nf.page.marks.pill(mut v, "badge$i", own.badges.widths[i], badge.text, t.badge(badge.tone, base), false, t, sp)
+                }
+            }
+        }
+    }
+}
+
+priv fn counts(mut v: ui.View<nf.page.Msg>, own: nf.view.ChangeItem, t: nf.page.theme.Theme) {
+    let kind = t.space.caption
+    v.row("counts", ui.Box { w: .Hug, h: .Fixed(kind.line), gap: nf.page.metrics.width(" ", kind.size, REGULAR) }) { mut v =>
+        nf.page.controls.line(mut v, "more", own.additions, kind.size, REGULAR, t.tint(.Success).solid, kind.line)
+        nf.page.controls.line(mut v, "less", own.deletions, kind.size, REGULAR, t.tint(.Destructive).solid, kind.line)
+    }
+}

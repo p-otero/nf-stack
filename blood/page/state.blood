@@ -16,6 +16,8 @@ pub enum Density { Comfortable, Compact }
 @derive(Copy, Eq, Show)
 pub enum Overlay {
     None, Projects, Palette, Appearance, Drawer, Profile, Model
+    /// A list that the screen in view hangs from one of its own buttons.
+    Menu
     /// The dialogs: rejecting a review, a task's detail, and whatever the screen in view opens.
     Reject, TaskDetail, Screen
 }
@@ -333,6 +335,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.rewind()
             if !(s.overlay is .None) { close(mut s, mut cmds) }
             inbox.on(mut s, .Scoped, mut cmds)
+            if s.screen is .Git { git.on(mut s, .Opened, mut cmds) }
         }
         .Rail => s.rail = !s.rail,
         .Open(overlay, opener, landing) => {

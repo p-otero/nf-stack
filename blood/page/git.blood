@@ -1,28 +1,287 @@
 /// The Git screen: its state, its messages and its drawing. `State` hangs from the page's.
 namespace nf.page.git
 
-pub struct State {}
+/// The diff beside the history, and the one of a commit's own page.
+pub const PANE: str = "git-diff"
+pub const FULL: str = "git-commit"
+pub const HISTORY: str = "git-history"
+
+priv fn nowhere() -> nf.view.GitLocation { nf.view.GitLocation { repo: .None, branch: .None, commit: .None, worktree: .None } }
+
+@derive(Copy, Eq, Show)
+pub enum Menu { Repository, Worktree, Branch }
+
+pub struct State {
+    /// The checkout in view, and the commit whose own page is open.
+    pub location: nf.view.GitLocation = nowhere()
+    pub reads: nf.page.git_reads.State = nf.page.git_reads.State {}
+    pub history: nf.page.history.State = nf.page.history.State {}
+    pub tree: nf.page.git_tree.State = nf.page.git_tree.State {}
+    /// Whose choices `Overlay.Menu` shows.
+    pub menu: Menu = .Repository
+    choice: Option<nf.view.GitChoice> = .None
+    /// What a task changes, in its detail.
+    pub task: nf.page.changes.State = nf.page.changes.State {}
+    project: str = ""
+    /// The answers that the history and the two diffs hold.
+    listed: str = ""
+    compared: str = ""
+    opened: str = ""
+}
 
 @derive(Eq, Show)
 pub enum Msg {
-    /// The person came to this screen.
+    /// The person came to this screen, or changed the project while in it.
     Opened
     /// The server's answer to an `Ask.Call` whose key began with `git:`, without that start.
     Answered(str, i64, str)
+    Refresh
+    /// Reads one address again after an error.
+    Retry(str)
+    /// The next page of the history.
+    More
+    /// A row of the history: it shows beside it or on its own page, or opens what the selected one holds.
+    Pick(str, bool)
+    History(nf.page.history.Act)
+    /// Opens the own page of a commit.
+    Full(str)
+    /// From a commit's page to the history.
+    Back
+    Menu(Menu, ui.Id, ui.Id)
+    Repository(str)
+    Worktree(str)
+    Branch(str)
+    Tree(nf.page.git_tree.Act)
+    Task(nf.page.changes.Act)
+}
+
+/// Where the screen is, worked out from the answers so far.
+pub struct Place {
+    pub api: nf.view.GitApi
+    pub repositories: str
+    pub worktrees: str
+    pub branches: str
+    pub log: str
+    pub changes: str
+    /// The commit of the pane or of the own page.
+    pub commit: str
+    pub checkout: Option<nf.view.GitCheckout>
+    pub selection: Option<nf.view.GitSelection>
+    pub pane: nf.view.GitPane
+}
+
+priv fn State.place(g: State, project: str) -> Place {
+    let api = nf.view.GitApi.of("/api/board", project)
+    let repositories = nf.view.repositories_request(api).href
+    let out = Place {
+        api: api.clone(), repositories, worktrees: "", branches: "", log: "", changes: "", commit: "", checkout: .None, selection: .None, pane: .Hidden
+    }
+    let repos = g.reads.repositories(out.repositories) ?? return move out
+    let first = nf.view.GitCheckout.of(repos, .None, true, g.location) ?? return move out
+    out.worktrees = nf.view.worktrees_request(api, first).href
+    let trees = g.reads.worktrees(out.worktrees)
+    let own = nf.view.GitCheckout.of(repos, match trees { .Some(list) => .Some(list.clone()), .None => .None }, g.reads.pending(out.worktrees), g.location) ?? return move out
+    if !own.awaiting {
+        out.branches = nf.view.branches_request(api, own).href
+        out.log = nf.view.log_request(api, own).href
+        if own.reads_changes() { out.changes = nf.view.changes_request(api, own).href }
+        if !g.reads.pending(out.log) {
+            let newest = g.reads.newest(out.log)
+            out.selection = .Some(nf.view.git_selection(g.choice, own.selection_key(project), own.maybe_dirty(g.counts(out.changes)), newest))
+        }
+        out.pane = nf.view.GitPane.of(out.selection, true)
+    }
+    if g.location.commit is .Some(sha) {
+        out.commit = nf.view.commit_request(api, own.repo.id, sha).href
+    } else if out.pane is .Commit(sha) {
+        out.commit = nf.view.commit_request(api, own.repo.id, sha).href
+    }
+    out.checkout = .Some(move own)
+    move out
+}
+
+/// Where the screen is, or none without a project.
+pub fn place(s: nf.page.State) -> Option<Place> {
+    let project = s.project ?? return .None
+    .Some(s.git.place(project))
+}
+
+pub fn State.counts(g: State, href: str) -> Option<nf.view.WorktreeCounts> {
+    let at = g.reads.changes(href) ?? return .None
+    let .Some(.Changes(own)) = g.reads.reads[at].answer else { return .None }
+    .Some(nf.view.WorktreeCounts.of(own))
+}
+
+priv fn ask(mut s: nf.page.State, paths: Vec<str>) {
+    for path in paths { s.asks.push(.Call { key: "git:$path", method: "GET", path: path.clone(), body: "" }) }
+}
+
+/// Asks for what the screen needs with what it knows, and hands the answers to what shows them.
+priv fn settle(mut s: nf.page.State, again: bool) {
+    let project = s.project ?? return
+    let own = s.git.place(project)
+    let wanted = nf.view.git_tab_requests(.Some(own.api.clone()), own.checkout, s.git.location, own.pane)
+    let paths = s.git.reads.want(wanted, again, s.now_ms)
+    ask(mut s, paths)
+    if own.checkout is .Some(checkout) { fill(mut s, own, checkout, project) }
+}
+
+priv fn stamp(g: State, href: str) -> str {
+    let at = g.reads.find(href) ?? return "$href#"
+    "$href#${g.reads.reads[at].turn}"
+}
+
+priv fn fill(mut s: nf.page.State, own: Place, checkout: nf.view.GitCheckout, project: str) {
+    if s.git.reads.log(own.log) is .Some(at) {
+        let read = s.git.reads.reads[at]
+        let changes = s.git.counts(own.changes)
+        let state = "${stamp(s.git, own.log)} ${stamp(s.git, own.changes)} ${read.coming()}"
+        if s.git.listed != state {
+            let commits = read.log.commits()
+            let source = nf.page.history.Source {
+                key: checkout.selection_key(project), commits: nf.view.history_commits(commits), upstream: nf.view.upstream_head(commits, checkout.repo.upstream)
+                total: read.log.total(), more: read.has_more(), coming: read.coming()
+                changes: if changes is .Some(counts) { nf.view.WorkingTreeRow.of(counts) } else { .None }
+            }
+            if s.git.history.show(move source) { s.pieces.scroll(HISTORY, nf.page.scroller.Offset {}) }
+            s.git.listed = move state
+        }
+    }
+    let state = stamp(s.git, if own.pane is .Changes { own.changes } else { own.commit })
+    if s.git.location.commit is .Some(_) {
+        if s.git.opened == state { return }
+        let at = s.git.reads.commit(own.commit) ?? return
+        let .Some(.Commit(detail)) = s.git.reads.reads[at].answer else { return }
+        let source = nf.page.git_panes.commit_source(detail)
+        source.cuts = []
+        s.git.tree.show(detail)
+        s.pieces.show_diff(FULL, move source)
+        s.git.opened = move state
+        return
+    }
+    if s.git.compared == state { return }
+    match own.pane {
+        .Changes => {
+            let at = s.git.reads.changes(own.changes) ?? return
+            let .Some(.Changes(tree)) = s.git.reads.reads[at].answer else { return }
+            let source = nf.page.git_panes.worktree_source(tree)
+            s.pieces.show_diff(PANE, move source)
+        }
+        .Commit(_) => {
+            let at = s.git.reads.commit(own.commit) ?? return
+            let .Some(.Commit(detail)) = s.git.reads.reads[at].answer else { return }
+            let source = nf.page.git_panes.commit_source(detail)
+            s.pieces.show_diff(PANE, move source)
+        }
+        _ => return,
+    }
+    s.git.compared = move state
+}
+
+/// Another checkout, or the page of a commit.
+priv fn go(mut s: nf.page.State, move to: nf.view.GitLocation, mut cmds: ui.Cmds<nf.page.Msg>) {
+    if s.overlay is .Menu { nf.page.on(mut s, .Close, mut cmds) }
+    s.git.location = move to
+    settle(mut s, false)
 }
 
 pub fn on(mut s: nf.page.State, move msg: Msg, mut cmds: ui.Cmds<nf.page.Msg>) {
-    let _ = (s.screen, cmds.len())
+    let own = place(s)
     match move msg {
-        .Opened => {},
-        .Answered(_, _, _) => {},
+        .Opened => {
+            let project = "${s.project ?? ""}"
+            if s.git.project != project {
+                s.git.project = move project
+                s.git.location = nowhere()
+            }
+            settle(mut s, true)
+        }
+        .Answered(path, status, body) => {
+            if nf.page.changes.answered(mut s, path, status, body) { return }
+            let next = s.git.reads.answered(path, status, body, s.now_ms)
+            if next is .Some(more) { ask(mut s, ["$more"]) }
+            settle(mut s, false)
+        }
+        .Refresh => {
+            let paths = s.git.reads.refresh(s.now_ms)
+            ask(mut s, paths)
+            settle(mut s, false)
+        }
+        .Retry(href) => {
+            if s.git.reads.retry(href, s.now_ms) is .Some(path) { ask(mut s, ["$path"]) }
+        }
+        .More => {
+            let .Some(at) = own else { return }
+            if s.git.reads.more(at.log, s.now_ms) is .Some(path) { ask(mut s, ["$path"]) }
+            settle(mut s, false)
+        }
+        .Pick(id, beside) => {
+            let .Some(at) = own else { return }
+            let .Some(checkout) = at.checkout else { return }
+            if s.git.history.press(id, at.selected()) is .Some(act) { s.git.history.on(act); return }
+            if !beside { go(mut s, checkout.at(checkout.branch.clone(), .Some(move id)), mut cmds); return }
+            let selection: nf.view.GitSelection = if id == nf.page.history.CHANGES { .WorkingTree } else { .Commit("$id") }
+            s.git.choice = .Some(nf.view.GitChoice { key: checkout.selection_key(at.api.project), selection })
+            settle(mut s, false)
+        }
+        .History(act) => s.git.history.on(act),
+        .Full(sha) => {
+            let .Some(at) = own else { return }
+            let .Some(checkout) = at.checkout else { return }
+            go(mut s, checkout.at(checkout.branch.clone(), .Some(move sha)), mut cmds)
+        }
+        .Back => {
+            let .Some(at) = own else { return }
+            let .Some(checkout) = at.checkout else { return }
+            go(mut s, checkout.at(checkout.branch.clone(), .None), mut cmds)
+        }
+        .Menu(menu, opener, landing) => {
+            let open = s.overlay is .Menu && s.git.menu == menu
+            if s.overlay is .Menu { nf.page.on(mut s, .Close, mut cmds) }
+            s.git.menu = menu
+            if !open { nf.page.on(mut s, .Open(.Menu, opener, landing), mut cmds) }
+        }
+        .Repository(id) => go(mut s, nf.view.GitLocation { repo: .Some(move id), branch: .None, commit: .None, worktree: .None }, mut cmds),
+        .Worktree(path) => {
+            let .Some(at) = own else { return }
+            let .Some(checkout) = at.checkout else { return }
+            let trees = s.git.reads.worktrees(at.worktrees) ?? return
+            let to: Option<nf.view.GitLocation> = .None
+            for entry in trees { if entry.path == path { to = .Some(checkout.pick(entry)) } }
+            if to is .Some(next) { go(mut s, next.clone(), mut cmds) }
+        }
+        .Branch(name) => {
+            let .Some(at) = own else { return }
+            let .Some(checkout) = at.checkout else { return }
+            go(mut s, checkout.at(.Some(move name), .None), mut cmds)
+        }
+        .Tree(act) => s.git.tree.on(move act),
+        .Task(act) => nf.page.changes.on(mut s, move act, mut cmds),
+    }
+}
+
+/// Goes to a place of a project from anywhere else in the page.
+pub fn visit(mut s: nf.page.State, project: str, move to: nf.view.GitLocation, mut cmds: ui.Cmds<nf.page.Msg>) {
+    s.git.project = "$project"
+    s.git.location = move to
+    nf.page.on(mut s, .Project(.Some("$project")), mut cmds)
+    nf.page.on(mut s, .Go(.Git), mut cmds)
+}
+
+/// The row of the history that is selected.
+pub fn Place.selected(own: Place) -> Option<str> {
+    let .Some(selection) = own.selection else { return .None }
+    match selection {
+        .WorkingTree => .Some("${nf.page.history.CHANGES}"),
+        .Commit(sha) => .Some(sha.clone()),
+        .Nothing => .None,
     }
 }
 
 /// Draws the screen in the `w` by `h` left by the shell.
 pub fn draw(mut v: ui.View<nf.page.Msg>, s: nf.page.State, board: nf.page.model.BoardData, t: nf.page.theme.Theme, w: f32, h: f32) {
-    let _ = (board.tasks.len(), w, h)
-    nf.page.unported(mut v, t, nf.page.screen_label(s.screen))
+    let _ = board.tasks.len()
+    nf.page.git_page.draw(mut v, s, t, w, h)
 }
 
 /// What `Overlay.Screen` shows over this screen.

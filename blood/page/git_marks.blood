@@ -1,0 +1,166 @@
+/// Small things that every place about git writes: branches, paths, hashes and small badges.
+namespace nf.page.git_marks
+
+priv const MONO: u8 = nf.page.metrics.MONO
+priv const REGULAR: u8 = nf.page.metrics.REGULAR
+priv const MEDIUM: u8 = nf.page.metrics.MEDIUM
+priv const ICON: f32 = 12.0
+
+/// The name of a branch or a path, on a quiet ground.
+pub fn chip_width(text: str, sp: nf.page.theme.Space) -> f32 {
+    nf.page.metrics.width(text, sp.caption.size, MONO) + ICON + 3.0 * sp.inline + 2.0
+}
+
+pub fn chip(mut v: ui.View<nf.page.Msg>, key: str, mark: str, text: str, w: f32, t: nf.page.theme.Theme, base: ui.Color) {
+    let sp = t.space
+    let h = sp.caption.line
+    let style = v.style(ui.Style { bg: .Some(nf.page.theme.over(base, t.ink, 0.08)), radius: t.shape.chip_at(h) })
+    v.row(key, ui.Box { w: .Fixed(w), h: .Fixed(h), align: .Center, style }) { mut v =>
+        nf.page.controls.gap_w(mut v, "lead", sp.inline + 1.0)
+        nf.page.controls.glyph(mut v, "icon", mark, ICON, t.quiet)
+        nf.page.controls.gap_w(mut v, "gap", sp.inline)
+        nf.page.controls.clipped(mut v, "text", text, sp.caption.size, MONO, t.quiet, sp.caption.line, w - ICON - 3.0 * sp.inline - 2.0)
+    }
+}
+
+pub fn branch(mut v: ui.View<nf.page.Msg>, key: str, name: str, room: f32, t: nf.page.theme.Theme, base: ui.Color) {
+    chip(mut v, key, nf.page.icon.GIT_BRANCH, name, chip_width(name, t.space).min(room), t, base)
+}
+
+/// A badge as low as a line of a dense list.
+pub const LOW: f32 = 17.0
+priv const LOW_LINE: f32 = 15.0
+
+pub fn low_width(text: str, sp: nf.page.theme.Space) -> f32 {
+    nf.page.metrics.width(text, nf.page.theme.SMALL.size, MEDIUM) + 2.0 * sp.chip_pad + 2.0
+}
+
+pub fn low(mut v: ui.View<nf.page.Msg>, key: str, text: str, w: f32, tint: nf.page.theme.Tint, edged: bool, t: nf.page.theme.Theme) {
+    let edge: Option<ui.Color> = if edged { .Some(tint.edge) } else { .None }
+    let style = v.style(ui.Style { bg: .Some(tint.soft), border_w: if edged { 1.0 } else { 0.0 }, border: edge, radius: t.shape.chip_at(LOW) })
+    v.row(key, ui.Box { w: .Fixed(w), h: .Fixed(LOW), align: .Center, style }) { mut v =>
+        nf.page.controls.gap_w(mut v, "lead", t.space.chip_pad + 1.0)
+        nf.page.controls.line(mut v, "text", text, nf.page.theme.SMALL.size, MEDIUM, tint.ink, LOW_LINE)
+    }
+}
+
+/// How text with chips in it is written.
+@derive(Copy)
+pub struct Ink {
+    pub kind: nf.page.theme.Type
+    pub face: u8
+    pub ink: ui.Color
+    pub base: ui.Color
+}
+
+priv fn piece_width(own: nf.view.MessagePiece, ink: Ink, sp: nf.page.theme.Space) -> f32 {
+    match own {
+        .Text(text) => nf.page.metrics.width(text, ink.kind.size, ink.face),
+        .File(text) | .Branch(text) => chip_width(text, sp),
+        .Code(text) => nf.page.metrics.width(text, sp.caption.size, MONO) + 2.0 * sp.inline,
+    }
+}
+
+pub fn message_width(pieces: Vec<nf.view.MessagePiece>, ink: Ink, sp: nf.page.theme.Space) -> f32 {
+    let out: f32 = 0.0
+    for own in pieces { out += piece_width(own, ink, sp) }
+    out
+}
+
+/// Text with branches, paths and code in it, on one line that gives up its end past `room`.
+pub fn message(mut v: ui.View<nf.page.Msg>, key: str, pieces: Vec<nf.view.MessagePiece>, ink: Ink, room: f32, t: nf.page.theme.Theme) {
+    let sp = t.space
+    v.row(key, ui.Box { w: .Fixed(message_width(pieces, ink, sp).min(room)), h: .Fixed(ink.kind.line.max(sp.caption.line)), align: .Center }) { mut v =>
+        let left = room
+        for i in 0..pieces.len() {
+            if left < 2.0 * ink.kind.size && i > 0u64 { break }
+            let own = piece_width(pieces[i], ink, sp).min(left)
+            match pieces[i] {
+                .Code(text) => code(mut v, "piece$i", text, own, ink, t),
+                _ => piece(mut v, "piece$i", pieces[i], own, ink, t),
+            }
+            left -= own
+        }
+    }
+}
+
+priv fn code(mut v: ui.View<nf.page.Msg>, key: str, text: str, w: f32, ink: Ink, t: nf.page.theme.Theme) {
+    let sp = t.space
+    let style = v.style(ui.Style { bg: .Some(t.muted), radius: t.shape.chip_at(sp.caption.line) })
+    v.row(key, ui.Box { w: .Fixed(w), h: .Fixed(sp.caption.line), align: .Center, style }) { mut v =>
+        nf.page.controls.gap_w(mut v, "lead", sp.inline)
+        nf.page.controls.clipped(mut v, "text", text, sp.caption.size, MONO, ink.ink, sp.caption.line, w - 2.0 * sp.inline)
+    }
+}
+
+/// Copies `text`; for a moment after, it says so.
+pub fn copy(mut v: ui.View<nf.page.Msg>, s: nf.page.State, key: str, what: str, text: str, box: f32, t: nf.page.theme.Theme, base: ui.Color) {
+    let done = s.pieces.copied == text
+    let skin = nf.page.controls.Skin.ghost(t, base, t.shape.control_at(box))
+    let size: f32 = if box < 28.0 { 14.0 } else { 16.0 }
+    nf.page.controls.pressable(mut v, key, if done { "Copied" } else { "$what" }, box, box, skin, .Piece(.Copy("$text")), 0u8) { mut v =>
+        nf.page.controls.gap_w(mut v, "lead", (box - size) / 2.0)
+        nf.page.controls.glyph(mut v, "icon", if done { nf.page.icon.CHECK } else { nf.page.icon.COPY }, size, t.quiet)
+    }
+}
+
+/// The small copy button beside a hash or a path.
+pub const COPY: f32 = 24.0
+
+/// Which items go in each line of `room`, by their widths.
+pub fn flow(widths: Vec<f32>, room: f32, gap: f32) -> Vec<Vec<u64>> {
+    let lines: Vec<Vec<u64>> = []
+    let used: f32 = 0.0
+    for i in 0..widths.len() {
+        if lines.is_empty() || used + gap + widths[i] > room + 0.01 {
+            lines.push([])
+            used = widths[i]
+        } else {
+            used += gap + widths[i]
+        }
+        lines[lines.len() - 1u64].push(i)
+    }
+    move lines
+}
+
+priv fn trimmed(pieces: Vec<nf.view.MessagePiece>) -> Vec<nf.view.MessagePiece> {
+    let out: Vec<nf.view.MessagePiece> = []
+    for own in pieces { if own is .Text(text) { out.push(.Text(nf.domain.js_trim(text))) } else { out.push(own.clone()) } }
+    move out
+}
+
+/// How high a sentence with chips in it is, in as many lines as it needs.
+pub fn sentence_height(pieces: Vec<nf.view.MessagePiece>, room: f32, sp: nf.page.theme.Space) -> f32 {
+    let ink = Ink { kind: sp.caption, face: REGULAR, ink: ui.Color.clear(), base: ui.Color.clear() }
+    let count = flow([plain_width(own, ink, sp) for own in trimmed(pieces)], room, sp.inline).len().to_f32()
+    count * sp.caption.line + (count - 1.0).max(0.0) * sp.inline
+}
+
+/// A quiet sentence in the caption's size, with branches in chips and paths in monospace.
+pub fn sentence(mut v: ui.View<nf.page.Msg>, key: str, pieces: Vec<nf.view.MessagePiece>, room: f32, t: nf.page.theme.Theme, base: ui.Color) {
+    let sp = t.space
+    let own = trimmed(pieces)
+    let ink = Ink { kind: sp.caption, face: REGULAR, ink: t.quiet, base }
+    let widths = [plain_width(piece, ink, sp) for piece in own]
+    let lines = flow(widths, room, sp.inline)
+    v.col(key, ui.Box { w: .Fixed(room), h: .Hug, gap: sp.inline }) { mut v =>
+        for line in 0..lines.len() {
+            v.row_at("line", line, ui.Box { w: .Fill, h: .Fixed(sp.caption.line), gap: sp.inline, align: .Center }) { mut v =>
+                for i in lines[line] { piece(mut v, "piece$i", own[i], widths[i].min(room), ink, t) }
+            }
+        }
+    }
+}
+
+priv fn plain_width(own: nf.view.MessagePiece, ink: Ink, sp: nf.page.theme.Space) -> f32 {
+    if own is .Code(text) { nf.page.metrics.width(text, sp.caption.size, MONO) } else { piece_width(own, ink, sp) }
+}
+
+priv fn piece(mut v: ui.View<nf.page.Msg>, key: str, own: nf.view.MessagePiece, room: f32, ink: Ink, t: nf.page.theme.Theme) {
+    match own {
+        .Text(text) => nf.page.controls.clipped(mut v, key, text, ink.kind.size, ink.face, ink.ink, ink.kind.line, room),
+        .File(text) => chip(mut v, key, nf.page.icon.FILE, text, room, t, ink.base),
+        .Branch(text) => chip(mut v, key, nf.page.icon.GIT_BRANCH, text, room, t, ink.base),
+        .Code(text) => nf.page.controls.clipped(mut v, key, text, ink.kind.size, MONO, ink.ink, ink.kind.line, room),
+    }
+}

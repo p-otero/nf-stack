@@ -50,7 +50,7 @@ priv fn overlay_ends(s: State) -> place.Ends {
             before: ui.key("nf").child("overlay").child("drawer").child("nav").child("Insights").child("items").child("Telemetry").child("hit")
         },
         .Reject | .TaskDetail | .Screen => place.Ends { first: if s.pieces.first.is_none() { dialog.close_id() } else { s.pieces.first }, before: dialog.close_id() },
-        .Profile | .Model => place.Ends { first: s.landing, before: s.landing },
+        .Profile | .Model | .Menu => place.Ends { first: s.landing, before: s.landing },
         .None => place.Ends {},
     }
 }
@@ -322,7 +322,7 @@ priv fn drawer(mut v: ui.View<Msg>, s: State, t: theme.Theme, h: f32) {
 
 /// A select's menu hangs from its trigger inside the page; this only catches the press outside it.
 pub fn select_backdrop(mut v: ui.View<Msg>, s: State) {
-    if !(s.overlay is .Profile || s.overlay is .Model) { return }
+    if !(s.overlay is .Profile || s.overlay is .Model || s.overlay is .Menu) { return }
     v.stack("outside", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: false }) }) { mut v => backdrop(mut v, ui.Color.clear(), overlay_ends(s)) }
 }
 
@@ -337,7 +337,7 @@ priv fn screen_dialog(mut v: ui.View<Msg>, s: State, t: theme.Theme) {
 }
 
 priv fn overlays(mut v: ui.View<Msg>, s: State, t: theme.Theme, w: f32, wide: bool) {
-    if s.overlay is .None || s.overlay is .Profile || s.overlay is .Model { return }
+    if s.overlay is .None || s.overlay is .Profile || s.overlay is .Model || s.overlay is .Menu { return }
     v.stack("overlay", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: true }) }) { mut v =>
         v.key(.Escape, ui.Mods {}, .Close)
         let dims = !(s.overlay is .Projects || s.overlay is .Appearance)
@@ -351,7 +351,7 @@ priv fn overlays(mut v: ui.View<Msg>, s: State, t: theme.Theme, w: f32, wide: bo
             .Reject => reject.draw(mut v, s, t),
             .TaskDetail => detail.dialog(mut v, s, t),
             .Screen => screen_dialog(mut v, s, t),
-            .None | .Profile | .Model => {},
+            .None | .Profile | .Model | .Menu => {},
         }
     }
 }

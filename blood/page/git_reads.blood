@@ -1,0 +1,260 @@
+/// What the git API has answered, kept by address. A screen says what it needs, and this says what
+/// to ask for: what it never had, or what has got old since it was last needed.
+namespace nf.page.git_reads
+
+@derive(Eq)
+pub enum Answer {
+    Repositories(Vec<nf.contracts.GitRepo>)
+    Worktrees(Vec<nf.contracts.GitWorktreeEntry>)
+    Branches(Vec<nf.contracts.GitBranch>)
+    /// Its pages are in `Read.log`.
+    Log
+    Changes(nf.contracts.GitWorktree)
+    Commit(nf.contracts.GitCommitDetail)
+    /// The branch of a task, when it has one.
+    TaskBranch(Option<nf.contracts.TaskBranch>)
+    Compare(nf.contracts.GitCompare)
+}
+
+pub struct Read {
+    pub href: str
+    pub what: str
+    pub clock: nf.view.ReadClock = nf.view.ReadClock {}
+    pub answer: Option<Answer> = .None
+    pub log: nf.view.LogPages = nf.view.LogPages {}
+    pub error: Option<str> = .None
+    /// Another number for each answer that says something else.
+    pub turn: u64 = 0u64
+    /// The address on its way: that of the read, or of one of its pages.
+    sent: str = ""
+}
+
+pub struct State {
+    pub reads: Vec<Read> = []
+    /// The reads are those of a task's detail, which are repeated while it is open.
+    pub of_task: bool = false
+    wanted: Vec<str> = []
+    turns: u64 = 0u64
+}
+
+pub fn State.find(r: State, href: str) -> Option<u64> {
+    for i in 0..r.reads.len() { if r.reads[i].href == href { return .Some(i) } }
+    .None
+}
+
+/// Whether the answer is still to come: there is none, and nothing went wrong.
+pub fn State.pending(r: State, href: str) -> bool {
+    let at = r.find(href) ?? return true
+    r.reads[at].answer is .None && r.reads[at].error is .None
+}
+
+pub fn State.failure(r: State, href: str) -> Option<str> {
+    let at = r.find(href) ?? return .None
+    r.reads[at].error.clone()
+}
+
+/// Takes what a screen needs now and gives the addresses to call. `again` is for a screen that
+/// just opened: it asks again for what is old, as it does for what it did not need before.
+pub fn State.want(mut r: State, requests: Vec<nf.view.GitRequest>, again: bool, now: i64) -> Vec<str> {
+    let out: Vec<str> = []
+    let before = std.mem.replace(mut r.wanted, [own.href.clone() for own in requests])
+    for own in requests {
+        let at = r.find(own.href) ?? r.reads.len()
+        if at == r.reads.len() { r.reads.push(Read { href: own.href.clone(), what: own.what.clone() }) }
+        let shown = !again && before.contains(own.href)
+        if !shown && r.reads[at].clock.sends_on_open(r.rule(own.href), now) { out.push(r.reads[at].start(now)) }
+    }
+    r.forget(now)
+    move out
+}
+
+priv fn State.rule(r: State, href: str) -> nf.view.ReadRule {
+    if !r.of_task { nf.view.git_tab_reads() } else if route(href) == "commit" { nf.view.task_commit_reads() } else { nf.view.task_git_reads() }
+}
+
+/// Reads again what is in view and repeats by itself.
+pub fn State.poll(mut r: State, now: i64) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..r.reads.len() {
+        if !r.wanted.contains(r.reads[i].href) || r.reads[i].clock.reading || r.rule(r.reads[i].href).poll_ms == 0 { continue }
+        out.push(r.reads[i].start(now))
+    }
+    move out
+}
+
+/// Drops what no screen has needed for a while.
+priv fn State.forget(mut r: State, now: i64) {
+    let i: u64 = 0u64
+    while i < r.reads.len() {
+        let old = r.reads[i].clock.moved_at is .Some(at) && now - at > nf.view.KEPT_READ_MS
+        if old && !r.wanted.contains(r.reads[i].href) { let _ = (try r.reads.remove(i)).ok() } else { i += 1u64 }
+    }
+}
+
+/// Reads everything in view again; the rest is read when it is next needed.
+pub fn State.refresh(mut r: State, now: i64) -> Vec<str> {
+    let out: Vec<str> = []
+    for own in mut r.reads {
+        own.clock.outdated = true
+        if r.wanted.contains(own.href) { out.push(own.start(now)) }
+    }
+    move out
+}
+
+pub fn State.retry(mut r: State, href: str, now: i64) -> Option<str> {
+    let at = r.find(href) ?? return .None
+    if r.reads[at].clock.reading { return .None }
+    .Some(r.reads[at].start(now))
+}
+
+/// The next page of a history, unless one is on its way or there are no more.
+pub fn State.more(mut r: State, href: str, now: i64) -> Option<str> {
+    let at = r.find(href) ?? return .None
+    if r.reads[at].clock.reading { return .None }
+    let next = r.reads[at].next_page() ?? return .None
+    r.reads[at].clock.started(now)
+    r.reads[at].sent = "$next"
+    .Some(next)
+}
+
+priv fn Read.start(mut own: Read, now: i64) -> str {
+    if own.answer is .None { own.error = .None }
+    own.log.start_refresh()
+    own.clock.started(now)
+    own.sent = "${own.href}"
+    "${own.href}"
+}
+
+priv fn Read.next_page(own: Read) -> Option<str> {
+    if !(own.answer is .Some(.Log)) { return .None }
+    let cursor = own.log.next() ?? return .None
+    let .Some(from) = cursor else { return .Some("${own.href}") }
+    let split = own.href.find("?") ?? return .None
+    let query = nf.view.Query.parse(own.href[split + 1u64..own.href.len])
+    query.set("cursor", .Some(from))
+    .Some("${own.href[0u64..split]}?${query.text()}")
+}
+
+/// Whether the next page of a history is on its way.
+pub fn Read.coming(own: Read) -> bool {
+    own.clock.reading && !own.log.refreshing && !own.log.pages.is_empty()
+}
+
+pub fn Read.has_more(own: Read) -> bool {
+    !own.log.pages.is_empty() && own.log.pages[own.log.pages.len() - 1u64].next is .Some(_)
+}
+
+@derive(std.Json)
+priv struct Refusal {
+    error: str
+}
+
+priv fn refusal(status: i64, body: str) -> str {
+    let own = (try std.json.decode<Refusal>(body)).ok()
+    nf.view.git_error_text(status, match own { .Some(told) => .Some(told.error.clone()), .None => .None })
+}
+
+/// Takes the answer to a call. When a history needs another page to be whole again, gives its address.
+pub fn State.answered(mut r: State, path: str, status: i64, body: str, now: i64) -> Option<str> {
+    for i in 0..r.reads.len() {
+        if r.reads[i].sent != path { continue }
+        r.reads[i].sent = ""
+        if status < 200 || status > 299 {
+            r.reads[i].clock.failed(now)
+            r.reads[i].error = .Some(refusal(status, body))
+            return .None
+        }
+        let before = std.mem.replace(mut r.reads[i].answer, .None)
+        if !r.reads[i].take(body) {
+            r.reads[i].answer = move before
+            r.reads[i].clock.failed(now)
+            let request = nf.view.GitRequest { href: "", what: r.reads[i].what.clone() }
+            r.reads[i].error = .Some(if r.of_task { nf.view.task_git_shape_text(request) } else { nf.view.git_shape_text(request) })
+            return .None
+        }
+        if r.reads[i].answer is .Some(.Log) || before != r.reads[i].answer {
+            r.turns += 1u64
+            r.reads[i].turn = r.turns
+        }
+        if r.reads[i].log.refreshing {
+            if r.reads[i].next_page() is .Some(next) {
+                r.reads[i].sent = "$next"
+                return .Some(next)
+            }
+        }
+        r.reads[i].clock.answered(now)
+        r.reads[i].error = .None
+        return .None
+    }
+    .None
+}
+
+/// The last part of an address, which says what it answers with.
+priv fn route(href: str) -> str {
+    let end = href.find("?") ?? href.len
+    let start: u64 = 0u64
+    for at in 0u64..end { if href.byte(at) == '/' { start = at + 1u64 } }
+    "${href[start..end]}"
+}
+
+priv fn Read.take(mut own: Read, body: str) -> bool {
+    match route(own.href) {
+        "repos" => own.answer = .Some(.Repositories((try std.json.decode<Vec<nf.contracts.GitRepo>>(body)).ok() ?? return false)),
+        "worktrees" => own.answer = .Some(.Worktrees((try std.json.decode<Vec<nf.contracts.GitWorktreeEntry>>(body)).ok() ?? return false)),
+        "branches" => own.answer = .Some(.Branches((try std.json.decode<Vec<nf.contracts.GitBranch>>(body)).ok() ?? return false)),
+        "worktree" => own.answer = .Some(.Changes((try std.json.decode<nf.contracts.GitWorktree>(body)).ok() ?? return false)),
+        "commit" => own.answer = .Some(.Commit((try std.json.decode<nf.contracts.GitCommitDetail>(body)).ok() ?? return false)),
+        "branch" => own.answer = .Some(.TaskBranch((try std.json.decode<Option<nf.contracts.TaskBranch>>(body)).ok() ?? return false)),
+        "compare" => own.answer = .Some(.Compare((try std.json.decode<nf.contracts.GitCompare>(body)).ok() ?? return false)),
+        "log" => {
+            let page = (try std.json.decode<nf.contracts.GitLogPage>(body)).ok() ?? return false
+            own.log.add(move page)
+            own.answer = .Some(.Log)
+        }
+        _ => return false,
+    }
+    true
+}
+
+/// The place of a history that has its pages.
+pub fn State.log(r: State, href: str) -> Option<u64> {
+    let at = r.find(href) ?? return .None
+    if r.reads[at].log.pages.is_empty() { .None } else { .Some(at) }
+}
+
+/// The first commit of a history.
+pub fn State.newest(r: State, href: str) -> Option<str> {
+    let at = r.log(href) ?? return .None
+    let first = r.reads[at].log.pages[0]
+    if first.commits.is_empty() { .None } else { .Some(first.commits[0].sha.clone()) }
+}
+
+pub fn State.compare(r: State, href: str) -> Option<u64> {
+    let at = r.find(href) ?? return .None
+    if r.reads[at].answer is .Some(.Compare(_)) { .Some(at) } else { .None }
+}
+
+pub fn State.changes(r: State, href: str) -> Option<u64> {
+    let at = r.find(href) ?? return .None
+    if r.reads[at].answer is .Some(.Changes(_)) { .Some(at) } else { .None }
+}
+
+pub fn State.commit(r: State, href: str) -> Option<u64> {
+    let at = r.find(href) ?? return .None
+    if r.reads[at].answer is .Some(.Commit(_)) { .Some(at) } else { .None }
+}
+
+pub fn State.repositories(r: State, href: str) -> Option<Vec<nf.contracts.GitRepo>> {
+    let at = r.find(href) ?? return .None
+    if r.reads[at].answer is .Some(.Repositories(list)) { .Some(list.clone()) } else { .None }
+}
+
+pub fn State.worktrees(r: State, href: str) -> Option<Vec<nf.contracts.GitWorktreeEntry>> {
+    let at = r.find(href) ?? return .None
+    if r.reads[at].answer is .Some(.Worktrees(list)) { .Some(list.clone()) } else { .None }
+}
+
+pub fn State.branches(r: State, href: str) -> Option<Vec<nf.contracts.GitBranch>> {
+    let at = r.find(href) ?? return .None
+    if r.reads[at].answer is .Some(.Branches(list)) { .Some(list.clone()) } else { .None }
+}

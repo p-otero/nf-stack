@@ -1,0 +1,264 @@
+/// The changes of a patch as a person reads them: one or two sides, coloured, with every file under
+/// its own line. A screen gives the patch a name with `pieces.State.show_diff` and draws it with
+/// `draw`; what is open, selected and in view stays under that name.
+namespace nf.page.diff
+
+/// What a diff shows. While `key` stays, a new patch keeps what the person opened and where they were.
+@derive(Eq, Show)
+pub struct Source {
+    pub key: str
+    /// What a screen reader calls it, as "Uncommitted changes".
+    pub label: str
+    pub groups: Vec<nf.view.DiffGroup>
+    /// Whether the groups have a name to show, as "Staged".
+    pub named: bool = false
+    /// The two lines of each notice about what the server left out.
+    pub cuts: Vec<(str, str)> = []
+}
+
+pub fn Source.of(key: str, label: str, patch: str) -> Source {
+    Source { key: "$key", label: "$label", groups: [nf.view.DiffGroup { label: "", patch: "$patch" }] }
+}
+
+@derive(Copy, Eq, Show)
+pub struct Cell {
+    pub row: u64
+    pub col: u64
+}
+
+priv struct Sides {
+    old: nf.view.SideColours
+    new: nf.view.SideColours
+}
+
+priv fn nothing() -> nf.view.DiffDocument { nf.view.DiffDocument.new([]) }
+
+pub struct State {
+    pub source: Source = Source { key: "", label: "", groups: [] }
+    pub doc: nf.view.DiffDocument = nothing()
+    pub groups: Vec<str> = []
+    pub tree: Vec<nf.view.DiffTreeRow> = []
+    pub viewed: Vec<bool> = []
+    pub wrap: bool = false
+    /// Whether the files stand beside the diff, and over it on a narrow screen.
+    pub beside: bool = true
+    pub over: bool = true
+    /// The cell the keys move, and the two ends of the lines picked.
+    pub active: Option<Cell> = .None
+    pub anchor: Option<Cell> = .None
+    pub reach: Option<Cell> = .None
+    /// The keyboard is in the diff, and it was the keyboard that came.
+    pub focused: bool = false
+    pub ring: bool = false
+    pressed: bool = false
+    colours: Vec<Sides> = []
+    folded: Vec<bool> = []
+    /// The file opened last, and where that left the diff: it is the current one until the diff moves.
+    opened: Option<(u64, f32)> = .None
+}
+
+@derive(Eq, Show)
+pub enum Act {
+    Layout(nf.view.DiffLayout)
+    Wrap
+    Beside
+    Over
+    /// Opens or closes a line of the tree of files.
+    Fold(u64)
+    /// Shows a file from its first line, at an offset of the diff.
+    Open { file: u64, y: f32 }
+    Toggle(u64)
+    View(u64)
+    Gap(u64)
+    /// Moves to a cell, and picks the lines up to it when `extend`.
+    Go { cell: Cell, x: f32, y: f32, extend: bool }
+    /// Picks one line, or up to it when `extend`.
+    Pick { cell: Cell, extend: bool }
+    /// A press of the pointer. Left of the code it picks the line; on the code it leaves the text to select.
+    Touch { cell: Cell, left: bool, extend: bool }
+    Clear
+    Focus(bool)
+}
+
+pub fn State.is_folded(d: State, row: u64) -> bool { d.folded[row] }
+
+/// The file that the tree marks: the one just opened, or the one at the top of the view.
+pub fn State.current(d: State, rows: nf.page.scroller.Rows, y: f32) -> Option<u64> {
+    if d.opened is .Some((file, at)) { if at == y { return .Some(file) } }
+    if d.doc.rows.is_empty() { return .None }
+    .Some(d.doc.rows[rows.at(y)].file)
+}
+
+pub fn State.show(mut d: State, move source: Source) -> bool {
+    if d.source == source { return false }
+    let same = d.source.key == source.key
+    let kept: Vec<(str, bool, bool)> = []
+    if same { for i in 0..d.doc.files.len() { kept.push(("${d.doc.files[i].path}", d.doc.is_closed(i), d.viewed[i])) } }
+    let files: Vec<nf.view.DiffFile> = []
+    d.groups = []
+    if source.named {
+        files = nf.view.grouped_files(source.groups)
+        for group in source.groups { d.groups.push("${group.label}") }
+    } else {
+        for group in source.groups { for file in nf.view.view_files(nf.view.parse_patch(group.patch)) { files.push(file.clone()) } }
+    }
+    let active: Option<(str, u64)> = if same { d.spot(d.active) } else { .None }
+    d.tree = nf.view.diff_tree(files, d.groups)
+    d.folded = [false for _ in 0..d.tree.len()]
+    d.colours = [Sides { old: nf.view.SideColours.of(file, true), new: nf.view.SideColours.of(file, false) } for file in files]
+    d.viewed = [false for _ in 0..files.len()]
+    let layout = d.doc.layout
+    d.doc = nf.view.DiffDocument.new(move files, layout)
+    for (path, closed, viewed) in kept {
+        if d.doc.file_at(path) is .Some(file) {
+            if closed { d.doc.close_file(file, true) }
+            d.viewed[file] = viewed
+        }
+    }
+    d.source = move source
+    d.opened = .None
+    d.anchor = .None
+    d.reach = .None
+    d.active = d.found(active)
+    !same
+}
+
+/// A cell by what it shows, to find it again after the rows change.
+priv fn State.spot(d: State, cell: Option<Cell>) -> Option<(str, u64)> {
+    let .Some(own) = cell else { return .None }
+    if own.row >= d.doc.rows.len() { return .None }
+    .Some((d.doc.key(own.row), own.col))
+}
+
+priv fn State.found(d: State, spot: Option<(str, u64)>) -> Option<Cell> {
+    let .Some((key, col)) = spot else { return .None }
+    let row = d.doc.row_of(key) ?? return .None
+    if d.stops(Cell { row, col }) { .Some(Cell { row, col }) } else { .None }
+}
+
+/// Whether the keyboard can stop at a cell: a line, or what stands for the lines left out.
+pub fn State.stops(d: State, cell: Cell) -> bool {
+    if cell.row >= d.doc.rows.len() { return false }
+    let row = d.doc.rows[cell.row]
+    match row.kind {
+        .Gap | .Line => cell.col == 0u64,
+        .Pair => (if cell.col == 0u64 { row.left } else { row.right }) >= 0,
+        .File | .Notice => false,
+    }
+}
+
+fn State.is_line(d: State, cell: Cell) -> bool { !(d.doc.rows[cell.row].kind is .Gap) && d.stops(cell) }
+
+/// The rows picked, both ends included, in one file and on one side.
+pub fn State.picked(d: State) -> Option<(u64, u64, u64)> {
+    let .Some(from) = d.anchor else { return .None }
+    let .Some(to) = d.reach else { return .None }
+    .Some((std.num.min(from.row, to.row), std.num.max(from.row, to.row), to.col))
+}
+
+priv fn State.pick(mut d: State, cell: Cell, extend: bool, from: Option<Cell>) {
+    let start = if extend { d.anchor ?? from ?? cell } else { cell }
+    if d.doc.rows[start.row].file != d.doc.rows[cell.row].file { return }
+    let any = false
+    for row in std.num.min(start.row, cell.row)..std.num.max(start.row, cell.row) + 1u64 {
+        if d.is_line(Cell { row, col: cell.col }) { any = true }
+    }
+    if !any { return }
+    d.anchor = .Some(start)
+    d.reach = .Some(cell)
+}
+
+/// The lines picked, for a host or a screen that acts on them.
+pub fn State.picked_lines(d: State) -> Vec<nf.view.DiffLine> {
+    let .Some((first, last, col)) = d.picked() else { return [] }
+    let out: Vec<nf.view.DiffLine> = []
+    for row in first..last + 1u64 {
+        if !d.is_line(Cell { row, col }) { continue }
+        let at = d.doc.rows[row]
+        if d.doc.files[at.file].line(at, if at.kind is .Pair && col == 1u64 { at.right } else { at.left }) is .Some(line) { out.push(line.clone()) }
+    }
+    move out
+}
+
+/// Changes the rows and leaves the cells on the lines they were.
+priv fn State.change(mut d: State, act: Act) {
+    let spots = (d.spot(d.active), d.spot(d.anchor), d.spot(d.reach))
+    match act {
+        .Layout(layout) => d.doc.set_layout(layout),
+        .Open { file, .. } => d.doc.close_file(file, false),
+        .Toggle(file) => d.doc.close_file(file, !d.doc.is_closed(file)),
+        .View(file) => {
+            d.viewed[file] = !d.viewed[file]
+            d.doc.close_file(file, d.viewed[file])
+        }
+        .Gap(row) => {
+            let at = d.doc.rows[row]
+            if at.kind is .Gap { d.doc.open_gap(at.file, at.gap.to_u64()) }
+        }
+        _ => {},
+    }
+    d.active = d.found(spots.0)
+    d.anchor = d.found(spots.1)
+    d.reach = d.found(spots.2)
+}
+
+/// Whether an act names a file and a row that are still there: the patch may be another by now.
+priv fn State.holds(d: State, act: Act) -> bool {
+    match act {
+        .Fold(row) => row < d.folded.len(),
+        .Open { file, .. } | .Toggle(file) | .View(file) => file < d.doc.files.len(),
+        .Gap(row) => row < d.doc.rows.len(),
+        .Go { cell, .. } => d.stops(cell),
+        .Pick { cell, .. } => d.stops(cell),
+        .Touch { cell, .. } => d.stops(cell),
+        _ => true,
+    }
+}
+
+/// The offset that an act moves the diff to.
+pub fn State.on(mut d: State, act: Act) -> Option<nf.page.scroller.Offset> {
+    if !d.holds(act) { return .None }
+    match act {
+        .Layout(_) | .Toggle(_) | .View(_) | .Gap(_) => d.change(act),
+        .Wrap => d.wrap = !d.wrap,
+        .Beside => d.beside = !d.beside,
+        .Over => d.over = !d.over,
+        .Fold(row) => d.folded[row] = !d.folded[row],
+        .Open { file, y } => {
+            d.change(act)
+            d.opened = .Some((file, y))
+            return .Some(nf.page.scroller.Offset { x: 0.0, y })
+        }
+        .Go { cell, x, y, extend } => {
+            let from = d.active
+            d.active = .Some(cell)
+            d.ring = true
+            if extend { d.pick(cell, true, from) }
+            return .Some(nf.page.scroller.Offset { x, y })
+        }
+        .Pick { cell, extend } => {
+            let from = d.active
+            d.active = .Some(cell)
+            if extend || d.is_line(cell) { d.pick(cell, extend, from) }
+        }
+        .Clear => { d.anchor = .None; d.reach = .None }
+        .Touch { cell, left, extend } => {
+            let from = d.active
+            d.active = .Some(cell)
+            d.ring = false
+            d.pressed = !d.focused
+            if extend || left && d.is_line(cell) { d.pick(cell, extend, from) }
+        }
+        .Focus(focused) => {
+            d.focused = focused
+            d.ring = focused && !d.pressed
+            d.pressed = false
+        }
+    }
+    .None
+}
+
+/// The colours of a line on its side.
+pub fn State.spans(d: State, file: u64, line: nf.view.DiffLine) -> Vec<nf.view.CodeSpan> {
+    if line.kind is .Removed { d.colours[file].old.line(line.old_line) } else { d.colours[file].new.line(line.new_line) }
+}

@@ -117,7 +117,9 @@ pub fn Theme.picked(t: Theme, base: ui.Color) -> ui.Color { over(base, t.ink, if
 
 pub fn Theme.picked_edge(t: Theme, base: ui.Color) -> ui.Color { over(base, t.ink, if t.dark { 0.15 } else { 0.12 }) }
 
-pub fn Theme.bone(t: Theme) -> ui.Color { over(t.page, t.ink, if t.dark { 0.14 } else { 0.1 }) }
+pub fn Theme.bone(t: Theme) -> ui.Color { t.bone_on(t.page) }
+
+pub fn Theme.bone_on(t: Theme, base: ui.Color) -> ui.Color { over(base, t.ink, if t.dark { 0.14 } else { 0.1 }) }
 
 pub fn Theme.hover(t: Theme, base: ui.Color) -> ui.Color { over(base, t.ink, if t.dark { 0.07 } else { 0.04 }) }
 
