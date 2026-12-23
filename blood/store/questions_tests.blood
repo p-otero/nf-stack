@@ -27,6 +27,10 @@ test "a question is numbered in its project, found by key and closed once" {
         let closed = close_question(first.id, CloseQuestionInput { state: .Answered, by: .User, answer_option: .Some("o1"), answer_text: .Some(" ") })?
         assert closed.state is .Answered && closed.answer_text is .None && closed.closed_at is .Some(_)
         assert refused(try close_question(first.id, CloseQuestionInput { state: .Withdrawn, by: .Coordinator })) == "conflict: T-Q1 was already answered on the board by the user at ${closed.closed_at.clone() ?? ""}"
+        let at = closed.closed_at.clone() ?? ""
+        assert [q.key.clone() for q in list_questions(QuestionQuery { closed_since: .Some(at.clone()) })?] == ["T-Q1"]
+        assert list_questions(QuestionQuery { closed_since: .Some("9999") })?.len() == 0 && list_questions(QuestionQuery { before: .Some("2000") })?.len() == 0
+        assert [q.key.clone() for q in list_questions(QuestionQuery { before: .Some("9999") })?] == ["T-Q1", "T-Q2"]
         link_questions_to_message("msg", [first.id.clone()])?
         link_questions_to_message("msg", [])?
         assert list_questions(QuestionQuery { states: .Some([.Answered]), project_id: .Some(id) })?[0].message_id == .Some("msg")

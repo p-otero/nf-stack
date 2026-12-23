@@ -31,6 +31,11 @@ test "a manual block stands over an automatic one and the ledger keeps every per
         assert [b.model.clone() for b in remove_route_block(.Some("codex"), .Some("m1"), "2026-01-05")?] == ["m1"]
         assert [b.model.clone() for b in remove_route_block(.None, .None, "2026-01-06")?] == ["m2"]
         assert list_active_route_blocks("2026-01-07")?.len() == 0 && list_route_blocks()?.len() == 3
+        let _ = block("5", "m1", .Auto, "2026-01-08")?
+        assert [b.model.clone() for b in remove_route_block(.Some("codex"), .None, "2026-01-09")?] == ["m1"]
+        let _ = block("6", "m2", .Auto, "2026-01-10")?
+        assert remove_route_block(.None, .Some("m1"), "2026-01-11")?.len() == 0
+        assert [b.model.clone() for b in remove_route_block(.None, .Some("m2"), "2026-01-11")?] == ["m2"]
         let probe = nf.contracts.RouteProbe { provider_instance_id: "codex", model: "m1", result: .Ok, note: .None, probed_at: "2026-01-07" }
         assert insert_route_probe("p", probe)? == probe && list_route_probes()? == [probe]
     }

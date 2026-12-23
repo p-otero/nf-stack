@@ -70,6 +70,7 @@ test "a review records its verdict and a standing one keeps the task open" {
         let key = new_task(id, "a")?
         let work = started(id, key, implementation())?.key.clone()
         let _ = update_attempt(id, work, AttemptPatch { add_commits: ["aaaaaaa1"] })?
+        assert refused(try finish_attempt(id, work, FinishAttemptInput { status: "succeeded", override: true, reason: .Some(" ") })) == "invalid_value: T-001-A1: --override needs a reason"
         pass_all(id, key)?
         assert refused(try finish_attempt(id, work, FinishAttemptInput { status: "succeeded", verdict: .Some("accept") })) == "invalid_value: T-001-A1: only a review that ends succeeded records a verdict and its reviewed commit"
         let _ = finished(id, work, "succeeded")?
@@ -163,6 +164,7 @@ test "reports and attachments are kept in order and detached by name" {
         let light = add_attachment(id, key, AddAttachmentInput { theme: .Some("light"), path: "C:/b.png", ..shot.clone() })?
         assert find_attachment(first.id)? == .Some(first.clone()) && list_attachments(id, key)?.len() == 2
         assert refused(try add_attachment(id, key, AddAttachmentInput { sha256: "x", ..shot.clone() })) == "invalid_value: attachment hash 'x' is not a sha256"
+        assert refused(try add_attachment(id, key, AddAttachmentInput { bytes: -1, ..shot.clone() })) == "invalid_value: attachment size -1 is not a byte count"
         assert refused(try remove_attachments(id, key, "List", .Worker)) == "not_found: attachment 'List' is not on T-001-A1; it has Board"
         assert remove_attachments(id, key, "Board", .Worker)? == [first, light]
         assert refused(try remove_attachments(id, key, "Board", .Worker)) == "not_found: T-001-A1 has no attachments"
