@@ -112,6 +112,7 @@ ejecutarlo aquí.
 | 41 | El foco que mueve el programa se pinta como si fuera del teclado | Una pestaña queda algo más clara después de pulsarla | Por ver en el repaso final | Probado |
 | 42 | `pkg/ui` no pinta bordes discontinuos ni el brillo superior de las tarjetas | Tarjetas de aviso con borde continuo | Aceptarlo, o dibujar el borde con `nf.page.drawing` | Probado |
 | 43 | El navegador pinta las sombras el doble de fuertes que la ventana | Inbox usa un valor intermedio | Por ver: corregirlo en `blood/web` | Probado |
+| 44 | `pkg/ui` no tiene cifras de ancho fijo, separación entre letras ni expansión de sombras | Columnas de números de Telemetry algo menos alineadas | Aceptarlo | Probado |
 
 Dos puntos no son huecos de Blood, pero cambian con un binario nativo:
 
@@ -173,7 +174,7 @@ Hora local del 2026-12-23. La espera se cuenta aparte.
 | 3g. Detalle de tarea | 12:52 | | | Un subagente Opus |
 | 3h. Tablero con muchas tarjetas y foco | 12:52 | | | El agente de 3d |
 | 3i. Git | 13:09 | | | Un subagente Opus |
-| 3j. Telemetry | 13:09 | | | Un subagente Opus |
+| 3j. Telemetry | 13:09 | 13:54 | 45 min | Un subagente Opus |
 | 3k. Peticiones de la página al servidor y ajustes guardados | 13:09 | | | El agente de 3e |
 | 4. Tests y mediciones | | | | |
 
@@ -183,6 +184,9 @@ Hora local del 2026-12-23. La espera se cuenta aparte.
 - Con dedo, React da 44 px de alto mínimo a los controles y Blood no.
 - La cuenta de Inbox en la instantánea sale 2 y en React 3.
 - Pestaña con foco tras pulsarla, sombras del navegador y bordes discontinuos (huecos 41, 42 y 43).
+- Telemetry: fechas en UTC hasta que el anfitrión dé la zona horaria, y «hace X» sin avanzar solo.
+- El anillo del foco no sale en el navegador tras el primer tabulador, solo tras otra tecla.
+- Las filas de la tabla de Telemetry se anuncian como botones y no hacen nada.
 
 ## Mediciones frente a la 0.7.1
 

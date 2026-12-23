@@ -128,6 +128,9 @@ Comprobado con `blood 0.0.19` en Windows:
 - Pasar `p.key` junto con un cierre que usa `p` da `call_aliases`: copia antes la clave.
 - Un `for` sobre un literal `[str]` presta sus elementos: usa `.clone()`.
 - Una función con `@export` va también en `ffi.symbols`.
+- `v.style(...)` o `v.scope_id()` dentro de un bloque anidado que también captura se rechaza: calcúlalo antes.
+- `assert .Some(x) == y` no se analiza: escribe `assert y == Option<T>.Some(x)`.
+- Los enteros no tienen `.min` ni `.max`: usa `std.num`.
 - Compilar encima de un `.exe` que está en marcha falla con `errno 13`.
 - Un trait de un paquete no se puede implementar para un tipo de otro: usa un envoltorio.
 - `scope` es palabra reservada.
