@@ -140,7 +140,8 @@ priv fn manifest_changes(root: str, base: str, head: str, paths: Vec<str>) -> Ve
     out
 }
 
-priv fn subject_of(attempts: Vec<nf.contracts.Attempt>) -> Option<nf.contracts.Attempt> {
+/// The attempt whose work a review takes, see `nf.domain.review_subject`.
+pub fn subject_of(attempts: Vec<nf.contracts.Attempt>) -> Option<nf.contracts.Attempt> {
     let work: Vec<nf.domain.AttemptWork> = []
     for attempt in attempts {
         work.push(nf.domain.AttemptWork { key: attempt.key.clone(), kind: attempt.kind, repair_of: attempt.repair_of.clone(), status: attempt.status })

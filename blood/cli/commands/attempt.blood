@@ -2,13 +2,6 @@ namespace nf
 
 priv const REPAIR_OF_HINT: str = "--repair-of needs an attempt key such as NF-001-A1"
 
-/// Evidence `--check "1=cmd: bun test"` proposes for one acceptance item.
-@derive(Eq, Show)
-priv struct Proposal {
-    item: i64,
-    evidence: str,
-}
-
 priv fn read_proposal(value: str) -> Option<(str, str)> {
     let text = nf.domain.js_trim(value)
     let from = if text.starts_with("#") { 1u64 } else { 0 }
@@ -21,8 +14,8 @@ priv fn read_proposal(value: str) -> Option<(str, str)> {
     .Some((text[from..from + count].clone(), evidence))
 }
 
-priv fn proposals_of(values: Vec<str>) -> Vec<Proposal> fails { UsageError } {
-    let out: Vec<Proposal> = []
+priv fn proposals_of(values: Vec<str>) -> Vec<nf.work.EvidenceProposal> fails { UsageError } {
+    let out: Vec<nf.work.EvidenceProposal> = []
     for value in values {
         let .Some((item, evidence)) = read_proposal(value) else {
             fail UsageError { message: "--check needs <item>=<evidence>, such as \"1=cmd: bun test\", not '$value'" }
@@ -33,7 +26,7 @@ priv fn proposals_of(values: Vec<str>) -> Vec<Proposal> fails { UsageError } {
                 fail UsageError { message: "--check names item $item twice; put all its evidence in one" }
             }
         }
-        out.push(Proposal { item: position, evidence })
+        out.push(nf.work.EvidenceProposal { item: position, evidence })
     }
     out
 }
@@ -52,21 +45,112 @@ priv fn chooses_repair(a: Args) -> bool {
     a.has("kind") || a.has("mechanism") || a.has("context-mode") || a.has("source-thread")
 }
 
-priv fn attempt_start(argv: Vec<str>) fails { UsageError, nf.contracts.NfError } {
-    let a = parse_start(argv)?
-    project_here()
-    let _ = a.pos(0, "task")?
-    let repair_of = a.text("repair-of")
-    if repair_of is .Some(key) {
-        if nf.domain.js_trim(key).is_empty() { fail UsageError { message: REPAIR_OF_HINT } }
+/// The attempt `--repair-of` names.
+priv fn repaired(a: Args) -> Option<str> fails { UsageError } {
+    let .Some(value) = a.text("repair-of") else { return .None }
+    let key = nf.domain.js_trim(value)
+    if key.is_empty() { fail UsageError { message: REPAIR_OF_HINT } }
+    .Some(key)
+}
+
+/// The route the policy gives this start, or none when it names one or continues a thread that has it.
+priv fn start_route(cli: Cli, a: Args, policy: Option<nf.contracts.Policy>, task: nf.contracts.Task, kind: str, context_mode: Option<str>) -> Option<nf.usage.AttemptRouteResolution> needs { Work } fails { nf.contracts.NfError } {
+    if context_mode == .Some("reuse") || a.has("provider") || a.has("model") { return .None }
+    .Some(nf.usage.resolve_attempt_route(nf.usage.AttemptRouteInput {
+        policy: policy.clone(),
+        explicit_profile: a.text("profile"),
+        task_profile: task.profile.clone(),
+        kind: kind.clone(),
+        environment: a.text("environment-id") ?? nf.contracts.LOCAL_ENVIRONMENT,
+        prices: cached_prices(cli.home)?,
+    })?)
+}
+
+/// The options as the JSON value the store keeps.
+priv fn options_value(options: Option<Map<str, nf.contracts.OptionScalar>>) -> Option<std.json.Value> {
+    let .Some(chosen) = options else { return .None }
+    nf.contracts.parse_json(nf.contracts.encode(chosen))
+}
+
+/// A refusal that is about the command line, or that the repaired attempt explains.
+priv fn start_refusal(error: nf.contracts.NfError, hint: Option<str>) -> nf.contracts.NfError fails { UsageError } {
+    if error.code == "route_required" { fail UsageError { message: error.message.clone() } }
+    if error.code == "reuse_refused" && hint is .Some(text) {
+        return nf.contracts.NfError { code: "reuse_refused", message: "${error.message}; $text" }
     }
-    if repair_of is .None || chooses_repair(a) {
-        let _ = a.need("kind")?
-        let _ = a.need("mechanism")?
-        let _ = a.json("options")?
+    error.clone()
+}
+
+priv fn attempt_start(cli: Cli, a: Args) needs { Work } fails { UsageError, nf.contracts.NfError } {
+    let project = current_project(cli)?
+    let task_ref = a.pos(0, "task")?
+    let task = nf.store.get_task(project.id, task_ref)?
+    let repair_of = repaired(a)?
+    let policy = machine_policy(cli.home)?
+    let repair: Option<nf.work.RepairStart> = .None
+    if repair_of is .Some(source) && !chooses_repair(a) {
+        repair = .Some(nf.work.repair_start(nf.work.RepairStartInput {
+            task: task.clone(),
+            repair_of: source.clone(),
+            root: project.root_path.clone(),
+            base_commit: a.text("base-commit"),
+            actor: a.actor(.Coordinator)?,
+        })?)
     }
-    let _ = a.actor(.Coordinator)?
-    fail not_ported("attempt start")
+    let context_mode: Option<str> = if repair is .Some(found) { .Some(found.context_mode.text()) } else { a.text("context-mode") }
+    let kind: str = if repair is .Some(found) { found.kind.text() } else { a.need("kind")? }
+    let route = start_route(cli, a, policy, task, kind, context_mode)?
+    let input = nf.store.StartAttemptInput {
+        kind,
+        mechanism: if repair is .Some(found) { found.mechanism.text() } else { a.need("mechanism")? },
+        provider: a.text("provider"),
+        model: a.text("model"),
+        profile: a.text("profile"),
+        strategy: a.text("strategy"),
+        coordinator_model: a.text("coordinator-model"),
+        reason: a.text("reason"),
+        context_mode: context_mode.clone(),
+        source_thread: a.text("source-thread"),
+        repair_of,
+        branch: a.text("branch"),
+        override: a.flag("override"),
+        client_request_id: a.text("client-request-id"),
+        base_commit: a.text("base-commit"),
+        environment_id: a.text("environment-id"),
+    }
+    if policy is .Some(found) {
+        input.limits = found.limits.clone()
+        if context_mode == .Some("reuse") { input.never_reuse_for = found.context_transfer.never_reuse_for.clone() }
+    }
+    if repair is .Some(found) {
+        input.source_thread = .Some(found.source_thread.clone())
+        if input.profile is .None { input.profile = found.profile.clone() }
+        if input.branch is .None { input.branch = found.branch.clone() }
+        if input.base_commit is .None { input.base_commit = found.base_commit.clone() }
+        if input.environment_id is .None { input.environment_id = found.environment_id.clone() }
+    }
+    if route is .Some(resolution) {
+        if resolution.profile is .Some(profile) { input.profile = .Some(profile.clone()) }
+        input.route_unresolved = resolution.reason.clone()
+        if resolution.route is .Some(found) {
+            input.provider = .Some(found.provider.clone())
+            input.model = .Some(found.model.clone())
+            input.options = options_value(found.options)
+        }
+    }
+    let themes: Option<Vec<nf.contracts.AttachmentTheme>> = .None
+    if task.ui { themes = .Some(nf.sources.load_project_config(cli.home, project.prefix)?.themes) }
+    if a.has("options") { input.options = a.json("options")? }
+    input.actor = a.actor(.Coordinator)?
+    let hint: Option<str> = if repair is .Some(found) { found.refusal_hint.clone() } else { .None }
+    let attempt = try { nf.store.start_attempt(project.id, task_ref, input)? } catch {
+        nf.contracts.NfError { code, message } => fail start_refusal(nf.contracts.NfError { code, message }, hint)?,
+    }
+    emit(cli, attempt, "${attempt.key}  ${attempt.client_request_id.clone() ?? "—"}")
+    if repair is .Some(found) {
+        write_err("note: ${attempt.key} continues ${found.source} in thread ${found.source_thread}, from base ${attempt.base_commit.clone() ?? "—"}\n")
+    }
+    if themes is .Some(wanted) { write_err(ui_evidence_hint(attempt.key, wanted)) }
 }
 
 /// What `--add-check` records.
@@ -90,24 +174,68 @@ priv fn check_input(value: std.json.Value) -> CheckInput fails { UsageError } {
     }
 }
 
-priv fn attempt_update(argv: Vec<str>) fails { UsageError, nf.contracts.NfError } {
-    let a = parse(argv, "attempt update", 1)?
-    let _ = a.actor(.Coordinator)?
-    project_here()
-    let _ = a.jsons("add-fallback")?
-    for value in a.jsons("add-check")? { let _ = check_input(value)? }
-    let _ = a.pos(0, "attempt")?
-    fail not_ported("attempt update")
+priv fn attempt_update_input(argv: Vec<str>) -> Input fails { UsageError } {
+    let args = parse(argv, "attempt update", 1)?
+    let _ = args.actor(.Coordinator)?
+    Input { args }
 }
 
-priv fn attempt_finish(argv: Vec<str>) fails { UsageError, nf.contracts.NfError } {
-    let a = parse(argv, "attempt finish", 1)?
-    project_here()
-    let _ = a.override_reason()?
-    let _ = a.pos(0, "attempt")?
-    let _ = a.need("status")?
-    let _ = a.actor(.Coordinator)?
-    fail not_ported("attempt finish")
+priv fn attempt_update(cli: Cli, a: Args) needs { Work } fails { UsageError, nf.contracts.NfError } {
+    let project = current_project(cli)?
+    let pr_url: Option<Option<str>> = .None
+    if a.has("pr") {
+        let value = a.text("pr") ?? ""
+        pr_url = .Some(if nf.domain.js_trim(value).is_empty() { .None } else { .Some(pull_request_url(value, project)?) })
+    }
+    let fallbacks = a.jsons("add-fallback")?
+    let checks: Vec<nf.store.CheckInput> = []
+    for value in a.jsons("add-check")? {
+        let CheckInput { command, result, detail } = check_input(value)?
+        checks.push(nf.store.CheckInput { command, result, detail })
+    }
+    let attempt = nf.store.update_attempt(project.id, a.pos(0, "attempt")?, nf.store.AttemptPatch {
+        status: a.text("status"),
+        thread_id: given(a, "thread-id"),
+        thread_link: given(a, "thread-link"),
+        t3_task_id: given(a, "t3-task-id"),
+        environment_id: given(a, "environment-id"),
+        executed_model: given(a, "executed-model"),
+        worktree: given(a, "worktree"),
+        branch: given(a, "branch"),
+        pr_url,
+        diff_location: given(a, "diff-location"),
+        add_fallbacks: fallbacks,
+        add_commits: a.texts("add-commit"),
+        add_checks: checks,
+        actor: a.actor(.Coordinator)?,
+    })?
+    emit(cli, attempt, "${attempt.key}  ${attempt.status.text()}")
+}
+
+priv fn attempt_finish(cli: Cli, a: Args) needs { Work } fails { UsageError, nf.contracts.NfError } {
+    let project = current_project(cli)?
+    let reason = a.override_reason()?
+    let done = nf.store.finish_attempt(project.id, a.pos(0, "attempt")?, nf.store.FinishAttemptInput {
+        status: a.need("status")?,
+        outcome: a.text("outcome"),
+        verdict: a.text("verdict"),
+        reviewed_head: a.text("reviewed-head"),
+        failure_class: a.text("failure-class"),
+        failure_detail: a.text("failure-detail"),
+        retry_at: a.text("retry-at"),
+        last_verified: a.text("last-verified"),
+        remaining: a.text("remaining"),
+        actor: a.actor(.Coordinator)?,
+        override: reason is .Some(_),
+        reason,
+    })?
+    let attempt = done.attempt.clone()
+    if done.review_block is .Some(note) { write_err("note: $note\n") }
+    if attempt.verdict is .Some(_) && attempt.reviewed_head is .None {
+        write_err("note: ${attempt.key} names no reviewed commit, so it opens no integration; record it with 'nf attempt update ${attempt.key} --add-commit <sha>'\n")
+    }
+    let _ = nf.usage.auto_block_quota_route(cli.home, attempt, attempt.failure_class, attempt.failure_detail)?
+    emit(cli, attempt, "${attempt.key}  ${attempt.status.text()}")
 }
 
 priv fn report_body(a: Args) -> str needs { std.sys.Fs, std.sys.Stdio } fails { UsageError } {
@@ -121,43 +249,141 @@ priv fn report_body(a: Args) -> str needs { std.sys.Fs, std.sys.Stdio } fails { 
     body
 }
 
-priv fn attempt_report(argv: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { UsageError, nf.contracts.NfError } {
-    let a = parse(argv, "attempt report", 1)?
-    let _ = a.pos(0, "attempt")?
-    let _ = a.need("kind")?
-    let _ = proposals_of(a.texts("check"))?
-    let _ = report_body(a)?
-    project_here()
-    let _ = a.actor(.Worker)?
-    fail not_ported("attempt report")
+priv fn attempt_report_input(argv: Vec<str>) -> Input needs { std.sys.Fs, std.sys.Stdio } fails { UsageError } {
+    let args = parse(argv, "attempt report", 1)?
+    let _ = args.pos(0, "attempt")?
+    let _ = args.need("kind")?
+    let _ = proposals_of(args.texts("check"))?
+    let text = report_body(args)?
+    Input { args, text }
 }
 
-priv fn attempt_reconcile(argv: Vec<str>) fails { UsageError, nf.contracts.NfError } {
-    let a = parse(argv, "attempt reconcile", 0)?
-    if a.int("stall-minutes")? == .Some(0) { fail UsageError { message: "--stall-minutes must be positive" } }
-    fail not_ported("attempt reconcile")
+/// Worker-facing: evidence for exactly one attempt. It never changes the task, its acceptance or how the
+/// attempt ended.
+priv fn attempt_report(cli: Cli, input: Input) needs { Work } fails { UsageError, nf.contracts.NfError } {
+    let a = input.args
+    let project = current_project(cli)?
+    let done = nf.work.report_attempt(project.id, a.pos(0, "attempt")?, nf.work.ReportAttemptInput {
+        kind: a.need("kind")?,
+        body: input.text.clone(),
+        cwd: nf.sources.resolve_path("."),
+        t3_state: nf.sources.t3_state_path(),
+        default_branch: project_config(cli, project).default_branch,
+        proposals: proposals_of(a.texts("check"))?,
+        actor: a.actor(.Worker)?,
+    })?
+    for note in done.notes { write_err("note: $note\n") }
+    emit(cli, done.report, "reported ${done.report.kind.text()} for ${done.report.attempt_key}")
 }
 
-priv fn attempt_attach(argv: Vec<str>) fails { UsageError, nf.contracts.NfError } {
-    let a = parse(argv, "attempt attach", 1)?
-    project_here()
-    let _ = a.need("file")?
-    let _ = a.pos(0, "attempt")?
-    let _ = a.actor(.Worker)?
-    fail not_ported("attempt attach")
+priv fn attempt_reconcile_input(argv: Vec<str>) -> Input fails { UsageError } {
+    let args = parse(argv, "attempt reconcile", 0)?
+    if args.int("stall-minutes")? == .Some(0) { fail UsageError { message: "--stall-minutes must be positive" } }
+    Input { args }
 }
 
-priv fn attempt_detach(argv: Vec<str>) fails { UsageError, nf.contracts.NfError } {
-    let a = parse(argv, "attempt detach", 2)?
-    project_here()
-    let _ = a.pos(0, "attempt")?
-    let _ = a.pos(1, "attachment")?
-    let _ = a.actor(.Worker)?
-    fail not_ported("attempt detach")
+priv fn attempt_reconcile(cli: Cli, a: Args) needs { Work } fails { UsageError, nf.contracts.NfError } {
+    let project = current_project(cli)?
+    let judged = nf.work.attempt_liveness(project.id, nf.work.AttemptLivenessOptions {
+        t3_state: nf.sources.t3_state_path(),
+        stall_minutes: a.int("stall-minutes")? ?? nf.contracts.DEFAULT_STALL_MINUTES,
+        dispatch_timeout_minutes: dispatch_timeout_minutes(cli.home),
+        apply: a.flag("apply"),
+    })?
+    emit(cli, judged, liveness_text(project, judged))
 }
 
-priv fn attempt_show(argv: Vec<str>) fails { UsageError, nf.contracts.NfError } {
-    let a = parse(argv, "attempt show", 1)?
-    let _ = a.pos(0, "attempt")?
-    fail not_ported("attempt show")
+/// An attachment as the store reads it, with the attempt last.
+@derive(std.Json)
+priv struct StoredAttachment {
+    id: str,
+    attempt_id: str,
+    kind: nf.contracts.AttachmentKind,
+    theme: Option<nf.contracts.AttachmentTheme>,
+    name: str,
+    path: str,
+    bytes: i64,
+    sha256: str,
+    created_at: str,
+    attempt_key: str,
+}
+
+priv fn stored_attachment(attachment: nf.contracts.AttemptAttachment) -> StoredAttachment {
+    let nf.contracts.AttemptAttachment { id, attempt_id, attempt_key, kind, theme, name, path, bytes, sha256, created_at } = attachment.clone()
+    StoredAttachment { id, attempt_id, kind, theme, name, path, bytes, sha256, created_at, attempt_key }
+}
+
+/// Only a failing disk gets here; what the user can mend has its own refusal.
+priv fn disk_error(e: std.sys.IoError) -> nf.contracts.NfError { nf.contracts.NfError { code: "store_failed", message: "$e" } }
+
+priv fn attempt_attach(cli: Cli, a: Args) needs { Work } fails { UsageError, nf.contracts.NfError } {
+    let project = current_project(cli)?
+    let file = nf.sources.resolve_path(a.need("file")?)
+    let key = a.pos(0, "attempt")?
+    let input = nf.work.AttachArtifactInput {
+        home: cli.home.clone(),
+        file,
+        kind: a.text("kind"),
+        theme: a.text("theme"),
+        name: a.text("name"),
+        actor: a.actor(.Worker)?,
+    }
+    let before = nf.store.list_attachments(project.id, key)?
+    let attachment = try { nf.work.attach_artifact(project.id, key, input)? } catch {
+        nf.contracts.NfError { code, message } => fail nf.contracts.NfError { code, message },
+        e => fail disk_error(e),
+    }
+    let human = attachment_line(attachment)
+    if before.any({ found => found.id == attachment.id }) {
+        emit(cli, stored_attachment(attachment), human)
+    } else {
+        emit(cli, attachment, human)
+    }
+}
+
+priv fn attempt_detach(cli: Cli, a: Args) needs { Work } fails { UsageError, nf.contracts.NfError } {
+    let project = current_project(cli)?
+    let key = a.pos(0, "attempt")?
+    let input = nf.work.DetachArtifactInput {
+        home: cli.home.clone(),
+        reference: a.pos(1, "attachment")?,
+        delete_file: a.flag("delete-file"),
+        actor: a.actor(.Worker)?,
+    }
+    let removed = try { nf.work.detach_artifact(project.id, key, input)? } catch {
+        nf.contracts.NfError { code, message } => fail nf.contracts.NfError { code, message },
+        e => fail disk_error(e),
+    }
+    let rows: Vec<StoredAttachment> = [stored_attachment(attachment) for attachment in removed]
+    let lines: Vec<str> = ["detached ${attachment_line(attachment)}" for attachment in removed]
+    emit(cli, rows, std.text.join(lines, "\n"))
+}
+
+@derive(std.Json)
+priv struct AttemptView {
+    @std.Json(flatten: true) attempt: nf.contracts.Attempt,
+    reports: Vec<nf.contracts.Report>,
+    @std.Json(omit_empty: true) attachments: Option<Vec<StoredAttachment>>,
+}
+
+priv fn attempt_show_input(argv: Vec<str>) -> Input fails { UsageError } {
+    let args = parse(argv, "attempt show", 1)?
+    let _ = args.pos(0, "attempt")?
+    Input { args }
+}
+
+priv fn attempt_show(cli: Cli, a: Args) needs { Work } fails { UsageError, nf.contracts.NfError } {
+    let project = current_project(cli)?
+    let key = a.pos(0, "attempt")?
+    let attempt = nf.store.get_attempt(project.id, key)?
+    let reports = nf.store.list_reports(project.id, key)?
+    let human = attempt_detail(attempt, if a.flag("reports") { .Some(reports.clone()) } else { .None })
+    let attachments: Option<Vec<StoredAttachment>> = .None
+    if a.flag("attachments") {
+        let found = nf.store.list_attachments(project.id, key)?
+        let lines: Vec<str> = ["  ${attachment_line(attachment)}" for attachment in found]
+        human = "$human\nattachments:\n${std.text.join(lines, "\n")}"
+        attachments = .Some([stored_attachment(attachment) for attachment in found])
+    }
+    emit(cli, AttemptView { attempt, reports, attachments }, human)
 }

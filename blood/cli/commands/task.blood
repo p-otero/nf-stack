@@ -20,15 +20,8 @@ priv fn acceptance_positions(values: Vec<str>) -> Vec<i64> fails { UsageError } 
     out
 }
 
-/// What `--pass` names: every item, or some of them.
-@derive(Eq, Show)
-priv enum Pass {
-    All,
-    Items(Vec<i64>),
-}
-
-priv fn pass_value(value: Option<str>) -> Pass fails { UsageError } {
-    let .Some(given) = value else { return .Items([]) }
+priv fn pass_value(value: Option<str>) -> nf.work.Pass fails { UsageError } {
+    let .Some(given) = value else { return .Items { positions: [] } }
     let text = nf.domain.js_trim(given)
     if text == PASS_ALL { return .All }
     let items: Vec<i64> = []
@@ -39,136 +32,326 @@ priv fn pass_value(value: Option<str>) -> Pass fails { UsageError } {
         }
         items.push(js_integer(item, 0, MAX_INTEGER) ?? MAX_INTEGER)
     }
-    .Items(items)
+    .Items { positions: items }
 }
 
-priv fn task_add(argv: Vec<str>) fails { UsageError, nf.contracts.NfError } {
-    let a = parse(argv, "task add", 0)?
-    project_here()
-    let _ = a.need("title")?
-    let _ = a.need("goal")?
-    let _ = ui_flag(a)?
-    let _ = a.actor(.Coordinator)?
-    fail not_ported("task add")
-}
-
-priv fn task_list(argv: Vec<str>) fails { UsageError, nf.contracts.NfError } {
-    let a = parse(argv, "task list", 0)?
-    if a.text("status") is .Some(status) {
-        if !status.is_empty() { let _: nf.contracts.TaskStatus = nf.domain.one_of("status", .Some(status))? }
+/// Warns about acceptance that waits for a person, which only a design task gives a way to record.
+priv fn warn_person_approval(texts: Vec<str>) needs { std.sys.Stdio } {
+    for text in texts {
+        if !nf.domain.asks_for_person_approval(text) { continue }
+        write_err("warning: acceptance asks for a person's approval (${nf.contracts.encode(text)}); a design task (--kind design) is accepted with Approve on the board\n")
     }
-    fail not_ported("task list")
 }
 
-priv fn task_show(argv: Vec<str>) fails { UsageError, nf.contracts.NfError } {
-    let a = parse(argv, "task show", 1)?
-    project_here()
-    let _ = a.pos(0, "task")?
-    fail not_ported("task show")
+priv fn task_add(cli: Cli, a: Args) needs { Work } fails { UsageError, nf.contracts.NfError } {
+    let project = current_project(cli)?
+    let acceptance = a.texts("acceptance")
+    let task = nf.store.add_task(project.id, nf.store.AddTaskInput {
+        title: a.need("title")?,
+        goal: a.need("goal")?,
+        acceptance: acceptance.clone(),
+        depends_on: a.texts("depends-on"),
+        parent: a.text("parent"),
+        status: a.text("status"),
+        profile: a.text("profile"),
+        analysis_mode: a.text("analysis-mode"),
+        strategy: a.text("strategy"),
+        kind: a.text("kind"),
+        ui: ui_flag(a)? ?? false,
+        authorization: a.text("authorization"),
+        source: a.text("source"),
+        design_ref: a.text("design-ref"),
+        decision_needed: a.text("decision-needed"),
+        actor: a.actor(.Coordinator)?,
+    })?
+    warn_person_approval(acceptance)
+    emit(cli, task, task_line(task, ""))
 }
 
-priv fn task_next(argv: Vec<str>) fails { UsageError, nf.contracts.NfError } {
-    let _ = parse(argv, "task next", 0)?
-    fail not_ported("task next")
+/// `--status`; an empty one lists every status.
+priv fn listed_status(a: Args) -> Option<nf.contracts.TaskStatus> fails { nf.contracts.NfError } {
+    let status = filled(a.text("status"))
+    if status is .None { return .None }
+    .Some(nf.domain.one_of<nf.contracts.TaskStatus>("status", status)?)
 }
 
-priv fn changes_task(a: Args) -> bool {
-    for name in ["profile", "analysis-mode", "strategy", "kind", "ui", "no-ui", "authorization", "source", "design-ref", "decision-needed", "evidence", "superseded-by", "blocker", "title", "goal", "acceptance", "add-acceptance", "remove-acceptance", "status"] {
+priv fn task_list_input(argv: Vec<str>) -> Input fails { UsageError, nf.contracts.NfError } {
+    let args = parse(argv, "task list", 0)?
+    let _ = listed_status(args)?
+    Input { args }
+}
+
+/// A whole record of `nf task list --full --all-projects`.
+@derive(std.Json)
+priv struct NamedTask {
+    @std.Json(flatten: true) task: nf.contracts.Task,
+    project: str,
+}
+
+priv fn task_list(cli: Cli, a: Args) needs { Work } fails { nf.contracts.NfError } {
+    let all = a.flag("all-projects")
+    let tasks = nf.store.list_tasks(scope_project(cli, a)?, listed_status(a)?)?
+    let names: Map<str, str> = Map.new()
+    if all {
+        for project in nf.store.list_projects()? { names.insert(project.id.clone(), project.name.clone()) }
+    }
+    let lines: Vec<str> = []
+    let named: Vec<NamedTask> = []
+    let summaries: Vec<TaskSummary> = []
+    for task in tasks {
+        let project = names.get(task.project_id) ?? task.project_id.clone()
+        lines.push(task_line(task, if all { "$project/" } else { "" }))
+        if a.flag("full") {
+            if all { named.push(NamedTask { task: task.clone(), project }) }
+        } else {
+            summaries.push(task_summary(task, if all { .Some(project) } else { .None }))
+        }
+    }
+    let human = if lines.len() == 0 { "no tasks" } else { std.text.join(lines, "\n") }
+    if !a.flag("full") {
+        emit(cli, summaries, human)
+    } else if all {
+        emit(cli, named, human)
+    } else {
+        emit(cli, tasks, human)
+    }
+}
+
+@derive(std.Json)
+priv struct TaskView {
+    @std.Json(flatten: true) task: nf.contracts.Task,
+    attempts: Vec<nf.contracts.Attempt>,
+    @std.Json(omit_empty: true) events: Option<Vec<nf.contracts.TaskEvent>>,
+    @std.Json(omit_empty: true) ui_change: Option<str>,
+}
+
+priv fn task_show(cli: Cli, a: Args) needs { Work } fails { UsageError, nf.contracts.NfError } {
+    let project = current_project(cli)?
+    let key = a.pos(0, "task")?
+    let task = nf.store.get_task(project.id, key)?
+    let attempts = nf.store.list_attempts(project.id, key)?
+    let events: Option<Vec<nf.contracts.TaskEvent>> = if a.flag("events") { .Some(nf.store.list_events(project.id, key)?) } else { .None }
+    let ui_change: Option<str> = .None
+    if task.ui {
+        let review = nf.sources.load_project_config(cli.home, project.prefix)?.ui_review
+        let history = if events is .Some(found) { found.clone() } else { nf.store.list_events(project.id, key)? }
+        ui_change = nf.work.task_ui_change(project.root_path, attempts, review, history)
+    }
+    let human = task_detail(task, attempts, events, ui_change)
+    emit(cli, TaskView { task, attempts, events, ui_change }, human)
+}
+
+priv fn task_next(cli: Cli) needs { Work } fails { nf.contracts.NfError } {
+    let ready = nf.store.ready_tasks(current_project(cli)?.id)?
+    let first: Option<nf.contracts.Task> = if ready.len() > 0 { .Some(ready[0].clone()) } else { .None }
+    emit(cli, first, if first is .Some(task) { task_line(task, "") } else { "no ready tasks" })
+}
+
+/// The value of an option when it was given, which may be empty.
+priv fn given(a: Args, name: str) -> Option<Option<str>> { if a.has(name) { .Some(a.text(name)) } else { .None } }
+
+/// The same, for a field an empty value clears.
+priv fn given_or_cleared(a: Args, name: str) -> Option<Option<str>> {
+    if a.has(name) { .Some(filled(a.text(name))) } else { .None }
+}
+
+priv fn patch_options() -> Vec<str> {
+    ["profile", "analysis-mode", "strategy", "kind", "ui", "no-ui", "authorization", "source", "design-ref", "decision-needed", "evidence", "superseded-by", "blocker"]
+}
+
+priv fn has_any(a: Args, names: Vec<str>) -> bool {
+    for name in names {
         if a.has(name) { return true }
     }
     false
 }
 
-priv fn task_set(argv: Vec<str>) fails { UsageError, nf.contracts.NfError } {
-    let a = parse(argv, "task set", 1)?
-    project_here()
-    let _ = a.pos(0, "task")?
-    let _ = ui_flag(a)?
-    if a.text("blocker") != .Some("") { let _ = a.json("blocker")? }
+priv fn task_patch(a: Args) -> nf.store.TaskPatch fails { UsageError } {
+    let ui = ui_flag(a)?
+    let blocker: Option<std.json.Value> = if a.text("blocker") == .Some("") { .Some(.Null) } else { a.json("blocker")? }
+    nf.store.TaskPatch {
+        profile: given(a, "profile"),
+        analysis_mode: given_or_cleared(a, "analysis-mode"),
+        strategy: given_or_cleared(a, "strategy"),
+        kind: given_or_cleared(a, "kind"),
+        ui,
+        authorization: given(a, "authorization"),
+        decision_needed: given(a, "decision-needed"),
+        blocker,
+        evidence: given(a, "evidence"),
+        source: given(a, "source"),
+        design_ref: given(a, "design-ref"),
+        superseded_by: given_or_cleared(a, "superseded-by"),
+    }
+}
+
+/// What a task edit changes of the brief, or none.
+priv fn brief_edit(a: Args) -> Option<nf.store.BriefEdit> fails { UsageError } {
     if a.has("acceptance") && (a.has("add-acceptance") || a.has("remove-acceptance")) {
         fail UsageError {
             message: "pass either --acceptance or --add-acceptance/--remove-acceptance, not both",
         }
     }
-    let _ = acceptance_positions(a.texts("remove-acceptance"))?
-    if !changes_task(a) {
+    let removed = acceptance_positions(a.texts("remove-acceptance"))?
+    if !has_any(a, ["title", "goal", "acceptance", "add-acceptance", "remove-acceptance"]) { return .None }
+    .Some(nf.store.BriefEdit {
+        title: a.text("title"),
+        goal: a.text("goal"),
+        acceptance: if a.has("acceptance") { .Some(a.texts("acceptance")) } else { .None },
+        add_acceptance: if a.has("add-acceptance") { .Some(a.texts("add-acceptance")) } else { .None },
+        remove_acceptance: if removed.len() > 0 { .Some(removed) } else { .None },
+    })
+}
+
+/// The themes and the size of the change that closing a task checks.
+priv struct Closing {
+    themes: Option<Vec<nf.contracts.AttachmentTheme>>,
+    ui_change: Option<nf.domain.UiChange>,
+}
+
+priv fn closing_ui(cli: Cli, project: nf.contracts.Project, key: str) -> Closing needs { Work } fails { nf.contracts.NfError } {
+    let config = nf.sources.load_project_config(cli.home, project.prefix)?
+    let task = nf.store.get_task(project.id, key)?
+    let ui_change: Option<nf.domain.UiChange> = .None
+    if task.ui {
+        let attempts = nf.store.list_attempts(project.id, key)?
+        let events = nf.store.list_events(project.id, key)?
+        ui_change = nf.work.ui_change_of(project.root_path, attempts, config.ui_review, events)
+    }
+    Closing { themes: .Some(config.themes), ui_change }
+}
+
+priv fn task_set(cli: Cli, a: Args) needs { Work } fails { UsageError, nf.contracts.NfError } {
+    let project = current_project(cli)?
+    let key = a.pos(0, "task")?
+    let patch = task_patch(a)?
+    let edit = brief_edit(a)?
+    let to = a.text("status")
+    let patched = has_any(a, patch_options())
+    if to is .None && !patched && edit is .None {
         fail UsageError { message: "nothing to set (use --status, --blocker, --evidence, ...)" }
     }
-    let _ = a.actor(.Coordinator)?
-    let _ = a.override_reason()?
-    fail not_ported("task set")
+    let actor = a.actor(.Coordinator)?
+    let reopen = a.flag("reopen")
+    let override = a.override_reason()? is .Some(_)
+    let closing = if to == .Some("done") { closing_ui(cli, project, key)? } else { Closing { themes: .None, ui_change: .None } }
+    let id = project.id
+    let reason = a.text("reason")
+    let task = nf.store.transaction { tx =>
+        provide { sql.InTx(tx) } {
+            let before = nf.store.get_task(id, key)?
+            if patched { let _ = nf.store.update_task(id, key, patch, actor)? }
+            if edit is .Some(change) { let _ = nf.store.edit_brief(id, key, change, actor, reopen)? }
+            if to is .Some(status) {
+                nf.store.set_status(id, key, status, nf.store.TransitionOptions {
+                    reason,
+                    actor,
+                    reopen,
+                    previous_kind: .Some(before.kind),
+                    previous_ui: before.ui,
+                    previous_acceptance: before.acceptance.clone(),
+                    override,
+                    themes: closing.themes.clone(),
+                    ui_change: closing.ui_change.clone(),
+                })?
+            } else if reopen && nf.domain.is_closed_status(before.status) {
+                nf.store.set_status(id, key, "todo", nf.store.TransitionOptions { reason, actor, reopen: true })?
+            } else {
+                nf.store.get_task(id, key)?
+            }
+        }
+    }?
+    warn_person_approval(a.texts("acceptance"))
+    warn_person_approval(a.texts("add-acceptance"))
+    emit(cli, task, task_line(task, ""))
 }
 
-priv fn task_approve(argv: Vec<str>) fails { UsageError, nf.contracts.NfError } {
-    let a = parse(argv, "task approve", 1)?
-    project_here()
-    let _ = a.pos(0, "task")?
-    let _ = a.actor(.User)?
-    fail not_ported("task approve")
+priv fn task_approve(cli: Cli, a: Args) needs { Work } fails { UsageError, nf.contracts.NfError } {
+    let project = current_project(cli)?
+    let key = a.pos(0, "task")?
+    let actor = a.actor(.User)?
+    let id = project.id
+    let evidence = given(a, "evidence")
+    let task = nf.store.transaction { tx =>
+        provide { sql.InTx(tx) } {
+            if evidence is .Some(_) { let _ = nf.store.update_task(id, key, nf.store.TaskPatch { evidence }, actor)? }
+            nf.store.approve_task(id, key, a.text("reason"), actor)?
+        }
+    }?
+    emit(cli, task, task_line(task, ""))
 }
 
-priv fn task_accept(argv: Vec<str>) fails { UsageError, nf.contracts.NfError } {
-    let a = parse(argv, "task accept", 1)?
-    project_here()
-    let _ = a.pos(0, "task")?
-    let _ = a.actor(.Coordinator)?
-    let _ = a.override_reason()?
-    fail not_ported("task accept")
+priv fn task_accept(cli: Cli, a: Args) needs { Work } fails { UsageError, nf.contracts.NfError } {
+    let project = current_project(cli)?
+    let key = a.pos(0, "task")?
+    let actor = a.actor(.Coordinator)?
+    let override = a.override_reason()? is .Some(_)
+    let closing = closing_ui(cli, project, key)?
+    let id = project.id
+    let evidence = given(a, "evidence")
+    let task = nf.store.transaction { tx =>
+        provide { sql.InTx(tx) } {
+            if evidence is .Some(_) { let _ = nf.store.update_task(id, key, nf.store.TaskPatch { evidence }, actor)? }
+            nf.store.accept_task(id, key, nf.store.AcceptOptions {
+                reason: a.text("reason"),
+                actor,
+                approved_by_user: a.flag("approved-by-user"),
+                themes: closing.themes.clone(),
+                ui_change: closing.ui_change.clone(),
+                override,
+            })?.task
+        }
+    }?
+    let first_pass = if task.accepted_first_pass is .Some(passed) { flag_text(passed) } else { "null" }
+    emit(cli, task, "${task_line(task, "")}  first-pass=$first_pass")
 }
 
-priv fn task_reject(argv: Vec<str>) fails { UsageError, nf.contracts.NfError } {
-    let a = parse(argv, "task reject", 1)?
-    project_here()
-    let _ = a.pos(0, "task")?
-    let _ = a.need("comment")?
-    let _ = a.actor(.User)?
-    fail not_ported("task reject")
+priv fn task_reject(cli: Cli, a: Args) needs { Work } fails { UsageError, nf.contracts.NfError } {
+    let project = current_project(cli)?
+    let key = a.pos(0, "task")?
+    let task = nf.store.reject_review(project.id, key, a.need("comment")?, a.actor(.User)?)?.task
+    emit(cli, task, task_line(task, ""))
 }
 
-priv fn task_intervene(argv: Vec<str>) fails { UsageError, nf.contracts.NfError } {
-    let a = parse(argv, "task intervene", 1)?
-    project_here()
-    let _ = a.pos(0, "task")?
-    let _ = a.need("note")?
-    let _ = a.actor(.User)?
-    fail not_ported("task intervene")
+priv fn task_intervene(cli: Cli, a: Args) needs { Work } fails { UsageError, nf.contracts.NfError } {
+    let project = current_project(cli)?
+    let task = nf.store.intervene(project.id, a.pos(0, "task")?, a.need("note")?, a.actor(.User)?)?
+    emit(cli, task, "${task.key}  interventions ${task.human_interventions}")
 }
 
-priv fn task_check(argv: Vec<str>) fails { UsageError, nf.contracts.NfError } {
-    let a = parse(argv, "task check", 1)?
-    if a.int("item")? is .None { fail UsageError { message: "missing --item" } }
-    project_here()
-    let _ = a.pos(0, "task")?
-    let _ = a.need("result")?
-    let _ = a.actor(.Coordinator)?
-    fail not_ported("task check")
+priv fn checked_item(a: Args) -> i64 fails { UsageError } {
+    let .Some(item) = a.int("item")? else { fail UsageError { message: "missing --item" } }
+    item
+}
+
+priv fn task_check_input(argv: Vec<str>) -> Input fails { UsageError } {
+    let args = parse(argv, "task check", 1)?
+    let _ = checked_item(args)?
+    Input { args }
+}
+
+priv fn task_check(cli: Cli, a: Args) needs { Work } fails { UsageError, nf.contracts.NfError } {
+    let item = checked_item(a)?
+    let project = current_project(cli)?
+    let key = a.pos(0, "task")?
+    let task = nf.store.check_item(project.id, key, item, a.need("result")?, a.text("evidence"), a.actor(.Coordinator)?)?
+    let found = task.acceptance.find { entry => entry.position == item }
+    emit(cli, task, "${task.key} #$item ${if found is .Some(entry) { entry.result.text() } else { "" }}")
 }
 
 priv fn dependency_kind(a: Args) -> Option<nf.contracts.DependencyKind> fails { UsageError, nf.contracts.NfError } {
     let parent = a.flag("parent")
-    let .Some(given) = a.text("kind") else { return if parent { .Some(.Parent) } else { .None } }
-    let kind: nf.contracts.DependencyKind = nf.domain.one_of("kind", .Some(given))?
+    let .Some(name) = a.text("kind") else { return if parent { .Some(.Parent) } else { .None } }
+    let kind: nf.contracts.DependencyKind = nf.domain.one_of("kind", .Some(name))?
     if parent && !(kind is .Parent) {
         fail UsageError { message: "--parent conflicts with --kind needs; pass one of them" }
     }
     .Some(kind)
 }
 
-priv fn task_depend(argv: Vec<str>) fails { UsageError, nf.contracts.NfError } {
-    let a = parse(argv, "task depend", 1)?
-    project_here()
-    let _ = a.pos(0, "task")?
-    let _ = a.need("on")?
-    let _ = a.actor(.Coordinator)?
-    let _ = dependency_kind(a)?
-    fail not_ported("task depend")
-}
-
-priv fn task_deliver(argv: Vec<str>) fails { UsageError, nf.contracts.NfError } {
-    let a = parse(argv, "task deliver", 1)?
-    let _ = a.pos(0, "task")?
-    let _ = pass_value(a.text("pass"))?
-    let _ = a.actor(.Coordinator)?
-    project_here()
-    fail not_ported("task deliver")
+priv fn task_depend(cli: Cli, a: Args) needs { Work } fails { UsageError, nf.contracts.NfError } {
+    let project = current_project(cli)?
+    let key = a.pos(0, "task")?
+    let task = nf.store.add_dependency(project.id, key, a.need("on")?, a.actor(.Coordinator)?, dependency_kind(a)?)?
+    emit(cli, task, task_line(task, ""))
 }

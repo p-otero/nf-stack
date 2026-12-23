@@ -53,7 +53,7 @@ priv fn policy_text(policy: nf.contracts.Policy) -> str {
     std.text.join(lines, "\n")
 }
 
-priv fn policy_check_text(result: PolicyCheck) -> str {
+priv fn policy_check_text(result: nf.usage.PolicyCheck) -> str {
     let lines: Vec<str> = []
     for route in result.drift.missing {
         lines.push("${nf.contracts.route_key(route.provider, route.model)}  missing everywhere")
@@ -66,7 +66,7 @@ priv fn policy_check_text(result: PolicyCheck) -> str {
     std.text.join(lines, "\n")
 }
 
-priv fn policy_status_text(status: PolicyStatus) -> str {
+priv fn policy_status_text(status: nf.usage.PolicyStatus) -> str {
     if status.state is .Ok && status.age_ms is .Some(_) {
         return "policy ok · catalog checked ${nf.domain.relative_age(status.age_ms)} (${status.environment}) · ${status.drift.missing.len()} missing"
     }
@@ -76,7 +76,7 @@ priv fn policy_status_text(status: PolicyStatus) -> str {
     "catalog never checked — run orchestrator_capabilities and pipe it to nf policy check"
 }
 
-priv fn action_mark(action: ProposalAction) -> str {
+priv fn action_mark(action: nf.sources.ProposalAction) -> str {
     match action {
         .Add => "+",
         .Keep => "=",
@@ -87,15 +87,23 @@ priv fn action_mark(action: ProposalAction) -> str {
     }
 }
 
-priv fn proposal_summary_text(summary: ProposalSummary) -> str {
+priv fn profile_action_text(action: nf.sources.ProfileAction) -> str {
+    match action {
+        .Create => "create",
+        .Update => "update",
+        .Unchanged => "unchanged",
+    }
+}
+
+priv fn proposal_summary_text(summary: nf.sources.ProposalSummary) -> str {
     "${summary.changed_profiles} profiles · ${summary.add} add · ${summary.reorder} reorder · ${summary.remove} remove · ${summary.unavailable} unavailable · ${summary.over_cap} over cap · ${summary.disabled} disabled"
 }
 
 /// `file` is where the proposal was saved.
-priv fn policy_proposal_text(proposal: PolicyProposal, file: str) -> str {
+priv fn policy_proposal_text(proposal: nf.sources.PolicyProposal, file: str) -> str {
     let out: Vec<str> = ["policy proposal · ${proposal.policy_file} · catalog ${proposal.environment}"]
     for profile in proposal.profiles {
-        out.push("${profile.name} · ${profile.action}")
+        out.push("${profile.name} · ${profile_action_text(profile.action)}")
         for candidate in profile.candidates {
             out.push("  ${action_mark(candidate.action)} ${route_text(candidate.provider, candidate.model, candidate.options)}  ${candidate.reason}")
         }
@@ -118,7 +126,7 @@ priv fn policy_proposal_text(proposal: PolicyProposal, file: str) -> str {
     std.text.join(out, "\n")
 }
 
-priv fn policy_apply_text(result: ApplyResult) -> str {
+priv fn policy_apply_text(result: nf.sources.ApplyResult) -> str {
     let backup = if result.backup is .Some(file) { "backup $file" } else { "created" }
     let changes = if result.profiles.len() == 0 && result.disabled.len() == 0 {
         "no changes"
@@ -129,7 +137,7 @@ priv fn policy_apply_text(result: ApplyResult) -> str {
 }
 
 /// `{"effort":"high"}`: the options to delegate with, as JavaScript writes an object with those keys.
-priv fn target_json(options: Vec<TargetOption>) -> str {
+priv fn target_json(options: Vec<nf.usage.DelegateOption>) -> str {
     let chosen: Map<str, nf.contracts.OptionScalar> = Map.new()
     for option in options { chosen.insert(option.id.clone(), option.value.clone()) }
     let text = nf.contracts.encode(chosen)
@@ -142,15 +150,15 @@ priv fn verdict_line(verdict: nf.domain.CandidateVerdict) -> str {
     "  $route  ${verdict.reason ?? "eligible"}$due"
 }
 
-priv fn policy_resolve_text(result: PolicyResolution) -> str {
+priv fn policy_resolve_text(result: nf.usage.PolicyResolution) -> str {
     let due: Vec<str> = []
     for verdict in result.verdicts {
         if verdict.probe_due { due.push(nf.contracts.route_key(verdict.candidate.provider, verdict.candidate.model)) }
     }
     let out: Vec<str> = []
-    if result.eligible is .Some(chosen) && result.target is .Some(options) {
+    if result.eligible is .Some(chosen) && result.target is .Some(target) {
         let price = if result.price is .Some(text) { " · $text" } else { "" }
-        out.push("${result.profile} · ${chosen.provider} ${chosen.model} · options ${target_json(options)}$price")
+        out.push("${result.profile} · ${chosen.provider} ${chosen.model} · options ${target_json(target.options)}$price")
     } else {
         out.push("no eligible candidate for profile '${result.profile}' in ${result.environment}")
         for verdict in result.verdicts { out.push(verdict_line(verdict)) }

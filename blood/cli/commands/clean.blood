@@ -1,0 +1,284 @@
+namespace nf
+
+priv const DAY_MS: i64 = 86_400_000
+
+@derive(Copy)
+priv struct CleanLimits {
+    older_than: i64,
+    keep_backups: i64,
+    keep_boards: i64,
+}
+
+/// `--older-than`, `--keep-backups` or `--keep-boards`.
+priv fn at_least(a: Args, name: str, fallback: i64, least: i64) -> i64 fails { UsageError } {
+    let value = a.int(name)? ?? return fallback
+    if value < least { fail UsageError { message: "--$name must be at least $least" } }
+    value
+}
+
+priv fn clean_limits(a: Args) -> CleanLimits fails { UsageError } {
+    CleanLimits {
+        older_than: at_least(a, "older-than", 30, 0)?,
+        keep_backups: at_least(a, "keep-backups", 5, 1)?,
+        keep_boards: at_least(a, "keep-boards", 10, 0)?,
+    }
+}
+
+priv fn clean_input(argv: Vec<str>) -> Input fails { UsageError } {
+    let args = parse(argv, "clean", 0)?
+    let _ = clean_limits(args)?
+    Input { args }
+}
+
+priv fn resolved(path: str) -> Option<str> needs { std.sys.Fs } { (try std.sys.Fs.resolve(path)).ok() }
+
+/// `path`, once junctions and links are resolved, still lies inside the resolved `home`.
+priv fn really_inside(home: str, path: str) -> bool needs { std.sys.Fs } {
+    if resolved(home) is .Some(real_home) && resolved(path) is .Some(real) { inside_home(real_home, real) } else { false }
+}
+
+/// The file itself may be a link, which is removed, not followed: only its folder is resolved.
+priv fn file_really_inside(home: str, file: str) -> bool needs { std.sys.Fs } {
+    let folder = parent_folder(file)
+    if resolved(home) is .Some(real_home) && resolved(folder) is .Some(real) {
+        inside_home(real_home, child_path(real, file[folder.len()..].clone()))
+    } else {
+        false
+    }
+}
+
+priv fn stat_of(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } { (try std.sys.Fs.stat(path)).ok() }
+
+priv fn is_folder(path: str) -> bool needs { std.sys.Fs } {
+    if stat_of(path) is .Some(stat) { stat.kind is .Dir } else { false }
+}
+
+priv fn bytes_of(path: str) -> i64 needs { std.sys.Fs } {
+    if stat_of(path) is .Some(stat) { stat.len.to_i64() } else { 0 }
+}
+
+priv fn names_in(dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let listed: Result<Vec<std.sys.DirEntry>, std.sys.IoError> = try std.sys.Fs.list(dir)
+    let .Ok(entries) = listed else { return [] }
+    let names: Vec<str> = [entry.name.clone() for entry in entries]
+    nf.domain.sorted_units(names)
+}
+
+priv fn found_in(dir: str) -> Vec<FoundFile> needs { std.sys.Fs } {
+    let out: Vec<FoundFile> = []
+    for name in names_in(dir) {
+        let path = child_path(dir, name)
+        out.push(FoundFile { name: name.clone(), bytes: bytes_of(path), is_folder: is_folder(path) })
+    }
+    out
+}
+
+priv struct Tree {
+    files: Vec<str>,
+    dirs: Vec<str>,
+    bytes: i64,
+}
+
+/// Every file under `dir`, deepest folders first; a link is a file and is never followed.
+priv fn walk(dir: str, mut tree: Tree) needs { std.sys.Fs } {
+    for found in found_in(dir) {
+        let path = child_path(dir, found.name)
+        if found.is_folder {
+            walk(path, mut tree)
+        } else {
+            tree.files.push(path)
+            tree.bytes += found.bytes
+        }
+    }
+    tree.dirs.push(dir.clone())
+}
+
+/// The task's last change: its newest event of any kind, attempts and attachments included.
+priv fn last_change(project_id: str, task: nf.contracts.Task) -> i64 needs { Work } fails { nf.contracts.NfError } {
+    let latest = nf.domain.date_ms(task.updated_at) ?? 0
+    for event in nf.store.list_events(project_id, task.key)? {
+        latest = std.num.max(latest, nf.domain.date_ms(event.created_at) ?? 0)
+    }
+    latest
+}
+
+priv struct AttachmentRecord {
+    attempt: str,
+    id: str,
+    path: str,
+}
+
+priv fn records_under(project_id: str, attempts: Vec<nf.contracts.Attempt>, dir: str) -> Vec<AttachmentRecord> needs { Work } fails { nf.contracts.NfError } {
+    let out: Vec<AttachmentRecord> = []
+    for attempt in attempts {
+        for attachment in nf.store.list_attachments(project_id, attempt.key)? {
+            if inside_home(dir, attachment.path) {
+                out.push(AttachmentRecord { attempt: attempt.key.clone(), id: attachment.id.clone(), path: attachment.path.clone() })
+            }
+        }
+    }
+    out
+}
+
+priv fn attachment_item(home: str, project: nf.contracts.Project, task: nf.contracts.Task, cutoff: i64) -> Option<CleanItem> needs { Work } fails { nf.contracts.NfError } {
+    if !nf.domain.is_closed_status(task.status) { return .None }
+    let dir = normal_path(nf.domain.artifact_directory(home, project.name, task.key, ""))
+    if !nf.sources.path_exists(dir) || !really_inside(home, dir) { return .None }
+    let closed = last_change(project.id, task)?
+    if closed >= cutoff { return .None }
+    let attempts = nf.store.list_attempts(project.id, task.key)?
+    if attempts.any({ attempt => !attempt.status.is_final() }) { return .None }
+    let tree = Tree { files: [], dirs: [], bytes: 0 }
+    if is_folder(dir) { walk(dir, mut tree) }
+    let records = records_under(project.id, attempts, dir)?.len()
+    let Tree { files, dirs, bytes } = tree
+    .Some(CleanItem {
+        kind: .Attachments,
+        path: dir,
+        bytes: .Some(bytes),
+        files,
+        dirs,
+        project: .Some(project.name.clone()),
+        project_id: .Some(project.id.clone()),
+        task: .Some(task.key.clone()),
+        closed_at: .Some(nf.domain.iso_text(closed)),
+        records: .Some(records.to_i64()),
+    })
+}
+
+priv fn candidate_at(path: str) -> Candidate needs { std.sys.Fs } {
+    let dot_git = child_path(path, ".git")
+    let git: GitEntry = if !nf.sources.path_exists(dot_git) { .Absent } else if is_folder(dot_git) { .Folder } else { .File(read_file(dot_git) ?? "") }
+    Candidate { path: path.clone(), git, names: names_in(path) }
+}
+
+/// Folders next to the repository's worktrees, and those its attempts recorded, that git no longer names.
+priv fn forgotten_worktrees(root: str, recorded: Vec<str>) -> Vec<str> needs { nf.sources.Git, std.sys.Fs } {
+    let .Some(listed) = nf.sources.Git.text_or_none(root, ["worktree", "list", "--porcelain"]) else { return [] }
+    let .Some(answer) = nf.sources.Git.text_or_none(root, ["rev-parse", "--path-format=absolute", "--git-common-dir"]) else { return [] }
+    let common = nf.domain.js_trim(answer)
+    if common.is_empty() { return [] }
+    let tree = nf.sources.Git.text_or_none(root, ["ls-tree", "--name-only", "HEAD"]) ?? ""
+    let tracked: Vec<str> = [nf.domain.js_trim(name) for name in tree.split("\n") if !nf.domain.js_trim(name).is_empty()]
+    let known = known_worktrees(listed)
+    let absolute: Vec<str> = [nf.sources.resolve_path(path) for path in recorded]
+    let folders: Vec<str> = []
+    for parent in worktree_parents(root, known, absolute) {
+        for name in names_in(parent) { folders.push(child_path(parent, name)) }
+    }
+    append(mut folders, absolute)
+    let candidates: Vec<Candidate> = [candidate_at(folder) for folder in folders if is_folder(folder)]
+    stray_worktrees(common, known, tracked, candidates)
+}
+
+priv fn worktree_items(projects: Vec<nf.contracts.Project>) -> Vec<CleanItem> needs { Work } fails { nf.contracts.NfError } {
+    let items: Vec<CleanItem> = []
+    let seen: Set<str> = Set.new()
+    for project in projects {
+        if seen.contains(project.root_path) || !nf.sources.path_exists(project.root_path) { continue }
+        seen.insert(project.root_path.clone())
+        let recorded: Vec<str> = []
+        for task in nf.store.list_tasks(.Some(project.id.clone()), .None)? {
+            for attempt in nf.store.list_attempts(project.id, task.key)? {
+                if attempt.worktree is .Some(path) { recorded.push(path.clone()) }
+            }
+        }
+        for path in forgotten_worktrees(project.root_path, recorded) {
+            items.push(CleanItem { kind: .Worktree, path: path.clone(), bytes: .None, project: .Some(project.name.clone()) })
+        }
+    }
+    items
+}
+
+priv fn folder_plan(home: str, dir: str, keep: i64, plan: CleanKind) -> Vec<CleanItem> needs { std.sys.Fs } {
+    if !really_inside(home, dir) { return [] }
+    if plan is .Backup { backup_plan(dir, found_in(dir), keep.to_u64()) } else { board_plan(dir, found_in(dir), keep.to_u64()) }
+}
+
+priv fn clean_items(home: str, projects: Vec<nf.contracts.Project>, limits: CleanLimits) -> Vec<CleanItem> needs { Work } fails { nf.contracts.NfError } {
+    let cutoff = std.sys.Clock.wall().ns / 1_000_000 - limits.older_than * DAY_MS
+    let items: Vec<CleanItem> = []
+    for project in projects {
+        for task in nf.store.list_tasks(.Some(project.id.clone()), .None)? {
+            if attachment_item(home, project, task, cutoff)? is .Some(item) { items.push(item) }
+        }
+    }
+    let backups = folder_plan(home, normal_path(nf.store.backups_dir(home)), limits.keep_backups, .Backup)
+    let boards = folder_plan(home, child_path(home, "boards"), limits.keep_boards, .Board)
+    for found in [backups, boards, worktree_items(projects)?] {
+        for item in found { items.push(item.clone()) }
+    }
+    items
+}
+
+/// Deletes the item's files and then its emptied folders; nothing whose real path lies outside the real
+/// `home` is touched.
+priv fn remove_item(home: str, item: CleanItem) -> Removal needs { std.sys.Fs } {
+    let removal = Removal { item: item.clone(), bytes: 0, failed: [] }
+    for file in item.files {
+        let size = bytes_of(file)
+        let gone = inside_home(home, file) && file_really_inside(home, file) && (try nf.sources.remove_file(file)).is_ok()
+        if gone { removal.bytes += size } else { removal.failed.push(file.clone()) }
+    }
+    for dir in item.dirs {
+        if inside_home(home, dir) && really_inside(home, dir) { let _: Result<(), std.sys.IoError> = try std.sys.Fs.remove(dir) }
+    }
+    removal
+}
+
+/// Removes the rows whose files are gone, so the board no longer links them.
+priv fn detach_removed(item: CleanItem) -> u64 needs { Work } fails { nf.contracts.NfError } {
+    let .Some(project_id) = item.project_id else { return 0 }
+    let .Some(task) = item.task else { return 0 }
+    let detached = 0u64
+    for record in records_under(project_id, nf.store.list_attempts(project_id, task)?, item.path)? {
+        if nf.sources.path_exists(record.path) { continue }
+        let _ = nf.store.remove_attachments(project_id, record.attempt, record.id, .System)?
+        detached += 1
+    }
+    detached
+}
+
+priv fn clean(cli: Cli, a: Args) needs { Work } fails { UsageError, nf.contracts.NfError } {
+    let limits = clean_limits(a)?
+    let items = clean_items(cli.home, nf.store.list_projects()?, limits)?
+    if !a.flag("yes") {
+        let preview = CleanPreview {
+            dry_run: true,
+            older_than_days: limits.older_than,
+            keep_backups: limits.keep_backups,
+            keep_boards: limits.keep_boards,
+            items: [item_view(item) for item in items],
+            total_bytes: total_bytes(items),
+        }
+        emit(cli, preview, clean_preview_text(items))
+        return
+    }
+    let listed: Vec<CleanItem> = [item.clone() for item in items if item.kind is .Worktree]
+    let removed: Vec<Removal> = []
+    let views: Vec<CleanItemView> = []
+    let failed: Vec<str> = []
+    let freed: i64 = 0
+    let detached = 0u64
+    for item in items {
+        if item.kind is .Worktree { continue }
+        let removal = remove_item(cli.home, item)
+        if item.kind is .Attachments { detached += detach_removed(item)? }
+        views.push(CleanItemView { freed_bytes: .Some(removal.bytes), failed: .Some(removal.failed.clone()), ..item_view(item) })
+        append(mut failed, removal.failed)
+        freed += removal.bytes
+        removed.push(removal)
+    }
+    for item in listed { views.push(item_view(item)) }
+    let result = CleanResult {
+        dry_run: false,
+        older_than_days: limits.older_than,
+        keep_backups: limits.keep_backups,
+        keep_boards: limits.keep_boards,
+        items: views,
+        freed_bytes: freed,
+        detached_attachments: detached.to_i64(),
+        failed,
+    }
+    emit(cli, result, clean_result_text(removed, listed, detached))
+}

@@ -1,9 +1,20 @@
 namespace nf
 
+priv fn link_action_text(action: nf.sources.LinkAction) -> str {
+    match action {
+        .Created => "created",
+        .Linked => "linked",
+        .Replaced => "replaced",
+        .Skipped => "skipped",
+        .WouldCreate => "would-create",
+        .WouldReplace => "would-replace",
+    }
+}
+
 /// One `nf skills link` or `nf setup` row: the action, its target and where that points.
-priv fn link_result_text(result: LinkResult) -> str {
+priv fn link_result_text(result: nf.sources.LinkResult) -> str {
     let detail = if result.note is .Some(note) { "  ($note)" } else { " -> ${result.source}" }
-    "${pad_end(result.action, 12)} ${result.target}$detail"
+    "${pad_end(link_action_text(result.action), 12)} ${result.target}$detail"
 }
 
 priv fn source_line(source: nf.contracts.SourceSyncResult, verb: str) -> str {

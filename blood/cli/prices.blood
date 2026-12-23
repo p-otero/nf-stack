@@ -1,0 +1,19 @@
+namespace nf
+
+priv fn price_files(home: str, offline: bool) -> nf.usage.PriceFiles needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    nf.usage.PriceFiles { home: home.clone(), litellm_file: nf.sources.prices_path(), traits_file: model_traits_file(), offline }
+}
+
+/// The price chain on its cache alone, for a command that must answer without waiting.
+priv fn cached_prices(home: str) -> nf.sources.PriceBook needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process } fails { nf.contracts.NfError } {
+    provide { nf.sources.OpenRouter.Unreachable("offline") } { nf.usage.load_price_chain(price_files(home, true))? }
+}
+
+/// LiteLLM, then OpenRouter's public catalog, then policy overrides. Any value of `NF_OFFLINE` keeps it on
+/// the cache.
+priv fn current_prices(home: str) -> nf.sources.PriceBook needs { Online, std.sys.Env, std.sys.Fs, std.sys.Process } fails { nf.contracts.NfError } {
+    if !(std.sys.Env.var("NF_OFFLINE") ?? "").is_empty() { return cached_prices(home)? }
+    provide { http.ClientFetch(http.ClientFetchConfig.default()) } {
+        provide { nf.sources.OpenRouter.Https } { nf.usage.load_price_chain(price_files(home, false))? }
+    }
+}
