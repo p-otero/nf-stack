@@ -1,0 +1,134 @@
+namespace nf.boarddata
+
+@derive(Eq, Show)
+pub enum GitAsk {
+    /// The commit of a ref.
+    Ref { name: str },
+    /// Whether a ref holds a commit.
+    Contains { commit: str, ref_name: str },
+    /// The tags of a pattern that hold a commit, newest version first.
+    Tags { pattern: str, commit: str },
+    /// Any other read-only command.
+    Text { args: Vec<str> },
+}
+
+pub enum GitSays {
+    Text(Option<str>),
+    Contains(bool),
+    Tags(Vec<str>),
+}
+
+/// One generation of a repository's answers. Every branch tip costs one `for-each-ref` and
+/// everything a branch holds one `rev-list`, instead of one process per attempt.
+struct GitAnswers {
+    priv root: str,
+    priv tips: Memo<Map<str, str>>,
+    priv held: Memo<Set<str>>,
+    priv tags: Memo<Vec<str>>,
+    priv texts: Memo<Option<str>>,
+}
+
+fn GitAnswers.new(root: str) -> GitAnswers {
+    GitAnswers { root: root.clone(), tips: Memo.new(), held: Memo.new(), tags: Memo.new(), texts: Memo.new() }
+}
+
+fn GitAnswers.release(move answers: GitAnswers) {
+    let GitAnswers { tips, held, tags, texts, .. } = move answers
+    Memo.release(move tips)
+    Memo.release(move held)
+    Memo.release(move tags)
+    Memo.release(move texts)
+}
+
+priv fn trimmed_lines(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in text.split("\n") {
+        let plain = nf.domain.js_trim(line)
+        if !plain.is_empty() { out.push(plain) }
+    }
+    out
+}
+
+priv fn line_set(text: str) -> Set<str> {
+    let out: Set<str> = Set.new()
+    for line in trimmed_lines(text) { out.insert(line.clone()) }
+    out
+}
+
+priv fn tips_of(text: str) -> Map<str, str> {
+    let out: Map<str, str> = Map.new()
+    for line in text.split("\n") {
+        let fields = line.split("\u{0}")
+        if fields.len() == 2 { out.insert("${fields[0]}", "${fields[1]}") }
+    }
+    out
+}
+
+priv fn GitAnswers.text(answers: GitAnswers, args: Vec<str>) -> Option<str> needs { nf.sources.Git } {
+    let key = std.text.join(args, "\u{0}")
+    answers.texts.gates[gate_of(key)].with_mutex(|mut _held: ()| -> () {
+        if answers.texts.lacks(key) {
+            let text = nf.sources.Git.text_or_none(answers.root, args)
+            answers.texts.kept.with_mutex(|mut kept: Map<str, Option<str>>| -> () { kept.insert(key.clone(), text.clone()) })
+        }
+    })
+    answers.texts.kept.with_mutex(|mut kept: Map<str, Option<str>>| -> Option<str> { kept.lookup(key) ?? .None })
+}
+
+priv fn without_commit_suffix(name: str) -> str {
+    if name.ends_with("^{commit}") { name[..name.len() - 9].clone() } else { name.clone() }
+}
+
+priv fn GitAnswers.commit_of(answers: GitAnswers, name: str) -> Option<str> needs { nf.sources.Git } {
+    let target = without_commit_suffix(name)
+    if !target.starts_with("refs/heads/") && !target.starts_with("refs/remotes/") {
+        return answers.text(["rev-parse", "--verify", "--quiet", name.clone()])
+    }
+    answers.tips.gates[0].with_mutex(|mut _held: ()| -> () {
+        if answers.tips.lacks("") {
+            let listed = nf.sources.Git.text_or_none(answers.root, ["for-each-ref", "--format=%(refname)%00%(objectname)", "refs/heads", "refs/remotes"])
+            let tips = tips_of(listed ?? "")
+            answers.tips.kept.with_mutex(|mut kept: Map<str, Map<str, str>>| -> () { kept.insert("", tips.clone()) })
+        }
+    })
+    answers.tips.kept.with_mutex(|mut kept: Map<str, Map<str, str>>| -> Option<str> {
+        let .Some(tips) = kept.get_view("") else { return .None }
+        tips.lookup(target)
+    })
+}
+
+priv fn GitAnswers.contains(answers: GitAnswers, commit: str, ref_name: str) -> bool needs { nf.sources.Git } {
+    let .Some(resolved) = answers.commit_of("$commit^{commit}") else { return false }
+    answers.held.gates[gate_of(ref_name)].with_mutex(|mut _held: ()| -> () {
+        if answers.held.lacks(ref_name) {
+            let listed = nf.sources.Git.text_or_none(answers.root, ["rev-list", "--end-of-options", ref_name.clone()])
+            let commits = line_set(listed ?? "")
+            answers.held.kept.with_mutex(|mut kept: Map<str, Set<str>>| -> () { kept.insert(ref_name.clone(), commits.clone()) })
+        }
+    })
+    answers.held.kept.with_mutex(|mut kept: Map<str, Set<str>>| -> bool {
+        let .Some(commits) = kept.get_view(ref_name) else { return false }
+        commits.contains(resolved)
+    })
+}
+
+priv fn GitAnswers.tags_holding(answers: GitAnswers, pattern: str, commit: str) -> Vec<str> needs { nf.sources.Git } {
+    let key = "$pattern\u{0}$commit"
+    answers.tags.gates[gate_of(key)].with_mutex(|mut _held: ()| -> () {
+        if answers.tags.lacks(key) {
+            let listed = nf.sources.Git.text_or_none(answers.root, ["tag", "--list", pattern.clone(), "--contains", commit.clone(), "--sort=-v:refname"])
+            let tags = trimmed_lines(listed ?? "")
+            answers.tags.kept.with_mutex(|mut kept: Map<str, Vec<str>>| -> () { kept.insert(key.clone(), tags.clone()) })
+        }
+    })
+    answers.tags.kept.with_mutex(|mut kept: Map<str, Vec<str>>| -> Vec<str> { kept.lookup(key) ?? [] })
+}
+
+fn GitAnswers.answer(answers: GitAnswers, ask: GitAsk) -> GitSays needs { nf.sources.Git } {
+    match ask {
+        .Ref { name } => .Text(answers.commit_of(name)),
+        .Contains { commit, ref_name } => .Contains(answers.contains(commit, ref_name)),
+        .Tags { pattern, commit } => .Tags(answers.tags_holding(pattern, commit)),
+        .Text { args } => .Text(answers.text(args)),
+    }
+}
