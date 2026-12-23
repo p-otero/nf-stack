@@ -1,0 +1,131 @@
+namespace nf.sources
+
+/// Rank of an existing route the traits table cannot rank for a profile: sorted last.
+pub const UNRANKED: i64 = 9_007_199_254_740_991
+
+priv const PER_MILLION: f64 = 1_000_000.0
+priv const UNPRICED_REASON: str = "price unknown > capped profile needs a models allow-list"
+
+@derive(Eq, Show)
+pub struct Price {
+    /// `$10/$50 per M (litellm)`, or `price unknown` when no layer has a complete rate.
+    pub text: str,
+    /// Input plus output USD per token; infinite when unpriced.
+    pub score: f64,
+    pub rates: Option<TokenRates>,
+}
+
+@derive(Copy, Eq, Show)
+pub struct TokenRates {
+    pub input: f64,
+    pub output: f64,
+}
+
+pub fn price_details(prices: PriceBook, model: str) -> Price {
+    if prices.rates(model) is .Some(found) && found.input is .Some(input) && found.output is .Some(output) {
+        return Price { text: "$$${per_million(input)}/$$${per_million(output)} per M (${found.source.text()})", score: input + output, rates: .Some(TokenRates { input, output }) }
+    }
+    Price { text: "price unknown", score: std.f64.INFINITY, rates: .None }
+}
+
+priv fn per_million(rate: f64) -> str { nf.contracts.number_text(nf.domain.round_to(rate * PER_MILLION, 4)) }
+
+/// `max input $15/M` when `rate` is above the cap, or when there is a cap and no rate to judge.
+priv fn cap_text(side: str, cap: Option<f64>, rate: Option<f64>) -> Vec<str> {
+    let .Some(limit) = cap else { return [] }
+    if rate is .Some(given) && given * PER_MILLION <= limit { return [] }
+    ["max $side $$${nf.contracts.number_text(limit)}/M"]
+}
+
+/// Why a priced model breaks the profile's caps, or none when it fits. A model without a complete price
+/// is never over a cap; `price_rule_reason` covers that case.
+pub fn over_cap_reason(profile: nf.contracts.ProfilePolicy, rates: Option<TokenRates>) -> Option<str> {
+    let .Some(given) = rates else { return .None }
+    let caps = cap_text("input", profile.max_input_per_m, .Some(given.input))
+    add_lines(mut caps, cap_text("output", profile.max_output_per_m, .Some(given.output)))
+    if caps.len() == 0 { .None } else { .Some("over cap > ${std.text.join(caps, ", ")}") }
+}
+
+/// Why the profile's price rules refuse a route, or none when they allow it. Without caps the price
+/// never decides; with caps a model must be priced within them, or explicitly allowed.
+pub fn price_rule_reason(profile: nf.contracts.ProfilePolicy, price: Price, model: str) -> Option<str> {
+    if price.rates is .Some(_) { return over_cap_reason(profile, price.rates) }
+    if profile.max_input_per_m is .None && profile.max_output_per_m is .None { return .None }
+    if allows_model(profile, model) { .None } else { .Some(UNPRICED_REASON) }
+}
+
+/// Whether the profile's `models` names the model; without the list it names none.
+priv fn allows_model(profile: nf.contracts.ProfilePolicy, model: str) -> bool {
+    let .Some(models) = profile.models else { return false }
+    models.contains(model)
+}
+
+@derive(Eq, Show)
+pub struct Route {
+    pub provider: str,
+    pub model: nf.contracts.CatalogModel,
+    pub traits: Option<ModelTrait>,
+}
+
+/// Routes a catalog can delegate to: an enabled provider instance that runs child tasks.
+pub fn child_routes(catalog: nf.contracts.Catalog, traits: ModelTraits) -> Vec<Route> {
+    let routes: Vec<Route> = []
+    for provider in catalog.providers {
+        if provider.disabled || !provider.can_run_child_task { continue }
+        for model in provider.models {
+            routes.push(Route { provider: provider.provider_instance_id.clone(), model: model.clone(), traits: match_trait(traits, model.id) })
+        }
+    }
+    routes
+}
+
+/// The trait's option values the catalog model still accepts.
+pub fn accepted_options(model: nf.contracts.CatalogModel, given: Option<Map<str, nf.contracts.OptionScalar>>) -> Option<Map<str, nf.contracts.OptionScalar>> {
+    let .Some(wanted) = given else { return .None }
+    let kept: Map<str, nf.contracts.OptionScalar> = Map.new()
+    for (id, value) in wanted.entries() {
+        let .Some(option) = nf.domain.find_option(model, id) else { continue }
+        if option.values.contains(value) { kept.insert(id.clone(), value.clone()) }
+    }
+    if kept.len() > 0 { .Some(kept) } else { .None }
+}
+
+/// How a trait ranks for `profile`, or none when it does not suit it.
+priv fn trait_fit(traits: Option<ModelTrait>, profile: str) -> Option<TraitFit> {
+    let .Some(found) = traits else { return .None }
+    found.profiles.lookup(profile)
+}
+
+priv fn trait_family(traits: Option<ModelTrait>) -> str {
+    let .Some(found) = traits else { return "" }
+    found.family.clone()
+}
+
+pub fn fit_text(profile: str, traits: Option<ModelTrait>, price: str) -> str {
+    let .Some(found) = traits else { return "unclassified in model traits · $price" }
+    let .Some(fit) = found.profiles.lookup(profile) else { return "no $profile rank in model traits · $price" }
+    "rank ${fit.rank} · ${found.family} · $price"
+}
+
+/// Whether the environment's catalog has no provider instance with this id.
+pub fn provider_absent(catalog: nf.contracts.Catalog, provider: str) -> bool { nf.domain.find_provider(catalog, provider) is .None }
+
+@derive(Eq, Show)
+pub struct Ranked {
+    pub candidate: nf.contracts.PolicyCandidate,
+    pub rank: i64,
+    pub price: f64,
+    pub family: str,
+    pub reason: str,
+}
+
+pub fn by_preference(a: Ranked, b: Ranked) -> Ordering {
+    if a.rank != b.rank { return if a.rank < b.rank { .Less } else { .Greater } }
+    if a.price < b.price { return .Less }
+    if a.price > b.price { return .Greater }
+    for (left, right) in [(a.family.clone(), b.family.clone()), (a.candidate.provider.clone(), b.candidate.provider.clone()), (a.candidate.model.clone(), b.candidate.model.clone())] {
+        let order = nf.domain.compare_units(left, right)
+        if !(order is .Equal) { return order }
+    }
+    .Equal
+}

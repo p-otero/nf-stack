@@ -1,0 +1,292 @@
+namespace nf.sources
+
+@derive(Copy)
+priv enum SpanKind {
+    Map,
+    List,
+    Scalar,
+    Empty,
+}
+
+/// Where a value stands in a YAML text. `pkg/yaml` keeps neither places nor comments, so a file that is
+/// changed in place is measured here.
+priv struct YamlSpan {
+    priv kind: SpanKind,
+    priv flow: bool = false,
+    priv from: u64,
+    /// The end of its last character; a comment after it is not part of it.
+    priv to: u64,
+    /// The column of its entries, for a block map or list.
+    priv column: u64 = 0,
+    priv entries: Vec<YamlEntry> = [],
+}
+
+priv struct YamlEntry {
+    /// Empty in a list.
+    priv key: str = "",
+    /// Just after its colon or its dash.
+    priv after: u64,
+    priv value: YamlSpan,
+}
+
+/// The text uses YAML this reader does not follow.
+@derive(Copy)
+priv struct Unfollowed {
+    priv at: u64,
+}
+
+priv fn entry_of(span: YamlSpan, key: str) -> Option<YamlEntry> {
+    if !(span.kind is .Map) { return .None }
+    span.entries.find { it => it.key == key }
+}
+
+priv fn at_byte(text: str, at: u64) -> u8 { if at < text.len() { text.byte(at) } else { '\n' } }
+
+priv fn is_break(c: u8) -> bool { c == ' ' || c == '\t' || c == '\r' || c == '\n' }
+
+priv fn line_start(text: str, at: u64) -> u64 {
+    let from = at
+    while from > 0 && text.byte(from - 1) != '\n' { from -= 1 }
+    from
+}
+
+priv fn line_end(text: str, at: u64) -> u64 {
+    let to = at
+    while to < text.len() && text.byte(to) != '\n' { to += 1 }
+    to
+}
+
+priv fn column_of(text: str, at: u64) -> u64 { at - line_start(text, at) }
+
+/// Moves past spaces, comments and line ends; whether a line ended.
+priv fn skip_gap(text: str, mut at: u64) -> bool {
+    let crossed = false
+    while at < text.len() {
+        let c = text.byte(at)
+        if c == '\n' { crossed = true }
+        if is_break(c) { at += 1; continue }
+        if c != '#' || (at > 0 && !is_break(text.byte(at - 1))) { break }
+        at = line_end(text, at)
+    }
+    crossed
+}
+
+priv fn is_marker(text: str, at: u64) -> bool {
+    column_of(text, at) == 0 && (text[at..].starts_with("---") || text[at..].starts_with("...")) && is_break(at_byte(text, at + 3))
+}
+
+priv fn is_dash(text: str, at: u64) -> bool { at_byte(text, at) == '-' && is_break(at_byte(text, at + 1)) }
+
+/// The end of the quoted text that starts at `from`.
+priv fn quoted_end(text: str, from: u64) -> u64 fails { Unfollowed } {
+    let quote = text.byte(from)
+    let at = from + 1
+    while at < text.len() {
+        let c = text.byte(at)
+        if c == '\\' && quote == '"' { at += 2; continue }
+        if c == quote {
+            if quote == '"' || at_byte(text, at + 1) != quote { return at + 1 }
+            at += 1
+        }
+        at += 1
+    }
+    fail Unfollowed { at: from }
+}
+
+priv fn is_quote(c: u8) -> bool { c == '"' || c == '\'' }
+
+priv fn is_flow_mark(c: u8) -> bool { c == ',' || c == '[' || c == ']' || c == '{' || c == '}' }
+
+/// The end of the unquoted text at `from`: a line end (in a block), a comment, `: ` or a flow mark.
+priv fn plain_end(text: str, from: u64, flow: bool) -> u64 {
+    let at = from
+    while at < text.len() {
+        let c = text.byte(at)
+        if c == '\n' && !flow { break }
+        if flow && is_flow_mark(c) { break }
+        if c == ':' && (is_break(at_byte(text, at + 1)) || (flow && is_flow_mark(at_byte(text, at + 1)))) { break }
+        if c == '#' && at > from && is_break(text.byte(at - 1)) { break }
+        at += 1
+    }
+    while at > from && is_break(text.byte(at - 1)) { at -= 1 }
+    at
+}
+
+priv fn scalar_end(text: str, from: u64, flow: bool) -> u64 fails { Unfollowed } {
+    if is_quote(text.byte(from)) { quoted_end(text, from)? } else { plain_end(text, from, flow) }
+}
+
+/// Where the colon of the key at `from` is, when there is a key.
+priv fn colon_of(text: str, from: u64) -> Option<u64> fails { Unfollowed } {
+    let c = text.byte(from)
+    if c == '[' || c == '{' { return .None }
+    let at = scalar_end(text, from, false)?
+    while at_byte(text, at) == ' ' || at_byte(text, at) == '\t' { at += 1 }
+    if at_byte(text, at) == ':' && is_break(at_byte(text, at + 1)) { .Some(at) } else { .None }
+}
+
+priv fn key_of_text(raw: str) -> str {
+    if raw.len() == 0 || !is_quote(raw.byte(0)) { return raw.clone() }
+    let read: Option<std.json.Value> = try parse_yaml(raw)
+    let .Some(value) = read else { return raw.clone() }
+    value.as_str() ?? raw
+}
+
+priv fn empty_at(at: u64) -> YamlSpan { YamlSpan { kind: .Empty, from: at, to: at } }
+
+priv fn span_end(value: YamlSpan, after: u64) -> u64 { if value.kind is .Empty { after } else { value.to } }
+
+priv fn flow_span(text: str, mut at: u64) -> YamlSpan fails { Unfollowed } {
+    let from = at
+    let c = text.byte(at)
+    if c != '[' && c != '{' {
+        while at_byte(text, at) == '&' || at_byte(text, at) == '!' {
+            while !is_break(at_byte(text, at)) && !is_flow_mark(at_byte(text, at)) { at += 1 }
+            let _ = skip_gap(text, mut at)
+        }
+        if at > from && (at_byte(text, at) == '[' || at_byte(text, at) == '{') {
+            let inner = flow_span(text, mut at)?
+            inner.from = from
+            return inner
+        }
+        let to = scalar_end(text, at, true)?
+        if to == at { fail Unfollowed { at } }
+        at = to
+        return YamlSpan { kind: .Scalar, flow: true, from, to }
+    }
+    let map = c == '{'
+    let close: u8 = if map { '}' } else { ']' }
+    let entries: Vec<YamlEntry> = []
+    at += 1
+    while true {
+        let _ = skip_gap(text, mut at)
+        if at >= text.len() { fail Unfollowed { at: from } }
+        if text.byte(at) == close { break }
+        if text.byte(at) == ',' { at += 1; continue }
+        let start = at
+        let value = flow_span(text, mut at)?
+        let ended = at
+        let _ = skip_gap(text, mut at)
+        if at_byte(text, at) != ':' {
+            entries.push(YamlEntry { key: if map { key_of_text(text[start..ended].clone()) } else { "" }, after: ended, value: if map { empty_at(ended) } else { value } })
+            continue
+        }
+        at += 1
+        let after = at
+        let _ = skip_gap(text, mut at)
+        let next = at_byte(text, at)
+        let inner = if next == ',' || next == close { empty_at(after) } else { flow_span(text, mut at)? }
+        entries.push(YamlEntry { key: key_of_text(text[start..ended].clone()), after, value: inner })
+    }
+    at += 1
+    YamlSpan { kind: if map { .Map } else { .List }, flow: true, from, to: at, entries }
+}
+
+/// The lines of a `|` or `>` text: every one indented at least to `least`.
+priv fn literal_end(text: str, from: u64, least: u64) -> u64 {
+    let to = line_end(text, from)
+    let next = to
+    while next < text.len() {
+        let line = next + 1
+        let at = line
+        while at < text.len() && text.byte(at) == ' ' { at += 1 }
+        next = line_end(text, line)
+        let blank = nf.domain.js_trim(text[line..next]).len() == 0
+        if !blank && at - line < least { break }
+        if !blank { to = next }
+    }
+    to
+}
+
+/// The end of an unquoted text that goes on over the lines indented at least to `least`.
+priv fn folded_end(text: str, from: u64, least: u64) -> u64 {
+    let to = plain_end(text, from, false)
+    while true {
+        let next = to
+        while at_byte(text, next) != '\n' && is_break(at_byte(text, next)) { next += 1 }
+        if next >= text.len() || text.byte(next) != '\n' { return to }
+        while next < text.len() && is_break(text.byte(next)) { next += 1 }
+        if next >= text.len() || text.byte(next) == '#' || column_of(text, next) < least || is_marker(text, next) { return to }
+        to = plain_end(text, next, false)
+    }
+    to
+}
+
+/// The value after a colon, a dash or the start of the text. `least` is the column its lines need, and
+/// `compact` says that a map or list may start on this very line.
+priv fn block_span(text: str, after: u64, least: u64, in_map: bool, compact: bool) -> YamlSpan fails { Unfollowed } {
+    let at = after
+    let open = skip_gap(text, mut at) || compact
+    let from = at
+    while at_byte(text, at) == '&' || at_byte(text, at) == '!' {
+        while !is_break(at_byte(text, at)) { at += 1 }
+        if skip_gap(text, mut at) { open = true }
+    }
+    if at >= text.len() || is_marker(text, at) { return empty_at(after) }
+    let column = column_of(text, at)
+    let below = line_start(text, at) > after
+    if below && column < least && !(in_map && is_dash(text, at) && column + 1 == least) { return empty_at(after) }
+    let c = text.byte(at)
+    if c == '?' && is_break(at_byte(text, at + 1)) { fail Unfollowed { at } }
+    if is_dash(text, at) {
+        if !open { fail Unfollowed { at } }
+        return block_list(text, from, at, column)?
+    }
+    if open && colon_of(text, at)? is .Some(_) { return block_map(text, from, at, column)? }
+    if c == '[' || c == '{' {
+        let inner = flow_span(text, mut at)?
+        inner.from = from
+        return inner
+    }
+    let to = if c == '|' || c == '>' { literal_end(text, at, least) } else if is_quote(c) { quoted_end(text, at)? } else { folded_end(text, at, least) }
+    YamlSpan { kind: .Scalar, from, to }
+}
+
+/// The start of the next entry at `column` after `end`.
+priv fn next_entry(text: str, end: u64, column: u64) -> Option<u64> {
+    let at = end
+    let crossed = skip_gap(text, mut at)
+    if !crossed || at >= text.len() || column_of(text, at) != column || is_marker(text, at) { .None } else { .Some(at) }
+}
+
+priv fn block_list(text: str, from: u64, first: u64, column: u64) -> YamlSpan fails { Unfollowed } {
+    let entries: Vec<YamlEntry> = []
+    let at = first
+    let to = first
+    while is_dash(text, at) {
+        let value = block_span(text, at + 1, column + 1, false, true)?
+        to = span_end(value, at + 1)
+        entries.push(YamlEntry { after: at + 1, value })
+        let .Some(next) = next_entry(text, to, column) else { break }
+        at = next
+    }
+    YamlSpan { kind: .List, from, to, column, entries }
+}
+
+priv fn block_map(text: str, from: u64, first: u64, column: u64) -> YamlSpan fails { Unfollowed } {
+    let entries: Vec<YamlEntry> = []
+    let at = first
+    let to = first
+    while !is_dash(text, at) {
+        let .Some(colon) = colon_of(text, at)? else { fail Unfollowed { at } }
+        let value = block_span(text, colon + 1, column + 1, true, false)?
+        to = span_end(value, colon + 1)
+        entries.push(YamlEntry { key: key_of_text(text[at..scalar_end(text, at, false)?].clone()), after: colon + 1, value })
+        let .Some(next) = next_entry(text, to, column) else { break }
+        at = next
+    }
+    YamlSpan { kind: .Map, from, to, column, entries }
+}
+
+/// The whole document, past its `%` lines and its `---`.
+priv fn document_span(text: str) -> YamlSpan fails { Unfollowed } {
+    let at: u64 = 0
+    let from = at
+    let _ = skip_gap(text, mut at)
+    while at_byte(text, at) == '%' && column_of(text, at) == 0 {
+        at = line_end(text, at)
+        let _ = skip_gap(text, mut at)
+    }
+    if text[at..].starts_with("---") { from = at + 3 }
+    block_span(text, from, 0, false, true)?
+}

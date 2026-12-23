@@ -1,0 +1,70 @@
+namespace nf.sources_probe
+
+@derive(std.Json)
+priv struct AppliedShown {
+    priv result: nf.sources.ApplyResult,
+    priv raw: str,
+    priv copy: Option<str>,
+}
+
+@derive(std.Json)
+priv struct HomeShown {
+    priv file: str,
+    priv loaded: Option<nf.contracts.Policy>,
+    priv prices: Map<str, nf.contracts.ManualPrice>,
+}
+
+priv fn home_shown(home: str) -> HomeShown needs { std.sys.Fs } fails { nf.contracts.NfError } {
+    let prices = nf.sources.load_policy_prices(home)?
+    HomeShown { file: nf.sources.policy_file(home), loaded: .Some(nf.sources.load_policy(home)?), prices }
+}
+
+/// The book of `a[1]` to `a[6]`, then the policy file or `-`, the capabilities, the blocks, the
+/// environment and `reorder`.
+priv fn plan_shown(a: Vec<str>) -> nf.sources.PolicyProposal needs { std.sys.Fs, nf.sources.OpenRouter } fails { nf.contracts.NfError } {
+    let text = std.sys.Fs.read_text(a[8]) ?? ""
+    let payload = nf.sources.decode_capabilities(text, "stdin")?
+    let blocks: Result<Vec<nf.contracts.RouteBlock>, std.json.Bad> = try std.json.decode<Vec<nf.contracts.RouteBlock>>(std.sys.Fs.read_text(a[9]) ?? "[]")
+    let policy: Option<nf.contracts.Policy> = .None
+    let hash: Option<str> = .None
+    if a[7] != "-" {
+        let given = std.sys.Fs.read_text(a[7]) ?? ""
+        policy = .Some(nf.sources.parse_policy(given, "p")?)
+        hash = .Some(nf.sources.content_hash(given))
+    }
+    nf.sources.build_proposal(nf.sources.ProposalInput {
+        policy,
+        environment: a[10].clone(),
+        policy_file: a[7].clone(),
+        policy_hash: hash,
+        catalog: nf.domain.merge_catalog(.None, a[10], payload, "2026-11-16T10:00:00.000Z"),
+        traits: nf.sources.load_model_traits(a[3])?,
+        blocks: match blocks { .Ok(list) => list.clone(), .Err(_) => [] },
+        prices: book(a, 1)?,
+        now_ms: std.num.parse_i64(a[4]) ?? 0,
+        reorder: a[11] == "reorder",
+    })
+}
+
+priv fn apply_shown(a: Vec<str>) -> AppliedShown needs { std.sys.Fs } fails { nf.contracts.NfError } {
+    let ms = std.num.parse_i64(a[4]) ?? 0
+    let result = nf.sources.apply_policy(nf.sources.ApplyInput {
+        home: a[1].clone(),
+        template: a[2].clone(),
+        text: std.sys.Fs.read_text(a[3]) ?? "",
+        source: "given",
+        now: std.time.Timestamp { ns: ms * 1_000_000 },
+    })?
+    let copy: Option<str> = if result.backup is .Some(file) { .Some(std.sys.Fs.read_text(file) ?? "unreadable") } else { .None }
+    AppliedShown { raw: std.sys.Fs.read_text(result.file) ?? "unreadable", result, copy }
+}
+
+priv fn policy_answer(a: Vec<str>) -> str needs { std.sys.Fs, nf.sources.OpenRouter } {
+    let ask = a[0].clone()
+    if ask == "parse" { return shown(try nf.sources.parse_policy(std.sys.Fs.read_text(a[1]) ?? "", "p")) }
+    if ask == "home" { return shown(try home_shown(a[1])) }
+    if ask == "ensure" { return shown(try nf.sources.ensure_policy_file(a[1], a[2])) }
+    if ask == "plan" { return shown(try plan_shown(a)) }
+    if ask == "apply" { return shown(try apply_shown(a)) }
+    "unknown question"
+}

@@ -1,0 +1,214 @@
+namespace nf.sources
+
+/// Sections checked one by one when the whole file is refused; the rest only show up on their own.
+priv const POLICY_SECTIONS: [str; 7] = ["version", "analysis_mode", "profiles", "disabled", "context_transfer", "recovery", "review_gate"]
+
+/// `$NF_HOME/policy.yaml`, default `~/.nf/policy.yaml`.
+pub fn policy_file(home: str) -> str { child(home, "policy.yaml") }
+
+priv fn invalid_policy(source: str, issues: Vec<str>) -> nf.contracts.NfError { invalid_file("invalid_policy", "policy $source", issues) }
+
+/// Each top-level section on its own: the decoder stops at the first problem per section.
+priv fn section_issues(document: std.json.Value) -> Vec<str> {
+    let issues: Vec<str> = []
+    if !document.is_object() { return issues }
+    let .Fields(fields) = nf.contracts.PolicyFile.shape() else { return issues }
+    for name in POLICY_SECTIONS {
+        let .Some(field) = fields.find { it => it.name == name } else { continue }
+        let .Some(value) = document.get_view(name) else {
+            if !field.optional { issues.push("$name: Missing key") }
+            continue
+        }
+        if field.shape.check(value) is .Some(found) { issues.push(found.line(name)) }
+    }
+    issues
+}
+
+priv fn entry_candidates(entry: nf.contracts.ProfileEntry) -> Vec<nf.contracts.PolicyCandidate> {
+    match entry {
+        .Candidates(list) => list.clone(),
+        .Profile(profile) => profile.candidates.clone(),
+    }
+}
+
+/// `at` is the path of the candidate list, as the file wrote the profile.
+priv fn duplicate_issues(at: str, candidates: Vec<nf.contracts.PolicyCandidate>) -> Vec<str> {
+    let issues: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    for index in 0..candidates.len() {
+        let key = nf.contracts.route_key(candidates[index].provider, candidates[index].model)
+        if seen.contains(key) { issues.push("$at[$index]: duplicate route $key") }
+        seen.insert(key)
+    }
+    issues
+}
+
+priv fn empty_entries(at: str, given: Option<Vec<str>>) -> Vec<str> {
+    let issues: Vec<str> = []
+    let .Some(entries) = given else { return issues }
+    for index in 0..entries.len() {
+        if nf.domain.js_trim(entries[index]).len() == 0 { issues.push("$at[$index]: must not be empty") }
+    }
+    issues
+}
+
+priv fn cap_issue(at: str, cap: Option<f64>) -> Vec<str> {
+    let .Some(value) = cap else { return [] }
+    if value > 0.0 { return [] }
+    ["$at: must be a price above 0, got ${nf.contracts.number_text(value)}"]
+}
+
+priv fn profile_issues(name: str, entry: nf.contracts.ProfileEntry) -> Vec<str> {
+    let issues: Vec<str> = []
+    let candidates = entry_candidates(entry)
+    if candidates.len() == 0 { issues.push("profiles.$name: must list at least one candidate") }
+    match entry {
+        .Candidates(_) => add_lines(mut issues, duplicate_issues("profiles.$name", candidates)),
+        .Profile(profile) => {
+            add_lines(mut issues, duplicate_issues("profiles.$name.candidates", candidates))
+            add_lines(mut issues, cap_issue("profiles.$name.max_input_per_m", profile.max_input_per_m))
+            add_lines(mut issues, cap_issue("profiles.$name.max_output_per_m", profile.max_output_per_m))
+            add_lines(mut issues, empty_entries("profiles.$name.models", profile.models))
+        }
+    }
+    issues
+}
+
+priv fn negative_issue(at: str, given: Option<i64>) -> Vec<str> {
+    let .Some(value) = given else { return [] }
+    if value < 0 { ["$at: must be 0 or more, got $value"] } else { [] }
+}
+
+priv fn review_gate_issues(given: Option<nf.contracts.ReviewGate>) -> Vec<str> {
+    let issues: Vec<str> = []
+    let .Some(gate) = given else { return issues }
+    if gate.sample_rate is .Some(rate) && !(rate >= 0.0 && rate <= 1.0) {
+        issues.push("review_gate.sample_rate: must be between 0 and 1, got ${nf.contracts.number_text(rate)}")
+    }
+    if gate.default is .Some(.Sample) && gate.sample_rate is .None {
+        issues.push("review_gate.sample_rate: required when review_gate.default is sample")
+    }
+    let always = gate.always_when ?? nf.contracts.ReviewGateAlwaysWhen {}
+    let never = gate.never_when ?? nf.contracts.ReviewGateNeverWhen {}
+    add_lines(mut issues, negative_issue("review_gate.always_when.diff_lines_over", always.diff_lines_over))
+    add_lines(mut issues, negative_issue("review_gate.never_when.diff_lines_under", never.diff_lines_under))
+    add_lines(mut issues, empty_entries("review_gate.ignore_paths", gate.ignore_paths))
+    add_lines(mut issues, empty_entries("review_gate.note_paths", gate.note_paths))
+    add_lines(mut issues, empty_entries("review_gate.always_when.paths", always.paths))
+    issues
+}
+
+priv fn limit_issue(at: str, given: Option<i64>) -> Vec<str> {
+    let .Some(value) = given else { return [] }
+    if value < 1 { ["$at: must be a cap of at least 1, got $value"] } else { [] }
+}
+
+priv fn limits_issues(given: Option<nf.contracts.PolicyLimits>) -> Vec<str> {
+    let issues: Vec<str> = []
+    let .Some(limits) = given else { return issues }
+    add_lines(mut issues, limit_issue("limits.max_writers", limits.max_writers))
+    add_lines(mut issues, limit_issue("limits.max_reviews", limits.max_reviews))
+    let .Some(routes) = limits.per_route else { return issues }
+    for (route, cap) in routes.entries() {
+        let at = "limits.per_route['$route']"
+        if nf.contracts.parse_route_ref(route) is .None { issues.push("$at: expected provider:model, got '$route'") }
+        add_lines(mut issues, limit_issue(at, .Some(cap)))
+    }
+    issues
+}
+
+/// Rules the shape cannot express, with the same `path: message` lines.
+priv fn policy_issues(policy: nf.contracts.PolicyFile) -> Vec<str> {
+    let issues: Vec<str> = []
+    if policy.profiles.len() == 0 { issues.push("profiles: must define at least one profile") }
+    for (name, entry) in policy.profiles.entries() { add_lines(mut issues, profile_issues(name, entry)) }
+    for index in 0..policy.disabled.len() {
+        let entry = policy.disabled[index]
+        if nf.contracts.parse_route_ref(entry) is .None { issues.push("disabled[$index]: expected provider:model, got '$entry'") }
+    }
+    add_lines(mut issues, review_gate_issues(policy.review_gate))
+    add_lines(mut issues, limits_issues(policy.limits))
+    issues
+}
+
+/// Every profile with the same shape: a bare candidate list is a profile without rules.
+priv fn normalize_policy(file: nf.contracts.PolicyFile) -> nf.contracts.Policy {
+    let profiles: Map<str, nf.contracts.ProfilePolicy> = Map.new()
+    for (name, entry) in file.profiles.entries() {
+        let profile = match entry {
+            .Candidates(list) => nf.contracts.ProfilePolicy { candidates: list.clone() },
+            .Profile(given) => given.clone(),
+        }
+        profiles.insert(name.clone(), profile)
+    }
+    nf.contracts.Policy {
+        version: file.version,
+        analysis_mode: file.analysis_mode,
+        profiles,
+        disabled: file.disabled.clone(),
+        prices: file.prices.clone(),
+        limits: file.limits.clone(),
+        context_transfer: file.context_transfer.clone(),
+        recovery: file.recovery.clone(),
+        review_gate: file.review_gate.clone(),
+    }
+}
+
+/// Reads and validates policy YAML; every problem is one `path: message` line.
+pub fn parse_policy(text: str, source: str) -> nf.contracts.Policy fails { nf.contracts.NfError } {
+    let document = try { parse_yaml(text)? } catch { e => fail invalid_policy(source, ["yaml: ${e.reason}"]) }
+    let file: nf.contracts.PolicyFile = try { nf.contracts.decode_value(nf.contracts.PolicyFile.shape(), document)? } catch {
+        e => {
+            let found = section_issues(document)
+            fail invalid_policy(source, if found.len() > 0 { found } else { [e.line("")] })
+        }
+    }
+    let issues = policy_issues(file)
+    if issues.len() > 0 { fail invalid_policy(source, issues) }
+    normalize_policy(file)
+}
+
+/// The machine policy, or a rejection that says how to create it.
+pub fn load_policy(home: str) -> nf.contracts.Policy needs { std.sys.Fs } fails { nf.contracts.NfError } {
+    let file = policy_file(home)
+    let text = try { read_file(file)? } catch {
+        _ => fail nf_error("no_policy", "$file not found; run 'nf policy propose --init' to create it from the catalog")
+    }
+    parse_policy(text, file)?
+}
+
+/// The manual price overrides of the machine policy; a missing file has none.
+pub fn load_policy_prices(home: str) -> Map<str, nf.contracts.ManualPrice> needs { std.sys.Fs } fails { nf.contracts.NfError } {
+    if !path_exists(policy_file(home)) { return Map.new() }
+    load_policy(home)?.prices ?? Map.new()
+}
+
+/// The repo template, as `nf policy show`, `propose --init` and `apply` read it.
+pub fn read_policy_template(file: str) -> str needs { std.sys.Fs } fails { nf.contracts.NfError } {
+    try { read_file(file)? } catch { _ => fail nf_error("no_template", "policy template $file cannot be read") }
+}
+
+@derive(std.Json, Eq, Show)
+pub struct EnsuredPolicy {
+    pub file: str,
+    pub created: bool,
+}
+
+/// Copies the template to `$NF_HOME/policy.yaml` when that is missing; an existing file is never touched.
+pub fn ensure_policy_file(home: str, template: str) -> EnsuredPolicy needs { std.sys.Fs } fails { nf.contracts.NfError } {
+    let file = policy_file(home)
+    if path_exists(file) { return EnsuredPolicy { file, created: false } }
+    if !path_exists(template) { fail nf_error("no_template", "policy template $template is missing from this nf checkout") }
+    try {
+        std.sys.Fs.make_dir_all(home)?
+        copy_file(template, file)?
+    } catch { e => fail nf_error(POLICY_WRITE_FAILED, open_failure(e, file)) }
+    EnsuredPolicy { file, created: true }
+}
+
+priv const POLICY_WRITE_FAILED: str = "policy_write_failed"
+
+priv fn copy_file(from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let bytes = std.sys.Fs.read(from)?
+    std.sys.Fs.write(to, bytes)?
+}

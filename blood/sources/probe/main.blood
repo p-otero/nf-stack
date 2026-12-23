@@ -2,6 +2,7 @@ namespace nf.sources_probe
 
 priv fn answer(name: str, a: Vec<str>) -> str needs { nf.sources.Git, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, nf.sqlite.Sys, nf.sources.OpenRouter } {
     if name == "git" { return git_answer(a) }
+    if name == "policy" { return policy_answer(a) }
     if name == "sources" { sources_answer(a) } else { system_answer(a) }
 }
 
