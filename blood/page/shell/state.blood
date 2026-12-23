@@ -343,6 +343,11 @@ priv fn by_hand(msg: Msg) -> bool {
 }
 
 pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    act_on(mut s, move msg, mut cmds)
+    s.pieces.colour_later(mut cmds)
+}
+
+priv fn act_on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     if by_hand(msg) { s.pieces.tip.hide(); s.pieces.settle() }
     match move msg {
         .Load(text) => {

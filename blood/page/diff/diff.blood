@@ -31,6 +31,9 @@ priv struct Sides {
     new: nf.view.SideColours
 }
 
+/// The lines coloured at a time: a long patch shows its first screen without waiting for the rest.
+priv const LINES_AT_A_TIME: u64 = 2000
+
 priv fn nothing() -> nf.view.DiffDocument { nf.view.DiffDocument.new([]) }
 
 pub struct State {
@@ -51,7 +54,9 @@ pub struct State {
     pub focused: bool = false
     pub ring: bool = false
     pressed: bool = false
-    colours: Vec<Sides> = []
+    /// None for the files that wait for their colours: those from `plain` on, but for the ones opened.
+    colours: Vec<Option<Sides>> = []
+    plain: u64 = 0
     folded: Vec<bool> = []
     /// The file opened last, and where that left the diff: it is the current one until the diff moves.
     opened: Option<(u64, f32)> = .None
@@ -105,7 +110,8 @@ pub fn State.show(mut d: State, move source: Source) -> bool {
     let active: Option<(str, u64)> = if same { d.spot(d.active) } else { .None }
     d.tree = nf.view.diff_tree(files, d.groups)
     d.folded = [false for _ in 0..d.tree.len()]
-    d.colours = [Sides { old: nf.view.SideColours.of(file, true), new: nf.view.SideColours.of(file, false) } for file in files]
+    d.colours = [.None for _ in 0..files.len()]
+    d.plain = 0
     d.viewed = [false for _ in 0..files.len()]
     let layout = d.doc.layout
     d.doc = nf.view.DiffDocument.new(move files, layout)
@@ -120,7 +126,29 @@ pub fn State.show(mut d: State, move source: Source) -> bool {
     d.anchor = .None
     d.reach = .None
     d.active = d.found(active)
+    d.colour_more()
     !same
+}
+
+/// Whether some file still waits for its colours.
+pub fn State.waits_for_colours(d: State) -> bool { d.plain < d.colours.len() }
+
+/// Colours the next files, about `LINES_AT_A_TIME` lines of them.
+pub fn State.colour_more(mut d: State) {
+    let lines: u64 = 0
+    while d.waits_for_colours() && lines < LINES_AT_A_TIME {
+        let file = d.plain
+        for hunk in d.doc.files[file].diff.hunks { lines += hunk.lines.len() }
+        d.colour(file)
+        d.plain += 1
+    }
+}
+
+priv fn State.colour(mut d: State, file: u64) {
+    if d.colours[file] is .Some(_) { return }
+    let own = d.doc.files[file]
+    let found = Sides { old: nf.view.SideColours.of(own, true), new: nf.view.SideColours.of(own, false) }
+    d.colours[file] = .Some(found)
 }
 
 /// A cell by what it shows, to find it again after the rows change.
@@ -226,6 +254,7 @@ pub fn State.on(mut d: State, act: Act) -> Option<nf.page.scroller.Offset> {
         .Fold(row) => d.folded[row] = !d.folded[row],
         .Open { file, y } => {
             d.change(act)
+            d.colour(file)
             d.opened = .Some((file, y))
             return .Some(nf.page.scroller.Offset { x: 0.0, y })
         }
@@ -258,7 +287,8 @@ pub fn State.on(mut d: State, act: Act) -> Option<nf.page.scroller.Offset> {
     .None
 }
 
-/// The colours of a line on its side.
+/// The colours of a line on its side, none while its file waits for them.
 pub fn State.spans(d: State, file: u64, line: nf.view.DiffLine) -> Vec<nf.view.CodeSpan> {
-    if line.kind is .Removed { d.colours[file].old.line(line.old_line) } else { d.colours[file].new.line(line.new_line) }
+    let .Some(colours) = d.colours[file] else { return [] }
+    if line.kind is .Removed { colours.old.line(line.old_line) } else { colours.new.line(line.new_line) }
 }

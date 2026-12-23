@@ -269,3 +269,19 @@ test "five thousand lines cost what a screen of them does" {
         assert b.w.a11y.curr.nodes.len() < 400u64
     }
 }
+
+test "a long patch takes its colours by parts and a file opened takes its own at once" {
+    let patch = ""
+    for file in 0..4 {
+        patch.push("diff --git a/f$file.ts b/f$file.ts\n--- a/f$file.ts\n+++ b/f$file.ts\n@@ -0,0 +1,1500 @@\n")
+        for line in 0..1500 { patch.push("+const x$line = $line;\n") }
+    }
+    let b = Bench.open(1000.0, 700.0, nf.page.diff.Source.of("long", "Changes", patch))
+    let line = b.diff().doc.files[3].diff.hunks[0].lines[0].clone()
+    assert !b.diff().spans(1u64, line).is_empty()
+    assert b.diff().spans(2u64, line).is_empty() && b.diff().waits_for_colours()
+    b.send(.Open { file: 3u64, y: 0.0 })
+    assert !b.diff().spans(3u64, line).is_empty() && b.diff().spans(2u64, line).is_empty()
+    ui.dispatch_with(mut b.w, mut b.s, .Piece(.Colour), diff_page, on)
+    assert !b.diff().spans(2u64, line).is_empty() && !b.diff().waits_for_colours()
+}

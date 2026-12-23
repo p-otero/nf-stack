@@ -61,7 +61,8 @@ Pablo quiere que NF sirva también como aplicación local de git, tareas y revis
 herramientas como GitKraken (2026-12-23). No entra en la paridad con la 0.7.1. Se tiene en cuenta así:
 
 - El tablero de hoy solo lee: repos, ramas, worktrees, historia con grafo, commits y cambios sin confirmar.
-- Las escrituras irían con el `git` instalado, que NF ya exige. `pkg/git` de Blood es solo de lectura.
+- Las lecturas se hacen ya en el proceso (ver «Lecturas de git» en [porting.md](porting.md)). Las escrituras irían con
+  el `git` instalado, que NF ya exige. `pkg/git` de Blood es solo de lectura.
 - En el port, las órdenes de git pasan por un único servicio, para añadir ahí las escrituras después.
 
 ## Huecos de Blood
@@ -187,6 +188,7 @@ de algún error del sistema. Las casillas de cada lista se marcan línea a líne
 | Store, base real | Grabación y repetición, fuera del repo | 3.189 lecturas y 12.420 escrituras, todas | `store.md` 1.9 a 1.11 y 3.1 a 3.19 |
 | Store, suites de tests | Igual | 15.867 de 16.114. El resto son carreras o cambios hechos con SQL directo en los propios tests | `store.md` 3 |
 | Git | `blood/sources/fixtures/compare-git.mjs` | 102 de 102 | 5.1 a 5.5 |
+| Git en el proceso frente a `git.exe` | `blood/sources/fixtures/compare-raw-git.mjs` | Ninguna respuesta distinta en cinco repositorios, con hasta 400 commits de cada uno. En los empates de un diff cuenta como igual el que aplica y no marca más líneas | 5.1 a 5.5 |
 | Sistema | `compare-system.mjs` | 186 de 186 | 6.1, 6.4, 6.5, 6.7 y 6.3 sin `serve` |
 | T3, Pi y precios | `compare-sources.mjs` | 1029 de 1029 | 1.1 a 1.5, 1.10, 2.4 y 2.6 |
 | Política | `compare-policy.mjs` | 1867 de 1867 | 4.1 a 4.5, sin los textos de la CLI |
@@ -275,6 +277,25 @@ Contra el paquete de npm, con el PC libre (del 5 al 10 % de CPU) y las dos versi
 | Ejecutable, con el servidor | | 10,6 MB |
 | Tamaño instalado, sin contar Node | 34 MB | 18,8 MB |
 | Descarga de npm, sin las dependencias de la TS | 1,2 MB | 8,9 MB |
+
+### Con git leído en el proceso
+
+Medianas de cinco peticiones por turnos, después de una primera sin contar. Son posteriores a la tabla de arriba.
+
+| Petición | nf-stack, TS | nf-stack, Blood | Repositorio de 8.800 commits, TS | El mismo, Blood |
+|---|---|---|---|---|
+| Repositorios | 190 ms | 42 ms | 147 ms | 54 ms |
+| Worktrees | 150 ms | 17 ms | 160 ms | 113 ms |
+| Ramas | 366 ms | 61 ms | 697 ms | 83 ms |
+| Historia de una rama | 286 ms | 13 ms | 480 ms | 29 ms |
+| Historia de todas | 319 ms | 97 ms | 1.450 ms | 163 ms |
+| Un commit | 183 ms | 11 ms | 279 ms | 37 ms |
+| Comparar con `main` | 267 ms | 11 ms | 457 ms | 46 ms |
+| Cambios sin confirmar | 141 ms | 40 ms | 630 ms | 222 ms |
+| Memoria del servidor al acabar (en uso / privada) | 104 / 106 MB | 23 / 67 MB | 116 / 137 MB | 48 / 98 MB |
+
+El ejecutable sube a 11,7 MB. En el front, un parche de 2 MB se abre en unos 10 ms y se colorea por partes; antes
+esperaba a los colores de todos los ficheros, unos 40 ms (código nativo).
 
 Se repiten con `blood/cli/fixtures/time-cli.mjs`, `blood/board/fixtures/measure-home.mjs` (con `NF_TS_LAUNCHER` en el
 paquete) y `blood/web/check/time-load.mjs`.
