@@ -28,7 +28,7 @@ const full = {
   unpriced: { events: 0, tokens: null },
   cache: {
     contexts: [context("fresh", {}), context("reuse", { n: 40, tasks: 1, costPerAcceptedTask: q(2), costToAcceptance: cost(0.4, 0.9), cacheShare: 0.98 }), context("fork", { n: 0, costPerAcceptedTask: q(null), costToAcceptance: cost(null, null), cacheShare: null, firstPass: { accepted: 0, total: 0 } })],
-    models: ["claude-sonnet-long-name-here", "gpt", "glm-5", "a", "b", "c", "d"].map((id, i) => model(id, i === 3 ? null : i / 7)),
+    models: ["harbor-sonnet-long-name-here", "gpt", "glm-5", "a", "b", "c", "d"].map((id, i) => model(id, i === 3 ? null : i / 7)),
     totals: { tokens: q(10), cacheRead: q(5), cacheShare: 0.5, savings: q(3.456, "estimated"), unpriced: 12_345 },
   },
   daily: daily(26), price_sources: [],
