@@ -584,9 +584,18 @@ describe("corners", () => {
     await nf("attempt report T-001-A1 --kind checkpoint", { input: "no commit here" });
     git(repo, "checkout", "-q", "-f", "main");
     await both("attempt show T-001-A1");
-    git(repo, "merge", "-q", "--ff-only", second);
-    await each(both, [["attempt", "start", "T-003", ...START, "--base-commit", base], ["attempt", "update", "T-003-A1", "--add-commit", second, "--add-commit", first]]);
+    git(repo, "checkout", "-q", "-b", "side");
+    const [third, fourth] = [commit(repo, "three.txt"), commit(repo, "four.txt")];
+    await each(both, [["attempt", "start", "T-003", ...START, "--base-commit", first], ["attempt", "update", "T-003-A1", "--add-commit", fourth, "--add-commit", third]]);
     await nf("attempt report T-003-A1 --kind checkpoint", { input: "recorded backwards" });
+    git(repo, "checkout", "-q", "--detach", third);
+    await nf("attempt report T-003-A1 --kind checkpoint", { input: "on no branch" });
+    await both("attempt update T-003-A1 --branch side");
+    await nf("attempt report T-003-A1 --kind checkpoint", { input: "on no branch, with one recorded" });
+    git(repo, "checkout", "-q", "main");
+    for (const [n, half] of [[1, "--provider codex"], [2, "--model other"]])
+      await each(both, [`attempt start T-004 --kind research --mechanism t3_thread_launch ${half} --override --reason free --client-request-id half-${n}`, `attempt update T-004-A${n} --thread-id half-${n}`, `attempt finish T-004-A${n} --status succeeded`, ["attempt", "start", "T-004", ...START, "--context-mode", "reuse", "--source-thread", `half-${n}`]]);
+    await both("task show T-004 --events");
     await each(both, [["attempt", "start", "T-002", ...START, "--base-commit", base], "attempt update T-002-A1 --branch gone", "attempt finish T-002-A1 --status failed", ["attempt", "start", "T-002", ...START, "--repair-of", "T-002-A1"], "review decide T-002"]);
     inStore(home, "UPDATE attempts SET branch = NULL WHERE key = 'T-002-A2'");
     await each(both, ["review decide T-002", ["review", "decide", "T-002", "--base", base]]);
@@ -602,8 +611,8 @@ describe("corners", () => {
 
   test("a screen whose change cannot be measured", async () => {
     const { nf, both, home, repo, base } = await lab();
-    mkdirSync(join(home, "projects", "T"), { recursive: true });
-    writeFileSync(join(home, "projects", "T", "config.yaml"), "ui:\n  review:\n    paths: [\"**\"]\n    maxChangedLines: 5\n");
+    mkdirSync(join(home, "projects"), { recursive: true });
+    writeFileSync(join(home, "projects", "T.yaml"), "ui:\n  review:\n    paths: [\"**\"]\n    maxChangedLines: 5\n");
     const head = commit(repo, "screen.txt");
     const ready = async (key, ...patch) => {
       await add(nf, key, "--ui");

@@ -170,3 +170,21 @@ test "reports and attachments are kept in order and detached by name" {
         assert refused(try remove_attachments(id, key, "Board", .Worker)) == "not_found: T-001-A1 has no attachments"
     }
 }
+
+test "the schema refuses by itself a second writer, a repeated request, a loop and a rewritten history" {
+    provide { nf.sqlite.Sys, nf.sqlite.Open(":memory:", journal_wal: false), std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, Records.Live("m") } {
+        let id = demo()?
+        let key = new_task(id, "a")?
+        let first = started(id, key, implementation())?
+        let _ = add_report(id, first.key, "result", "done")?
+        let _ = finished(id, first.key, "failed")?
+        let second = started(id, key, implementation())?
+        assert refused(try exec(sql"UPDATE attempts SET status = 'active' WHERE id = ${first.id}")) == "store_failed: UNIQUE constraint failed: attempts.task_id"
+        assert refused(try exec(sql"UPDATE attempts SET client_request_id = ${first.client_request_id} WHERE id = ${second.id}")) == "store_failed: UNIQUE constraint failed: attempts.task_id, attempts.client_request_id"
+        assert refused(try exec(sql"INSERT INTO task_deps (task_id, depends_on_task_id) VALUES (${first.task_id}, ${first.task_id})")).starts_with("store_failed: CHECK constraint failed")
+        assert refused(try exec(sql"UPDATE task_events SET note = 'x'")) == "store_failed: task_events is append-only"
+        assert refused(try exec(sql"DELETE FROM task_events")) == "store_failed: task_events is append-only"
+        assert refused(try exec(sql"UPDATE attempt_reports SET body = 'x'")) == "store_failed: attempt_reports is append-only"
+        assert refused(try exec(sql"DELETE FROM attempt_reports")) == "store_failed: attempt_reports is append-only"
+    }
+}
