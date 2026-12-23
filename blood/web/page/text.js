@@ -223,8 +223,24 @@ export const textLayer = (surface, blood, handle, scrollBy, needPicture) => {
 
   const keyOf = item => item.kind === KIND.text ? item.id : `${item.kind}:${item.id}`
 
+  /** The words of a card that comes into view keep their node, and so the mark of the browser's find on them. */
+  const leaving = () => {
+    const stay = new Set(items.map(keyOf)), found = new Map()
+    for (const [key, node] of nodes) if (!stay.has(key) && itemOf.get(node).kind === KIND.text) found.set(node.textContent, key)
+    return found
+  }
+  const taken = (item, left) => {
+    const key = item.kind === KIND.text ? left.get(item.text) : undefined
+    if (key === undefined) return null
+    const node = nodes.get(key)
+    left.delete(item.text)
+    nodes.delete(key)
+    return node
+  }
+
   const build = () => {
     turn++
+    const left = leaving()
     const hosts = groups.map(group => group.parent < 0 && !group.overlay ? base : group.parent < 0 ? over : area(group).content)
     const placed = []
     reach()
@@ -241,7 +257,7 @@ export const textLayer = (surface, blood, handle, scrollBy, needPicture) => {
       const key = keyOf(item)
       let node = nodes.get(key)
       if (!node) {
-        node = document.createElement('span')
+        node = taken(item, left) ?? document.createElement('span')
         nodes.set(key, node)
       }
       dress(node, item, itemOf.get(node))

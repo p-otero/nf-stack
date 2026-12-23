@@ -324,7 +324,8 @@ priv struct Lane {
     folded: bool
 }
 
-priv const EMPTY_COLUMN: f32 = 20.0
+/// What a column without cards says, in its dashed box.
+priv fn empty_column(sp: theme.Space) -> f32 { 20.0 + 2.0 * (sp.group + 1.0) }
 
 priv fn folded_height(column: model.Column, sp: theme.Space) -> f32 {
     2.0 + sp.inline + sp.control + sp.inline + 8.0 + sp.inline + metrics.width(column.title, FOLDED_TITLE, metrics.SEMIBOLD) + sp.inline + 22.0 + sp.items + 1.0
@@ -355,7 +356,7 @@ priv fn lanes_of(s: State, board: model.BoardData, columns: Vec<model.Column>, s
                 top += h + sp.items
             }
         }
-        if column.count == 0u64 { top += EMPTY_COLUMN + 2.0 * sp.surface_pad + sp.items }
+        if column.count == 0u64 { top += empty_column(sp) + sp.items }
         let room = top.min(MOST_CARDS)
         out.push(Lane { column: column.clone(), items: move items, inner: top, room, left, w, h: head_height(sp) + room + 1.0, folded: false })
         left += w + sp.section
@@ -528,6 +529,10 @@ priv fn cards(mut v: ui.View<Msg>, s: State, board: model.BoardData, lane: Lane,
                 .None => group_title(mut v, item.group, lane.column.groups[item.group], t, sp),
             }
             end = item.top + item.h + sp.items
+        } else if s.finds(board) && item.task is .Some(own) {
+            if item.top > end + 0.01 { controls.gap_h(mut v, "skip$i", item.top - end - sp.items) }
+            card.away(mut v, "away$i", board.tasks[own], inner, item.h, t)
+            end = item.top + item.h + sp.items
         }
         if item.task is .Some(_) { row += 1u64 }
     }
@@ -575,7 +580,7 @@ priv fn list_of(mut v: ui.View<Msg>, s: State, board: model.BoardData, lane: Lan
     let style = v.style(ui.Style { pad: ui.Insets { left: sp.items + 1.0, right: sp.items + 1.0, top: 0.0, bottom: 0.0 } })
     v.col("list", ui.Box { w: .Fill, h: .Fixed(lane.inner), gap: sp.items, style }) { mut v =>
         if lane.column.count == 0u64 {
-            v.col("empty", ui.Box { w: .Fill, h: .Fixed(EMPTY_COLUMN + 2.0 * sp.surface_pad), align: .Center, justify: .Center }) { mut v =>
+            boxed(mut v, "empty", lane.w - 2.0 - 2.0 * sp.items, empty_column(sp), t.column, t) { mut v =>
                 controls.line(mut v, "text", "Nothing here.", 14.0, metrics.REGULAR, t.quiet, 20.0)
             }
         }
@@ -668,8 +673,16 @@ priv fn columns(mut v: ui.View<Msg>, s: State, board: model.BoardData, track: Tr
     }
 }
 
+/// A dashed box over `base` with its words in the middle.
+pub fn boxed(mut v: ui.View<Msg>, key: str, w: f32, h: f32, base: ui.Color, t: theme.Theme, body: |mut ui.View<Msg>| -> ()) {
+    v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
+        nf.page.drawing.frame(mut v, w, h, t.shape.surface_at(h), t.edge_on(base))
+        v.col("inside", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: t.space.group }) { mut v => body(mut v) }
+    }
+}
+
 priv fn nothing(mut v: ui.View<Msg>, t: theme.Theme, filtered: bool, room: f32) {
-    v.col("empty", ui.Box { w: .Fixed(room), h: .Hug, align: .Center, gap: t.space.group, style: v.style(ui.Style { pad: ui.Insets.all(t.space.surface_pad) }) }) { mut v =>
+    boxed(mut v, "empty", room, nothing_height(t.space, filtered), t.page, t) { mut v =>
         let words = if filtered { "No tasks match these filters." } else { "No tasks yet." }
         controls.line(mut v, "text", words, 14.0, metrics.REGULAR, t.quiet, 20.0)
         if filtered {
@@ -678,7 +691,7 @@ priv fn nothing(mut v: ui.View<Msg>, t: theme.Theme, filtered: bool, room: f32) 
     }
 }
 
-priv fn nothing_height(sp: theme.Space, filtered: bool) -> f32 { 2.0 * sp.surface_pad + 20.0 + (if filtered { sp.group + sp.control } else { 0.0 }) }
+priv fn nothing_height(sp: theme.Space, filtered: bool) -> f32 { 2.0 * (sp.surface_pad + 1.0) + 20.0 + (if filtered { sp.group + sp.control } else { 0.0 }) }
 
 /// How far under the page's top a view of Tasks starts.
 priv fn above(s: State, board: model.BoardData, stages: Vec<model.StageChoice>, inset: f32, sp: theme.Space, room: f32) -> f32 {

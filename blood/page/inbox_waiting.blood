@@ -267,15 +267,15 @@ priv fn centred(room: f32) -> Vec<str> {
 }
 
 priv fn nothing(mut v: ui.View<nf.page.Msg>, room: f32, t: nf.page.theme.Theme) {
-    let sp = t.space
-    let h = nothing_height(room, sp)
-    let style = nf.page.inbox_parts.panel(mut v, h, false, t)
-    let lines = centred(EMPTY_WORDS.min(room - 2.0 * (sp.surface_pad + 1.0)))
-    v.col("nothing", ui.Box { w: .Fixed(room), h: .Fixed(h), align: .Center, gap: sp.items, style }) { mut v =>
-        nf.page.controls.line(mut v, "title", nf.view.NOTHING_WAITING_TITLE, sp.title_small.size, SEMIBOLD, t.ink, sp.title_small.line)
-        v.col("words", ui.Box { w: .Hug, h: .Hug, align: .Center }) { mut v =>
-            for i in 0..lines.len() { nf.page.controls.line(mut v, "line$i", lines[i], TEXT.size, REGULAR, t.quiet, TEXT.line) }
-        }
+    let lines = centred(EMPTY_WORDS.min(room - 2.0 * (t.space.surface_pad + 1.0)))
+    nf.page.inbox_parts.outlined(mut v, "nothing", room, nothing_height(room, t.space), t.space.items, .Center, t) { mut v => nothing_words(mut v, lines, t) }
+}
+
+priv fn nothing_words(mut v: ui.View<nf.page.Msg>, lines: Vec<str>, t: nf.page.theme.Theme) {
+    let kind = t.space.title_small
+    nf.page.controls.line(mut v, "title", nf.view.NOTHING_WAITING_TITLE, kind.size, SEMIBOLD, t.ink, kind.line)
+    v.col("words", ui.Box { w: .Hug, h: .Hug, align: .Center }) { mut v =>
+        for i in 0..lines.len() { nf.page.controls.line(mut v, "line$i", lines[i], TEXT.size, REGULAR, t.quiet, TEXT.line) }
     }
 }
 

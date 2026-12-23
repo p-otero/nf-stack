@@ -362,7 +362,8 @@ test "every card is as high as it was planned" {
             for key in ["m1", "q4", "q2"] {
                 let card = section_at("TDW", "tdw").child(key)
                 let .Some(r) = d.w.rect_of(card) else { assert false; return }
-                let .Some(inner) = d.w.rect_of(card.child("content")) else { assert false; return }
+                let held = if key == "m1" { card.child("inside") } else { card }
+                let .Some(inner) = d.w.rect_of(held.child("content")) else { assert false; return }
                 let pad = nf.page.theme.Space.of(density is .Compact).surface_pad + 1.0
                 assert (inner.y + inner.h + pad - r.y - r.h).abs() < 0.6
                 bottom = r.y + r.h

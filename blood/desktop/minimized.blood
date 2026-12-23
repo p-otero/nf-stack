@@ -1,4 +1,5 @@
-/// Whether the window is minimized, where the board is not read. `ui.app` does not say.
+/// What Windows says that `ui.app` does not: whether the window is minimized, where the board is not read,
+/// and whether the person asked for less motion.
 namespace nf.desktop
 
 priv const WINDOW_CLASS: str = "BloodUiWindowClass"
@@ -7,6 +8,7 @@ pub shareable extern service Windows {
     priv fn next(parent: u64, after: u64, @ptr class: [u16], title: u64) -> u64 = "FindWindowExW";
     priv fn owner(window: u64, @ptr mut process: [u32]) -> u32 = "GetWindowThreadProcessId";
     priv fn iconic(window: u64) -> i32 = "IsIconic";
+    priv fn setting(which: u32, size: u32, @ptr mut on: [i32], flags: u32) -> i32 = "SystemParametersInfoW";
 }
 
 priv fn own_window(process: u32) -> u64 needs { Windows } {
@@ -22,3 +24,11 @@ priv fn own_window(process: u32) -> u64 needs { Windows } {
 }
 
 priv fn minimized(window: u64) -> bool needs { Windows } { window != 0u64 && Windows.iconic(window) != 0 }
+
+priv const ANIMATES: u32 = 0x1042u32
+
+/// The switch "Animation effects" of Windows is off.
+priv fn windows_calm() -> bool needs { Windows } {
+    let on: [i32; 1] = [1i32]
+    Windows.setting(ANIMATES, 0u32, mut on, 0u32) != 0 && on[0] == 0
+}

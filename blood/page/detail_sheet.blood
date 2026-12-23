@@ -30,6 +30,8 @@ pub enum What {
     Wait { ink: ui.Color, base: ui.Color }
     Avatar(nf.contracts.AttemptView)
     Box { fill: ui.Color, edge: Option<ui.Color>, wide: f32, radius: f32 }
+    /// A ring in dashes.
+    Dashes(ui.Color)
     Bar(Vec<(i64, ui.Color)>)
     Pill { text: str, tint: nf.page.theme.Tint }
     Press(Press)
@@ -424,6 +426,7 @@ priv fn face(mut v: ui.View<nf.page.Msg>, s: nf.page.State, p: Piece, t: nf.page
             v.rect("box", ui.Box { w: .Fixed(p.w), h: .Fixed(p.h), style: v.style(ui.Style { bg: .Some(fill), border_w: wide, border: edge, radius }) })
             v.decorative()
         }
+        .Dashes(ink) => nf.page.drawing.dashed_ring(mut v, p.w, 2.0, ink),
         .Bar(parts) => bar(mut v, parts, p.w, p.h, t),
         .Branch => nf.page.changes_line.draw(mut v, s, t, base, p.w),
         .Changes { narrow } => {

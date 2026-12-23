@@ -33,6 +33,22 @@ pub fn hidden(mut v: ui.View<nf.page.Msg>, key: str, text: str) {
     v.text_box(key, text, .Fixed(SPECK), .Fixed(1.0), style)
 }
 
+/// Too faint to see, and still text for a selection and for the browser's find.
+pub const FAINT: f32 = 0.001
+
+pub fn faint(ink: ui.Color) -> ui.Color { ui.Color { r: ink.r, g: ink.g, b: ink.b, a: FAINT } }
+
+/// The words of something that is not drawn, where they would be in its `w` by `h` box.
+pub fn away(mut v: ui.View<nf.page.Msg>, key: str, w: f32, h: f32, at: ui.canvas.Pt, lines: Vec<str>, line: f32, t: nf.page.theme.Theme) {
+    let style = v.style(ink_style(14.0, nf.page.metrics.REGULAR, faint(t.ink)))
+    v.col(key, ui.Box { w: .Fixed(w), h: .Fixed(h), pad: ui.Insets { left: at.x, right: 0.0, top: at.y, bottom: 0.0 } }) { mut v =>
+        for i in 0..lines.len() {
+            v.text_box("line$i", lines[i], .Fixed((w - at.x).max(1.0)), .Fixed(line), style)
+            v.decorative()
+        }
+    }
+}
+
 pub fn glyph(mut v: ui.View<nf.page.Msg>, key: str, mark: str, size: f32, ink: ui.Color) {
     let style = v.style(ink_style(size, nf.page.metrics.ICONS, ink))
     v.text_box(key, mark, .Fixed(size), .Fixed(size), style)

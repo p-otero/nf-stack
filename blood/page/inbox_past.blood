@@ -50,21 +50,22 @@ priv fn answer_height(title: str, lines: Vec<str>, room: f32) -> f32 {
     h
 }
 
-pub fn retry_id(section: ui.Id, message: str) -> ui.Id { section.child(message).child("content").child("delivery").child("again").child("line").child("button").child("hit") }
+pub fn retry_id(section: ui.Id, message: str) -> ui.Id { section.child(message).child("inside").child("content").child("delivery").child("again").child("line").child("button").child("hit") }
 
 /// The button of a message that did not arrive, when there is one.
 pub fn Sent.first(own: Sent, section: ui.Id) -> ui.Id { if own.retry { retry_id(section, own.message) } else { ui.Id.none() } }
 
 pub fn draw_sent(mut v: ui.View<nf.page.Msg>, own: Sent, g: nf.page.inbox_parts.Sight, t: nf.page.theme.Theme) {
     let sp = t.space
-    let style = nf.page.inbox_parts.panel(mut v, own.h, false, t)
-    v.col(own.message, ui.Box { w: .Fixed(own.room + 2.0 * (sp.surface_pad + 1.0)), h: .Fixed(own.h), gap: sp.group, style }) { mut v =>
-        prose(mut v, "title", own.title, t.ink, own.room)
-        v.col("content", ui.Box { w: .Fixed(own.room), h: .Hug, gap: sp.items }) { mut v =>
-            delivery(mut v, own, g, t)
-            if own.error is .Some(text) { prose(mut v, "error", text, t.tint(.Destructive).solid, own.room) }
-            for i in 0..own.answers.len() { answer(mut v, own, i, t) }
-        }
+    nf.page.inbox_parts.outlined(mut v, own.message, own.room + 2.0 * (sp.surface_pad + 1.0), own.h, sp.group, .Start, t) { mut v => sent_words(mut v, own, g, t) }
+}
+
+priv fn sent_words(mut v: ui.View<nf.page.Msg>, own: Sent, g: nf.page.inbox_parts.Sight, t: nf.page.theme.Theme) {
+    prose(mut v, "title", own.title, t.ink, own.room)
+    v.col("content", ui.Box { w: .Fixed(own.room), h: .Hug, gap: t.space.items }) { mut v =>
+        delivery(mut v, own, g, t)
+        if own.error is .Some(text) { prose(mut v, "error", text, t.tint(.Destructive).solid, own.room) }
+        for i in 0..own.answers.len() { answer(mut v, own, i, t) }
     }
 }
 
@@ -116,13 +117,14 @@ pub fn closed(s: nf.page.State, question: nf.contracts.QuestionView, w: f32, sp:
 
 pub fn draw_closed(mut v: ui.View<nf.page.Msg>, own: Closed, t: nf.page.theme.Theme) {
     let sp = t.space
-    let style = nf.page.inbox_parts.panel(mut v, own.h, false, t)
-    v.col(own.id, ui.Box { w: .Fixed(own.room + 2.0 * (sp.surface_pad + 1.0)), h: .Fixed(own.h), gap: sp.group, style }) { mut v =>
-        prose(mut v, "title", own.title, t.quiet, own.room)
-        v.col("content", ui.Box { w: .Fixed(own.room), h: .Hug, gap: sp.inline }) { mut v =>
-            prose(mut v, "why", own.view.why, t.quiet, own.room)
-            if own.view.unsent is .Some(text) { prose(mut v, "unsent", text, t.ink, own.room) }
-        }
+    nf.page.inbox_parts.outlined(mut v, own.id, own.room + 2.0 * (sp.surface_pad + 1.0), own.h, sp.group, .Start, t) { mut v => closed_words(mut v, own, t) }
+}
+
+priv fn closed_words(mut v: ui.View<nf.page.Msg>, own: Closed, t: nf.page.theme.Theme) {
+    prose(mut v, "title", own.title, t.quiet, own.room)
+    v.col("content", ui.Box { w: .Fixed(own.room), h: .Hug, gap: t.space.inline }) { mut v =>
+        prose(mut v, "why", own.view.why, t.quiet, own.room)
+        if own.view.unsent is .Some(text) { prose(mut v, "unsent", text, t.ink, own.room) }
     }
 }
 
@@ -149,7 +151,7 @@ pub fn entry(question: nf.contracts.QuestionView, now: i64, w: f32, sp: nf.page.
 /// Draws the entry as tall as its row.
 pub fn draw_entry(mut v: ui.View<nf.page.Msg>, key: str, own: Entry, h: f32, t: nf.page.theme.Theme) {
     let sp = t.space
-    let style = nf.page.inbox_parts.panel(mut v, h, true, t)
+    let style = nf.page.inbox_parts.panel(mut v, h, t)
     v.col(key, ui.Box { w: .Fixed(own.room + 2.0 * (sp.surface_pad + 1.0)), h: .Fixed(h), gap: sp.group, style }) { mut v =>
         prose(mut v, "title", own.title, t.ink, own.room)
         v.col("content", ui.Box { w: .Fixed(own.room), h: .Hug, gap: sp.inline }) { mut v =>

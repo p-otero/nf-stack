@@ -3,6 +3,7 @@ import { EV } from './abi.js'
 import { contrasted, onContrast } from './contrast.js'
 import { boardServer } from './server.js'
 import { address } from './address.js'
+import { onPaper } from './print.js'
 import { shapes } from './shapes.js'
 import { textLayer } from './text.js'
 import { touches } from './touch.js'
@@ -226,6 +227,7 @@ export async function openWindow(bytes, width, height, reduced) {
     relay()
   })
   onContrast(() => relay())
+  onPaper(() => relay())
   surface.addEventListener('pointermove', e => { if (e.isTrusted) pointer = e.pointerType === 'touch' ? [-16, -16] : [e.clientX, e.clientY] }, { capture: true })
   surface.addEventListener('pointerleave', () => { pointer = [-16, -16] })
   touches(surface, words.controls)

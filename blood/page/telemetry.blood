@@ -179,7 +179,7 @@ priv fn nothing(mut v: ui.View<nf.page.Msg>, s: nf.page.State, t: nf.page.theme.
     let own = Empty.of(s, sp, room)
     let (title, h) = (own.title, own.h)
     v.stack("empty", ui.Box { w: .Fixed(room), h: .Fixed(h) }) { mut v =>
-        nf.page.telemetry_marks.dashed(mut v, "edge", ui.Size { w: room, h }, t.shape.surface_at(h), t.edge)
+        nf.page.drawing.frame(mut v, room, h, t.shape.surface_at(h), t.edge)
         v.col("words", ui.Box { w: .Fill, h: .Fill, gap: sp.items, align: .Center, justify: .Center }) { mut v =>
             nf.page.controls.line(mut v, "title", "No telemetry yet", title.size, SEMIBOLD, t.ink, title.line)
             v.col("lines", ui.Box { w: .Fixed(own.inner), h: .Hug, align: .Center }) { mut v =>

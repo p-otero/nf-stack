@@ -69,6 +69,35 @@ const CASES = {
     assert((await top(page)) > 0 && (await page.evaluate("[...document.querySelectorAll('.area')].some(a => a.scrollLeft > 64)")), "the app scrolled both ways")
     await shot(page, "scrolled-to")
   },
+  "find a card that is not drawn": async (open) => {
+    const page = await open({ height: 480 })
+    const [ids, away] = await page.evaluate(`(() => {
+      const ids = wordsOf().map(node => node.textContent).filter(text => /^[A-Z]+-\\d+$/.test(text))
+      return [ids, ids.filter(id => !document.querySelector('[aria-label^="Open ' + id + ' "]'))]
+    })()`)
+    same(new Set(ids).size, ids.length, "each card is found once")
+    assert(away.length > 0, "some cards are not drawn", ids)
+    const wanted = away.at(-1)
+    await page.evaluate(`wordsOf().find(node => node.textContent === '${wanted}').scrollIntoView({ block: 'center', inline: 'center' })`)
+    await page.settle(400)
+    const card = await page.evaluate(`document.querySelector('[aria-label^="Open ${wanted} "]')?.getBoundingClientRect().toJSON()`)
+    assert(card && card.top < 480 && card.bottom > 0 && card.left < 1440, "it is drawn where the browser goes", { wanted, card })
+  },
+  "an empty field says the same on paper": async (open) => {
+    const page = await open()
+    await page.evaluate(`window.paperOf = () => {
+      const field = document.querySelector('#access input:placeholder-shown'), paper = document.getElementById('labels')
+      const box = field.getBoundingClientRect(), scale = paper.width / paper.getBoundingClientRect().width
+      return paper.getContext('2d').getImageData(box.left * scale, box.top * scale, box.width * scale, box.height * scale).data
+    }; window.blank = paperOf()`)
+    const changed = () => page.evaluate("(() => { const now = paperOf(); return blank.filter((own, i) => Math.abs(own - now[i]) > 40).length })()")
+    await page.evaluate("dispatchEvent(new Event('beforeprint'))")
+    const inked = await changed()
+    assert(inked > 100, "the words of the field are on the canvas", inked)
+    await page.evaluate("dispatchEvent(new Event('afterprint'))")
+    await page.settle(300)
+    same(await changed(), 0, "and leave it afterwards")
+  },
   "press, drag and scroll the app": async (open) => {
     const page = await open()
     await press(page, "Table")

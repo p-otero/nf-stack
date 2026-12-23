@@ -200,6 +200,7 @@ priv fn show(place: Place, line: Line) needs { Links, Registry, Windows, Zones, 
     choices.give(mut state)
     if option("--scheme") is .Some(name) { state.scheme = scheme_named(name) }
     state.system_dark = windows_dark(theme_key)
+    state.calm = windows_calm()
     state.linear = true
     let live = !(place is .Picture(_))
     if !live { state.freeze() }
@@ -223,6 +224,8 @@ priv fn show(place: Place, line: Line) needs { Links, Registry, Windows, Zones, 
             look_at = r.now_ns() + THEME_WAIT_MS * 1_000_000u64
             let dark = windows_dark(theme_key)
             if dark != state.system_dark { let _ = r.send(mut state, Win {}, .SystemDark(dark), nf.page.on) }
+            let calm = windows_calm()
+            if calm != state.calm { state.calm = calm; r.invalidate(Win {}) }
             if own_handle == 0u64 { own_handle = own_window(process) }
             feed.see(!minimized(own_handle))
         }

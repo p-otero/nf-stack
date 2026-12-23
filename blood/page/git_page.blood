@@ -81,8 +81,7 @@ pub fn empty(mut v: ui.View<nf.page.Msg>, title: str, text: str, t: nf.page.them
     let least = 2.0 * sp.surface_pad + 2.0 + sp.title_small.line + sp.items + lines.len().to_f32() * kind.line
     let h = free.max(least)
     v.stack("empty", ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
-        v.canvas("edge", ui.Size { w, h }) { mut c, _ => nf.page.drawing.dashed_frame(mut c, w, h, t.shape.surface_at(h), t.edge_on(t.page)) }
-        v.decorative()
+        nf.page.drawing.frame(mut v, w, h, t.shape.surface_at(h), t.edge_on(t.page))
         empty_words(mut v, title, text, lines, t, most)
     }
 }

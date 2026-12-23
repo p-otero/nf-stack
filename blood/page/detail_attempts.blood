@@ -45,6 +45,7 @@ pub fn timeline(mut out: nf.page.detail_sheet.Sheet, s: nf.page.State, task: nf.
 }
 
 priv fn marker(mut out: nf.page.detail_sheet.Sheet, attempt: nf.contracts.AttemptView, at: nf.page.detail_sheet.Slot, t: nf.page.theme.Theme, base: ui.Color) {
+    if attempt.status == .Unknown { out.add("${attempt.id}-dot", at.x, at.y + 4.0, DOT, DOT, .Dashes(t.quiet)); return }
     let info = t.tint(.Info).solid
     let (fill, edge): (ui.Color, ui.Color) = match attempt.status {
         .Dispatching => (base, info),

@@ -171,13 +171,16 @@ pub fn stacked(heights: Vec<f32>, gap: f32) -> f32 {
 }
 
 /// A card of the page: what still waits is raised, and what is over only has an edge.
-pub fn panel(mut v: ui.View<nf.page.Msg>, h: f32, raised: bool, t: nf.page.theme.Theme) -> ui.StyleId {
-    let round = t.shape.surface_at(h)
-    v.style(if raised {
-        ui.Style { bg: .Some(t.stat), border_w: 1.0, border: .Some(t.edge_on(t.stat)), radius: round, pad: ui.Insets.all(t.space.surface_pad + 1.0), ..t.raised() }
-    } else {
-        ui.Style { bg: .Some(t.page), border_w: 1.0, border: .Some(t.edge), radius: round, pad: ui.Insets.all(t.space.surface_pad + 1.0) }
-    })
+pub fn panel(mut v: ui.View<nf.page.Msg>, h: f32, t: nf.page.theme.Theme) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(t.stat), border_w: 1.0, border: .Some(t.edge_on(t.stat)), radius: t.shape.surface_at(h), pad: ui.Insets.all(t.space.surface_pad + 1.0), ..t.raised() })
+}
+
+/// The inside of a panel with a dashed edge and no fill.
+pub fn outlined(mut v: ui.View<nf.page.Msg>, key: str, w: f32, h: f32, gap: f32, align: ui.Align, t: nf.page.theme.Theme, body: |mut ui.View<nf.page.Msg>| -> ()) {
+    v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
+        nf.page.drawing.frame(mut v, w, h, t.shape.surface_at(h), t.edge)
+        v.col("inside", ui.Box { w: .Fill, h: .Fill, gap, align, pad: ui.Insets.all(t.space.surface_pad + 1.0) }) { mut v => body(mut v) }
+    }
 }
 
 /// `text` in at most `most` lines, the last one ending in an ellipsis when something is left.

@@ -101,6 +101,8 @@ pub enum Msg {
 pub struct State {
     /// The system asks for less motion.
     pub calm: bool = false
+    /// The browser finds words in the page, those of the cards out of view too.
+    pub findable: bool = false
     /// Whoever looks at it presses with a finger.
     pub touch: bool = false
     /// Whether there is a server behind the board. The picture of a board writes nothing and stays in its project.
@@ -164,6 +166,12 @@ pub fn State.dark(s: State) -> bool {
         .Dark => true,
     }
 }
+
+/// With more tasks than these the words of the cards out of view would slow every frame.
+pub const MOST_FOUND: u64 = 1000u64
+
+/// Whether the cards out of view leave their words for the browser to find.
+pub fn State.finds(s: State, board: model.BoardData) -> bool { s.findable && board.tasks.len() <= MOST_FOUND }
 
 pub fn State.theme(s: State) -> theme.Theme { theme.Theme { calm: s.calm, ..theme.Theme.of(s.dark(), theme.Space.of(s.density is .Compact).touched(s.touch), s.corners, s.linear) } }
 

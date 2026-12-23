@@ -224,6 +224,21 @@ test "the tree leads to a file, folds with the arrows and follows the diff" {
     assert b.w.rect_of(leaf_id("docs/new.md")) is .None
 }
 
+test "a very long line is copied whole, in pieces that touch" {
+    let text = "ñx".repeat(2100u64)
+    let b = Bench.open(700.0, 500.0, nf.page.diff.Source.of("v", "Changes", "diff --git a/a.txt b/a.txt\nnew file mode 100644\n--- /dev/null\n+++ b/a.txt\n@@ -0,0 +1 @@\n+$text\n"))
+    let row = line_id("line2").child("code0")
+    let read = ""
+    let from: u64 = 0u64
+    while from < text.len() {
+        let part = b.name(row.child("from$from"))
+        assert part != ""
+        read.push(part)
+        from += part.len()
+    }
+    assert read == text
+}
+
 test "long lines break at a space, and a long word anywhere" {
     let lines = "diff --git a/a.txt b/a.txt\nnew file mode 100644\n--- /dev/null\n+++ b/a.txt\n@@ -0,0 +1,2 @@\n+${"harbour ".repeat(30u64)}\n+${"x".repeat(200u64)}\n"
     let b = Bench.open(500.0, 500.0, nf.page.diff.Source.of("w", "Changes", lines))
