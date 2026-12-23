@@ -3,7 +3,7 @@ namespace nf.web
 struct State {
     model: nf.page.State
     surface: ui.web.Surface<nf.page.Msg>
-    text: TextFrame
+    text: nf.words.TextFrame
 }
 
 @export("open_surface")
@@ -11,7 +11,7 @@ pub fn open_surface(width: f32, height: f32, reduced: bool) -> u64 {
     std.hot.box_new<State>(State {
         model: nf.page.State.open(.Some("TDW"))
         surface: ui.web.Surface.open<nf.page.Msg>(width, height, reduced)
-        text: TextFrame {}
+        text: nf.words.TextFrame.empty()
     })
 }
 
@@ -213,7 +213,7 @@ pub fn gather_text(handle: u64, mut out: [u32]) -> bool {
 }
 
 @export("read_text_groups")
-pub fn read_text_groups(handle: u64, mut out: [TextGroup]) -> u32 {
+pub fn read_text_groups(handle: u64, mut out: [nf.words.TextGroup]) -> u32 {
     let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
     defer { std.hot.box_put<State>(handle, move s) }
     if out.len() < s.text.groups.len() { return 0u32 }
@@ -222,7 +222,7 @@ pub fn read_text_groups(handle: u64, mut out: [TextGroup]) -> u32 {
 }
 
 @export("read_text_items")
-pub fn read_text_items(handle: u64, mut out: [TextItem]) -> u32 {
+pub fn read_text_items(handle: u64, mut out: [nf.words.TextItem]) -> u32 {
     let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
     defer { std.hot.box_put<State>(handle, move s) }
     if out.len() < s.text.items.len() { return 0u32 }
