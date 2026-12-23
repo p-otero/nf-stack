@@ -56,6 +56,7 @@ priv fn gmt_label(offset: i64) -> str {
 priv fn two_digits(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
 
 /// The calendar day and the minute of it that clocks show.
+@derive(Copy)
 priv struct WallTime {
     date: std.time.Date,
     minute: i64,

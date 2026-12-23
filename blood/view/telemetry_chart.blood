@@ -1,0 +1,211 @@
+namespace nf.view
+
+@derive(std.Json, Eq, Show)
+pub struct CostRow {
+    pub key: str,
+    pub label: str,
+    pub full: str,
+    pub base: f64,
+    pub repair: f64,
+}
+
+/// What each strategy or model cost until accepted: series 0 is the base and 1 the repairs.
+@derive(std.Json, Eq, Show)
+pub struct CostChart {
+    pub rows: Vec<CostRow>,
+    pub chart: BarChart,
+}
+
+pub fn cost_chart(view: nf.contracts.TelemetryView, width: f64) -> CostChart {
+    let rows: Vec<CostRow> = [
+        CostRow {
+            key: row.entity.id.clone(),
+            label: short_label(row.entity.label),
+            full: row.entity.label.clone(),
+            base: row.metrics.costToAcceptance.base.value ?? 0.0,
+            repair: row.metrics.costToAcceptance.repair.value ?? 0.0,
+        } for row in chart_rows(view)
+    ]
+    let height = at_least((rows.len() * 26 + 48).to_f64(), 240.0)
+    let parts: Vec<Vec<f64>> = [[row.base, row.repair] for row in rows]
+    CostChart { chart: lying_bars(width, height, 120.0, parts, false, 4.0), rows }
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ScatterPoint {
+    pub key: str,
+    pub label: str,
+    pub cost: f64,
+    pub first_pass: f64,
+    pub tasks: i64,
+    pub color: Option<i64>,
+    pub x: f64,
+    pub y: f64,
+    pub radius: f64,
+    /// The side of the provider's logo in the middle.
+    pub logo: f64,
+}
+
+/// The cost of an accepted task against how often it was accepted at once.
+@derive(std.Json, Eq, Show)
+pub struct ScatterChart {
+    pub width: f64,
+    pub height: f64,
+    pub plot: Rect,
+    pub cost_ticks: Vec<Tick>,
+    pub rate_ticks: Vec<Tick>,
+    pub points: Vec<ScatterPoint>,
+}
+
+priv const LEAST_AREA: f64 = 90.0
+priv const MOST_AREA: f64 = 520.0
+
+pub fn scatter_chart(view: nf.contracts.TelemetryView, box: f64) -> ScatterChart {
+    let width = whole(box)
+    let height: f64 = 320.0
+    let plot = plot_of(width, height, Margin { top: 16.0, right: 24.0, bottom: 16.0, left: 4.0 }, 48.0)
+    let points: Vec<ScatterPoint> = []
+    let most_cost: f64 = 0.0
+    let most_tasks: i64 = 0
+    for row in chart_rows(view) {
+        let .Some(cost) = row.metrics.costPerAcceptedTask.value else { continue }
+        let .Some(first_pass) = first_pass_rate(row.metrics.firstPass) else { continue }
+        most_cost = at_least(cost, most_cost)
+        most_tasks = max_i64(row.metrics.tasks, most_tasks)
+        points.push(
+            ScatterPoint {
+                key: row.entity.id.clone(),
+                label: row.entity.label.clone(),
+                cost,
+                first_pass,
+                tasks: row.metrics.tasks,
+                color: row.entity.color,
+                x: 0.0,
+                y: 0.0,
+                radius: 0.0,
+                logo: 0.0,
+            },
+        )
+    }
+    let costs = nice_ticks(most_cost)
+    let top = costs[costs.len() - 1]
+    let floor = plot.y + plot.height
+    for point in mut points {
+        let area = between(point.tasks.to_f64(), most_tasks.to_f64(), LEAST_AREA, MOST_AREA)
+        let radius = (area / std.f64.PI).sqrt()
+        point.x = between(point.cost, top, plot.x, plot.x + plot.width)
+        point.y = between(point.first_pass, 1.0, floor, plot.y)
+        point.radius = radius
+        point.logo = at_most(at_least(radius * 1.5, 9.0), 14.0)
+    }
+    ScatterChart {
+        width,
+        height,
+        plot,
+        cost_ticks: ticks_of(costs, plot.x, plot.x + plot.width, false),
+        rate_ticks: ticks_of(share_ticks(), floor, plot.y, true),
+        points,
+    }
+}
+
+priv fn task_count(tasks: i64) -> str { if tasks == 1 { "1 task" } else { "$tasks tasks" } }
+
+/// The three lines under a point's name.
+pub fn scatter_tooltip(point: ScatterPoint) -> Vec<str> {
+    [
+        "${format_cost(point.cost)} per accepted task",
+        "${format_percent(point.first_pass)} accepted first pass",
+        task_count(point.tasks),
+    ]
+}
+
+pub fn scatter_title(point: ScatterPoint) -> str {
+    "${point.label}: ${format_cost(point.cost)} per accepted task, ${format_percent(point.first_pass)} first pass, ${task_count(point.tasks)}"
+}
+
+@derive(std.Json, Eq, Copy, Show)
+pub enum CacheGrouping {
+    @std.Json(rename: "contexts") Contexts,
+    @std.Json(rename: "models") Models,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct CacheRow {
+    pub key: str,
+    pub label: str,
+    pub share: f64,
+    pub color: i64,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct CacheChart {
+    pub rows: Vec<CacheRow>,
+    pub chart: BarChart,
+}
+
+/// How much of the input was read from the cache, by kind of context or by model.
+pub fn cache_chart(view: nf.contracts.TelemetryView, by: CacheGrouping, width: f64) -> CacheChart {
+    let rows: Vec<CacheRow> = []
+    if by == .Contexts {
+        for i in 0..view.cache.contexts.len() {
+            let context = view.cache.contexts[i]
+            let name = context.mode.text()
+            rows.push(CacheRow { key: name.clone(), label: name, share: context.cacheShare ?? 0.0, color: cache_color(i) })
+        }
+    } else {
+        for i in 0..view.cache.models.len() {
+            let model = view.cache.models[i]
+            rows.push(
+                CacheRow {
+                    key: model.id.clone(),
+                    label: short_label(model.id, 26),
+                    share: model.cacheShare ?? 0.0,
+                    color: cache_color(i),
+                },
+            )
+        }
+    }
+    let height = at_least((rows.len() * 28 + 40).to_f64(), 160.0)
+    let parts: Vec<Vec<f64>> = [[row.share] for row in rows]
+    CacheChart { chart: lying_bars(width, height, 132.0, parts, true, 0.0), rows }
+}
+
+@derive(std.Json, Eq, Show)
+pub struct DailyRow {
+    pub date: str,
+    pub label: str,
+    pub workers: f64,
+    pub coordination: f64,
+}
+
+/// What each day cost: series 0 is the workers and 1 the coordination.
+@derive(std.Json, Eq, Show)
+pub struct DailyChart {
+    pub rows: Vec<DailyRow>,
+    pub chart: BarChart,
+    /// `workers $1.20`, `coordination $0.30` and `total $1.50`.
+    pub legend: Vec<str>,
+}
+
+pub fn daily_chart(view: nf.contracts.TelemetryView, width: f64, viewer: Zone) -> DailyChart {
+    let rows: Vec<DailyRow> = [
+        DailyRow {
+            date: day.date.clone(),
+            label: format_day(day.date, viewer),
+            workers: day.workers.value ?? 0.0,
+            coordination: day.coordination.value ?? 0.0,
+        } for day in view.daily
+    ]
+    let workers = sum_of([row.workers for row in rows])
+    let coordination = sum_of([row.coordination for row in rows])
+    let parts: Vec<Vec<f64>> = [[row.workers, row.coordination] for row in rows]
+    DailyChart {
+        chart: standing_bars(width, 256.0, 72.0, parts, 4.0),
+        legend: [
+            "workers ${format_cost(workers)}",
+            "coordination ${format_cost(coordination)}",
+            "total ${format_cost(workers + coordination)}",
+        ],
+        rows,
+    }
+}

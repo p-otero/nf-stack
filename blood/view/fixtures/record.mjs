@@ -1,11 +1,14 @@
 // Writes a test file of this package from the answers of the React board's own functions.
 // Run from the repository root: bun blood/view/fixtures/record.mjs text telemetry …
-import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 
 const board = resolve("packages/board/src");
+/** Inside the board, so that what is built finds the board's own packages. */
+const cache = resolve("packages/board/node_modules/.nf-view");
 const fixtures = resolve("blood/view/fixtures");
 
 /** Functions the board keeps to one file, which the recorders need. */
@@ -23,23 +26,30 @@ const expose = {
       };
     });
     build.onResolve({ filter: /^@\// }, ({ path }) => ({ path: Bun.resolveSync(join(board, path.slice(2)), board) }));
+    build.onResolve({ filter: /^@nf\// }, ({ path }) => ({ path: Bun.resolveSync(path, board) }));
     build.onResolve({ filter: /\.css$/ }, () => ({ path: "css", external: true }));
   },
 };
 
 export async function run(file, args = []) {
-  const out = mkdtempSync(join(tmpdir(), "nf-view-"));
+  mkdirSync(cache, { recursive: true });
+  const out = mkdtempSync(join(cache, "build-"));
   try {
-    const built = await Bun.build({ entrypoints: [join(fixtures, file)], target: "node", outdir: out, plugins: [expose] });
+    const built = await Bun.build({ entrypoints: [join(fixtures, file), join(fixtures, "dom.mjs")], target: "node", outdir: out, packages: "external", plugins: [expose] });
     if (!built.success) throw new Error(built.logs.join("\n"));
-    const { status } = spawnSync("node", [built.outputs[0].path, ...args], {
+    const [script, dom] = built.outputs.map(({ path }) => path);
+    const node = spawn("node", ["--import", pathToFileURL(dom).href, script, ...args], {
       stdio: "inherit",
-      env: { ...process.env, TZ: "Europe/Madrid", NODE_ENV: "production" },
+      env: { ...process.env, TZ: "Europe/Madrid", NODE_ENV: "development" },
     });
+    const [status] = await once(node, "exit");
     if (status !== 0) throw new Error(`${file}: node ended with ${status}`);
   } finally {
     rmSync(out, { recursive: true });
   }
 }
 
-if (import.meta.main) for (const name of process.argv.slice(2)) await run(`record-${name}.mjs`);
+if (import.meta.main) {
+  const runs = await Promise.allSettled(process.argv.slice(2).map((name) => run(`record-${name}.mjs`)));
+  for (const { reason } of runs) if (reason) throw reason;
+}

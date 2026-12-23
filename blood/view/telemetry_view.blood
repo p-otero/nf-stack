@@ -1,0 +1,240 @@
+namespace nf.view
+
+/// The mark beside a rate that comes from few tasks.
+@derive(std.Json, Eq, Show)
+pub struct SampleBadge {
+    pub text: str,
+    pub hint: str,
+    pub level: SampleLevel,
+}
+
+pub fn sample_badge(n: i64) -> Option<SampleBadge> {
+    if n <= 0 { return .None }
+    let .Some(level) = sample_level(n) else { return .None }
+    let (limit, word) = if level == .Indicative { (SAMPLE_INDICATIVE, "indicative") } else { (SAMPLE_LOW, "low") }
+    .Some(SampleBadge { text: "n $n", hint: "$n of fewer than $limit: the rate is $word", level })
+}
+
+/// One figure of the top row, with what it is made of under it.
+@derive(std.Json, Eq, Show)
+pub struct StatCard {
+    pub label: str,
+    pub value: str,
+    pub hint: str,
+}
+
+pub fn telemetry_stats(view: nf.contracts.TelemetryView) -> Vec<StatCard> {
+    let totals = view.totals.metrics
+    let cost_parts: Vec<str> = []
+    if view.totals.coordination.cost.value is .Some(_) {
+        cost_parts.push("+ coordination ${cost_text(view.totals.coordination.cost).text}")
+    }
+    if totals.costToAcceptance.median.value is .Some(median) { cost_parts.push("median ${format_cost(median)}") }
+    let events = view.unpriced.events
+    [
+        StatCard { label: "Tasks", value: format_count(totals.tasks), hint: "${totals.n} with a first-pass verdict" },
+        StatCard {
+            label: "Accepted first pass",
+            value: first_pass_text(totals.firstPass),
+            hint: "${totals.firstPass.accepted} of ${totals.firstPass.total} accepted",
+        },
+        StatCard {
+            label: "Cost to acceptance",
+            value: cost_text(totals.costToAcceptance.cost).text,
+            hint: if cost_parts.len() == 0 { "no recorded cost" } else { std.text.join(cost_parts, " · ") },
+        },
+        StatCard {
+            label: "Tokens",
+            value: tokens_text(totals.tokens).text,
+            hint: if events == 0 {
+                "${totals.spawns} spawns, ${totals.repairs} repairs"
+            } else {
+                "$events event${if events == 1 { "" } else { "s" }} without a price"
+            },
+        },
+    ]
+}
+
+/// A part of a total as a bar: `width` is the percentage that is filled.
+@derive(std.Json, Eq, Show)
+pub struct ShareText {
+    pub text: str,
+    pub title: str,
+    pub width: f64,
+}
+
+pub fn share_text(value: Option<f64>, label: str) -> ShareText {
+    let .Some(part) = value else { return ShareText { text: UNKNOWN_TEXT, title: "$label: no data", width: 0.0 } }
+    let share = at_most(at_least(part, 0.0), 1.0)
+    let digits = nf.domain.to_fixed(share * 100.0, if share < 0.01 { 1 } else { 0 })
+    ShareText { text: "$digits%", title: "$label: $digits%", width: std.num.parse_f64(digits) ?? 0.0 }
+}
+
+@derive(std.Json, Eq, Show)
+pub struct TelemetryTableRow {
+    pub key: str,
+    pub label: str,
+    pub kind: nf.contracts.TelemetryEntityKind,
+    pub color: Option<i64>,
+    pub tasks: str,
+    pub first_pass: str,
+    pub sample: Option<SampleBadge>,
+    pub cost: QuantityText,
+    pub repairs: str,
+    pub tokens: QuantityText,
+    pub cache: str,
+    pub cache_title: str,
+    pub spawns: str,
+    pub share: ShareText,
+}
+
+@derive(std.Json, Eq, Copy, Show)
+pub enum TelemetryColumn {
+    @std.Json(rename: "entity") Entity,
+    @std.Json(rename: "tasks") Tasks,
+    @std.Json(rename: "firstPass") FirstPass,
+    @std.Json(rename: "cost") Cost,
+    @std.Json(rename: "repairs") Repairs,
+    @std.Json(rename: "tokens") Tokens,
+    @std.Json(rename: "cache") Cache,
+    @std.Json(rename: "spawns") Spawns,
+    @std.Json(rename: "share") Share,
+}
+
+pub fn TelemetryColumn.title(column: TelemetryColumn) -> str {
+    match column {
+        .Entity => "Entity",
+        .Tasks => "Tasks",
+        .FirstPass => "First pass",
+        .Cost => "Cost",
+        .Repairs => "Repairs",
+        .Tokens => "Tokens",
+        .Cache => "Cache",
+        .Spawns => "Spawns",
+        .Share => "Cost share",
+    }
+}
+
+priv fn column_value(row: nf.contracts.TelemetryRow, column: TelemetryColumn) -> SortValue {
+    let metrics = row.metrics
+    match column {
+        .Entity => .Text(row.entity.label.clone()),
+        .Tasks => .Number(metrics.tasks.to_f64()),
+        .FirstPass => SortValue.of(first_pass_rate(metrics.firstPass)),
+        .Cost => SortValue.of(metrics.costToAcceptance.cost.value),
+        .Repairs => .Number(metrics.repairs.to_f64()),
+        .Tokens => SortValue.of(metrics.tokens.value),
+        .Cache => SortValue.of(metrics.cacheShare),
+        .Spawns => .Number(metrics.spawns.to_f64()),
+        .Share => SortValue.of(row.share.cost),
+    }
+}
+
+priv fn table_row(row: nf.contracts.TelemetryRow) -> TelemetryTableRow {
+    let metrics = row.metrics
+    TelemetryTableRow {
+        key: row.entity.id.clone(),
+        label: row.entity.label.clone(),
+        kind: row.entity.kind,
+        color: row.entity.color,
+        tasks: "${metrics.tasks}",
+        first_pass: first_pass_text(metrics.firstPass),
+        sample: if row.entity.kind == .Coordination { .None } else { sample_badge(metrics.n) },
+        cost: cost_text(metrics.costToAcceptance.cost),
+        repairs: "${metrics.repairs}",
+        tokens: tokens_text(metrics.tokens),
+        cache: if metrics.cacheShare is .Some(share) { format_percent(share) } else { UNKNOWN_TEXT },
+        cache_title: if metrics.cacheRead.value is .Some(read) {
+            "${format_compact(read)} cached input tokens"
+        } else {
+            "no cached input"
+        },
+        spawns: "${metrics.spawns}",
+        share: share_text(row.share.cost, "cost share"),
+    }
+}
+
+/// The rows of the table in the order of a column. The board starts with the cost, descending.
+pub fn telemetry_table(
+    view: nf.contracts.TelemetryView,
+    column: TelemetryColumn = .Cost,
+    direction: SortDirection = .Descending,
+) -> Vec<TelemetryTableRow> {
+    let order = sorted_order([column_value(row, column) for row in view.rows], direction)
+    [table_row(view.rows[i]) for i in order]
+}
+
+/// The cost of a kind of context, with its bar as percentages of the widest one.
+@derive(std.Json, Eq, Show)
+pub struct ContextCost {
+    pub mode: str,
+    pub counts: str,
+    pub base_width: f64,
+    pub repair_width: f64,
+    pub cost: str,
+    pub first_pass: str,
+    pub sample: Option<SampleBadge>,
+}
+
+pub fn context_costs(view: nf.contracts.TelemetryView) -> Vec<ContextCost> {
+    let widest: f64 = 0.0
+    for context in view.cache.contexts { widest = at_least(context.costPerAcceptedTask.value ?? 0.0, widest) }
+    [context_cost(context, widest) for context in view.cache.contexts]
+}
+
+priv fn context_cost(context: nf.contracts.TelemetryCacheContext, widest: f64) -> ContextCost {
+    let base = context.costToAcceptance.base.value ?? 0.0
+    let repair = context.costToAcceptance.repair.value ?? 0.0
+    let total = base + repair
+    let width = if widest == 0.0 { 0.0 } else { total / widest * 100.0 }
+    let base_width = if total == 0.0 { 0.0 } else { width * (base / total * 100.0) / 100.0 }
+    let each = if context.costPerAcceptedTask.value is .Some(cost) { "${format_cost(cost)} per accepted" } else { UNKNOWN_TEXT }
+    ContextCost {
+        mode: context.mode.text(),
+        counts: "${task_count(context.tasks)} · ${context.attempts.newWork} new · ${context.attempts.repair} repairs",
+        base_width,
+        repair_width: width - base_width,
+        cost: "$each · repairs ${format_cost(repair)}",
+        first_pass: first_pass_text(context.firstPass),
+        sample: sample_badge(context.n),
+    }
+}
+
+/// The badge of the cache card and, when some tokens had no price, the note beside it.
+pub fn cache_savings(view: nf.contracts.TelemetryView) -> (str, Option<str>) {
+    let saved = "saved ${cost_text(view.cache.totals.savings).text}"
+    if view.cache.totals.unpriced is .Some(tokens) {
+        return (saved, .Some("${format_compact(tokens.to_f64())} cached tokens without both rates"))
+    }
+    (saved, .None)
+}
+
+/// The sentence under `Cost to acceptance`.
+pub fn cost_description(view: nf.contracts.TelemetryView, entity: str, viewer: Zone) -> str {
+    let from = format_date(view.range.from, viewer)
+    let to = format_date(view.range.to, viewer)
+    "Base and repairs per $entity, from $from to $to. The coordinator's own turns stay out."
+}
+
+/// What the sync bar says, and whether its button is busy.
+@derive(std.Json, Eq, Show)
+pub struct SyncText {
+    pub text: str,
+    pub busy: bool,
+    pub error: Option<str>,
+}
+
+/// `pending` is a pass this page asked for and `failure` why the last one it asked for failed.
+pub fn sync_text(sync: nf.contracts.SyncView, pending: bool, failure: Option<str>, now: i64) -> SyncText {
+    let busy = pending || sync.running
+    let text = if busy {
+        "Syncing…"
+    } else if sync.skipped is .Some(reason) {
+        reason.clone()
+    } else if sync.lastRunAt is .Some(at) {
+        "Last synced ${format_ago(at, now)}"
+    } else {
+        "Not synced yet"
+    }
+    SyncText { text, busy, error: if failure is .Some(reason) { .Some(reason.clone()) } else { sync.error.clone() } }
+}

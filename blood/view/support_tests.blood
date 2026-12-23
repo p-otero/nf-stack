@@ -1,8 +1,17 @@
 namespace nf.view
 
-/// Nothing when both agree, or a line that says what was found.
+/// Nothing when both agree, or where they part. A failed test only prints the start of a text.
 priv fn differs(what: str, found: str, wanted: str) -> str {
-    if found == wanted { "" } else { "\n[$what]\n  found  $found\n  wanted $wanted" }
+    if found == wanted { return "" }
+    let at: u64 = 0
+    while at < found.len() && at < wanted.len() && found.byte(at) == wanted.byte(at) { at += 1 }
+    "\n[${around(what, 0, 45)}]\n  found  ${around(found, at, 50)}\n  wanted ${around(wanted, at, 50)}"
+}
+
+priv fn around(text: str, at: u64, size: u64) -> str {
+    let from = std.text.floor_char_boundary(text, if at < 12 { 0 } else { at - 12 })
+    let to = std.text.floor_char_boundary(text, if from + size > text.len() { text.len() } else { from + size })
+    "${text[from..to]}"
 }
 
 priv fn read<T: std.Json>(json: str) -> T {
@@ -10,3 +19,9 @@ priv fn read<T: std.Json>(json: str) -> T {
 }
 
 priv fn json<T: std.Json>(value: T) -> str { nf.contracts.encode(value) }
+
+/// A JSON list of values already written as JSON.
+priv fn items(values: Vec<str>) -> str { "[${std.text.join(values, ",")}]" }
+
+/// A length to a hundredth, as the recordings round it.
+priv fn near(x: f64) -> str { json((x * 100.0 + 0.5).floor() / 100.0) }
