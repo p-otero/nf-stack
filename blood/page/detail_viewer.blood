@@ -1,0 +1,127 @@
+/// The pictures of an attempt, one at a time and as large as the window lets them.
+namespace nf.page.detail_viewer
+
+priv const SMALL: nf.page.theme.Type = nf.page.theme.SMALL
+priv const REGULAR: u8 = nf.page.metrics.REGULAR
+/// The shape a picture takes until its own is known.
+priv const SHAPE: f32 = 0.75
+
+/// The viewer measured: its box, and what is left in it for the picture.
+@derive(Copy)
+priv struct Plan {
+    w: f32
+    h: f32
+    inner: f32
+    head: f32
+    foot: f32
+    stage: f32
+    words: f32
+}
+
+priv fn plan(own: nf.contracts.AttachmentView, w: f32, h: f32, sp: nf.page.theme.Space) -> Plan {
+    let wide = nf.page.dialog.WIDEST.min(w - 2.0 * sp.floating_offset)
+    let tall = h - 2.0 * sp.floating_offset
+    let inner = wide - 2.0
+    let head = sp.control + 2.0 * sp.item_pad_y + 1.0
+    let words = inner - 2.0 * sp.item_pad_x
+    let foot = if own.alt == "" || own.alt == own.name { 0.0 } else { nf.page.prose.height(own.alt, sp.body_small, REGULAR, words) + 2.0 * sp.item_pad_y + 1.0 }
+    Plan { w: wide, h: tall, inner, head, foot, stage: (tall - 2.0 - head - foot).max(1.0), words }
+}
+
+pub fn draw(mut v: ui.View<nf.page.Msg>, s: nf.page.State, task: nf.contracts.TaskView, viewer: nf.page.detail.Viewer, t: nf.page.theme.Theme) {
+    let list = nf.page.detail_files.pictures(task, viewer.attempt)
+    if viewer.at >= list.len() { return }
+    let own = list[viewer.at].clone()
+    let (w, h) = (v.width(), v.height())
+    let p = plan(own, w, h, t.space)
+    nf.page.detail_frame.veil(mut v, "viewer", t.scrim)
+    v.stack("viewer", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        nf.page.at(mut v, ((w - p.w) / 2.0).round(), ((h - p.h) / 2.0).round()) { mut v => box(mut v, s, own, viewer, list.len(), p, t) }
+    }
+}
+
+priv fn box(mut v: ui.View<nf.page.Msg>, s: nf.page.State, own: nf.contracts.AttachmentView, viewer: nf.page.detail.Viewer, count: u64, p: Plan, t: nf.page.theme.Theme) {
+    let base = t.dialog
+    let edge = t.edge_on(base)
+    let style = v.style(ui.Style {
+        overlay: true, blocks_input: true, bg: .Some(base), border_w: 1.0, border: .Some(t.floating_edge()), radius: t.shape.floating_at(p.h)
+        pad: ui.Insets.all(1.0), shadow_blur: 40.0, shadow_dy: 16.0, shadow_alpha: 0.24, clip_children: true
+    })
+    v.col("box", ui.Box { w: .Fixed(p.w), h: .Fixed(p.h), style }) { mut v =>
+        v.describe_dialog()
+        v.key(.Left, ui.Mods {}, .Detail(.Step(-1)))
+        v.key(.Right, ui.Mods {}, .Detail(.Step(1)))
+        head(mut v, own, viewer, count, p, t)
+        line(mut v, "head-edge", p.inner, edge)
+        stage(mut v, s, own, viewer, count, p, t)
+        if p.foot > 0.0 {
+            line(mut v, "foot-edge", p.inner, edge)
+            let sp = t.space
+            v.col("caption", ui.Box { w: .Fixed(p.inner), h: .Hug, pad: ui.Insets { left: sp.item_pad_x, right: 0.0, top: sp.item_pad_y, bottom: sp.item_pad_y } }) { mut v =>
+                nf.page.prose.draw(mut v, "text", own.alt, sp.body_small, REGULAR, t.quiet, p.words)
+            }
+        }
+    }
+}
+
+priv fn line(mut v: ui.View<nf.page.Msg>, key: str, w: f32, fill: ui.Color) {
+    v.rect(key, ui.Box { w: .Fixed(w), h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(fill) }) })
+    v.decorative()
+}
+
+priv fn head(mut v: ui.View<nf.page.Msg>, own: nf.contracts.AttachmentView, viewer: nf.page.detail.Viewer, count: u64, p: Plan, t: nf.page.theme.Theme) {
+    let sp = t.space
+    let base = t.dialog
+    let side = sp.control
+    let score = if count > 1u64 { "${viewer.at + 1u64} / $count" } else { "" }
+    let after = if score == "" { 0.0 } else { sp.items + nf.page.metrics.width(score, SMALL.size, REGULAR) }
+    let room = p.inner - 2.0 * sp.item_pad_x - 3.0 * (side + sp.items) - after
+    v.row("head", ui.Box { w: .Fixed(p.inner), h: .Fixed(p.head - 1.0), gap: sp.items, align: .Center, pad: ui.Insets { left: sp.item_pad_x, right: sp.item_pad_x, top: 0.0, bottom: 0.0 } }) { mut v =>
+        v.row("title", ui.Box { w: .Fixed(room), h: .Fixed(sp.title_small.line) }) { mut v =>
+            let text = nf.page.metrics.fit(own.name, sp.title_small.size, nf.page.metrics.SEMIBOLD, room)
+            nf.page.controls.line(mut v, "heading", text, sp.title_small.size, nf.page.metrics.SEMIBOLD, t.ink, sp.title_small.line)
+        }
+        if score != "" { nf.page.controls.line(mut v, "counter", score, SMALL.size, REGULAR, t.quiet, SMALL.line) }
+        let round = t.shape.control_at(side)
+        let plain = nf.page.controls.Skin.ghost(t, base, round)
+        let (skin, ink) = if viewer.actual { (nf.page.controls.Skin { fill: t.primary, hover: t.primary, radius: round }, t.primary_ink) } else { (plain, t.ink) }
+        nf.page.controls.icon_button(mut v, "zoom", "Actual size", nf.page.icon.ZOOM_IN, side, ink, skin, .Detail(.Zoom), ui.SELECTABLE | (if viewer.actual { ui.SELECTED } else { 0u8 }))
+        nf.page.controls.icon_button(mut v, "original", "Open original", nf.page.icon.EXTERNAL_LINK, side, t.ink, plain, .Link("${own.href ?? own.src}"))
+        nf.page.controls.icon_button(mut v, "close", "Close viewer", nf.page.icon.X, side, t.ink, plain, .Close)
+    }
+}
+
+priv fn stage(mut v: ui.View<nf.page.Msg>, s: nf.page.State, own: nf.contracts.AttachmentView, viewer: nf.page.detail.Viewer, count: u64, p: Plan, t: nf.page.theme.Theme) {
+    let sp = t.space
+    let source = nf.page.detail_files.source_of(own, t.dark, false)
+    let (room_w, room_h) = (p.inner - 2.0 * sp.group, (p.stage - 2.0 * sp.group).max(1.0))
+    let known = nf.page.detail_files.size_of(s, source)
+    let (own_w, own_h) = known ?? (room_w, room_w * SHAPE)
+    let scale = if viewer.actual && known is .Some(_) { 1.0 } else { (room_w / own_w).min(room_h / own_h).min(1.0) }
+    let (w, h) = (own_w * scale, own_h * scale)
+    let ground = nf.page.theme.over(t.dialog, t.muted, 0.6)
+    let area = nf.page.scroller.Area { name: nf.page.detail.VIEWER, label: "${own.name}", w: p.inner, h: p.stage, inner_w: p.inner.max(w + 2.0 * sp.group), inner_h: p.stage.max(h + 2.0 * sp.group) }
+    v.stack("stage", ui.Box { w: .Fixed(p.inner), h: .Fixed(p.stage), style: v.style(ui.Style { bg: .Some(ground) }) }) { mut v =>
+        nf.page.scroller.draw(mut v, s, area, t) { mut v => centred(mut v, area, source, own.alt, w, h, t.shape.control_at(h)) }
+        if viewer.at > 0u64 { arrow(mut v, "previous", sp.group, -1, viewer.at == 1u64, p, t) }
+        if viewer.at + 1u64 < count { arrow(mut v, "next", p.inner - sp.group - sp.control, 1, viewer.at + 2u64 == count, p, t) }
+    }
+}
+
+priv fn centred(mut v: ui.View<nf.page.Msg>, area: nf.page.scroller.Area, source: str, alt: str, w: f32, h: f32, radius: f32) {
+    v.row("middle", ui.Box { w: .Fixed(area.inner_w), h: .Fixed(area.inner_h), align: .Center, justify: .Center }) { mut v =>
+        nf.page.drawing.picture(mut v, "picture", source, ui.Size { w, h }, alt, radius)
+    }
+}
+
+/// A round button over the picture. At the last picture it goes away, and the other one takes the keyboard.
+priv fn arrow(mut v: ui.View<nf.page.Msg>, key: str, x: f32, by: i64, last: bool, p: Plan, t: nf.page.theme.Theme) {
+    let side = t.space.control
+    let (name, mark, other): (str, str, str) = if by < 0 { ("Previous image", nf.page.icon.CHEVRON_LEFT, "next") } else { ("Next image", nf.page.icon.CHEVRON_RIGHT, "previous") }
+    let steps: Vec<nf.page.Msg> = [.Detail(.Step(by))]
+    if last { steps.push(.Focus(nf.page.detail.viewer_id().child("stage").child("$other-place").child(other).child("hit"))) }
+    v.col("$key-place", ui.Box { w: .Fixed(x + side), h: .Fixed((p.stage + side) / 2.0), pad: ui.Insets { left: x, right: 0.0, top: (p.stage - side) / 2.0, bottom: 0.0 } }) { mut v =>
+        let skin = nf.page.controls.Skin.outline(t, t.popover, nf.page.theme.circle(side))
+        nf.page.controls.icon_button(mut v, key, name, mark, side, t.ink, skin, .All(move steps))
+    }
+}

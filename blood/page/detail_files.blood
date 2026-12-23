@@ -1,0 +1,224 @@
+/// What proves a task: its attachments, the viewer of its pictures, and the person's verdict on them.
+namespace nf.page.detail_files
+
+priv const TEXT: nf.page.theme.Type = nf.page.theme.TEXT
+priv const REGULAR: u8 = nf.page.metrics.REGULAR
+priv const MEDIUM: u8 = nf.page.metrics.MEDIUM
+priv const MONO: u8 = nf.page.metrics.MONO
+
+/// How large a picture is, as the host that loaded it says.
+@derive(Eq, Show)
+pub struct Size {
+    pub source: str
+    pub w: f32
+    pub h: f32
+}
+
+/// The picture's file for these colours; `small` asks for its thumbnail.
+pub fn source_of(own: nf.contracts.AttachmentView, dark: bool, small: bool) -> str {
+    let light = if small && own.thumbnail is .Some(thumb) { thumb.clone() } else { own.src.clone() }
+    if !dark { return light }
+    if small && own.thumbnailDark is .Some(thumb) { return thumb.clone() }
+    if own.srcDark is .Some(source) { source.clone() } else { light }
+}
+
+pub fn size_of(s: nf.page.State, source: str) -> Option<(f32, f32)> {
+    for own in s.detail.sizes { if own.source == source && own.w > 0.0 && own.h > 0.0 { return .Some((own.w, own.h)) } }
+    .None
+}
+
+/// A picture that fills `w` by `h` and gives up what is left over, over a quiet ground until it is
+/// there. While nobody has said how large it is, it takes the shape of its frame.
+pub fn picture(mut v: ui.View<nf.page.Msg>, source: str, alt: str, w: f32, h: f32, radius: f32, size: Option<(f32, f32)>, t: nf.page.theme.Theme) {
+    let (own_w, own_h) = size ?? (w, h)
+    let grow = (w / own_w).max(h / own_h)
+    let (wide, tall) = (own_w * grow, own_h * grow)
+    let frame = v.style(ui.Style { bg: .Some(t.muted), radius, clip_children: true })
+    v.row("frame", ui.Box { w: .Fixed(w), h: .Fixed(h), justify: .Center, style: frame }) { mut v =>
+        v.col("middle", ui.Box { w: .Fixed(wide), h: .Fixed(h), justify: .Center }) { mut v =>
+            nf.page.drawing.picture(mut v, "picture", source, ui.Size { w: wide, h: tall }, alt)
+        }
+    }
+}
+
+pub const NO_ATTEMPT: str = "Earlier"
+
+pub fn fold_name(group: nf.view.AttachmentGroup) -> str { "files:${group.attempt ?? NO_ATTEMPT}" }
+
+/// The size of a change to the screen, the attachments of each attempt with the last one open, and
+/// under them the verdict when the task waits for one.
+pub fn evidence(mut out: nf.page.detail_sheet.Sheet, s: nf.page.State, task: nf.contracts.TaskView, at: nf.page.detail_sheet.Slot, t: nf.page.theme.Theme, base: ui.Color) -> f32 {
+    let sp = t.space
+    let y: f32 = 0.0
+    if task.uiChange is .Some(change) { y += out.text("ui-change", at, "UI change: $change", TEXT, REGULAR, t.quiet) + sp.inline }
+    let groups = nf.view.attachment_groups(task)
+    for i in 0..groups.len() {
+        let group = groups[i]
+        let name = fold_name(group)
+        if i == 0u64 {
+            if group.attempt is .Some(attempt) { y += out.text("$name-attempt", at.down(y), attempt, sp.caption, MONO, t.quiet) + sp.inline }
+            y += strip(mut out, s, task, group, at.down(y), t, base)
+        } else {
+            let open = s.detail.is_open(name)
+            y += sp.items
+            let text = group.text()
+            out.fold(name, at.x, at.y + y, nf.page.detail_sheet.Fold { name: "$text", text: "$text", face: MONO, open, msg: .Detail(.Toggle("$name")), ink: t.ink }, t, base)
+            y += sp.control
+            if open { y += sp.inline + strip(mut out, s, task, group, at.down(y + sp.inline), t, base) }
+        }
+    }
+    if !groups.is_empty() { y += sp.inline }
+    if nf.view.awaits_approval(task) { y += verdict(mut out, s, task.id, at.down(y), t, base) + sp.inline }
+    (y - sp.inline).max(0.0)
+}
+
+priv const THUMB_H: f32 = 80.0
+priv const THUMB_W: f32 = 106.66
+priv const TILE: f32 = 48.0
+priv const FILE_MARK: f32 = 20.0
+priv const WIDEST_FILE: f32 = 256.0
+
+/// The letters after the last dot of a file's name.
+fn file_kind(name: str) -> str {
+    let at = name.rfind(".") ?? name.len
+    if at + 1u64 >= name.len || name.len - at > 6u64 { return "" }
+    for i in at + 1u64..name.len {
+        let c = name.byte(i)
+        if !(c >= 48u8 && c <= 57u8 || c >= 65u8 && c <= 90u8 || c >= 97u8 && c <= 122u8) { return "" }
+    }
+    nf.domain.js_upper(name[at + 1u64..name.len])
+}
+
+pub fn strip_name(attempt: str) -> str { "task-files:$attempt" }
+
+priv fn is_picture(own: nf.contracts.AttachmentView) -> bool { own.kind is .Image }
+
+priv fn file_width(own: nf.contracts.AttachmentView, sp: nf.page.theme.Space) -> f32 {
+    let words = nf.page.metrics.width(own.name, sp.body_small.size, MEDIUM).max(nf.page.metrics.width(file_kind(own.name), sp.caption.size, REGULAR))
+    (2.0 * (sp.item_pad_x + 1.0) + TILE + sp.inline + words).min(WIDEST_FILE)
+}
+
+/// The attachments of one attempt in a line that moves sideways when it is too long.
+priv fn strip(mut out: nf.page.detail_sheet.Sheet, s: nf.page.State, task: nf.contracts.TaskView, group: nf.view.AttachmentGroup, at: nf.page.detail_sheet.Slot, t: nf.page.theme.Theme, base: ui.Color) -> f32 {
+    let sp = t.space
+    let edge = sp.inline
+    let inside = nf.page.detail_sheet.Sheet {}
+    let x = edge
+    let nth: u64 = 0u64
+    let name = group.attempt ?? NO_ATTEMPT
+    for i in 0..group.attachments.len() {
+        let own = group.attachments[i].clone()
+        if i > 0u64 { x += sp.items }
+        let key = "file-${own.id}"
+        if is_picture(own) {
+            thumb(mut inside, s, key, own, .Detail(.View("$name", nth)), x, edge, t)
+            nth += 1u64
+            x += THUMB_W
+        } else {
+            x += file(mut inside, key, own, x, edge, t, base)
+        }
+    }
+    let label = "Attachments of ${group.attempt ?? task.id}"
+    out.add("strip:$name", at.x - edge, at.y - edge, (x + edge).min(at.w + 2.0 * edge), THUMB_H + 2.0 * edge, .Strip { name: strip_name(name), label, inner: x + edge, sheet: move inside })
+    THUMB_H
+}
+
+priv fn thumb(mut out: nf.page.detail_sheet.Sheet, s: nf.page.State, key: str, own: nf.contracts.AttachmentView, move msg: nf.page.Msg, x: f32, y: f32, t: nf.page.theme.Theme) {
+    let round = t.shape.card_at(THUMB_H)
+    let source = source_of(own, t.dark, true)
+    let skin = nf.page.controls.Skin { fill: t.muted, hover: t.muted, edge: .Some(t.edge_on(t.dialog)), radius: round }
+    out.add(key, x, y, THUMB_W, THUMB_H, .Press(nf.page.detail_sheet.Press { name: "Open ${own.name}", skin, msg: move msg, tip: "${own.name}", ring: .Some(t.ring) }))
+    let size = size_of(s, source)
+    out.add("$key-picture", x + 1.0, y + 1.0, THUMB_W - 2.0, THUMB_H - 2.0, .Picture { source, alt: "", radius: (round - 1.0).max(0.0), size })
+}
+
+priv fn file(mut out: nf.page.detail_sheet.Sheet, key: str, own: nf.contracts.AttachmentView, x: f32, y: f32, t: nf.page.theme.Theme, base: ui.Color) -> f32 {
+    let sp = t.space
+    let w = file_width(own, sp)
+    let fill = t.card_on(base)
+    let kind = file_kind(own.name)
+    let skin = nf.page.controls.Skin { fill, hover: t.hover(fill), edge: .Some(t.edge_on(base)), radius: t.shape.card_at(THUMB_H) }
+    out.add(key, x, y, w, THUMB_H, .Press(nf.page.detail_sheet.Press { name: "Open ${own.name}", skin, msg: .Link("${own.href ?? own.src}"), tip: "${own.name}" }))
+    let left = x + sp.item_pad_x + 1.0
+    let top = y + (THUMB_H - TILE) / 2.0
+    out.add("$key-tile", left, top, TILE, TILE, .Box { fill: t.muted, edge: .None, wide: 0.0, radius: t.shape.control_at(TILE) })
+    out.glyph("$key-mark", left + (TILE - FILE_MARK) / 2.0, top + (TILE - FILE_MARK) / 2.0, nf.page.icon.FILE, FILE_MARK, t.quiet)
+    let words = left + TILE + sp.inline
+    let room = x + w - sp.item_pad_x - 1.0 - words + 0.1
+    let tall = sp.body_small.line + (if kind == "" { 0.0 } else { sp.caption.line })
+    let at = y + (THUMB_H - tall) / 2.0
+    let _ = out.clipped("$key-name", words, at, own.name, sp.body_small, MEDIUM, t.ink, room)
+    if kind != "" { let _ = out.line("$key-kind", words, at + sp.body_small.line, kind, sp.caption, REGULAR, t.quiet) }
+    w
+}
+
+/// Approve and Reject, or on a board that cannot write the commands that do the same.
+priv fn verdict(mut out: nf.page.detail_sheet.Sheet, s: nf.page.State, task: str, at: nf.page.detail_sheet.Slot, t: nf.page.theme.Theme, base: ui.Color) -> f32 {
+    let sp = t.space
+    if s.detail.channel is .None { return commands(mut out, s, task, at, t, base) }
+    let press = s.detail.approval_of(task)
+    let approve = nf.page.detail_sheet.Button { name: "Approve $task", text: "Approve", look: .Primary, msg: .Approve("$task"), waits: press.sending }
+    let w = out.button("approve", at.x, at.y, approve, t, base)
+    let reject = nf.page.detail_sheet.Button { name: "Reject $task", text: "Reject", msg: .Reject("$task", s.detail.home.child("reject").child("hit")) }
+    let _ = out.button("reject", at.x + w + sp.inline, at.y, reject, t, base)
+    let h = sp.control_small
+    if press.error != "" { h += sp.inline + out.text("approve-wrong", at.down(h + sp.inline), press.error, TEXT, REGULAR, t.tint(.Destructive).solid) }
+    h
+}
+
+priv fn commands(mut out: nf.page.detail_sheet.Sheet, s: nf.page.State, task: str, at: nf.page.detail_sheet.Slot, t: nf.page.theme.Theme, base: ui.Color) -> f32 {
+    let sp = t.space
+    let kind = nf.page.theme.META
+    let side = sp.control_small
+    let list = nf.view.review_commands(task)
+    let y: f32 = 0.0
+    for i in 0..list.len() {
+        if i > 0u64 { y += sp.inline }
+        let w = at.w - side - sp.inline
+        let room = w - 2.0 * sp.chip_pad - 2.0
+        let text = nf.page.prose.height(list[i], kind, MONO, room)
+        let box = text + nf.page.marks.CODE - kind.line
+        let h = box.max(side)
+        let top = at.y + y + (h - box) / 2.0
+        out.panel("command$i-back", at.x, top, w, box, nf.page.theme.over(base, t.muted, 0.6), t.edge_on(base), t.shape.choice_at(box))
+        let _ = out.text("command$i-text", nf.page.detail_sheet.Slot { x: at.x + sp.chip_pad + 1.0, y: top + (nf.page.marks.CODE - kind.line) / 2.0, w: room }, list[i], kind, MONO, t.quiet)
+        let done = s.pieces.copied == list[i]
+        let word = if done { "Copied" } else { "Copy" }
+        out.add("command$i", at.x + at.w - side, at.y + y + (h - side) / 2.0, side, side, .Press(nf.page.detail_sheet.Press {
+            name: "$word ${list[i]}", skin: nf.page.controls.Skin.outline(t, base, t.shape.control_at(side)), msg: .Piece(.Copy("${list[i]}"))
+        }))
+        out.glyph("command$i-mark", at.x + at.w - side + (side - 16.0) / 2.0, at.y + y + (h - 16.0) / 2.0, if done { nf.page.icon.CHECK } else { nf.page.icon.COPY }, 16.0, t.ink)
+        y += h
+    }
+    y
+}
+
+/// Where the picture of an attempt's strip is, from where the overview hangs.
+pub fn thumb_id(home: ui.Id, attempt: str, attachment: str) -> ui.Id {
+    nf.page.detail_sheet.hit_id(nf.page.detail_sheet.strip_home(home, "strip:$attempt", strip_name(attempt)), "file-$attachment")
+}
+
+/// Where the strip of an attempt goes to show its picture `nth` first.
+pub fn strip_at(task: nf.contracts.TaskView, attempt: str, nth: u64, sp: nf.page.theme.Space) -> f32 {
+    let x: f32 = 0.0
+    let before = nth
+    for group in nf.view.attachment_groups(task) {
+        if (group.attempt ?? NO_ATTEMPT) != attempt { continue }
+        for own in group.attachments {
+            if is_picture(own) {
+                if before == 0u64 { return x }
+                before -= 1u64
+            }
+            x += sp.items + (if is_picture(own) { THUMB_W } else { file_width(own, sp) })
+        }
+    }
+    x
+}
+
+/// The pictures of one attempt, in the order of its strip.
+pub fn pictures(task: nf.contracts.TaskView, attempt: str) -> Vec<nf.contracts.AttachmentView> {
+    for group in nf.view.attachment_groups(task) {
+        if (group.attempt ?? NO_ATTEMPT) == attempt { return [own.clone() for own in group.attachments if is_picture(own)] }
+    }
+    []
+}

@@ -1,0 +1,511 @@
+/// A task's detail and the decisions made from it, on an invented board.
+namespace nf.page.tests
+
+priv fn quantity(value: str) -> str { "{\"value\":$value,\"quality\":\"measured\"}" }
+
+priv fn consumption() -> str {
+    "{\"inputTokens\":${quantity("97700")},\"outputTokens\":${quantity("24400")},\"cacheReadTokens\":${quantity("3000000")},\"cacheWriteTokens\":${quantity("32600")},\"reasoningTokens\":{\"value\":null,\"quality\":\"unknown\"},\"costUsd\":${quantity("1.94")}}"
+}
+
+priv fn attempt(id: str, status: str, more: str) -> str {
+    "{\"id\":\"$id\",\"kind\":\"implementation\",\"status\":\"$status\",\"configured\":{\"provider\":\"claudeAgent\",\"model\":\"claude-opus-5-5\"},\"startedAt\":\"2026-12-21T10:00:00.000Z\",\"commits\":[\"8e66d61aa\"],\"usage\":${consumption()}$more}"
+}
+
+priv fn picture(attempt: str, id: str) -> str {
+    "{\"id\":\"$id\",\"attempt\":\"$attempt\",\"name\":\"$id.png\",\"kind\":\"image\",\"src\":\"/api/attachments/$id.png\",\"alt\":\"What $id shows\"}"
+}
+
+priv fn harbour(updated: str) -> str {
+    let first = attempt("TDW-005-A1", "failed", ",\"thread\":{\"id\":\"thread-1\"},\"blocker\":{\"kind\":\"rate-limit\",\"summary\":\"The quota is used up.\"}")
+    let second = attempt("TDW-005-A2", "succeeded", ",\"thread\":{\"id\":\"thread-2\",\"href\":\"https://t3.example/thread-2\"},\"fallbacks\":[{\"agent\":{\"provider\":\"pi\",\"model\":\"zai/glm\"},\"reason\":\"The quota was used up.\"}]")
+    let pictures = std.text.join([picture("TDW-005-A1", "old"), picture("TDW-005-A2", "wide"), picture("TDW-005-A2", "phone")], ",")
+    let list = std.text.join([
+        "\"goal\":\"Pick a berth from the map.\"", "\"awaitingApproval\":true", "\"uiChange\":\"major\""
+        "\"notice\":{\"id\":\"N-1\",\"state\":\"failed\",\"reason\":\"the thread is archived\",\"updatedAt\":\"2026-12-22T10:00:00.000Z\"}"
+        "\"attachments\":[$pictures]", "\"links\":[{\"kind\":\"pull-request\",\"label\":\"#48\",\"href\":\"https://git.example/48\"}]"
+        "\"location\":{\"stage\":\"branch\"}"
+    ], ",")
+    "{\"id\":\"TDW-005\",\"title\":\"Harbour map\",\"project\":\"Tidewater\",\"status\":\"review\",\"analysisMode\":\"autonomous\",\"dependsOn\":[{\"id\":\"TDW-001\",\"title\":\"Berth calendar\",\"status\":\"done\"},{\"id\":\"OLD-1\",\"status\":\"done\"}],\"acceptance\":[{\"text\":\"Berths differ\",\"result\":\"pass\"},{\"text\":\"The legend follows\",\"result\":\"pass\",\"attempt\":\"TDW-005-A1\",\"staleSince\":\"TDW-005-A2\"}],\"attempts\":[$first,$second],\"updatedAt\":\"$updated\",$list}"
+}
+
+priv const AT: str = "2026-12-21T20:42:29.000Z"
+
+priv fn harbour_board(updated: str) -> str {
+    let tasks: Vec<str> = [task("TDW-010", "Message templates", "todo", ""), harbour(updated), task("TDW-001", "Berth calendar", "done", ""), task("TDW-020", "Guest pages", "proposed", "")]
+    board_of(tasks)
+}
+
+/// Tall enough for the whole detail to be in view.
+priv const TALL: f32 = 2400.0
+
+priv fn Desk.harbour(width: f32) -> Desk { Desk.harbour_of(width, TALL) }
+
+priv fn Desk.harbour_of(width: f32, height: f32) -> Desk {
+    let d = Desk.open(width, height)
+    d.send(.Load(harbour_board(AT)))
+    let _ = d.s.take_effects()
+    move d
+}
+
+fn Desk.reading(width: f32) -> Desk { Desk.reading_of(width, TALL) }
+
+fn Desk.reading_of(width: f32, height: f32) -> Desk {
+    let d = Desk.harbour_of(width, height)
+    d.send(.Task("TDW-005"))
+    let _ = d.s.take_effects()
+    move d
+}
+
+fn piece(key: str) -> ui.Id { nf.page.detail_sheet.hit_id(nf.page.detail.body_home(), key) }
+
+priv fn drawn(key: str) -> ui.Id { nf.page.detail.body_home().child(key) }
+
+priv fn corner(key: str) -> ui.Id { ui.key("nf").child("overlay").child("detail").child("place").child("line").child("task").child("corner").child(key).child("hit") }
+
+priv fn board_card(column: str, id: str) -> ui.Id { nf.page.card_id(view().child("board").child("track").child("columns"), column, id) }
+
+fn Desk.press_id(mut d: Desk, id: ui.Id) {
+    d.send(.Focus(id))
+    assert d.w.focused() == id
+    d.key(.Enter, ui.Mods {})
+}
+
+priv fn Desk.call(mut d: Desk) -> (str, str, str) {
+    for ask in d.s.take_asks() { if ask is .Call { key, method, path, body } { assert method == "POST"; return ("$key", "$path", "$body") } }
+    ("", "", "")
+}
+
+priv const REFUSED: str = "{\"error\":\"the task changed\",\"code\":\"task_changed\"}"
+priv const LOCKED: str = "{\"error\":\"the store is locked\"}"
+
+test "a card opens its task, and Escape, the button and the backdrop give the keyboard back to it" {
+    let own = board_card("review", "TDW-005")
+    for way in ["escape", "button", "backdrop"] {
+        let d = Desk.harbour(1440.0)
+        d.press_id(own)
+        assert d.s.overlay is .TaskDetail
+        assert d.s.take_effects() == [nf.page.Effect.OpenTask("TDW-005")]
+        assert d.w.focused() == nf.page.detail.area_id()
+        match way {
+            "escape" => d.key(.Escape, ui.Mods {}),
+            "button" => { assert d.click(corner("close")) }
+            _ => d.press((20.0, 700.0)),
+        }
+        assert d.s.overlay is .None
+        assert d.w.focused() == own
+    }
+}
+
+test "a row of the table and a line of the backlog get the keyboard back" {
+    let d = Desk.harbour(1440.0)
+    d.send(.Tasks(.Table))
+    assert d.click(table_row("TDW-005"))
+    assert d.s.overlay is .TaskDetail
+    d.key(.Escape, ui.Mods {})
+    assert d.w.focused() == table_row("TDW-005")
+    d.send(.Tasks(.Backlog))
+    d.press_id(backlog_row("TDW-020"))
+    assert d.s.overlay is .TaskDetail
+    d.key(.Escape, ui.Mods {})
+    assert d.w.focused() == backlog_row("TDW-020")
+}
+
+test "a dependency on a card opens its task and gets the keyboard back" {
+    let d = Desk.harbour(1440.0)
+    let card = view().child("board").child("track").child("columns").child("review").child("inside").child("cards").child("TDW-005")
+    let found: Option<ui.Id> = .None
+    for line in 0u64..4u64 {
+        for at in 0u64..8u64 {
+            let own = card.child("face").child("chips").child("line").index(line).child("chip$at").child("hit")
+            if d.name(own).starts_with("Depends on TDW-001") { found = .Some(own) }
+        }
+    }
+    let .Some(chip) = found else { assert false; return }
+    d.press_id(chip)
+    assert d.s.detail.task == "TDW-001"
+    d.key(.Escape, ui.Mods {})
+    assert d.w.focused() == chip
+}
+
+test "a dependency in the detail takes its place, and one that is not on the board is only named" {
+    let d = Desk.reading(1440.0)
+    assert d.name(piece("depends0")) == "TDW-001 Berth calendar, Done"
+    assert !d.told(piece("depends1"))
+    d.press_id(piece("depends0"))
+    assert d.s.detail.task == "TDW-001"
+    assert d.s.overlay is .TaskDetail
+    assert d.w.focused() == nf.page.detail.area_id()
+    d.key(.Escape, ui.Mods {})
+    assert d.w.focused() == board_card("review", "TDW-005")
+}
+
+test "an address opens its task before the board has come" {
+    let d = Desk { w: ui.Scene.open<nf.page.Msg>(4096u64, 1440.0, TALL), s: nf.page.State.open(.Some("TDW")), sh: ui.FakeShell {} }
+    d.w.prefer(.Instant)
+    d.send(.Task("TDW-005"))
+    assert d.s.overlay is .TaskDetail
+    assert d.told(nf.page.dialog.button_id("Close"))
+    d.send(.Fail("the server is gone"))
+    assert d.told(nf.page.dialog.button_id("Retry"))
+    d.send(.Load(harbour_board(AT)))
+    assert d.told(corner("close"))
+    assert d.w.focused() == nf.page.detail.area_id()
+}
+
+test "a task that never was says so, and one that leaves the board closes its dialog" {
+    let d = Desk.harbour(1440.0)
+    d.send(.Task("TDW-999"))
+    assert d.told(nf.page.dialog.button_id("Close"))
+    d.key(.Escape, ui.Mods {})
+    assert d.s.overlay is .None
+    d.send(.Task("TDW-005"))
+    d.send(.Load(board_of([task("TDW-001", "Berth calendar", "done", "")])))
+    assert d.s.overlay is .None
+}
+
+test "every section unfolds in its place" {
+    let d = Desk.reading(1440.0)
+    for key in ["changes", "files:TDW-005-A1", "usage:TDW-005-A2"] {
+        let own = piece(key)
+        assert d.told(own)
+        d.press_id(own)
+        assert d.s.detail.is_open(key)
+        assert d.w.focused() == own
+    }
+    assert d.w.rect_of(drawn("changes-empty")) is .Some(_)
+    assert d.w.rect_of(drawn("strip:TDW-005-A1")) is .Some(_)
+    assert d.w.rect_of(drawn("TDW-005-A2-row0-value")) is .Some(_)
+    assert d.w.rect_of(drawn("TDW-005-A1-blocker")) is .Some(_)
+    d.press_id(piece("changes"))
+    assert d.w.rect_of(drawn("changes-empty")) is .None
+}
+
+/// The names of what Tab stops at, from the dialog's area to its close button.
+priv fn Desk.walk(mut d: Desk, mods: ui.Mods) -> Vec<str> {
+    let out: Vec<str> = []
+    for _ in 0u64..60u64 {
+        d.key(.Tab, mods)
+        let own = d.w.focused()
+        if own == corner("close") { break }
+        out.push(d.name(own))
+        let .Some(at) = d.w.rect_of(own) else { continue }
+        let .Some(area) = d.w.rect_of(nf.page.detail.area_id()) else { continue }
+        if d.name(own) != "" && !d.name(own).starts_with("Acceptance") && d.name(own) != "Maximize" { assert at.y >= area.y && at.y + at.h <= area.y + area.h + 0.5 }
+    }
+    move out
+}
+
+test "Tab reaches what is out of view and brings it in, both ways" {
+    for width in [1440.0f32, 390.0f32] {
+        let whole = Desk.reading_of(width, TALL)
+        let expected = ["$name" for name in whole.walk(ui.Mods {}) if name != ""]
+        let d = Desk.reading_of(width, 500.0)
+        let found = ["$name" for name in d.walk(ui.Mods {}) if name != ""]
+        assert found.contains("Usage for A2")
+        assert found.contains("Pull request: #48")
+        assert found == expected
+        d.send(.Focus(piece("link0")))
+        d.key(.End, ui.Mods {})
+        let back = d.walk(ui.Mods { shift: true })
+        assert back.contains("Usage for A1")
+    }
+}
+
+test "the criteria open with a press, hold the keyboard and give it back" {
+    let d = Desk.reading(1440.0)
+    let trigger = nf.page.detail.trigger_id(.Acceptance)
+    assert d.name(trigger) == "Acceptance: 1 of 2 passed"
+    d.press_id(trigger)
+    assert d.s.detail.layer is .Acceptance
+    assert d.w.focused() == nf.page.detail.layer_id()
+    d.wait(1000u64)
+    assert d.s.detail.layer is .Acceptance
+    d.key(.Escape, ui.Mods {})
+    assert d.s.detail.layer is .None
+    assert d.s.overlay is .TaskDetail
+    assert d.w.focused() == trigger
+    d.press_id(trigger)
+    d.press((20.0, 700.0))
+    assert d.s.detail.layer is .None
+    assert d.s.overlay is .TaskDetail
+}
+
+test "the criteria come after a moment under the pointer, and stay while it is on them" {
+    let d = Desk.reading(1440.0)
+    let .Some(own) = d.w.rect_of(nf.page.detail.trigger_id(.Acceptance)) else { assert false; return }
+    d.act(.Move { x: own.x + 20.0, y: own.y + 20.0 })
+    assert d.s.detail.layer is .None
+    d.wait(350u64)
+    assert d.s.detail.layer is .Acceptance
+    let .Some(panel) = d.w.rect_of(nf.page.detail.layer_id()) else { assert false; return }
+    d.act(.Move { x: panel.x + 30.0, y: panel.y + 30.0 })
+    d.wait(400u64)
+    assert d.s.detail.layer is .Acceptance
+    d.act(.Move { x: 20.0, y: 700.0 })
+    d.wait(300u64)
+    assert d.s.detail.layer is .None
+}
+
+test "the earlier routes of an attempt open beside their button" {
+    let d = Desk.reading(390.0)
+    let trigger = nf.page.detail.trigger_id(.Routes("TDW-005-A2"))
+    assert d.name(trigger) == "1 earlier route for A2"
+    d.press_id(trigger)
+    let .Some(panel) = d.w.rect_of(nf.page.detail.layer_id()) else { assert false; return }
+    assert panel.x >= 0.0 && panel.x + panel.w <= 390.0
+    assert panel.y >= 0.0 && panel.y + panel.h <= TALL
+}
+
+test "a thread with a link opens it, and one without gives its id" {
+    let d = Desk.reading(1440.0)
+    assert d.name(piece("TDW-005-A2-thread")) == "Open in T3"
+    d.press_id(piece("TDW-005-A2-thread"))
+    assert d.s.take_effects() == [nf.page.Effect.OpenLink("https://t3.example/thread-2")]
+    assert d.name(piece("TDW-005-A1-thread")) == "Copy thread id thread-1"
+    d.press_id(piece("TDW-005-A1-thread"))
+    assert d.s.take_asks() == [nf.page.Ask.Copy("thread-1")]
+    assert d.w.rect_of(drawn("TDW-005-A1-thread")) is .Some(_)
+}
+
+test "Approve says what the page showed, waits once and tells what went wrong" {
+    let d = Desk.reading(1440.0)
+    d.press_id(piece("approve"))
+    let (key, path, body) = d.call()
+    assert key == "task:accept:TDW-005"
+    assert path == "/api/tasks/TDW-005/accept"
+    assert body == "{\"shown\":{\"attempt\":\"TDW-005-A2\",\"commit\":\"8e66d61aa\",\"updatedAt\":\"$AT\"}}"
+    assert d.s.detail.approval_of("TDW-005").sending
+    d.send(.Approve("TDW-005"))
+    assert d.s.take_asks().is_empty()
+    d.send(.Answered(key.clone(), 500, LOCKED))
+    assert d.s.detail.approval_of("TDW-005").error == "the store is locked"
+    assert d.w.rect_of(drawn("approve-wrong")) is .Some(_)
+    assert d.s.take_effects().is_empty()
+    d.press_id(piece("approve"))
+    assert d.w.rect_of(drawn("approve-wrong")) is .None
+    d.send(.Answered(key.clone(), 200, "{}"))
+    assert !d.s.detail.approval_of("TDW-005").sending
+    assert d.s.take_effects() == [nf.page.Effect.Reload]
+}
+
+test "an approval from a card waits and fails on the card" {
+    let d = Desk.harbour(1440.0)
+    d.send(.Approve("TDW-005"))
+    let (key, _, _) = d.call()
+    d.send(.Answered(key.clone(), 500, LOCKED))
+    let face = view().child("board").child("track").child("columns").child("review").child("inside").child("cards").child("TDW-005").child("face")
+    assert d.w.rect_of(face.child("approve-wrong")) is .Some(_)
+    d.send(.Approve("TDW-005"))
+    d.send(.Answered(key.clone(), 409, REFUSED))
+    assert d.s.overlay is .Reject
+    assert d.told(nf.page.dialog.button_id("Open TDW-005"))
+    assert d.s.take_effects() == [nf.page.Effect.Reload]
+    d.press_id(nf.page.dialog.button_id("Open TDW-005"))
+    assert d.s.overlay is .TaskDetail
+    assert d.s.detail.task == "TDW-005"
+    assert !d.told(nf.page.dialog.button_id("Close"))
+}
+
+test "a rejection from the detail goes over it and comes back to its button" {
+    let d = Desk.reading(1440.0)
+    d.press_id(piece("reject"))
+    assert d.s.overlay is .TaskDetail
+    assert d.w.focused() == nf.page.reject.comment_id()
+    d.key(.Escape, ui.Mods {})
+    assert d.s.overlay is .TaskDetail
+    assert !d.told(nf.page.dialog.button_id("Cancel"))
+    assert d.w.focused() == piece("reject")
+    d.press_id(piece("reject"))
+    d.act(.Commit { text: "The numbers overlap." })
+    d.send(.SendBack)
+    let (key, path, body) = d.call()
+    assert key == "task:reject:TDW-005"
+    assert path == "/api/tasks/TDW-005/reject"
+    assert body == "{\"shown\":{\"attempt\":\"TDW-005-A2\",\"commit\":\"8e66d61aa\",\"updatedAt\":\"$AT\"},\"comment\":\"The numbers overlap.\"}"
+    d.send(.SendBack)
+    assert d.s.take_asks().is_empty()
+    d.send(.Answered(key.clone(), 500, LOCKED))
+    assert d.s.reject.desk.error == .Some("the store is locked")
+    d.act(.Commit { text: " On a phone." })
+    assert d.s.reject.desk.error is .None
+    d.send(.SendBack)
+    d.send(.Answered(key.clone(), 200, "{}"))
+    assert d.s.overlay is .TaskDetail
+    assert !d.told(nf.page.dialog.button_id("Cancel"))
+    assert d.w.focused() == nf.page.detail.area_id()
+    assert d.s.take_effects() == [nf.page.Effect.Reload]
+}
+
+test "a comment refused because the task changed waits for the next rejection" {
+    let d = Desk.reading(1440.0)
+    d.press_id(piece("reject"))
+    d.act(.Commit { text: "The numbers overlap." })
+    d.send(.SendBack)
+    d.send(.Answered("task:reject:TDW-005", 409, REFUSED))
+    assert d.s.take_effects() == [nf.page.Effect.Reload]
+    assert !d.told(nf.page.dialog.button_id("Cancel"))
+    assert d.w.focused() == nf.page.dialog.button_id("Close")
+    let later = "2026-12-22T09:00:00.000Z"
+    d.send(.Load(harbour_board(later)))
+    d.key(.Enter, ui.Mods {})
+    assert d.s.overlay is .TaskDetail
+    d.press_id(piece("reject"))
+    assert d.s.pieces.written(nf.page.reject.DRAFT) == "The numbers overlap."
+    d.send(.SendBack)
+    let sent = false
+    for ask in d.s.take_asks() { if ask is .Call { body, .. } { if body.contains(later) { sent = true } } }
+    assert sent
+}
+
+test "a comment being written survives a page that is read again, and closing its dialog gives it up" {
+    let d = Desk.reading(1440.0)
+    d.press_id(piece("reject"))
+    d.act(.Commit { text: "Half a thought" })
+    let kept: Option<nf.page.Msg> = .None
+    for ask in d.s.take_asks() { if ask is .Keep { key, value } { kept = .Some(.Choose("$key", "$value")) } }
+    let next = Desk.harbour(1440.0)
+    if kept is .Some(msg) { next.send(msg.clone()) } else { assert false }
+    next.send(.Reject("TDW-005", ui.Id.none()))
+    assert next.s.pieces.written(nf.page.reject.DRAFT) == "Half a thought"
+    next.key(.Escape, ui.Mods {})
+    assert next.s.take_asks() == [nf.page.Ask.Keep { key: "nf-board.reject-drafts", value: "{}" }]
+    next.send(.Reject("TDW-005", ui.Id.none()))
+    assert next.s.pieces.written(nf.page.reject.DRAFT) == ""
+}
+
+test "a task that moves takes neither the open rejection nor its comment" {
+    let d = Desk.harbour(1440.0)
+    d.send(.Reject("TDW-005", ui.Id.none()))
+    d.act(.Commit { text: "The numbers overlap." })
+    d.send(.Load(board_of([task("TDW-005", "Harbour map", "done", "")])))
+    assert d.s.overlay is .Reject
+    assert d.s.pieces.written(nf.page.reject.DRAFT) == "The numbers overlap."
+}
+
+test "Notify again reads as waiting until the board says more" {
+    let d = Desk.reading(1440.0)
+    assert d.name(piece("again")) == "Notify again for N-1"
+    d.press_id(piece("again"))
+    let (key, path, _) = d.call()
+    assert key == "task:notice:TDW-005"
+    assert path == "/api/tasks/TDW-005/notices/N-1/retry"
+    assert d.w.rect_of(drawn("notice-wait")) is .Some(_)
+    d.send(.NotifyAgain("N-1"))
+    assert d.s.take_asks().is_empty()
+    d.send(.Answered(key.clone(), 503, LOCKED))
+    assert d.w.rect_of(drawn("notice-wait")) is .None
+    assert d.w.rect_of(drawn("notice-wrong")) is .Some(_)
+    d.press_id(piece("again"))
+    assert d.w.rect_of(drawn("notice-wrong")) is .None
+    d.send(.Answered(key.clone(), 200, "{}"))
+    assert d.w.rect_of(drawn("notice-wait")) is .Some(_)
+    assert d.s.take_effects() == [nf.page.Effect.Reload]
+    d.send(.Load(harbour_board(AT)))
+    assert d.w.rect_of(drawn("notice-wait")) is .None
+}
+
+priv fn viewer_button(key: str) -> ui.Id { nf.page.detail.viewer_id().child("head").child(key).child("hit") }
+
+priv fn viewer_arrow(key: str) -> ui.Id { nf.page.detail.viewer_id().child("stage").child("$key-place").child(key).child("hit") }
+
+test "a picture opens in the viewer, which walks its attempt's and gives the keyboard back" {
+    let d = Desk.reading(1440.0)
+    let first = nf.page.detail_files.thumb_id(nf.page.detail.body_home(), "TDW-005-A2", "wide")
+    let second = nf.page.detail_files.thumb_id(nf.page.detail.body_home(), "TDW-005-A2", "phone")
+    assert d.name(first) == "Open wide.png"
+    d.press_id(first)
+    assert d.w.focused() == viewer_button("zoom")
+    assert !d.told(viewer_arrow("previous"))
+    d.key(.Left, ui.Mods {})
+    assert d.s.detail.viewer == .Some(nf.page.detail.Viewer { attempt: "TDW-005-A2", at: 0u64 })
+    d.press_id(viewer_arrow("next"))
+    assert d.s.detail.viewer == .Some(nf.page.detail.Viewer { attempt: "TDW-005-A2", at: 1u64 })
+    assert !d.told(viewer_arrow("next"))
+    assert d.w.focused() == viewer_arrow("previous")
+    d.press_id(viewer_button("original"))
+    assert d.s.take_effects() == [nf.page.Effect.OpenLink("/api/attachments/phone.png")]
+    d.key(.Escape, ui.Mods {})
+    assert d.s.detail.viewer is .None
+    assert d.s.overlay is .TaskDetail
+    assert d.w.focused() == second
+}
+
+test "a picture reached in the viewer is in view in its strip when the viewer closes" {
+    let list: Vec<str> = [picture("TDW-005-A1", "shot$i") for i in 0u64..8u64]
+    let shown = "{\"id\":\"TDW-005\",\"title\":\"Harbour map\",\"project\":\"Tidewater\",\"status\":\"working\",\"analysisMode\":\"autonomous\",\"dependsOn\":[],\"acceptance\":[],\"attempts\":[${attempt("TDW-005-A1", "succeeded", "")}],\"attachments\":[${std.text.join(list, ",")}],\"updatedAt\":\"$AT\"}"
+    let d = Desk.open(390.0, TALL)
+    d.send(.Load(board_of([shown])))
+    d.send(.Task("TDW-005"))
+    let last = nf.page.detail_files.thumb_id(nf.page.detail.body_home(), "TDW-005-A1", "shot7")
+    assert !d.told(last)
+    d.press_id(nf.page.detail_files.thumb_id(nf.page.detail.body_home(), "TDW-005-A1", "shot0"))
+    for _ in 0u64..9u64 { d.key(.Right, ui.Mods {}) }
+    d.key(.Escape, ui.Mods {})
+    assert d.w.focused() == last
+    assert d.told(last)
+    for _ in 0u64..7u64 { d.key(.Tab, ui.Mods { shift: true }) }
+    assert d.name(d.w.focused()) == "Open shot0.png"
+}
+
+test "a picture fits the viewer or shows its own size, which the next picture forgets" {
+    let d = Desk.reading(390.0)
+    d.send(.Detail(.Picture(nf.page.detail_files.Size { source: "/api/attachments/wide.png", w: 1600.0, h: 1200.0 })))
+    d.send(.Detail(.View("TDW-005-A2", 0u64)))
+    let stage = nf.page.detail.viewer_id().child("stage")
+    let shown = stage.child(nf.page.detail.VIEWER).child("down").child("across").child("content").child("middle").child("picture")
+    let .Some(small) = d.w.rect_of(shown) else { assert false; return }
+    assert small.w < 390.0 && (small.w * 0.75 - small.h).abs() < 1.0
+    d.press_id(viewer_button("zoom"))
+    let .Some(large) = d.w.rect_of(shown) else { assert false; return }
+    assert large.w == 1600.0
+    d.send(.Detail(.Step(1)))
+    let actual = if d.s.detail.viewer is .Some(own) { own.actual } else { true }
+    assert !actual
+}
+
+test "a snapshot gives the commands in place of the buttons" {
+    let d = Desk.harbour(1440.0)
+    d.send(.Detail(.Channel(.None)))
+    d.send(.Task("TDW-005"))
+    assert !d.told(piece("approve"))
+    assert !d.told(piece("again"))
+    assert d.name(piece("command0")) == "Copy nf task accept TDW-005 --approved-by-user"
+    let _ = d.s.take_asks()
+    d.press_id(piece("command0"))
+    assert d.s.take_asks() == [nf.page.Ask.Copy("nf task accept TDW-005 --approved-by-user")]
+    d.send(.Approve("TDW-005"))
+    d.send(.NotifyAgain("TDW-005"))
+    assert d.s.take_asks().is_empty()
+}
+
+test "every control of the detail has a name, wide and narrow" {
+    for width in [1440.0f32, 390.0f32] {
+        let d = Desk.reading(width)
+        let (all, nameless) = controls_in(d.s, width, TALL)
+        assert all > 12u64
+        assert nameless == 0u64
+        d.send(.Detail(.View("TDW-005-A2", 0u64)))
+        let (all, nameless) = controls_in(d.s, width, TALL)
+        assert all >= 4u64
+        assert nameless == 0u64
+    }
+}
+
+test "a very long task stays within what a window holds" {
+    let attempts: Vec<str> = [attempt("TDW-005-A${i + 1u64}", "failed", ",\"reason\":\"${"One more try. ".repeat(20u64)}\"") for i in 0u64..14u64]
+    let list = std.text.join(attempts, ",")
+    let long = "{\"id\":\"TDW-005\",\"title\":\"${"Harbour map ".repeat(20u64)}\",\"project\":\"Tidewater\",\"status\":\"working\",\"analysisMode\":\"autonomous\",\"goal\":\"${"Pick a berth. ".repeat(400u64)}\",\"dependsOn\":[],\"acceptance\":[],\"attempts\":[$list],\"updatedAt\":\"$AT\"}"
+    for width in [1440.0f32, 390.0f32] {
+        let d = Desk.open(width, 900.0)
+        d.send(.Load(board_of([long.clone()])))
+        d.send(.Task("TDW-005"))
+        for _ in 0u64..40u64 { if !d.told(piece("earlier-attempts")) { d.key(.PageDown, ui.Mods {}) } }
+        assert d.name(piece("earlier-attempts")) == "Show 9 earlier attempts"
+        d.press_id(piece("earlier-attempts"))
+        assert d.w.rect_of(drawn("TDW-005-A1-title")) is .Some(_)
+        d.send(.Focus(nf.page.detail.area_id()))
+        d.key(.End, ui.Mods {})
+        assert d.w.rect_of(drawn("TDW-005-A14-title")) is .Some(_)
+        assert d.told(corner("close"))
+    }
+}

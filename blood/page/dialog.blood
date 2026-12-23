@@ -10,6 +10,8 @@ pub struct Button {
     pub text: str
     pub look: Look
     pub msg: nf.page.Msg
+    /// It has been pressed and its answer is on its way: a turning mark stands for its text.
+    pub waits: bool = false
 }
 
 /// What a dialog says around its body. `body` is the height its content needs.
@@ -60,7 +62,7 @@ priv fn measure(f: Frame, sp: nf.page.theme.Space, w: f32, h: f32) -> Measure {
     let about = nf.page.prose.height(f.about, nf.page.theme.TEXT, nf.page.metrics.REGULAR, room)
     let lines = if f.buttons.is_empty() { 0u64 } else if sheet { f.buttons.len() } else { 1u64 }
     let foot = lines.to_f32() * sp.control + (if lines > 1u64 { (lines - 1u64).to_f32() * sp.items } else { 0.0 })
-    let around = 2.0 * sp.surface_pad + 2.0 + sp.title.size + sp.group
+    let around = 2.0 * sp.surface_pad + 2.0 + sp.title.size + (if f.body > 0.0 { sp.group } else { 0.0 })
         + (if about > 0.0 { about + sp.group } else { 0.0 }) + (if foot > 0.0 { foot + sp.group } else { 0.0 })
     let most = h - (if sheet { 1.0 } else { 2.0 }) * sp.floating_offset
     let body = f.body.min((most - around).max(0.0))
@@ -94,7 +96,7 @@ priv fn panel(mut v: ui.View<nf.page.Msg>, f: Frame, m: Measure, t: nf.page.them
         v.col("inside", ui.Box { w: .Fill, h: .Fill, gap: sp.group, style: pad }) { mut v =>
             nf.page.controls.clipped(mut v, "title", f.title, sp.title.size, nf.page.metrics.SEMIBOLD, t.ink, sp.title.size, m.room - sp.control)
             if m.about > 0.0 { nf.page.prose.draw(mut v, "about", f.about, nf.page.theme.TEXT, nf.page.metrics.REGULAR, t.quiet, m.room) }
-            held(mut v, f, m, sp, body)
+            if f.body > 0.0 { held(mut v, f, m, sp, body) }
             foot(mut v, f, m, t)
         }
         close(mut v, t, wide)
@@ -130,6 +132,8 @@ priv fn foot(mut v: ui.View<nf.page.Msg>, f: Frame, m: Measure, t: nf.page.theme
     }
 }
 
+priv const WAIT: f32 = 16.0
+
 priv fn button(mut v: ui.View<nf.page.Msg>, own: Button, t: nf.page.theme.Theme, wide: Option<f32>) {
     let sp = t.space
     let round = t.shape.control_at(sp.control)
@@ -141,6 +145,11 @@ priv fn button(mut v: ui.View<nf.page.Msg>, own: Button, t: nf.page.theme.Theme,
     let natural = nf.page.controls.text_button_width(own.text, pad)
     let w = wide ?? natural
     nf.page.controls.pressable(mut v, own.text, own.text, w, sp.control, skin, own.msg.clone(), 0u8) { mut v =>
+        if own.waits {
+            nf.page.controls.gap_w(mut v, "lead", (w - WAIT) / 2.0)
+            nf.page.controls.glyph(mut v, "wait", nf.page.icon.LOADER, WAIT, ink)
+            return
+        }
         nf.page.controls.gap_w(mut v, "lead", (w - natural) / 2.0 + pad)
         nf.page.controls.line(mut v, "text", own.text, nf.page.theme.TEXT.size, nf.page.metrics.MEDIUM, ink, nf.page.theme.TEXT.line)
     }
@@ -149,8 +158,8 @@ priv fn button(mut v: ui.View<nf.page.Msg>, own: Button, t: nf.page.theme.Theme,
 /// The cross, centred on the title's line.
 priv fn close(mut v: ui.View<nf.page.Msg>, t: nf.page.theme.Theme, wide: f32) {
     let sp = t.space
-    let side = sp.control
-    let y = sp.surface_pad + 1.0 + sp.title.size / 2.0 - side / 2.0
+    let side = sp.control_small
+    let y = 1.0 + sp.surface_pad - sp.inline
     v.col("corner", ui.Box { w: .Fill, h: .Hug }) { mut v =>
         nf.page.controls.gap_h(mut v, "y", y)
         v.row("line", ui.Box { w: .Fill, h: .Fixed(side) }) { mut v =>

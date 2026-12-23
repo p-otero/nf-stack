@@ -1,0 +1,339 @@
+/// The attempts of a task from the oldest, each with who ran it, what it left and what stopped it.
+namespace nf.page.detail_attempts
+
+priv const TEXT: nf.page.theme.Type = nf.page.theme.TEXT
+priv const SMALL: nf.page.theme.Type = nf.page.theme.SMALL
+priv const REGULAR: u8 = nf.page.metrics.REGULAR
+priv const MEDIUM: u8 = nf.page.metrics.MEDIUM
+priv const SEMIBOLD: u8 = nf.page.metrics.SEMIBOLD
+priv const MONO: u8 = nf.page.metrics.MONO
+priv const MARK: f32 = 16.0
+priv const DOT: f32 = 12.0
+priv const AVATAR: f32 = 20.0
+
+pub const EARLIER: str = "earlier-attempts"
+
+pub fn usage_name(attempt: str) -> str { "usage:$attempt" }
+
+pub fn routes_key(attempt: str) -> str { "$attempt-routes" }
+
+/// How many of the latest attempts are always in view.
+priv const SHOWN: u64 = 5u64
+
+pub fn timeline(mut out: nf.page.detail_sheet.Sheet, s: nf.page.State, task: nf.contracts.TaskView, at: nf.page.detail_sheet.Slot, t: nf.page.theme.Theme, base: ui.Color) -> f32 {
+    let sp = t.space
+    if task.attempts.is_empty() { return out.text("no-attempts", at, "No attempts yet.", TEXT, REGULAR, t.quiet) }
+    let list = nf.view.AttemptTimeline.of(task.attempts, SHOWN)
+    let open = s.detail.is_open(EARLIER)
+    let y: f32 = 0.0
+    if list.folded > 0u64 {
+        let text = list.toggle_text(open)
+        out.fold(EARLIER, at.x, at.y, nf.page.detail_sheet.Fold { name: "$text", text: "$text", face: MEDIUM, open, msg: .Detail(.Toggle("$EARLIER")), ink: t.quiet }, t, base)
+        y = sp.control + sp.items
+    }
+    let first = if open { 0u64 } else { list.folded }
+    for i in first..list.order.len() {
+        let last = i + 1u64 == list.order.len()
+        let h = event(mut out, s, task.attempts[list.order[i]], at.down(y), t, base)
+        if !last {
+            out.rule("${task.attempts[list.order[i]].id}-line", at.x + 5.0, at.y + y + 20.0, 2.0, h + sp.group - 24.0, t.edge_on(base))
+            h += sp.group
+        }
+        y += h
+    }
+    y
+}
+
+priv fn marker(mut out: nf.page.detail_sheet.Sheet, attempt: nf.contracts.AttemptView, at: nf.page.detail_sheet.Slot, t: nf.page.theme.Theme, base: ui.Color) {
+    let info = t.tint(.Info).solid
+    let (fill, edge): (ui.Color, ui.Color) = match attempt.status {
+        .Dispatching => (base, info),
+        .Active => (info, info),
+        .Succeeded => (t.tint(.Success).solid, t.tint(.Success).solid),
+        .Failed => (t.tint(.Destructive).solid, t.tint(.Destructive).solid),
+        .Superseded => (t.quiet, t.quiet),
+        .Cancelled | .Unknown => (base, t.quiet),
+    }
+    out.add("${attempt.id}-dot", at.x, at.y + 4.0, DOT, DOT, .Box { fill, edge: .Some(edge), wide: 2.0, radius: nf.page.theme.circle(DOT) })
+}
+
+priv fn event(mut out: nf.page.detail_sheet.Sheet, s: nf.page.State, attempt: nf.contracts.AttemptView, at: nf.page.detail_sheet.Slot, t: nf.page.theme.Theme, base: ui.Color) -> f32 {
+    let sp = t.space
+    let entry = nf.view.AttemptEntry.of(attempt, s.now_ms, s.detail.zone, s.detail.zone)
+    marker(mut out, attempt, at, t, base)
+    let own = nf.page.detail_sheet.Slot { x: at.x + DOT + sp.items, y: at.y, w: at.w - DOT - sp.items }
+    let key = "${attempt.id}"
+    let open = s.detail.is_open(usage_name(key))
+    let y = head(mut out, entry, attempt.usage is .Some(_), open, own, t, base) + sp.items
+    y += times(mut out, entry, own.down(y), t) + sp.items
+    y += route(mut out, s, attempt, entry, own.down(y), t, base)
+    if entry.context is .Some(_) || entry.repairs is .Some(_) { y += sp.inline + context(mut out, s, entry, own.down(y + sp.inline), t, base) }
+    if entry.reason is .Some(reason) { if reason != "" { y += sp.inline + out.text("$key-reason", own.down(y + sp.inline), reason, TEXT, REGULAR, t.ink) } }
+    if !entry.checks.is_empty() { y += sp.items + checks(mut out, key, entry.checks, own.down(y + sp.items), t) }
+    if !entry.commits.is_empty() { y += sp.items + commits(mut out, attempt, entry.commits, own.down(y + sp.items), t, base) }
+    if !entry.blocker.is_empty() { y += sp.items + blocker(mut out, key, entry.blocker, own.down(y + sp.items), t, base) }
+    if entry.thread is .Some(own_thread) { y += sp.items + thread(mut out, s, "$key-thread", own_thread, own.down(y + sp.items), t.ink, t, base) }
+    if attempt.usage is .Some(usage) { if open { y += sp.items + table(mut out, key, usage, own.down(y + sp.items), t, base) } }
+    y
+}
+
+/// The attempt's name and how it went, with its consumption folded at the end of the line.
+priv fn head(mut out: nf.page.detail_sheet.Sheet, entry: nf.view.AttemptEntry, used: bool, open: bool, at: nf.page.detail_sheet.Slot, t: nf.page.theme.Theme, base: ui.Color) -> f32 {
+    let sp = t.space
+    let key = "${entry.id}"
+    let trigger = nf.page.metrics.width("Usage", SMALL.size, MEDIUM) + 3.0 * sp.inline + MARK
+    let sizes: Vec<(f32, f32)> = [
+        (nf.page.metrics.width(entry.title, TEXT.size, SEMIBOLD), TEXT.line)
+        (nf.page.marks.pill_width(entry.status.text, false, sp), nf.page.marks.PILL)
+    ]
+    if used { sizes.push((trigger, sp.control_small)) }
+    let places = nf.page.detail_sheet.flow(sizes, at.w, sp.inline, sp.inline, true)
+    let (x, y) = places.at[0]
+    out.heading("$key-title", at.x + x, at.y + y, entry.title, TEXT, SEMIBOLD, t.ink)
+    let (x, y) = places.at[1]
+    let _ = out.pill("$key-status", at.x + x, at.y + y, entry.status.text, t.tint(tone_of(entry.status.tone)), sp)
+    if used {
+        let (left, top) = (at.x + at.w - trigger, at.y + places.at[2].1)
+        let name = "Usage for ${nf.view.attempt_name(key)}"
+        let skin = nf.page.controls.Skin.ghost(t, base, t.shape.control_at(sp.control_small))
+        out.add(usage_name(key), left, top, trigger, sp.control_small, .Press(nf.page.detail_sheet.Press { name, skin, msg: .Detail(.Toggle(usage_name(key))), flags: if open { ui.EXPANDED } else { 0u8 } }))
+        let words = out.line("$key-usage-text", left + sp.inline, top + (sp.control_small - SMALL.line) / 2.0, "Usage", SMALL, MEDIUM, t.ink)
+        out.glyph("$key-usage-arrow", left + 2.0 * sp.inline + words, top + (sp.control_small - MARK) / 2.0, if open { nf.page.icon.CHEVRON_UP } else { nf.page.icon.CHEVRON_DOWN }, MARK, t.ink)
+    }
+    places.h
+}
+
+priv fn tone_of(tone: nf.view.BadgeTone) -> nf.page.theme.Tone {
+    match tone {
+        .Info => .Info,
+        .Success => .Success,
+        .Warning => .Warning,
+        .Destructive => .Destructive,
+        _ => .Neutral,
+    }
+}
+
+priv fn times(mut out: nf.page.detail_sheet.Sheet, entry: nf.view.AttemptEntry, at: nf.page.detail_sheet.Slot, t: nf.page.theme.Theme) -> f32 {
+    let list: Vec<str> = ["${entry.started}"]
+    if entry.ended is .Some(ended) { list.push("$ended") }
+    let sizes: Vec<(f32, f32)> = [(nf.page.metrics.width(text, SMALL.size, REGULAR), SMALL.line) for text in list]
+    let places = nf.page.detail_sheet.flow(sizes, at.w, t.space.items, 0.0, false)
+    for i in 0..list.len() { let _ = out.line("${entry.id}-time$i", at.x + places.at[i].0, at.y + places.at[i].1, list[i], SMALL, REGULAR, t.quiet) }
+    places.h
+}
+
+/// The mark, the provider, the model, the effort and where it ran, in as many lines as they take.
+priv struct Agent {
+    words: Vec<(str, u8)>
+    places: nf.page.detail_sheet.Flow
+    w: f32
+    h: f32
+}
+
+/// The line of an agent is a little higher than its mark.
+priv const AGENT_LINE: f32 = 25.0
+
+priv fn Agent.of(agent: nf.contracts.AgentRef, room: f32, sp: nf.page.theme.Space) -> Agent {
+    let words: Vec<(str, u8)> = [("", REGULAR)]
+    let parts = nf.view.agent_parts(agent)
+    for i in 0..parts.len() { words.push(("${parts[i]}", if i == 1u64 { MEDIUM } else { REGULAR })) }
+    let sizes: Vec<(f32, f32)> = [(AVATAR, AVATAR)]
+    let natural = AVATAR
+    for i in 1u64..words.len() {
+        let w = nf.page.metrics.width(words[i].0, SMALL.size, words[i].1)
+        natural += sp.inline + w
+        sizes.push((w.min(room), nf.page.prose.height(words[i].0, SMALL, words[i].1, room)))
+    }
+    let places = nf.page.detail_sheet.flow(sizes, room, sp.inline, sp.inline, true)
+    let h = places.h.max(AGENT_LINE)
+    Agent { words: move words, places: move places, w: natural.min(room), h }
+}
+
+priv fn Agent.draw(own: Agent, mut out: nf.page.detail_sheet.Sheet, key: str, agent: nf.contracts.AgentRef, x: f32, y: f32, room: f32, t: nf.page.theme.Theme) {
+    let shown = nf.contracts.AttemptView { id: "", kind: "", status: .Unknown, configured: agent.clone(), startedAt: "" }
+    out.add("$key-mark", x + own.places.at[0].0, y + own.places.at[0].1, AVATAR, AVATAR, .Avatar(shown))
+    for i in 1u64..own.words.len() {
+        let (left, top) = own.places.at[i]
+        let (text, face) = own.words[i]
+        let slot = nf.page.detail_sheet.Slot { x: x + left, y: y + top, w: room }
+        let _ = out.text("$key-word$i", slot, text, SMALL, face, if i == 2u64 { t.ink } else { t.quiet })
+    }
+}
+
+/// What it was asked to run with when that is not what ran, what ran, and the routes tried before.
+priv fn route(mut out: nf.page.detail_sheet.Sheet, s: nf.page.State, attempt: nf.contracts.AttemptView, entry: nf.view.AttemptEntry, at: nf.page.detail_sheet.Slot, t: nf.page.theme.Theme, base: ui.Color) -> f32 {
+    let sp = t.space
+    let key = "${entry.id}"
+    let ran = Agent.of(entry.agent, at.w, sp)
+    let sizes: Vec<(f32, f32)> = []
+    let asked: Option<Agent> = .None
+    if entry.requested is .Some(agent) {
+        let own = Agent.of(agent, at.w, sp)
+        sizes.push((own.w, own.h))
+        sizes.push((nf.page.metrics.width(ARROW, TEXT.size, REGULAR), TEXT.line))
+        asked = .Some(move own)
+    }
+    let before = sizes.len()
+    sizes.push((ran.w, ran.h))
+    let words = nf.page.metrics.width(entry.earlier_routes, SMALL.size, MEDIUM)
+    if entry.earlier_routes != "" { sizes.push((words + 2.0 * sp.chip_pad, AVATAR)) }
+    let places = nf.page.detail_sheet.flow(sizes, at.w, sp.inline, sp.inline, true)
+    if asked is .Some(own) {
+        if entry.requested is .Some(agent) { own.draw(mut out, "$key-asked", agent, at.x + places.at[0].0, at.y + places.at[0].1, at.w, t) }
+        let _ = out.line("$key-arrow", at.x + places.at[1].0, at.y + places.at[1].1, ARROW, TEXT, REGULAR, t.quiet)
+        out.hidden("$key-ran-as", at.x + places.at[1].0, at.y + places.at[1].1, nf.view.RAN_AS_TEXT)
+    }
+    ran.draw(mut out, "$key-ran", entry.agent, at.x + places.at[before].0, at.y + places.at[before].1, at.w, t)
+    if entry.earlier_routes != "" {
+        let (x, y) = places.at[before + 1u64]
+        let layer = nf.page.detail.Layer.Routes("$key")
+        let skin = nf.page.controls.Skin.ghost(t, base, t.shape.control_at(AVATAR))
+        out.add(routes_key(key), at.x + x, at.y + y, words + 2.0 * sp.chip_pad, AVATAR, .Press(nf.page.detail_sheet.Press {
+            name: "${entry.earlier_routes} for ${nf.view.attempt_name(key)}", skin, msg: .Detail(.Show(layer.clone())), flags: if s.detail.layer == layer { ui.EXPANDED } else { 0u8 }
+        }))
+        let _ = out.line("$key-routes-text", at.x + x + sp.chip_pad, at.y + y + (AVATAR - SMALL.line) / 2.0, entry.earlier_routes, SMALL, MEDIUM, t.quiet)
+    }
+    let _ = attempt.id
+    places.h
+}
+
+/// The table of widths has no arrow: the space gives it the room it lacks.
+priv const ARROW: str = "→ "
+
+/// The routes that did not work, each with its reason.
+pub fn routes(mut out: nf.page.detail_sheet.Sheet, attempt: nf.contracts.AttemptView, at: nf.page.detail_sheet.Slot, t: nf.page.theme.Theme) -> f32 {
+    let sp = t.space
+    let list = attempt.fallbacks ?? []
+    let y: f32 = 0.0
+    for i in 0..list.len() {
+        if i > 0u64 { y += sp.items }
+        let own = Agent.of(list[i].agent, at.w, sp)
+        own.draw(mut out, "route$i", list[i].agent, at.x, at.y + y, at.w, t)
+        y += own.h + sp.inline
+        y += out.text("route$i-reason", at.down(y), list[i].reason, TEXT, REGULAR, t.quiet)
+    }
+    y
+}
+
+priv fn context(mut out: nf.page.detail_sheet.Sheet, s: nf.page.State, entry: nf.view.AttemptEntry, at: nf.page.detail_sheet.Slot, t: nf.page.theme.Theme, base: ui.Color) -> f32 {
+    let sp = t.space
+    let key = "${entry.id}"
+    let said = entry.context ?? ""
+    let text = if entry.source is .Some(_) { "$said from" } else { said }
+    let wide = nf.page.metrics.width(text, SMALL.size, REGULAR)
+    let tall = SMALL.line
+    if entry.source is .Some(own) {
+        wide = wide.max(nf.page.detail_sheet.button_width(thread_button(s, own), sp))
+        tall += sp.control_small
+    }
+    let sizes: Vec<(f32, f32)> = []
+    if said != "" { sizes.push((wide, tall)) }
+    if entry.repairs is .Some(repairs) { sizes.push((nf.page.metrics.width(repairs, SMALL.size, REGULAR), SMALL.line)) }
+    let places = nf.page.detail_sheet.flow(sizes, at.w, sp.inline, 0.0, false)
+    if said != "" {
+        let _ = out.line("$key-context", at.x, at.y, text, SMALL, REGULAR, t.quiet)
+        if entry.source is .Some(own) { let _ = thread(mut out, s, "$key-source", own, at.down(SMALL.line), t.quiet, t, base) }
+    }
+    if entry.repairs is .Some(repairs) {
+        let (x, y) = places.at[places.at.len() - 1u64]
+        let _ = out.line("$key-repairs", at.x + x, at.y + y, repairs, SMALL, REGULAR, t.quiet)
+    }
+    places.h
+}
+
+priv const COPIED: str = "Thread id copied"
+
+priv fn thread_button(s: nf.page.State, own: nf.contracts.ThreadRef) -> nf.page.detail_sheet.Button {
+    let mark = nf.page.detail_sheet.T3
+    if own.href is .Some(href) {
+        return nf.page.detail_sheet.Button { name: nf.view.OPEN_THREAD_TEXT, text: nf.view.OPEN_THREAD_TEXT, mark: "$mark", msg: .Link("$href"), tip: "${own.id}" }
+    }
+    let copied = s.pieces.copied == own.id
+    let text = if copied { COPIED } else { nf.view.COPY_THREAD_TEXT }
+    nf.page.detail_sheet.Button { name: "${nf.view.COPY_THREAD_TEXT} ${own.id}", text: "$text", mark: "$mark", msg: .Piece(.Copy("${own.id}")), tip: "${own.id}" }
+}
+
+/// The way to the conversation an attempt ran in, or its id when there is no link to it.
+priv fn thread(mut out: nf.page.detail_sheet.Sheet, s: nf.page.State, key: str, own: nf.contracts.ThreadRef, at: nf.page.detail_sheet.Slot, ink: ui.Color, t: nf.page.theme.Theme, base: ui.Color) -> f32 {
+    let button = thread_button(s, own)
+    button.ink = .Some(ink)
+    let _ = out.button(key, at.x, at.y, button, t, base)
+    t.space.control_small
+}
+
+/// Every check with its result and what it said.
+priv fn checks(mut out: nf.page.detail_sheet.Sheet, key: str, list: Vec<nf.view.CheckRow>, at: nf.page.detail_sheet.Slot, t: nf.page.theme.Theme) -> f32 {
+    let sp = t.space
+    let y: f32 = 0.0
+    for i in 0..list.len() {
+        if i > 0u64 { y += sp.items }
+        let own = list[i].clone()
+        let ink = match own.result.tone {
+            .Success => t.tint(.Success).solid,
+            .Destructive => t.tint(.Destructive).solid,
+            _ => t.quiet,
+        }
+        let words: Vec<(str, u8, ui.Color)> = [("${own.name}", MEDIUM, t.ink), ("${own.result.text}", REGULAR, ink)]
+        if own.note is .Some(note) { if note != "" { words.push(("$note", REGULAR, t.quiet)) } }
+        let sizes: Vec<(f32, f32)> = [(nf.page.metrics.width(text, TEXT.size, face).min(at.w), nf.page.prose.height(text, TEXT, face, at.w)) for (text, face, _) in words]
+        let places = nf.page.detail_sheet.flow(sizes, at.w, sp.inline, 0.0, false)
+        for j in 0..words.len() {
+            let (text, face, ink) = words[j]
+            let _ = out.text("$key-check$i-$j", nf.page.detail_sheet.Slot { x: at.x + places.at[j].0, y: at.y + y + places.at[j].1, w: at.w }, text, TEXT, face, ink)
+        }
+        y += places.h
+    }
+    y
+}
+
+priv const COMMIT: f32 = 18.0
+
+priv fn commits(mut out: nf.page.detail_sheet.Sheet, attempt: nf.contracts.AttemptView, list: Vec<str>, at: nf.page.detail_sheet.Slot, t: nf.page.theme.Theme, base: ui.Color) -> f32 {
+    let sp = t.space
+    let around = 2.0 * sp.chip_pad + 2.0
+    let sizes: Vec<(f32, f32)> = [(nf.page.metrics.width(sha, SMALL.size, MONO) + around, TEXT.line) for sha in list]
+    let places = nf.page.detail_sheet.flow(sizes, at.w, sp.items, sp.items, false)
+    for i in 0..list.len() {
+        let (x, y) = (at.x + places.at[i].0, at.y + places.at[i].1 + (TEXT.line - COMMIT) / 2.0)
+        out.panel("${attempt.id}-commit$i-back", x, y, sizes[i].0, COMMIT, t.muted, t.edge_on(base), t.shape.key_at(COMMIT))
+        let _ = out.line("${attempt.id}-commit$i", x + sp.chip_pad + 1.0, y + 1.0, list[i], SMALL, MONO, t.ink)
+    }
+    places.h
+}
+
+/// What stopped the attempt: its kind, what happened and when it is worth another try.
+priv fn blocker(mut out: nf.page.detail_sheet.Sheet, key: str, lines: Vec<str>, at: nf.page.detail_sheet.Slot, t: nf.page.theme.Theme, base: ui.Color) -> f32 {
+    let sp = t.space
+    let own = at.inside(sp.item_pad_x + 1.0, sp.item_pad_y + 1.0)
+    let faces: [(nf.page.theme.Type, u8); 3] = [(TEXT, MEDIUM), (TEXT, REGULAR), (SMALL, REGULAR)]
+    let h = 2.0 * (sp.item_pad_y + 1.0) + (lines.len().to_f32() - 1.0) * sp.inline
+    for i in 0..lines.len() { h += nf.page.prose.height(lines[i], faces[i].0, faces[i].1, own.w) }
+    let ink = t.tint(.Warning).solid
+    let fill = nf.page.theme.over(base, ink, 0.1)
+    out.panel("$key-blocker", at.x, at.y, at.w, h, fill, nf.page.theme.over(fill, ink, 0.4), t.shape.control_at(h))
+    let y: f32 = 0.0
+    for i in 0..lines.len() { y += out.text("$key-blocker$i", own.down(y), lines[i], faces[i].0, faces[i].1, t.ink) + sp.inline }
+    h
+}
+
+/// The consumption of one attempt.
+priv fn table(mut out: nf.page.detail_sheet.Sheet, key: str, usage: nf.contracts.UsageSummary, at: nf.page.detail_sheet.Slot, t: nf.page.theme.Theme, base: ui.Color) -> f32 {
+    let sp = t.space
+    let rows = nf.view.usage_rows(usage)
+    let head = sp.control
+    let row = SMALL.line + 2.0 * sp.item_pad_y + 1.0
+    let edge = t.edge_on(base)
+    let left = at.x + sp.item_pad_x
+    let right = at.x + at.w - sp.item_pad_x
+    let top = at.y + (head - SMALL.line) / 2.0
+    let _ = out.line("$key-metric", left, top, "Metric", SMALL, MEDIUM, t.quiet)
+    let _ = out.line("$key-value", right - nf.page.metrics.width("Value", SMALL.size, MEDIUM), top, "Value", SMALL, MEDIUM, t.quiet)
+    out.rule("$key-head-edge", at.x, at.y + head - 1.0, at.w, 1.0, edge)
+    for i in 0..rows.len() {
+        let y = at.y + head + i.to_f32() * row
+        let _ = out.line("$key-row$i", left, y + (row - 1.0 - SMALL.line) / 2.0, rows[i].label, SMALL, REGULAR, t.quiet)
+        nf.page.detail_body.amount(mut out, "$key-row$i-value", right, y + (row - 1.0 - SMALL.line) / 2.0, rows[i].value, SMALL, REGULAR, t.ink)
+        if i + 1u64 < rows.len() { out.rule("$key-row$i-edge", at.x, y + row - 1.0, at.w, 1.0, edge) }
+    }
+    head + rows.len().to_f32() * row
+}

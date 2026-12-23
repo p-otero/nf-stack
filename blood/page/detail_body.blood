@@ -1,0 +1,319 @@
+/// The overview of a task: what it is for, what proves it, who worked on it and what it hangs from.
+namespace nf.page.detail_body
+
+priv const TEXT: nf.page.theme.Type = nf.page.theme.TEXT
+priv const SMALL: nf.page.theme.Type = nf.page.theme.SMALL
+priv const META: nf.page.theme.Type = nf.page.theme.META
+priv const REGULAR: u8 = nf.page.metrics.REGULAR
+priv const MEDIUM: u8 = nf.page.metrics.MEDIUM
+priv const PILL: f32 = nf.page.marks.PILL
+priv const MARK: f32 = 16.0
+
+/// From this width on, the side has a column of its own.
+priv const TWO_COLUMNS: f32 = 896.0
+priv const SIDE: f32 = 320.0
+/// The space between the letters of a section's title, for its size.
+priv const SPACED: f32 = 0.12
+
+/// The name of a section, in spaced capitals.
+priv fn section_title(mut out: nf.page.detail_sheet.Sheet, key: str, at: nf.page.detail_sheet.Slot, text: str, t: nf.page.theme.Theme) -> f32 {
+    out.add("$key-title", at.x, at.y, at.w, META.line, .Spaced { text: "$text", kind: META, face: MEDIUM, ink: t.quiet, apart: SPACED * META.size })
+    META.line
+}
+
+priv fn body(mut out: nf.page.detail_sheet.Sheet, s: nf.page.State, task: nf.contracts.TaskView, section: nf.view.DetailSection, at: nf.page.detail_sheet.Slot, t: nf.page.theme.Theme, base: ui.Color) -> f32 {
+    match section {
+        .Goal => out.text("goal", at, nf.domain.js_trim(task.goal ?? ""), TEXT, REGULAR, t.ink),
+        .Decision => out.text("decision", at, task.decisionNeeded ?? "", TEXT, REGULAR, t.ink),
+        .Attachments => nf.page.detail_files.evidence(mut out, s, task, at, t, base),
+        .Activity => nf.page.detail_attempts.timeline(mut out, s, task, at, t, base),
+        .Details => facts(mut out, s, task, at, t, base),
+        .Dependencies => dependencies(mut out, s, task, at, t, base),
+        .Usage => usage(mut out, task, at, t, base),
+        .Links => links(mut out, task, at, t, base),
+        .Location => location(mut out, s, task, at, t, base),
+    }
+}
+
+priv fn column(mut out: nf.page.detail_sheet.Sheet, s: nf.page.State, task: nf.contracts.TaskView, sections: Vec<nf.view.DetailSection>, at: nf.page.detail_sheet.Slot, t: nf.page.theme.Theme, base: ui.Color) -> f32 {
+    let sp = t.space
+    let y: f32 = 0.0
+    for section in sections {
+        if y > 0.0 { y += sp.group }
+        let title = section.title()
+        if title != "" { y += section_title(mut out, title, at.down(y), title, t) }
+        let gap = if title == "" { 0.0 } else { sp.inline }
+        let h = body(mut out, s, task, section, at.down(y + gap), t, base)
+        if h > 0.0 { y += gap + h }
+    }
+    y
+}
+
+/// All that goes under the figures, in a room `w` wide; gives its height.
+pub fn build(mut out: nf.page.detail_sheet.Sheet, s: nf.page.State, task: nf.contracts.TaskView, w: f32, t: nf.page.theme.Theme, base: ui.Color) -> f32 {
+    let sp = t.space
+    let at = nf.page.detail_sheet.Slot { x: 0.0, y: 0.0, w }
+    let y: f32 = 0.0
+    if task.notice is .Some(own) { y += notice(mut out, s, task.id, own, at, t, base) + sp.section }
+    y += nf.page.detail_git.changes(mut out, s, at.down(y), t, base) + sp.section
+    let (main, side) = nf.view.detail_sections(task)
+    if w < TWO_COLUMNS {
+        y += column(mut out, s, task, main, at.down(y), t, base) + sp.group
+        return y + column(mut out, s, task, side, at.down(y), t, base)
+    }
+    let room = w - SIDE - sp.section
+    let left = column(mut out, s, task, main, nf.page.detail_sheet.Slot { x: 0.0, y, w: room }, t, base)
+    let right = column(mut out, s, task, side, nf.page.detail_sheet.Slot { x: room + sp.section, y, w: SIDE }, t, base)
+    y + left.max(right)
+}
+
+/// What became of the message to the task's coordinator, and the button that sends it again.
+priv fn notice(mut out: nf.page.detail_sheet.Sheet, s: nf.page.State, task: str, own: nf.contracts.TaskNoticeView, at: nf.page.detail_sheet.Slot, t: nf.page.theme.Theme, base: ui.Color) -> f32 {
+    let sp = t.space
+    let press = s.detail.press_of(task)
+    let shown = press.shown(own)
+    let waits = press.is_waiting(own)
+    let ink = match shown.tone() {
+        .Warning => t.tint(.Warning).solid,
+        .Info => t.quiet,
+        _ => t.ink,
+    }
+    let text = shown.text()
+    let lead = if shown.is_waiting() { MARK + sp.inline } else { 0.0 }
+    let room = at.w - lead
+    let words = nf.page.metrics.width(text, TEXT.size, REGULAR)
+    let sizes: Vec<(f32, f32)> = [(lead + words.min(room), nf.page.prose.height(text, TEXT, REGULAR, room))]
+    let again = nf.page.detail_sheet.Button { name: "Notify again for ${own.id}", text: "Notify again", msg: .NotifyAgain("$task"), waits }
+    let offered = nf.view.Delivery.of(own).may_retry() && s.detail.channel is .Some(_)
+    if offered { sizes.push((nf.page.detail_sheet.button_width(again, sp), sp.control_small)) }
+    let wrong = press.error ?? ""
+    if wrong != "" { sizes.push((nf.page.metrics.width(wrong, TEXT.size, REGULAR).min(at.w), nf.page.prose.height(wrong, TEXT, REGULAR, at.w))) }
+    let places = nf.page.detail_sheet.flow(sizes, at.w, sp.inline, sp.inline, true)
+    let (x, y) = places.at[0]
+    if lead > 0.0 { out.glyph("notice-wait", at.x + x, at.y + y + 2.0, nf.page.icon.LOADER, MARK, ink) }
+    let _ = out.text("notice", nf.page.detail_sheet.Slot { x: at.x + x + lead, y: at.y + y, w: room }, text, TEXT, REGULAR, ink)
+    if offered { let _ = out.button("again", at.x + places.at[1].0, at.y + places.at[1].1, again, t, base) }
+    if wrong != "" {
+        let (x, y) = places.at[places.at.len() - 1u64]
+        let _ = out.text("notice-wrong", nf.page.detail_sheet.Slot { x: at.x + x, y: at.y + y, w: at.w }, wrong, TEXT, REGULAR, t.tint(.Destructive).solid)
+    }
+    places.h
+}
+
+priv const LEAST_FACT: f32 = 136.0
+
+priv fn facts(mut out: nf.page.detail_sheet.Sheet, s: nf.page.State, task: nf.contracts.TaskView, at: nf.page.detail_sheet.Slot, t: nf.page.theme.Theme, base: ui.Color) -> f32 {
+    let sp = t.space
+    let list: Vec<(str, str)> = []
+    if task.profile is .Some(own) { list.push(("Profile", "$own")) }
+    if task.project is .Some(own) { list.push(("Project", "$own")) }
+    list.push(("Updated", nf.view.format_ago(task.updatedAt, s.now_ms)))
+    let labels = task.labels ?? []
+    let count = list.len() + (if labels.is_empty() { 0u64 } else { 1u64 })
+    let across = ((at.w + sp.group) / (LEAST_FACT + sp.group)).floor().max(1.0).to_u64()
+    let w = (at.w - (across - 1u64).to_f32() * sp.group) / across.to_f32()
+    let under = SMALL.line + sp.inline
+    let y: f32 = 0.0
+    let tall: f32 = 0.0
+    for i in 0..count {
+        if i > 0u64 && i % across == 0u64 { y += tall + sp.items; tall = 0.0 }
+        let own = nf.page.detail_sheet.Slot { x: at.x + (i % across).to_f32() * (w + sp.group), y: at.y + y, w }
+        if i < list.len() {
+            let _ = out.line("fact$i", own.x, own.y, list[i].0, SMALL, REGULAR, t.quiet)
+            tall = tall.max(under + out.text("fact$i-value", own.down(under), list[i].1, TEXT, REGULAR, t.ink))
+        } else {
+            let _ = out.line("labels", own.x, own.y, "Labels", SMALL, REGULAR, t.quiet)
+            tall = tall.max(under + tags(mut out, labels, own.down(under), t, base))
+        }
+    }
+    y + tall
+}
+
+/// The labels, whole: a long one takes the lines it needs.
+priv fn tags(mut out: nf.page.detail_sheet.Sheet, labels: Vec<str>, at: nf.page.detail_sheet.Slot, t: nf.page.theme.Theme, base: ui.Color) -> f32 {
+    let sp = t.space
+    let around = 2.0 * sp.chip_pad + 2.0
+    let sizes: Vec<(f32, f32)> = []
+    for label in labels {
+        let w = (nf.page.metrics.width(label, SMALL.size, REGULAR) + around).min(at.w)
+        sizes.push((w, nf.page.prose.height(label, SMALL, REGULAR, w - around + 0.1) + PILL - SMALL.line))
+    }
+    let places = nf.page.detail_sheet.flow(sizes, at.w, sp.inline, sp.inline, false)
+    for i in 0..labels.len() {
+        let (x, y) = places.at[i]
+        let (w, h) = sizes[i]
+        out.panel("label$i-back", at.x + x, at.y + y, w, h, t.muted, t.edge_on(base), t.shape.control_at(h))
+        let _ = out.text("label$i", nf.page.detail_sheet.Slot { x: at.x + x + sp.chip_pad + 1.0, y: at.y + y + (PILL - SMALL.line) / 2.0, w: w - around + 0.1 }, labels[i], SMALL, REGULAR, t.ink)
+    }
+    places.h
+}
+
+priv const WIDEST_PILL: f32 = 192.0
+
+/// The tasks this one waits for; one that is on the board opens in place of this.
+priv fn dependencies(mut out: nf.page.detail_sheet.Sheet, s: nf.page.State, task: nf.contracts.TaskView, at: nf.page.detail_sheet.Slot, t: nf.page.theme.Theme, base: ui.Color) -> f32 {
+    let sp = t.space
+    let around = 2.0 * sp.chip_pad + 2.0
+    let names: Vec<str> = [if own.title is .Some(title) { "${own.id} $title" } else { "${own.id}" } for own in task.dependsOn]
+    let sizes: Vec<(f32, f32)> = [((nf.page.metrics.width(name, SMALL.size, MEDIUM) + around).min(WIDEST_PILL), PILL) for name in names]
+    let places = nf.page.detail_sheet.flow(sizes, at.w, sp.items, sp.items, true)
+    for i in 0..names.len() {
+        let own = task.dependsOn[i].clone()
+        let (x, y) = (at.x + places.at[i].0, at.y + places.at[i].1)
+        let w = sizes[i].0
+        let known = nf.page.detail.index_of(s, own.id) is .Some(_)
+        let tint = nf.page.marks.status_tint(t, own.status, base)
+        let word = nf.page.model.status_label(own.status)
+        let round = t.shape.control_at(PILL)
+        let name = "${names[i]}, $word"
+        if known {
+            let skin = nf.page.controls.Skin { fill: tint.soft, hover: tint.soft, edge: .Some(tint.edge), radius: round }
+            out.add("depends$i", x, y, w, PILL, .Press(nf.page.detail_sheet.Press { name, skin, msg: .Task("${own.id}"), tip: "${names[i]}" }))
+        } else {
+            out.panel("depends$i", x, y, w, PILL, base, t.edge_on(base), round)
+            out.hidden("depends$i-name", x, y, word)
+        }
+        let _ = out.clipped("depends$i-text", x + sp.chip_pad + 1.0, y + (PILL - SMALL.line) / 2.0, names[i], SMALL, MEDIUM, if known { tint.ink } else { t.ink }, w - around + 0.1)
+    }
+    places.h
+}
+
+priv fn usage(mut out: nf.page.detail_sheet.Sheet, task: nf.contracts.TaskView, at: nf.page.detail_sheet.Slot, t: nf.page.theme.Theme, base: ui.Color) -> f32 {
+    let .Some(own) = task.usage else { return 0.0 }
+    let sp = t.space
+    let rows = nf.view.usage_grid(own)
+    let w = (at.w - sp.group) / 2.0
+    let h = TEXT.line + 2.0 * sp.inline + 1.0
+    for i in 0..rows.len() {
+        let x = at.x + (i % 2u64).to_f32() * (w + sp.group)
+        let y = at.y + (i / 2u64).to_f32() * (h + sp.inline)
+        let _ = out.line("usage$i", x, y + (h - SMALL.line) / 2.0, rows[i].label, SMALL, REGULAR, t.quiet)
+        amount(mut out, "usage$i-value", x + w, y + sp.inline, rows[i].value, TEXT, MEDIUM, t.ink)
+        out.rule("usage$i-edge", x, y + h - 1.0, w, 1.0, nf.page.theme.over(base, t.edge_on(base), 0.6))
+    }
+    let lines = (rows.len() + 1u64) / 2u64
+    lines.to_f32() * (h + sp.inline) - sp.inline
+}
+
+/// An amount that ends at `right`.
+pub fn amount(mut out: nf.page.detail_sheet.Sheet, key: str, right: f32, y: f32, own: nf.view.QuantityText, kind: nf.page.theme.Type, face: u8, ink: ui.Color) {
+    let _ = out.line(key, right - nf.page.metrics.width(own.text, kind.size, face), y, own.text, kind, face, ink)
+    if own.spoken != own.text { out.hidden("$key-spoken", right, y, own.spoken) }
+}
+
+priv fn link_mark(kind: nf.contracts.TaskLinkKind) -> (str, str) {
+    match kind {
+        .PullRequest => (nf.page.icon.PULL_REQUEST, "Pull request"),
+        .Branch => (nf.page.icon.GIT_BRANCH, "Branch"),
+        .Commit => (nf.page.icon.GIT_COMMIT, "Commit"),
+        .Issue => (nf.page.icon.CIRCLE_DOT, "Issue"),
+        .External => (nf.page.icon.EXTERNAL_LINK, "Link"),
+    }
+}
+
+priv fn link_state(state: nf.contracts.TaskLinkState) -> (str, nf.page.theme.Tone) {
+    match state {
+        .Draft => ("Draft", .Neutral),
+        .Open => ("Open", .Info),
+        .Merged => ("Merged", .Success),
+        .Closed => ("Closed", .Destructive),
+    }
+}
+
+priv fn links(mut out: nf.page.detail_sheet.Sheet, task: nf.contracts.TaskView, at: nf.page.detail_sheet.Slot, t: nf.page.theme.Theme, base: ui.Color) -> f32 {
+    let sp = t.space
+    let list = task.links ?? []
+    let y: f32 = 0.0
+    for i in 0..list.len() {
+        if i > 0u64 { y += sp.inline }
+        let own = list[i].clone()
+        let (mark, kind) = link_mark(own.kind)
+        let shown: Option<(str, nf.page.theme.Tone)> = if own.state is .Some(state) { .Some(link_state(state)) } else { .None }
+        let side = if shown is .Some((word, _)) { sp.inline + nf.page.marks.pill_width(word, false, sp) } else { 0.0 }
+        let lead = MARK + sp.inline
+        let room = at.w - lead - side
+        let words = nf.page.metrics.width(own.label, TEXT.size, MEDIUM).min(room)
+        let tall = nf.page.prose.height(own.label, TEXT, MEDIUM, room)
+        let h = tall + 2.0 * sp.inline
+        let skin = nf.page.controls.Skin.ghost(t, base, t.shape.control_at(h))
+        skin.hover = base
+        out.add("link$i", at.x, at.y + y, lead + words, h, .Press(nf.page.detail_sheet.Press {
+            name: "$kind: ${own.label}", skin, msg: .Link("${own.href}"), tip: "$kind: ${own.href}"
+        }))
+        out.glyph("link$i-mark", at.x, at.y + y + (h - MARK) / 2.0, mark, MARK, t.quiet)
+        let _ = out.text("link$i-text", nf.page.detail_sheet.Slot { x: at.x + lead, y: at.y + y + sp.inline, w: room }, own.label, TEXT, MEDIUM, t.link)
+        if shown is .Some((word, tone)) { let _ = out.pill("link$i-state", at.x + at.w - side + sp.inline, at.y + y + (h - PILL) / 2.0, word, t.tint(tone), sp) }
+        y += h
+    }
+    y
+}
+
+priv const TRACK_ACROSS: f32 = 384.0
+priv const STEP: f32 = 20.0
+
+/// Every stage of the board with the task's marked, or its name alone when the board has no such stage.
+priv fn location(mut out: nf.page.detail_sheet.Sheet, s: nf.page.State, task: nf.contracts.TaskView, at: nf.page.detail_sheet.Slot, t: nf.page.theme.Theme, base: ui.Color) -> f32 {
+    let .Some(own) = task.location else { return 0.0 }
+    let sp = t.space
+    let stages: Vec<nf.contracts.TaskStage> = if s.board is .Some(board) { board.stages.clone() } else { [] }
+    let here: Option<u64> = .None
+    for i in 0..stages.len() { if stages[i].id == own.stage { here = .Some(i) } }
+    let .Some(current) = here else {
+        stage_pill(mut out, own.stage, own.href, at, t, sp)
+        return PILL
+    }
+    let across = at.w >= TRACK_ACROSS
+    let w = if across { at.w / stages.len().to_f32() } else { at.w }
+    let y: f32 = 0.0
+    let tall: f32 = 0.0
+    for i in 0..stages.len() {
+        let slot = if across { nf.page.detail_sheet.Slot { x: at.x + i.to_f32() * w, y: at.y, w } } else { at.down(y) }
+        let h = stage(mut out, i, stages[i], current, own.href, slot, across, t, base)
+        tall = tall.max(h)
+        y += h + sp.inline
+    }
+    if across { tall } else { y - sp.inline }
+}
+
+priv fn stage_pill(mut out: nf.page.detail_sheet.Sheet, id: str, href: Option<str>, at: nf.page.detail_sheet.Slot, t: nf.page.theme.Theme, sp: nf.page.theme.Space) {
+    let tint = t.tint(.Info)
+    let w = nf.page.marks.pill_width(id, true, sp)
+    let round = t.shape.control_at(PILL)
+    if href is .Some(link) {
+        let skin = nf.page.controls.Skin { fill: tint.soft, hover: tint.soft, edge: .Some(tint.edge), radius: round }
+        out.add("stage", at.x, at.y, w, PILL, .Press(nf.page.detail_sheet.Press { name: "$id: open", skin, msg: .Link("$link") }))
+    } else {
+        out.panel("stage", at.x, at.y, w, PILL, tint.soft, tint.edge, round)
+    }
+    let x = at.x + sp.chip_pad + 1.0
+    out.add("stage-dot", x, at.y + 8.0, 6.0, 6.0, .Box { fill: tint.ink, edge: .None, wide: 0.0, radius: nf.page.theme.circle(6.0) })
+    let _ = out.line("stage-text", x + 6.0 + sp.inline, at.y + (PILL - SMALL.line) / 2.0, id, SMALL, MEDIUM, tint.ink)
+}
+
+/// The ring around the stage a task is in.
+priv const HALO: f32 = 4.0
+
+priv fn stage(mut out: nf.page.detail_sheet.Sheet, i: u64, own: nf.contracts.TaskStage, current: u64, href: Option<str>, at: nf.page.detail_sheet.Slot, across: bool, t: nf.page.theme.Theme, base: ui.Color) -> f32 {
+    let sp = t.space
+    let kind = sp.body_small
+    let fill = if own.tone is .Some(tone) { t.tint(nf.page.theme.Tone.of(tone)).solid } else { t.primary }
+    let key = "stage$i"
+    let x = if across { at.x + (at.w - STEP) / 2.0 } else { at.x }
+    if across && i > 0u64 { out.rule("$key-line", at.x - at.w / 2.0 + STEP / 2.0, at.y + STEP / 2.0 - 1.0, at.w - STEP, 2.0, if i > current { t.edge_on(base) } else { fill }) }
+    if i == current { out.add("$key-halo", x - HALO, at.y - HALO, STEP + 2.0 * HALO, STEP + 2.0 * HALO, .Box { fill: nf.page.theme.over(base, fill, 0.25), edge: .None, wide: 0.0, radius: nf.page.theme.circle(STEP + 2.0 * HALO) }) }
+    let (inside, edge) = if i > current { (base, t.tint(.Neutral).solid) } else { (fill, fill) }
+    out.add("$key-mark", x, at.y, STEP, STEP, .Box { fill: inside, edge: .Some(edge), wide: 2.0, radius: nf.page.theme.circle(STEP) })
+    if i < current { out.glyph("$key-tick", x + 4.0, at.y + 4.0, nf.page.icon.CHECK, 12.0, base) }
+    if i == current { out.add("$key-dot", x + 7.0, at.y + 7.0, 6.0, 6.0, .Box { fill: base, edge: .None, wide: 0.0, radius: nf.page.theme.circle(6.0) }) }
+    let face = if i == current { nf.page.metrics.SEMIBOLD } else { REGULAR }
+    let ink = if i > current { t.quiet } else { t.ink }
+    let words = nf.page.metrics.width(own.label, kind.size, face)
+    let (left, top) = if across { (at.x + (at.w - words) / 2.0, at.y + STEP + sp.inline) } else { (at.x + STEP + sp.items, at.y + (STEP - kind.line) / 2.0) }
+    if i == current && href is .Some(link) {
+        let skin = nf.page.controls.Skin.ghost(t, base, t.shape.choice_at(kind.line))
+        out.add(key, left, top, words, kind.line, .Press(nf.page.detail_sheet.Press { name: "${own.label}: open", skin, msg: .Link("$link"), flags: ui.SELECTABLE | ui.SELECTED }))
+    }
+    out.hidden("$key-state", left, top, if i < current { "Reached" } else if i == current { "Current" } else { "Still to come" })
+    let _ = out.line("$key-text", left, top, own.label, kind, face, ink)
+    if across { STEP + sp.inline + kind.line } else { STEP }
+}

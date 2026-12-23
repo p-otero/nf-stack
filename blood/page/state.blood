@@ -200,6 +200,7 @@ priv fn choose(mut s: State, key: str, value: str) {
     if key == nf.view.ANSWER_DRAFTS_KEY { inbox.restore(mut s, value) }
     if key == SCHEME_KEY { for (own, name) in SCHEMES { if name == value { s.scheme = own } } }
     if key == DENSITY_KEY { for (own, name) in DENSITIES { if name == value { s.density = own } } }
+    if key == nf.view.REJECT_DRAFTS_KEY { s.reject.drafts = nf.view.RejectDrafts.parse(.Some("$value")) }
     if key == RADIUS_KEY { for (own, name) in RADII { if name == value { s.corners = own } } }
 }
 
@@ -224,11 +225,36 @@ priv fn toggle(mut list: Vec<str>, value: str) {
 }
 
 priv fn close(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    let back = if s.opener.is_none() { place_of(s, s.detail.came_from()) } else { s.opener }
+    reject.dropped(mut s)
+    detail.closed(mut s)
     s.overlay = .None
     s.find = ""
     s.picked = 0u64
-    if !s.opener.is_none() { cmds.focus(s.opener) }
+    if !back.is_none() { cmds.focus(back) }
     s.opener = ui.Id.none()
+}
+
+/// After a rejection is recorded: back to the detail it was made from, or to the page.
+pub fn leave_reject(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    if s.overlay is .Reject { close(mut s, mut cmds) } else if s.overlay is .TaskDetail { cmds.focus(detail.area_id()) }
+}
+
+/// Where a task is in the view of the tasks that is open: its card, its row or its line.
+priv fn place_of(s: State, task: str) -> ui.Id {
+    if task == "" || !(s.screen is .Tasks) { return ui.Id.none() }
+    let .Some(board) = s.board else { return ui.Id.none() }
+    let view = ui.key("nf").child("shell").child("column").child("content").child("main").child("tasks")
+    match s.tasks_view {
+        .Table => table.rows_id(view, tasks_table.NAME).child(task).child("hit"),
+        .Backlog => view.child("backlog").child(task).child("hit"),
+        .Board => {
+            for (column, tasks) in lanes(s) {
+                for at in tasks { if board.tasks[at].id == task { return card_id(view.child("board").child("track").child("columns"), column, task) } }
+            }
+            ui.Id.none()
+        }
+    }
 }
 
 /// The palette's field, which takes the keyboard when it opens.
@@ -315,6 +341,7 @@ priv fn move_card(mut s: State, step: Step, mut cmds: ui.Cmds<Msg>) {
 
 /// Whether a person did it: what the page hears by itself leaves a tooltip alone.
 priv fn by_hand(msg: Msg) -> bool {
+    if msg is .Detail(own) { return !detail.is_quiet(own) }
     !(msg is .Piece(_) || msg is .Load(_) || msg is .Fail(_) || msg is .SystemDark(_) || msg is .Answered(_, _, _) || msg is .Choose(_, _))
 }
 
@@ -328,6 +355,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                     s.board = .Some(move board)
                     s.load = .Ready
                     inbox.on(mut s, .Loaded, mut cmds)
+                    if detail.loaded(mut s, mut cmds) { close(mut s, mut cmds) }
                 }
                 .None => s.load = .Failed("The board's answer is not in a form this page reads."),
             }
@@ -365,7 +393,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if !landing.is_none() { cmds.focus(landing) }
         }
         .Focus(id) => cmds.focus(id),
-        .Close => close(mut s, mut cmds),
+        .Close => if !detail.back(mut s, mut cmds) { close(mut s, mut cmds) },
         .Paint(scheme) => {
             s.scheme = scheme
             for (own, name) in SCHEMES { if own == scheme { keep(mut s, SCHEME_KEY, name) } }
@@ -386,17 +414,12 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Stage(id) => { toggle(mut s.filters.stages, id); s.pan = 0.0 }
         .ClearFilters => { s.filters = model.Filters {}; s.pan = 0.0 }
         .Fold(column) => toggle(mut s.folded, column),
-        .Task(id) => s.effects.push(.OpenTask(move id)),
-        .Approve(id) => s.effects.push(.Approve(move id)),
-        .Reject(id, opener) => {
-            reject.open(mut s, move id)
-            s.overlay = .Reject
-            s.opener = opener
-            cmds.focus(reject.comment_id())
-        }
-        .SendBack => if reject.send(mut s, mut cmds) { close(mut s, mut cmds) },
+        .Task(id) => detail.on(mut s, .Open(move id, ui.Id.none()), mut cmds),
+        .Approve(id) => detail.approve(mut s, id),
+        .Reject(id, opener) => reject.open(mut s, id, opener, mut cmds),
+        .SendBack => reject.send(mut s, mut cmds),
         .Link(href) => s.effects.push(.OpenLink(move href)),
-        .NotifyAgain(id) => s.effects.push(.NotifyAgain(move id)),
+        .NotifyAgain(id) => detail.notify(mut s, id),
         .Find(text) => { s.find = move text; s.picked = 0u64 }
         .Pick(by) => {
             let count = commands(s).len().to_i64()
@@ -412,6 +435,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             let written = pieces.written_by(act)
             pieces.on(mut s, move act, mut cmds)
             if written is .Some(name) { inbox.wrote(mut s, name) }
+            reject.written(mut s)
         }
         .All(list) => for own in list { on(mut s, own.clone(), mut cmds) },
         .Choose(key, value) => choose(mut s, key, value),
