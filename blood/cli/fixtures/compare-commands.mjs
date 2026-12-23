@@ -78,7 +78,7 @@ function settled(text, at) {
   const inJson = JSON.stringify(at.root).slice(1, -1);
   return text
     .replaceAll(JSON.stringify(inJson).slice(1, -1), "ROOT").replaceAll(inJson, "ROOT").replaceAll(at.root, "ROOT").replaceAll(at.root.replaceAll("\\", "/"), "ROOT")
-    .replaceAll(new RegExp(`\\b${at.port}\\b`, "g"), "PORT")
+    .replaceAll(new RegExp(`\\b${at.port || "no port"}\\b`, "g"), "PORT")
     .replaceAll(/data:image\/jpeg;base64,[A-Za-z0-9+/=]+/g, "a thumbnail")
     .replaceAll(/\b20\d\d-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z/g, (moment) => (moment >= at.since ? "NOW" : moment))
     .replaceAll(/\b20\d{6}T\d{6}Z/g, "STAMP")
@@ -105,15 +105,16 @@ function filesOf(at, folder) {
 }
 
 const results = [];
-/** The same line on both sides; `look` adds what else it left. */
-async function same(name, twins, args, { env = () => ({}), look = () => "", loose = (text) => text } = {}) {
+/** The same line on both sides, which has to end with `code`; `look` adds what else it left. */
+async function same(name, twins, args, { code: expected = 0, env = () => ({}), look = () => "", loose = (text) => text } = {}) {
   const [ts, blood] = await Promise.all(
     twins.map(async (at) => {
       const { code, stdout, stderr } = await nf(at, typeof args === "function" ? args(at) : args, env(at));
       return loose(settled(`exit ${code}\n${stdout}\n--- err\n${stderr}\n--- left\n`, at) + settled(await look(at), at));
     }),
   );
-  results.push({ name, same: ts === blood, ts, blood });
+  const asked = ts.startsWith(`exit ${expected}\n`);
+  results.push({ name: asked ? name : `${name}, which should end with ${expected}`, same: ts === blood && asked, ts, blood });
 }
 
 const twins = (name) => Promise.all(["ts", "blood"].map((side) => twin(name, side)));
@@ -146,30 +147,30 @@ const SETUPS = {
   },
   "a stale policy": async (both) => {
     for (const at of both) writePolicy(at, POLICY.replaceAll(/glm-[\w.]+|deepseek-[\w.]+/g, "gone-model"));
-    await same("setup: a stale policy", both, ["setup"]);
+    await same("setup: a stale policy", both, ["setup"], { code: 1 });
   },
   "an invalid policy and an extra word": async (both) => {
     for (const at of both) writePolicy(at, "profiles: 3\n");
-    await same("setup: an invalid policy", both, ["setup"]);
-    await same("setup: an extra word", both, ["setup", "now"]);
-    await same("setup: an unknown flag", both, ["setup", "--force"]);
+    await same("setup: an invalid policy", both, ["setup"], { code: 1 });
+    await same("setup: an extra word", both, ["setup", "now"], { code: 2 });
+    await same("setup: an unknown flag", both, ["setup", "--force"], { code: 2 });
   },
   "an invalid machine config": async (both) => {
     for (const at of both) {
       mkdirSync(at.home, { recursive: true });
       writeFileSync(join(at.home, "config.yaml"), "serve:\n  autoStart: later\n");
     }
-    await same("setup: an invalid machine config", both, ["setup"]);
+    await same("setup: an invalid machine config", both, ["setup"], { code: 1 });
   },
   "no git": async (both) => {
-    await same("setup: no git", both, ["setup"], { env: (at) => ({ PATH: at.root, Path: at.root }) });
+    await same("setup: no git", both, ["setup"], { code: 1, env: (at) => ({ PATH: at.root, Path: at.root }) });
   },
   "a store that is not one": async (both) => {
     for (const at of both) {
       mkdirSync(at.home, { recursive: true });
       writeFileSync(join(at.home, "nf.db"), "not a database, only a text that is long enough to be read as one".repeat(20));
     }
-    await same("setup: a store that is not one", both, ["setup"]);
+    await same("setup: a store that is not one", both, ["setup"], { code: 1 });
   },
 };
 
@@ -219,7 +220,7 @@ const SERVES = {
     await same("serve: status after a stop", both, ["serve", "status", "--json"]);
     await same("serve: background", both, ["serve", "--background"]);
     await same("serve: background again", both, ["serve", "--background", "--json"]);
-    await same("serve: another port", both, ["serve", "--background", "--port", "1"]);
+    await same("serve: another port", both, ["serve", "--background", "--port", "1"], { code: 1 });
     await same("serve: in the terminal while it runs", both, (at) => ["serve", "--port", String(at.port)]);
     await same("serve: status while it runs", both, ["serve", "status"]);
     await same("serve: status while it runs, JSON", both, ["serve", "status", "--json"]);
@@ -230,7 +231,7 @@ const SERVES = {
   "wrong words": async (both) => {
     for (const at of both) ownPort(at);
     for (const words of [["serve", "--port", "x"], ["serve", "--port", "70000"], ["serve", "--port", "-1"], ["serve", "--nope"], ["serve", "status", "x"], ["serve", "stop", "--port", "3"], ["serve", "later"], ["serve", "--private", "maybe"], ["serve", "--private", "on", "--background"]])
-      await same(words.join(" "), both, words);
+      await same(words.join(" "), both, words, { code: 2 });
   },
   "a write that starts the board": async (both) => {
     await same("start: init", both, ["init", "--prefix", "BX"]);
@@ -239,7 +240,7 @@ const SERVES = {
     await Promise.all(both.map((at) => until(() => health(at.port), at.side)));
     await same("start: task add while it runs", both, TASK);
     await same("start: stop", both, ["serve", "stop"]);
-    await same("start: attempt start after a stop", both, ["attempt", "start", "BX-001", "--kind", "implementation", "--mechanism", "direct"]);
+    await same("start: attempt start after a stop", both, ATTEMPT);
   },
   "registering a coordinator": async (both) => {
     await same("start: init for a coordinator", both, ["init", "--prefix", "BX"]);
@@ -275,10 +276,19 @@ const SERVES = {
     for (const [name, config] of [["false", "serve:\n  autoStart: false\n"], ["not said, with a home of its own", ""], ["not valid", "serve:\n  autoStart: later\n"]]) {
       for (const at of both) ownPort(at, config);
       await same(`off: task add, ${name}`, both, TASK);
-      await same(`off: status, ${name}`, both, ["serve", "status", "--json"]);
+      await same(`off: status, ${name}`, both, ["serve", "status", "--json"], { code: name === "not valid" ? 1 : 0 });
     }
   },
 };
+
+/** The seeded screenshots have a wrong checksum, which `pkg/image` refuses and sharp reads. */
+const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
+function repairScreenshots(home) {
+  for (const name of readdirSync(join(home, "artifacts"), { recursive: true })) {
+    const file = join(home, "artifacts", name);
+    if (name.endsWith(".png") && !readFileSync(file).subarray(0, PNG.length).equals(PNG)) writeFileSync(file, PNG);
+  }
+}
 
 /** `nf board` over two copies of the invented home of the server's comparison. */
 async function compareBoards() {
@@ -291,6 +301,7 @@ async function compareBoards() {
   const both = ["ts", "blood"].map((side) => {
     const name = `cmd-${side}-${process.pid}`;
     const { home, env } = copyHome(data, name);
+    repairScreenshots(home);
     const user = join(dir, "board-user");
     mkdirSync(user, { recursive: true });
     return { side, root: home, home, cwd: home, env: { ...env, HOME: user, USERPROFILE: user }, since, port: 0 };
@@ -303,16 +314,16 @@ async function compareBoards() {
   const inside = (name) => ({ look: (at) => (existsSync(join(at.home, name)) ? readFileSync(join(at.home, name), "utf8") : "nothing") });
   try {
     await Promise.all([
-      same("board: the page of every kind of task", both, ["board", "--project", "BX", "--out", "box.html"], inside("box.html")),
-      same("board: only the tasks", both, ["board", "--project", "BX", "--json-only", "--out", "deep/er/box.json"], inside("deep/er/box.json")),
-      same("board: screenshots", both, ["board", "--project", "AMB0", "--out", "amber.html", "--json"], inside("amber.html")),
-      same("board: no such project", both, ["board", "--project", "NOPE"]),
-      same("board: no project here", both, ["board"]),
-      same("board: over a folder", both, ["board", "--project", "BX", "--json-only", "--out", "projects"], { loose: (text) => text.replace(/(nf: ).*(?=\n)/, "$1<a refusal of the system>") }),
-      same("board: an unknown flag", both, ["board", "--html"]),
+      same("board: the page of every kind of task", both, ["board", "--project", "box", "--out", "box.html"], inside("box.html")),
+      same("board: only the tasks", both, ["board", "--project", "box", "--json-only", "--out", "deep/er/box.json"], inside("deep/er/box.json")),
+      same("board: screenshots", both, ["board", "--project", "amber-app", "--out", "amber.html", "--json"], inside("amber.html")),
+      same("board: no such project", both, ["board", "--project", "NOPE"], { code: 1 }),
+      same("board: no project here", both, ["board"], { code: 1 }),
+      same("board: over a folder", both, ["board", "--project", "box", "--json-only", "--out", "projects"], { code: 1, loose: (text) => text.replace(/(nf: ).*(?=\n)/, "$1<a refusal of the system>") }),
+      same("board: an unknown flag", both, ["board", "--html"], { code: 2 }),
     ]);
-    await same("board: under its own name", both, ["board", "--project", "BIR1"], { look: boards });
-    await same("board: tasks under its own name", both, ["board", "--project", "BIR1", "--json-only", "--json"], { look: boards });
+    await same("board: under its own name", both, ["board", "--project", "birch-app"], { look: boards });
+    await same("board: tasks under its own name", both, ["board", "--project", "birch-app", "--json-only", "--json"], { look: boards });
   } finally {
     for (const at of both) rmSync(at.home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }

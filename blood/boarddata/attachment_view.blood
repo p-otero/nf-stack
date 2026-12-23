@@ -38,9 +38,23 @@ priv fn is_path_byte(c: u8) -> bool {
     false
 }
 
+/// Where a PNG ends: some tools write more after it, which `pkg/image` refuses. Any other file is whole.
+fn image_end(bytes: [u8]) -> u64 {
+    if bytes.len < 8 || !bytes[0..8].eq(b"\x89PNG\r\n\x1a\n") { return bytes.len }
+    let at: u64 = 8
+    while at + 12 <= bytes.len {
+        let size = (bytes[at].to_u64() << 24) | (bytes[at + 1].to_u64() << 16) | (bytes[at + 2].to_u64() << 8) | bytes[at + 3].to_u64()
+        let end = at + 12 + size
+        if end > bytes.len { break }
+        if bytes[at + 4..at + 8].eq(b"IEND") { return end }
+        at = end
+    }
+    bytes.len
+}
+
 /// A downscaled JPEG as a data URI, turned as its EXIF orientation says.
 fn small_jpeg(bytes: [u8]) -> Vec<u8> fails { image.Error } {
-    let whole = image.decode(bytes, image.Caps { max_pixels: image.MAX_RASTER_PIXELS })?
+    let whole = image.decode(bytes[0..image_end(bytes)], image.Caps { max_pixels: image.MAX_RASTER_PIXELS })?
     let width = std.num.min<u32>(whole.w, THUMBNAIL_WIDTH)
     let orientation = jpeg_orientation(bytes)
     let seen = if orientation == 1 { move whole } else { upright(whole, orientation) }
