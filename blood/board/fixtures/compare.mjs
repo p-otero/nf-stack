@@ -15,6 +15,7 @@ import { DatabaseSync } from "node:sqlite";
 import { gunzipSync } from "node:zlib";
 import { BIN, raw, send, start, stopAll } from "./servers.mjs";
 import { compareData } from "./compare-data.mjs";
+import { pageData } from "./page-data.mjs";
 
 const { values: flags, positionals } = parseArgs({ allowPositionals: true, options: { all: { type: "boolean" }, known: { type: "boolean" }, only: { type: "string" }, reads: { type: "string" }, home: { type: "string" } } });
 if (positionals.length !== 1) throw new Error("usage: compare.mjs <nf executable> [--all] [--known] [--only wire|data] [--reads <text>] [--home <folder>]");
@@ -67,6 +68,13 @@ function comparable(answer, server, look) {
     delete headers["content-length"];
   }
   let text = body.toString("latin1");
+  // Each version serves its own page, so only what the page carries has to match.
+  const carried = headers["content-type"]?.startsWith("text/html") ? pageData(text) : undefined;
+  if (carried !== undefined) {
+    text = carried;
+    delete headers["content-length"];
+    headers["content-security-policy"] = headers["content-security-policy"]?.split("; ").find((rule) => rule.startsWith("frame-ancestors"));
+  }
   if (look === "status") return JSON.stringify({ status: answer.status });
   if (look === "board" && answer.status === 200) text = JSON.stringify(stable(JSON.parse(body.toString("utf8"))));
   if (look === "health" && text.startsWith('{"app"')) {
