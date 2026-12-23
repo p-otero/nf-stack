@@ -13,8 +13,8 @@ con la versión TS. Las cifras son casillas marcadas / totales.
 |---|---|---|
 | Store, dominio, intentos y coordinación | [parity/store.md](parity/store.md) | 0 / 660 |
 | CLI `nf` | [parity/cli.md](parity/cli.md) | 0 / 424 |
-| T3, consumo, política, git y sistema | [parity/integrations.md](parity/integrations.md) | 0 / 504 |
-| Servidor del tablero | [parity/server.md](parity/server.md) | 0 / 528 |
+| T3, consumo, política, git y sistema | [parity/integrations.md](parity/integrations.md) | 543 / 555. Otras 10 no aplican |
+| Servidor del tablero | [parity/server.md](parity/server.md) | 498 / 528. Otras 23 no aplican |
 | UI del tablero | [parity/ui.md](parity/ui.md) | 266 / 358. Otras 58 no aplican |
 | Skills, npm y CI | esta página | 0 / 11 |
 
@@ -117,6 +117,14 @@ ejecutarlo aquí.
 | 45 | Los atajos de `v.key` valen para toda la ventana mientras el nodo exista | Uno puesto en un botón se come la tecla en todas partes | `v.on_key`, que es del nodo | Resuelto |
 | 46 | `pkg/ui` ignora los márgenes interiores negativos | Ninguno | Calcular la posición | Resuelto |
 | 47 | En el navegador, un rectángulo pintado sobre texto anterior copia la ventana entera a otra textura | Más tiempo por fotograma en diffs largos | Pintar primero los fondos de las filas y después el texto | Resuelto |
+| 48 | `NF_DEBUG=1` no añade la traza de un error: Blood no la conserva en los errores esperados | Diagnóstico | Aceptarlo. El texto y el código de salida son los mismos | Probado |
+| 49 | El detalle de un YAML o un JSON roto lo redacta otra biblioteca | `policy.yaml`, `config.yaml`, configuración de proyecto, `t3.json` y skills con un error de sintaxis. El código, el fichero y el principio del mensaje son iguales | Aceptarlo | Probado |
+| 50 | Un ejecutable en uso no se puede sobrescribir en Windows | La actualización lo renombra antes. La marca de versión del servidor sale de la ruta, el tamaño y la fecha del ejecutable, no de los ficheros JavaScript | Ninguna | Resuelto |
+| 51 | Una respuesta de `/api/health` de algo más de 16 KiB se rechaza siempre | La TS la acepta si llega en un solo trozo. Solo la daría otro programa en el puerto de NF | Aceptarlo | Probado |
+| 52 | La página de Blood lleva una política de contenido más estricta: solo carga código, estilos, fuentes y datos de su propio servidor. La TS solo impide que otra página la meta en un marco, y Blood también | Ninguno para quien usa el tablero | Conservarla | Decidido |
+| 53 | Si `gh auth token` contesta vacío, se vuelve a preguntar en la siguiente consulta. La TS lo recuerda | Alguna llamada más a `gh` en máquinas sin esa cuenta | Aceptarlo | Leído |
+| 54 | De los errores de la CLI de T3 se leen 64 KiB. La TS deja de leer pasados 4.096 caracteres | Ninguno: solo se usa la primera línea | Aceptarlo | Leído |
+| 55 | `nf setup` no comprueba Node, y si su tablero de prueba contesta con un código de error dice `did not answer for nf` y no `answered N` | Una fila menos en la salida | Aceptarlo: el ejecutable no usa Node | Probado sin el código de error |
 
 Dos puntos no son huecos de Blood, pero cambian con un binario nativo:
 
@@ -124,9 +132,32 @@ Dos puntos no son huecos de Blood, pero cambian con un binario nativo:
   macOS y Linux npm se niega a instalarlo, y allí hay que quedarse en la última versión TS.
 - **CI:** no hay compilador de Blood para Windows que descargar (hueco 2), así que la versión se compila en esta máquina.
   npm solo firma la procedencia desde CI: por decidir al publicar.
-- **Convivencia:** el servidor TS y el de Blood comparten `server.json` y comparan versiones. Uno de Blood con
-  versión igual o menor reutilizaría el antiguo en vez de sustituirlo ([parity/server.md](parity/server.md), 1.9).
-  La primera versión publicada en Blood tiene que llevar un número mayor que la última TS.
+- **Convivencia:** los dos servidores comparten `server.json` y comparan versiones. Está probado con los dos ejecutables
+  a la vez sobre el mismo `NF_HOME` (`blood/cli/fixtures/coexist.mjs`):
+
+  | Llega con `serve --background` | Servidor en marcha, en segundo plano | Qué pasa |
+  |---|---|---|
+  | Versión mayor, Blood o TS | El otro, menor | Lo sustituye. Conserva el puerto, `server.json` y la entrada privada |
+  | Versión igual o menor | El otro | Lo reutiliza |
+  | Cualquiera | Uno abierto en una terminal | No lo toca |
+
+  `serve status` y `serve stop` funcionan sobre el servidor del otro. Al actualizar con npm de TS a Blood, el servidor TS
+  que ya estaba en marcha no se cambia solo: lo cambia el primer `nf serve --background`, o la primera escritura que
+  arranca el tablero, y solo si la versión es mayor. Por eso la primera versión en Blood tiene que llevar un número mayor
+  que la última TS. De Blood a Blood sí se cambia solo.
+
+Otras diferencias que se ven y se aceptan:
+
+- **Peticiones HTTP mal formadas:** 21 de las 524 que se comparan. Seis llevan `Host` vacío (400 en vez de 403). Cuatro llevan
+  `%2F`, `%zz` o `\` en la ruta (400 en vez de 404). Cinco son de protocolo: sin `Host`, dos `Host`, 40 cabeceras, cabeceras de
+  12 KiB y un cuerpo troceado de más de 64 KiB. Seis declaran un cuerpo mayor que el límite: Blood contesta 413 sin esperarlo.
+- **Tests TS del servidor contra el ejecutable:** fallan los que miran cómo está hecho el servidor TS, no lo que hace.
+  Dos provocan una caída con un módulo de Node (hueco 20). Dos miran el código de un adjunto mal escrito y la política de
+  contenido exacta (huecos 19 y 52). Tres miran un PNG dañado (hueco 38) y el HTML de React. Uno prueba el lanzador de Node.
+- **Fallos de disco:** donde la TS enseña el error de Node, Blood da un código propio: `price_cache_failed`,
+  `policy_write_failed`, `policy_unreadable`, `proposal_write_failed`, `store_failed` o `serve_failed`.
+- **`nf policy apply`:** Blood deja cada comentario en su línea. La TS mueve algunos a la línea siguiente y quita líneas en blanco.
+- **Sumas de tokens por encima de 2^53:** Blood las da exactas.
 
 ## Comparaciones con la TS
 
@@ -140,8 +171,10 @@ de algún error del sistema. Las casillas de cada lista se marcan línea a líne
 | Intentos, revisión y avisos | `blood/work/fixtures/compare-tests.mjs` | 3.661 de 3.661 operaciones de los propios tests de la TS | `store.md` 3.7 a 3.16, 4.8, 4.14 y 5; `integrations.md` 1.6 a 1.8 |
 | CLI con datos | `blood/cli/fixtures/compare-tests.mjs` | 5.241 de 5.241 llamadas, 9 de ellas con diferencias conocidas | `cli.md` 1.2 a 1.7, 2 sin `board`, `serve` ni `setup`, y 3 |
 | CLI, líneas sueltas | `blood/cli/fixtures/compare-cli.mjs` | 1.663 de 1.663, byte a byte | Las mismas |
-| Servidor con datos | `blood/board/fixtures/compare.mjs` | 524 peticiones: 503 iguales y 21 diferencias conocidas. 538 comprobaciones con datos y escrituras, iguales | `server.md`, `integrations.md` 3.4, 5.6, 6.2 y 6.6 |
-| `board`, `setup` y `serve` | `blood/cli/fixtures/compare-commands.mjs` | 68 de 68 | `cli.md` 2, esas órdenes |
+| Servidor con datos | `blood/board/fixtures/compare.mjs` | 524 peticiones: 503 iguales y 21 diferencias conocidas. 655 comprobaciones con datos y escrituras, iguales | `server.md`, `integrations.md` 3.4, 5.6, 6.2 y 6.6 |
+| `board`, `setup`, `serve` y políticas escritas a mano | `blood/cli/fixtures/compare-commands.mjs` | 92 de 92 | `cli.md` 2, esas órdenes; `integrations.md` 4.1, 4.5 y 6.3 |
+| `serve` por dentro: puertos ocupados, Tailscale, límites de git, `gh`, Ctrl+C, miniaturas | `blood/cli/fixtures/compare-serve.mjs` | 273 de 273 | `server.md` 1, 2 y 4; `integrations.md` 5, 6.2 y 6.8 |
+| Los dos servidores en el mismo `NF_HOME` | `blood/cli/fixtures/coexist.mjs` | 13 de 13 | `server.md` 1.9 |
 | Lecturas de la copia de la base real | `blood/board/fixtures/measure-home.mjs` | 970 de 970 | Rutas de lectura |
 | Diffs del front | `blood/view/fixtures/compare.mjs` | 400 de 400 parches y 55 de 55 ficheros enteros | `ui.md` 6.3 |
 | Store, base real | Grabación y repetición, fuera del repo | 3.189 lecturas y 12.420 escrituras, todas | `store.md` 1.9 a 1.11 y 3.1 a 3.19 |
@@ -185,6 +218,7 @@ Hora local del 2026-12-23. La espera se cuenta aparte.
 | 3k. Peticiones de la página al servidor y ajustes guardados | 13:09 | 14:52 | 91 min | El agente de 3e. Sin contar una pausa de 12 min |
 | 3l. Unión de todo, cambios de Git en el detalle y sombras | 14:21 | 15:20 | 59 min | El coordinador |
 | 3m. Repaso final del front | 15:13 | 17:33 | 90 min | Un subagente Opus. Sin contar una pausa de 50 min |
+| 3n. Repaso línea a línea de integraciones y servidor | 15:14 | @END | @MIN | Un subagente Opus. Sin contar una pausa de 53 min |
 | 4. Tests y mediciones | | | | |
 
 ## Repaso final del front
