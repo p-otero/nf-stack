@@ -556,6 +556,71 @@ describe("corners", () => {
     await each(both, ["clean --keep-boards 0", "clean --keep-boards 0 --yes", "clean --keep-boards 0 --yes", "clean --keep-backups 0", "clean --older-than 0 --keep-boards x"]);
   });
 
+  test("only worktrees to list", async () => {
+    const { repo, both } = await lab();
+    const trees = folder("trees-");
+    git(repo, "worktree", "add", "-q", join(trees, "known"));
+    mkdirSync(join(trees, "pruned"));
+    writeFileSync(join(trees, "pruned", ".git"), `gitdir: ${join(repo, ".git", "worktrees", "pruned")}\n`);
+    await each(both, ["clean", "clean --yes"]);
+  });
+
+  test("a policy with numbers out of range", async () => {
+    const { nf, home } = await lab();
+    for (const [from, to] of [["default: always", "default: sample, sample_rate: 2"], ["default: always", "default: sample, sample_rate: -0.5"], ["default: always", "default: always, always_when: { diff_lines_over: -1 }"], ["analysis_mode: review", "analysis_mode: review\ndisabled: [nowhere, 'pi:', ':x', 'pi:small/model']"]]) {
+      writeFileSync(join(home, "policy.yaml"), POLICY.replace(from, to));
+      await each(nf, ["policy show", "policy resolve bounded", "policy check"]);
+    }
+  });
+
+  test("work that does not match what its attempt recorded", async () => {
+    const { nf, both, repo, base, home } = await lab();
+    for (const name of ["a", "b", "c", "d"]) await add(nf, name);
+    const [first, second] = [commit(repo, "one.txt"), commit(repo, "two.txt")];
+    await each(nf, [["attempt", "start", "T-001", ...START, "--base-commit", base], ["attempt", "update", "T-001-A1", "--add-commit", first, "--add-commit", second]]);
+    git(repo, "reset", "-q", "--hard", first);
+    await nf("attempt report T-001-A1 --kind checkpoint", { input: "back at the first commit" });
+    git(repo, "checkout", "-q", "--orphan", "empty");
+    await nf("attempt report T-001-A1 --kind checkpoint", { input: "no commit here" });
+    git(repo, "checkout", "-q", "-f", "main");
+    await both("attempt show T-001-A1");
+    await each(both, [["attempt", "start", "T-002", ...START, "--base-commit", base], "attempt update T-002-A1 --branch gone", "attempt finish T-002-A1 --status failed", ["attempt", "start", "T-002", ...START, "--repair-of", "T-002-A1"], "review decide T-002"]);
+    inStore(home, "UPDATE attempts SET branch = NULL WHERE key = 'T-002-A2'");
+    await each(both, ["review decide T-002", ["review", "decide", "T-002", "--base", base]]);
+  });
+
+  test("a verdict from before reviewed commits were recorded", async () => {
+    const { nf, both, home } = await lab();
+    await add(nf, "a");
+    await each(nf, [["attempt", "start", "T-001", "--kind", "review", ...START.slice(2)], "attempt finish T-001-A1 --status succeeded --outcome read --verdict changes", "task check T-001 --item 1 --result pass", "task check T-001 --item 2 --result pass", "task set T-001 --status working", "task set T-001 --status review"]);
+    inStore(home, "UPDATE attempts SET reviewed_head = NULL");
+    await each(both, ["task accept T-001", "task accept T-001 --override --reason seen"]);
+  });
+
+  test("a screen whose change cannot be measured", async () => {
+    const { nf, both, home, repo, base } = await lab();
+    mkdirSync(join(home, "projects", "T"), { recursive: true });
+    writeFileSync(join(home, "projects", "T", "config.yaml"), "ui:\n  review:\n    paths: [\"**\"]\n    maxChangedLines: 5\n");
+    const head = commit(repo, "screen.txt");
+    const ready = async (key, ...patch) => {
+      await add(nf, key, "--ui");
+      await nf(["attempt", "start", key, ...START, "--base-commit", base]);
+      if (patch.length > 0) await nf(["attempt", "update", `${key}-A1`, ...patch]);
+      for (const item of [1, 2]) await nf(`task check ${key} --item ${item} --result pass --evidence cmd:ok`);
+      for (const theme of ["light", "dark"]) {
+        writeFileSync(join(repo, `${theme}.png`), `pixels ${theme}`);
+        await nf(["attempt", "attach", `${key}-A1`, "--kind", "screenshot", "--theme", theme, "--name", "screen", `${theme}.png`]);
+        await nf(["attempt", "attach", `${key}-A1`, "--kind", "screenshot", "--theme", theme, "--name", "screen", "--file", `${theme}.png`]);
+      }
+      await nf(`attempt finish ${key}-A1 --status succeeded`);
+      await each(both, [`task accept ${key}`, `task show ${key} --events`]);
+    };
+    await ready("T-001");
+    await ready("T-002", "--add-commit", "1234567abcd");
+    await ready("T-003", "--branch", "nowhere");
+    await ready("T-004", "--add-commit", head);
+  });
+
   test("the board of a project with everything", async () => {
     const { nf, repo, base, home } = await lab();
     for (const name of ["a", "b", "c"]) await add(nf, name);

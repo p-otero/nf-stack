@@ -120,6 +120,14 @@ const READS = [["task", "list", "--all-projects", "--full"], ["task", "list", "-
 const both = (words, home) => Promise.all(["ts", "blood"].map((side) => RUN[side](words, home))).then((said) => said.map((one) => settled(one, home)));
 const keysIn = (home) => reading(join(home, "nf.db"), (db) => db.prepare("SELECT p.id AS project, t.key AS task, a.key AS attempt FROM projects p JOIN tasks t ON t.project_id = p.id LEFT JOIN attempts a ON a.task_id = t.id ORDER BY a.rowid").all());
 
+/** Fills the first page of a table with what is not a page. */
+const damage = (file, table) => {
+  const { page, size } = reading(file, (db) => ({ page: db.prepare("SELECT rootpage FROM sqlite_master WHERE name = ?").get(table).rootpage, size: db.prepare("PRAGMA page_size").get().page_size }));
+  const bytes = readFileSync(file);
+  bytes.fill(0xee, (page - 1) * size, page * size);
+  writeFileSync(file, bytes);
+};
+
 const migrate = async () => {
   for (let version = 1; version <= 17; version += 1) {
     const homes = {};
@@ -146,9 +154,10 @@ const migrate = async () => {
   }
   const bytesOf = (home) => readdirSync(home, { recursive: true }).toSorted().filter((name) => !existsSync(join(home, name, "."))).map((name) => `${name} ${hash(readFileSync(join(home, name)).toString("latin1"))}`);
   const ODD = {
+    "a damaged store": [17, [], "task_events"], "a damaged v5 store": [5, [], "task_events"],
     "a newer store": [18], "a much newer store": [400], "a store before the first version": [-1], "a v5 store with a broken reference": [5, ["UPDATE tasks SET project_id = 'nobody'"]], "a v16 store with a broken reference": [16, ["UPDATE attempts SET task_id = 'nobody' WHERE rowid = (SELECT MIN(rowid) FROM attempts)"]], "a v4 store without a table": [4, ["DROP TABLE attempt_checks", "DROP TABLE attempt_commits"]], "a v3 store that has what v4 adds": [3, ["ALTER TABLE tasks ADD COLUMN strategy TEXT"]],
   };
-  for (const [name, [version, more = []]] of Object.entries(ODD)) {
+  for (const [name, [version, more = [], damaged]] of Object.entries(ODD)) {
     const told = {};
     for (const side of ["ts", "blood"]) {
       const home = homeOf(`${name.replaceAll(" ", "-")}-${side}`);
@@ -158,11 +167,13 @@ const migrate = async () => {
         db.exec(`PRAGMA user_version = ${version}`);
         db.close();
       }
+      if (damaged !== undefined) damage(join(home, "nf.db"), damaged);
       const before = bytesOf(home);
       const run = side === "ts" ? RUN.launched : RUN.blood;
       const said = [await run(["task", "list", "--all-projects"], home), await run(["backup"], home)].map((one) => settled(one, home));
       if (version > 17) check(`${name}, by ${side}: nothing is touched`, before, bytesOf(home));
-      told[side] = [said, rowsOf(join(home, "nf.db")), schemaOf(join(home, "nf.db")), versionOf(join(home, "nf.db"))];
+      if (damaged !== undefined) check(`${name}, by ${side}: the copy is refused`, String(said[1].includes("cannot copy the store to")), "true");
+      told[side] = [said, damaged === undefined ? rowsOf(join(home, "nf.db")) : [], schemaOf(join(home, "nf.db")), versionOf(join(home, "nf.db"))];
     }
     check(name, told.ts, told.blood);
   }
