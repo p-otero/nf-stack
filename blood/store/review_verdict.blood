@@ -28,6 +28,8 @@ priv struct CommitRow {
 /// An attempt with the commit a review read, or the last one any other attempt recorded.
 priv struct Judged {
     priv row: VerdictRow,
+    /// The last commit the attempt recorded.
+    priv recorded: Option<str>,
     priv head: Option<str>,
 }
 
@@ -71,7 +73,7 @@ priv fn judged_attempts(task_id: str) -> Vec<Judged> needs { sql.Db, nf.sqlite.I
     let heads = last_commits(sql"a.task_id = $task_id")?
     let found = rows<VerdictRow>(sql"SELECT id, key, seq, kind, status, repair_of, verdict, ended_at, reviewed_head
         FROM attempts WHERE task_id = $task_id ORDER BY seq")?
-    [Judged { row: row.clone(), head: either(row.reviewed_head, heads.lookup(row.id)) } for row in found]
+    [Judged { row: row.clone(), recorded: heads.lookup(row.id), head: either(row.reviewed_head, heads.lookup(row.id)) } for row in found]
 }
 
 priv fn answers(later: Judged, changes: Judged, subject_head: Option<str>) -> bool {

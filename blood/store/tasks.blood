@@ -199,14 +199,6 @@ pub fn event(task_id: str, kind: str, actor: nf.contracts.ActorRole, extra: Even
     id
 }
 
-priv fn starting_status(given: Option<str>) -> str fails { nf.contracts.NfError } {
-    let status = given.clone() ?? "todo"
-    if status != "proposed" && status != "todo" {
-        fail rejection("invalid_value", "invalid status '$status' (one of proposed|todo)")
-    }
-    status
-}
-
 priv fn word_of<T: nf.contracts.Literal + Copy>(what: str, value: Option<str>) -> Option<str> fails { nf.contracts.NfError } {
     if given(value) is .None { return .None }
     let known: T = nf.domain.one_of(what, value)?
@@ -227,7 +219,7 @@ priv fn insert_task(project_id: str, input: AddTaskInput) -> nf.contracts.Task n
         if !plain.is_empty() { acceptance.push(plain) }
     }
     if acceptance.len() == 0 { fail rejection("invalid_value", "at least one acceptance item is required") }
-    let status = starting_status(input.status)?
+    let status = one_of_words("status", .Some(input.status.clone() ?? "todo"), ["proposed", "todo"])?
     let mode = word_of<nf.contracts.AnalysisMode>("analysis mode", input.analysis_mode)?
     let strategy = word_of<nf.contracts.Strategy>("strategy", input.strategy)?
     let kind = nf.domain.task_kind(input.kind)?
