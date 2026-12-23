@@ -1,0 +1,98 @@
+namespace nf.view
+
+@derive(std.Json, Eq, Copy, Show)
+pub enum SortDirection {
+    @std.Json(rename: "ascending") Ascending,
+    @std.Json(rename: "descending") Descending,
+}
+
+/// What a column sorts a row by. `Missing` goes last in both directions.
+@derive(std.Json, Eq, Show)
+pub enum SortValue {
+    Missing,
+    Text(str),
+    Number(f64),
+}
+
+pub fn SortValue.of(value: Option<f64>) -> SortValue {
+    if value is .Some(number) { if number.is_nan() { .Missing } else { .Number(number) } } else { .Missing }
+}
+
+priv fn SortValue.is_missing(v: SortValue) -> bool { v is .Missing }
+
+priv fn compare_values(a: SortValue, b: SortValue) -> Ordering {
+    if a is .Text(x) && b is .Text(y) { return compare_labels(x, y) }
+    if a is .Number(x) && b is .Number(y) { return compare_numbers(x, y) }
+    .Equal
+}
+
+priv fn turned(order: Ordering) -> Ordering {
+    match order {
+        .Less => .Greater,
+        .Equal => .Equal,
+        .Greater => .Less,
+    }
+}
+
+/// The order of the rows as their indexes: rows that tie keep the order they came in.
+pub fn sorted_order(values: Vec<SortValue>, direction: SortDirection) -> Vec<u64> {
+    let order: Vec<u64> = [i for i in 0..values.len()]
+    order.sort_by(|a, b| {
+        let x = values[a]
+        let y = values[b]
+        if x.is_missing() || y.is_missing() {
+            if x.is_missing() == y.is_missing() { .Equal } else if x.is_missing() { .Greater } else { .Less }
+        } else {
+            let found = compare_values(x, y)
+            if direction == .Descending { turned(found) } else { found }
+        }
+    })
+    order
+}
+
+@derive(std.Json, Eq, Copy, Show)
+pub struct TablePage {
+    pub from: u64,
+    pub to: u64,
+    pub page: u64,
+    pub page_count: u64,
+}
+
+/// The rows `[from, to)` of a page, counted from 1. A page past the end is the last one, and
+/// `page_size` 0 shows every row.
+pub fn table_page(total: u64, page: i64, page_size: u64) -> TablePage {
+    let pages = if page_size == 0 { 1 } else { (total + page_size - 1) / page_size }
+    let page_count = if pages == 0 { 1 } else { pages }
+    let current = if page < 1 { 1 } else if page.to_u64() > page_count { page_count } else { page.to_u64() }
+    if page_count == 1 { return TablePage { from: 0, to: total, page: current, page_count } }
+    let end = current * page_size
+    TablePage { from: (current - 1) * page_size, to: if end > total { total } else { end }, page: current, page_count }
+}
+
+@derive(std.Json, Eq, Copy, Show)
+pub enum SelectionState {
+    @std.Json(rename: "none") None,
+    @std.Json(rename: "some") Some,
+    @std.Json(rename: "all") All,
+}
+
+pub fn selection_state(ids: Vec<str>, selected: Set<str>) -> SelectionState {
+    let count: u64 = 0
+    for id in ids { if selected.contains(id) { count += 1 } }
+    if count == 0 { .None } else if count == ids.len() { .All } else { .Some }
+}
+
+/// The selection after ticking or clearing `ids`, in the order they were picked.
+pub fn toggle_ids(selected: Vec<str>, ids: Vec<str>, checked: bool) -> Vec<str> {
+    let changed: Set<str> = Set.new()
+    for id in ids { changed.insert(id.clone()) }
+    let kept: Set<str> = Set.new()
+    let out: Vec<str> = []
+    for id in selected {
+        if (checked || !changed.contains(id)) && kept.insert(id.clone()) { out.push(id.clone()) }
+    }
+    if checked {
+        for id in ids { if kept.insert(id.clone()) { out.push(id.clone()) } }
+    }
+    out
+}

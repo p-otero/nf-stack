@@ -1,0 +1,343 @@
+namespace nf.view
+
+@derive(std.Json, Eq, Copy, Show)
+pub enum DiffLayout {
+    @std.Json(rename: "unified") Unified,
+    @std.Json(rename: "split") Split,
+}
+
+/// Lines without changes between hunks, before the first or after the last.
+@derive(std.Json, Eq, Copy, Show)
+pub struct DiffGap {
+    /// The first hidden line of each side, from 1.
+    pub old_start: i64,
+    pub new_start: i64,
+    /// 0 when a hunk starts right after the one before.
+    pub count: i64,
+    /// The hunk after it, whose header the gap shows, or -1 after the last one.
+    pub hunk: i64,
+    /// Both texts are known, so what it hides can be shown.
+    pub expandable: bool,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct DiffFile {
+    /// Its new path, or the old one of a deleted file, with ` (2)` when it repeats.
+    pub path: str,
+    pub diff: FileDiff,
+    /// The lines of the new text, when both texts are known.
+    pub lines: Vec<str>,
+    pub gaps: Vec<DiffGap>,
+    /// The end of its name, which picks the syntax colours.
+    pub language: str,
+    /// The section it is under, like `Staged`.
+    pub group: str,
+    longest: i64,
+    highest_line: i64,
+}
+
+priv fn DiffHunk.last_old(hunk: DiffHunk) -> i64 {
+    if hunk.old_lines == 0 { hunk.old_start } else { hunk.old_start + hunk.old_lines - 1 }
+}
+
+priv fn DiffHunk.last_new(hunk: DiffHunk) -> i64 {
+    if hunk.new_lines == 0 { hunk.new_start } else { hunk.new_start + hunk.new_lines - 1 }
+}
+
+priv fn gaps_of(hunks: Vec<DiffHunk>, known: bool, old_count: i64) -> Vec<DiffGap> {
+    let out: Vec<DiffGap> = []
+    let (old_end, new_end) = (0i64, 0i64)
+    for i in 0..hunks.len() {
+        let hunk = hunks[i]
+        let first = if hunk.old_lines == 0 { hunk.old_start + 1 } else { hunk.old_start }
+        out.push(
+            DiffGap {
+                old_start: old_end + 1,
+                new_start: new_end + 1,
+                count: first - old_end - 1,
+                hunk: i.to_i64(),
+                expandable: known,
+            },
+        )
+        old_end = hunk.last_old()
+        new_end = hunk.last_new()
+    }
+    if known && hunks.len() > 0 && old_count > old_end {
+        out.push(DiffGap { old_start: old_end + 1, new_start: new_end + 1, count: old_count - old_end, hunk: -1, expandable: true })
+    }
+    out
+}
+
+/// The end of a file's name, in small letters: empty for a name that only starts with a dot.
+pub fn extension_of(path: str) -> str {
+    let parts = path.split("/")
+    let name = parts[parts.len() - 1].clone()
+    let dot = name.rfind(".") ?? 0
+    if dot == 0 { "" } else { nf.domain.js_lower("${name[dot + 1..]}") }
+}
+
+/// How many columns a line takes, a tab being four.
+priv fn columns_of(text: str) -> i64 {
+    let width: i64 = 0
+    for i in 0..text.len() {
+        let byte = text.byte(i)
+        if byte < 0x80 || byte >= 0xc0 { width += if byte == '\t' { 4 } else { 1 } }
+    }
+    width
+}
+
+/// The files of a diff as the view lists them, each under a path of its own.
+pub fn view_files(move diffs: Vec<FileDiff>, groups: Vec<str> = []) -> Vec<DiffFile> {
+    let seen: Map<str, u64> = Map.new()
+    let out: Vec<DiffFile> = []
+    for i in 0..diffs.len() {
+        let diff = std.mem.replace(mut diffs[i], empty_file())
+        let path = diff.path()
+        let repeat = seen.lookup(path) ?? 0
+        seen.insert(path.clone(), repeat + 1)
+        if repeat > 0 { path = "$path (${repeat + 1})" }
+        let lines: Vec<str> = []
+        let old_count: i64 = 0
+        let known = false
+        if diff.old_text is .Some(old) {
+            if diff.new_text is .Some(new) {
+                known = true
+                lines = split_lines(new)
+                old_count = split_lines(old).len().to_i64()
+            }
+        }
+        let (longest, highest_line) = (0i64, max_i64(old_count, lines.len().to_i64()))
+        for hunk in diff.hunks { for line in hunk.lines { longest = max_i64(longest, columns_of(line.text)) } }
+        for line in lines { longest = max_i64(longest, columns_of(line)) }
+        if diff.hunks.len() > 0 {
+            let last = diff.hunks[diff.hunks.len() - 1]
+            highest_line = max_i64(highest_line, max_i64(last.last_old(), last.last_new()))
+        }
+        out.push(
+            DiffFile {
+                gaps: gaps_of(diff.hunks, known, old_count),
+                language: extension_of(path),
+                path,
+                diff,
+                lines,
+                group: if i < groups.len() { groups[i].clone() } else { "" },
+                longest,
+                highest_line,
+            },
+        )
+    }
+    out
+}
+
+/// A section of a diff, with its own patch.
+@derive(std.Json, Eq, Show)
+pub struct DiffGroup {
+    pub label: str,
+    pub patch: str,
+}
+
+/// The files of several patches, one after another and each under its section.
+pub fn grouped_files(groups: Vec<DiffGroup>) -> Vec<DiffFile> {
+    let diffs: Vec<FileDiff> = []
+    let labels: Vec<str> = []
+    for group in groups {
+        for file in parse_patch(group.patch) {
+            diffs.push(file.clone())
+            labels.push(group.label.clone())
+        }
+    }
+    view_files(move diffs, labels)
+}
+
+/// The sections a checkout's changes show, without the empty ones.
+pub fn worktree_groups(worktree: nf.contracts.GitWorktree) -> Vec<DiffGroup> {
+    let out: Vec<DiffGroup> = []
+    for (label, patch) in [
+        ("Staged", worktree.staged.patch.clone()),
+        ("Unstaged", worktree.unstaged.patch.clone()),
+        ("Untracked", worktree.untracked.patch.clone()),
+    ] {
+        if patch.len() > 0 { out.push(DiffGroup { label: label.clone(), patch: patch.clone() }) }
+    }
+    out
+}
+
+/// The first file a patch carries, which is what the diff can open.
+pub fn first_diff_path(files: Vec<DiffFile>) -> Option<str> {
+    if files.len() == 0 || files[0].path.len() == 0 { .None } else { .Some(files[0].path.clone()) }
+}
+
+@derive(std.Json, Eq, Copy, Show)
+pub enum DiffNotice {
+    @std.Json(rename: "binary") Binary,
+    @std.Json(rename: "too-large") TooLarge,
+    @std.Json(rename: "unchanged") Unchanged,
+}
+
+pub fn DiffNotice.text(notice: DiffNotice) -> str {
+    match notice {
+        .Binary => "Binary file not shown",
+        .TooLarge => "This diff is too large to show",
+        .Unchanged => "No content changes",
+    }
+}
+
+pub fn FileDiff.notice(diff: FileDiff) -> Option<DiffNotice> {
+    if diff.binary { return .Some(.Binary) }
+    if diff.too_large { return .Some(.TooLarge) }
+    if diff.hunks.len() == 0 { .Some(.Unchanged) } else { .None }
+}
+
+@derive(std.Json, Eq, Copy, Show)
+pub enum DiffRowKind {
+    @std.Json(rename: "file") File,
+    @std.Json(rename: "notice") Notice,
+    @std.Json(rename: "gap") Gap,
+    /// A line of the unified layout: `left` is the line, and `right` the one it pairs with.
+    @std.Json(rename: "line") Line,
+    /// A line of the split layout: `left` is the old side and `right` the new one.
+    @std.Json(rename: "pair") Pair,
+}
+
+/// A row of the view, as where its lines are: in a hunk, or in an open gap. -1 is none.
+@derive(std.Json, Eq, Copy, Show)
+pub struct DiffRow {
+    pub kind: DiffRowKind,
+    pub file: u64,
+    pub hunk: i64,
+    pub gap: i64,
+    pub left: i64,
+    pub right: i64,
+}
+
+/// The line `at` of a hunk, or of an open gap.
+pub fn DiffFile.line(file: DiffFile, row: DiffRow, at: i64) -> Option<DiffLine> {
+    if at < 0 { return .None }
+    if row.gap < 0 { return .Some(file.diff.hunks[row.hunk.to_u64()].lines[at.to_u64()].clone()) }
+    let gap = file.gaps[row.gap.to_u64()]
+    let new_line = gap.new_start + at
+    let index = (new_line - 1).to_u64()
+    let text = if index < file.lines.len() { file.lines[index].clone() } else { "" }
+    .Some(DiffLine { kind: .Context, text, old_line: gap.old_start + at, new_line })
+}
+
+/// What tells a row apart when the rows are made again.
+pub fn DiffFile.row_key(file: DiffFile, row: DiffRow) -> str {
+    let path = file.path
+    match row.kind {
+        .File => "$path:file",
+        .Notice => "$path:notice",
+        .Gap => "$path:gap${row.gap}",
+        .Line => {
+            let .Some(line) = file.line(row, row.left) else { return path.clone() }
+            let mark = match line.kind {
+                .Added => "a",
+                .Removed => "r",
+                .Context => "c",
+            }
+            "$path:$mark${line.old_line}:${line.new_line}"
+        },
+        .Pair => {
+            let old = if file.line(row, row.left) is .Some(line) { line.old_line } else { 0 }
+            if row.left == row.right { return "$path:c$old" }
+            let new = if file.line(row, row.right) is .Some(line) { line.new_line } else { 0 }
+            "$path:p$old:$new"
+        },
+    }
+}
+
+priv struct FileRows {
+    rows: Vec<DiffRow>,
+    /// The row of each hunk's first change, or -1 while the file is closed.
+    hunk_rows: Vec<i64>,
+}
+
+/// What shapes the rows of a file.
+@derive(Copy)
+priv struct RowShape {
+    layout: DiffLayout,
+    headers: bool,
+    closed: bool,
+}
+
+priv fn push_rows(mut rows: Vec<DiffRow>, base: DiffRow, lines: Vec<DiffLine>, layout: DiffLayout) {
+    let partners = pair_lines(lines)
+    if layout == .Unified {
+        for at in 0..lines.len() {
+            let row = base
+            row.left = at.to_i64()
+            row.right = partners[at]
+            rows.push(row)
+        }
+        return
+    }
+    let at: u64 = 0
+    while at < lines.len() {
+        let row = base
+        row.kind = .Pair
+        if lines[at].kind == .Context {
+            row.left = at.to_i64()
+            row.right = at.to_i64()
+            rows.push(row)
+            at += 1
+            continue
+        }
+        let removed = at
+        while at < lines.len() && lines[at].kind == .Removed { at += 1 }
+        let added = at
+        while at < lines.len() && lines[at].kind == .Added { at += 1 }
+        let (left, right) = (added - removed, at - added)
+        for k in 0..(if left > right { left } else { right }) {
+            row.left = if k < left { (removed + k).to_i64() } else { -1 }
+            row.right = if k < right { (added + k).to_i64() } else { -1 }
+            rows.push(row)
+        }
+    }
+}
+
+priv fn push_gap(mut rows: Vec<DiffRow>, base: DiffRow, gap: DiffGap, at: u64, open: Set<u64>, layout: DiffLayout) {
+    let row = base
+    row.gap = at.to_i64()
+    row.hunk = gap.hunk
+    if open.contains(at) {
+        for offset in 0..gap.count {
+            row.kind = if layout == .Unified { .Line } else { .Pair }
+            row.left = offset
+            row.right = if layout == .Unified { -1 } else { offset }
+            rows.push(row)
+        }
+    } else if gap.count > 0 || gap.hunk >= 0 {
+        row.kind = .Gap
+        rows.push(row)
+    }
+}
+
+priv fn rows_of_file(file: DiffFile, index: u64, shape: RowShape, open: Set<u64>) -> FileRows {
+    let base = DiffRow { kind: .Line, file: index, hunk: -1, gap: -1, left: -1, right: -1 }
+    let rows: Vec<DiffRow> = []
+    let hunk_rows: Vec<i64> = []
+    if shape.headers {
+        let row = base
+        row.kind = .File
+        rows.push(row)
+    }
+    if shape.closed { return FileRows { rows, hunk_rows: [-1 for _ in 0..file.diff.hunks.len()] } }
+    if file.diff.notice() is .Some(_) {
+        let row = base
+        row.kind = .Notice
+        rows.push(row)
+        return FileRows { rows, hunk_rows }
+    }
+    for i in 0..file.diff.hunks.len() {
+        push_gap(mut rows, base, file.gaps[i], i, open, shape.layout)
+        let lines = file.diff.hunks[i].lines
+        let first: u64 = 0
+        while first < lines.len() && lines[first].kind == .Context { first += 1 }
+        hunk_rows.push((rows.len() + if first < lines.len() { first } else { 0 }).to_i64())
+        let row = base
+        row.hunk = i.to_i64()
+        push_rows(mut rows, row, lines, shape.layout)
+    }
+    for i in file.diff.hunks.len()..file.gaps.len() { push_gap(mut rows, base, file.gaps[i], i, open, shape.layout) }
+    FileRows { rows, hunk_rows }
+}

@@ -1,0 +1,85 @@
+namespace nf.view
+
+@derive(std.Json, Eq, Copy, Show)
+pub enum LineKind {
+    @std.Json(rename: "context") Context,
+    @std.Json(rename: "added") Added,
+    @std.Json(rename: "removed") Removed,
+}
+
+/// A line of a diff. The numbers count from 1, and 0 stands for the side that does not have it.
+@derive(std.Json, Eq, Show)
+pub struct DiffLine {
+    pub kind: LineKind,
+    pub text: str,
+    pub old_line: i64,
+    pub new_line: i64,
+    /// The last of its side, which does not end with a new line.
+    pub no_newline: bool = false,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct DiffHunk {
+    pub old_start: i64,
+    pub old_lines: i64,
+    pub new_start: i64,
+    pub new_lines: i64,
+    /// What follows the second `@@`, usually the function around it.
+    pub heading: str,
+    pub lines: Vec<DiffLine>,
+}
+
+@derive(std.Json, Eq, Copy, Show)
+pub enum FileChangeKind {
+    @std.Json(rename: "added") Added,
+    @std.Json(rename: "deleted") Deleted,
+    @std.Json(rename: "modified") Modified,
+    @std.Json(rename: "renamed") Renamed,
+    @std.Json(rename: "copied") Copied,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct FileDiff {
+    /// None for a new file.
+    pub old_path: Option<str>,
+    /// None for a deleted one.
+    pub new_path: Option<str>,
+    pub status: FileChangeKind,
+    pub binary: bool,
+    /// Too large to compare.
+    pub too_large: bool,
+    pub old_mode: Option<str>,
+    pub new_mode: Option<str>,
+    /// Of a rename or a copy, from 0 to 100.
+    pub similarity: Option<i64>,
+    pub hunks: Vec<DiffHunk>,
+    pub additions: i64,
+    pub deletions: i64,
+    /// Both whole texts, when they are known: what is between hunks can then be shown.
+    pub old_text: Option<str>,
+    pub new_text: Option<str>,
+}
+
+priv fn empty_file() -> FileDiff {
+    FileDiff {
+        old_path: .None,
+        new_path: .None,
+        status: .Modified,
+        binary: false,
+        too_large: false,
+        old_mode: .None,
+        new_mode: .None,
+        similarity: .None,
+        hunks: [],
+        additions: 0,
+        deletions: 0,
+        old_text: .None,
+        new_text: .None,
+    }
+}
+
+/// Where the file is now, or where it was when it is deleted.
+pub fn FileDiff.path(diff: FileDiff) -> str {
+    if diff.new_path is .Some(path) { return path.clone() }
+    if diff.old_path is .Some(path) { path.clone() } else { "" }
+}

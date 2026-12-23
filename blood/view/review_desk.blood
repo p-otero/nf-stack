@@ -1,0 +1,248 @@
+namespace nf.view
+
+/// Where a page writes: its server's task API and that server's token.
+@derive(std.Json, Eq, Show)
+pub struct WriteChannel {
+    pub actions: str,
+    pub token: str,
+}
+
+/// A write for the host to send as JSON, with the token in `X-NF-Board-Token`.
+@derive(std.Json, Eq, Show)
+pub struct PostRequest {
+    pub href: str,
+    pub body: str,
+}
+
+/// What the page showed of a task when a person decided on it.
+@derive(std.Json, Eq, Show)
+pub struct TaskRevision {
+    pub attempt: Option<str>,
+    pub commit: Option<str>,
+    pub updatedAt: str,
+}
+
+pub fn TaskRevision.of(task: nf.contracts.TaskView) -> TaskRevision {
+    let out = TaskRevision { attempt: .None, commit: .None, updatedAt: task.updatedAt.clone() }
+    for attempt in task.attempts {
+        out.attempt = .Some(attempt.id.clone())
+        let commits = attempt.commits ?? []
+        if commits.len() > 0 { out.commit = .Some(commits[commits.len() - 1].clone()) }
+    }
+    out
+}
+
+@derive(std.Json, Eq, Copy, Show)
+pub enum ReviewDecision {
+    @std.Json(rename: "accept") Accept,
+    @std.Json(rename: "reject") Reject,
+}
+
+@derive(std.Json)
+priv struct DecisionBody {
+    shown: TaskRevision,
+    @std.Json(omit_empty: true) comment: Option<str>,
+}
+
+pub fn review_request(channel: WriteChannel, task: str, decision: ReviewDecision, shown: TaskRevision, move comment: Option<str> = .None) -> PostRequest {
+    let what = if decision == .Accept { "accept" } else { "reject" }
+    PostRequest {
+        href: "${channel.actions}/${nf.domain.encode_uri_component(task)}/$what",
+        body: nf.contracts.encode(DecisionBody { shown: shown.clone(), comment }),
+    }
+}
+
+pub fn notice_retry_request(channel: WriteChannel, task: str, notice: str) -> PostRequest {
+    let at = "${nf.domain.encode_uri_component(task)}/notices/${nf.domain.encode_uri_component(notice)}"
+    PostRequest { href: "${channel.actions}/$at/retry", body: "{}" }
+}
+
+@derive(std.Json, Eq, Show)
+pub enum WriteOutcome {
+    Done,
+    /// The task is no longer what the page showed, so nothing was recorded.
+    Changed,
+    Failed(str),
+}
+
+priv fn is_success(status: i64) -> bool { status >= 200 && status < 300 }
+
+/// The message a server gives with an error, when it gives one.
+priv fn server_error(body: str) -> Option<str> {
+    let .Some(record) = nf.domain.parse_json_object(.Some(body.clone())) else { return .None }
+    nf.domain.text_field(record, "error")
+}
+
+pub fn review_outcome(status: i64, body: str) -> WriteOutcome {
+    if is_success(status) { return .Done }
+    if nf.domain.parse_json_object(.Some(body.clone())) is .Some(record) {
+        if nf.domain.text_field(record, "code") == .Some("task_changed") { return .Changed }
+    }
+    .Failed("${server_error(body) ?? "the review action answered $status"}")
+}
+
+pub fn notice_retry_outcome(status: i64, body: str) -> WriteOutcome {
+    if is_success(status) { .Done } else { .Failed("${server_error(body) ?? "the notice retry answered $status"}") }
+}
+
+/// Rejection comments not sent yet, by task, as the browser keeps them.
+@derive(Eq, Show)
+pub struct RejectDrafts {
+    pub tasks: Vec<str> = [],
+    pub comments: Vec<str> = [],
+}
+
+pub const REJECT_DRAFTS_KEY: str = "nf-board.reject-drafts"
+
+pub fn RejectDrafts.parse(stored: Option<str>) -> RejectDrafts {
+    let out = RejectDrafts {}
+    let .Some(record) = nf.domain.parse_json_object(stored) else { return out }
+    for task in object_keys(record) {
+        if nf.domain.text_field(record, task) is .Some(comment) {
+            out.tasks.push(task.clone())
+            out.comments.push(comment)
+        }
+    }
+    out
+}
+
+pub fn RejectDrafts.json(drafts: RejectDrafts) -> str {
+    let parts = ["${nf.contracts.encode(drafts.tasks[i])}:${nf.contracts.encode(drafts.comments[i])}" for i in 0..drafts.tasks.len()]
+    "{${std.text.join(parts, ",")}}"
+}
+
+pub fn RejectDrafts.comment(drafts: RejectDrafts, task: str) -> str {
+    for i in 0..drafts.tasks.len() { if drafts.tasks[i] == task { return drafts.comments[i].clone() } }
+    ""
+}
+
+/// Keeps the comment of a task as the newest one; an empty one is forgotten.
+pub fn RejectDrafts.set(mut drafts: RejectDrafts, task: str, comment: str) {
+    let next = RejectDrafts {}
+    for i in 0..drafts.tasks.len() {
+        if drafts.tasks[i] != task {
+            next.tasks.push(drafts.tasks[i].clone())
+            next.comments.push(drafts.comments[i].clone())
+        }
+    }
+    if comment.len() > 0 {
+        next.tasks.push(task.clone())
+        next.comments.push(comment.clone())
+    }
+    drafts = next
+}
+
+priv fn object_keys(record: std.json.Value) -> Vec<str> {
+    match record {
+        .Object { keys, .. } => [keys[i].clone() for i in 0..keys.len()],
+        _ => [],
+    }
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Rejection {
+    pub task: str,
+    pub shown: TaskRevision,
+}
+
+/// A decision the server refused because the task had moved on.
+@derive(std.Json, Eq, Show)
+pub struct RefusedDecision {
+    pub task: str,
+    pub decision: ReviewDecision,
+    /// The comment of a rejection, kept for the next try.
+    pub comment: str,
+}
+
+/// The dialogs of a review decision. The board holds them, so that a task that moves takes neither
+/// the open dialog nor its comment with it.
+@derive(Eq, Show)
+pub struct ReviewDesk {
+    pub rejection: Option<Rejection> = .None,
+    pub rejecting: bool = false,
+    pub sending: bool = false,
+    pub error: Option<str> = .None,
+    pub refused: Option<RefusedDecision> = .None,
+    pub refused_open: bool = false,
+}
+
+/// What the page does after a step of a decision.
+@derive(std.Json, Eq, Copy, Show)
+pub struct DeskEffect {
+    pub forget_comment: bool = false,
+    pub read_board: bool = false,
+}
+
+pub fn ReviewDesk.reject(mut desk: ReviewDesk, task: nf.contracts.TaskView) {
+    desk.rejection = .Some(Rejection { task: task.id.clone(), shown: TaskRevision.of(task) })
+    desk.rejecting = true
+    desk.sending = false
+    desk.error = .None
+}
+
+pub fn ReviewDesk.comment_changed(mut desk: ReviewDesk) { desk.error = .None }
+
+/// Closing the dialog in any way gives up its comment.
+pub fn ReviewDesk.cancel(mut desk: ReviewDesk) -> DeskEffect {
+    desk.rejecting = false
+    DeskEffect { forget_comment: true }
+}
+
+/// The rejection to send, or nothing when it has no comment.
+pub fn ReviewDesk.submit(mut desk: ReviewDesk, channel: WriteChannel, comment: str) -> Option<PostRequest> {
+    let .Some(rejection) = desk.rejection.clone() else { return .None }
+    let reason = nf.domain.js_trim(comment)
+    if reason.is_empty() {
+        desk.error = .Some("A comment is required: say what the next attempt must fix.")
+        return .None
+    }
+    desk.sending = true
+    desk.error = .None
+    .Some(review_request(channel, rejection.task, .Reject, rejection.shown, .Some(reason)))
+}
+
+pub fn ReviewDesk.answered(mut desk: ReviewDesk, outcome: WriteOutcome, comment: str) -> DeskEffect {
+    match outcome {
+        .Done => {
+            desk.rejecting = false
+            DeskEffect { forget_comment: true, read_board: true }
+        }
+        .Changed => {
+            desk.sending = false
+            let task = if desk.rejection is .Some(rejection) { rejection.task.clone() } else { "" }
+            ReviewDesk.changed(mut desk, RefusedDecision { task, decision: .Reject, comment: comment.clone() })
+        }
+        .Failed(message) => {
+            desk.sending = false
+            desk.error = .Some(message.clone())
+            DeskEffect {}
+        }
+    }
+}
+
+/// Shows that a decision was refused, an approval from a card included.
+pub fn ReviewDesk.changed(mut desk: ReviewDesk, move refused: RefusedDecision) -> DeskEffect {
+    desk.rejecting = false
+    desk.refused = .Some(refused)
+    desk.refused_open = true
+    DeskEffect { read_board: true }
+}
+
+pub fn ReviewDesk.close_refused(mut desk: ReviewDesk) { desk.refused_open = false }
+
+pub fn Rejection.title(rejection: Rejection) -> str { "Reject ${rejection.task}?" }
+
+pub const REJECT_TEXT: str = "The task goes back to working, and your comment becomes its repair note."
+pub const REJECT_PLACEHOLDER: str = "What must the next attempt fix?"
+
+pub fn RefusedDecision.title(refused: RefusedDecision) -> str { "${refused.task} changed" }
+
+pub fn RefusedDecision.text(refused: RefusedDecision) -> str {
+    let nothing = if refused.decision == .Accept { "nothing was approved" } else { "nothing was rejected" }
+    "It changed after this page showed it, so $nothing. The board now has the latest version: look at it before you decide."
+}
+
+/// What is said over the comment that was not sent, when there is one.
+pub fn RefusedDecision.kept_text(refused: RefusedDecision) -> Option<str> {
+    if refused.comment.is_empty() { .None } else { .Some("Your comment was not sent. It is kept for when you reject ${refused.task}:") }
+}

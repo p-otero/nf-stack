@@ -1,0 +1,62 @@
+namespace nf.view
+
+priv fn log_page(first: str, next: Option<str>, total: Option<i64>) -> nf.contracts.GitLogPage {
+    let commit = nf.contracts.encode(first)
+    let cursor = nf.contracts.encode(next)
+    read<nf.contracts.GitLogPage>("{\"commits\":[{\"sha\":$commit,\"parents\":[],\"author\":\"Ana\",\"email\":\"\",\"date\":\"2026-05-05T09:00:00Z\",\"subject\":\"x\",\"body\":\"\",\"refs\":[],\"filesChanged\":null,\"insertions\":null,\"deletions\":null}],\"total\":${nf.contracts.encode(total)},\"next\":$cursor}")
+}
+
+priv fn hashes(log: LogPages) -> str { std.text.join([commit.sha.clone() for commit in log.commits()], ",") }
+
+test "the clock of the page stops while it is out of sight" {
+    let clock = PageClock { now: 1_000 }
+    assert clock.next() == .Some(31_000)
+    PageClock.tick(mut clock, 31_000)
+    assert clock.now == 31_000
+    PageClock.seen(mut clock, false, 40_000)
+    assert clock.next() is .None
+    PageClock.tick(mut clock, 61_000)
+    assert clock.now == 31_000
+    PageClock.seen(mut clock, true, 90_000)
+    assert clock.now == 90_000 && clock.next() == .Some(120_000)
+}
+
+test "a history is read page by page, and again as far as it was read" {
+    let log = LogPages {}
+    assert log.next() == .Some(.None)
+    assert log.total() is .None
+    LogPages.start_refresh(mut log)
+    assert !log.refreshing
+    LogPages.add(mut log, log_page("a", .Some("1"), .Some(3)))
+    assert log.next() == .Some(.Some("1"))
+    LogPages.add(mut log, log_page("b", .Some("2"), .None))
+    assert log.total() == .Some(3)
+    LogPages.start_refresh(mut log)
+    assert log.next() == .Some(.None)
+    LogPages.add(mut log, log_page("n", .Some("9"), .Some(4)))
+    assert hashes(log) == "a,b"
+    assert log.next() == .Some(.Some("9"))
+    LogPages.add(mut log, log_page("a", .Some("8"), .None))
+    assert hashes(log) == "n,a" && log.total() == .Some(4) && !log.refreshing
+    assert log.next() == .Some(.Some("8"))
+    LogPages.add(mut log, log_page("b", .None, .None))
+    assert hashes(log) == "n,a,b"
+    assert log.next() is .None
+}
+
+test "a refresh ends early when the history got shorter" {
+    let log = LogPages { pages: [log_page("a", .Some("1"), .Some(2)), log_page("b", .None, .None)] }
+    LogPages.start_refresh(mut log)
+    LogPages.add(mut log, log_page("c", .None, .Some(1)))
+    assert hashes(log) == "c" && log.total() == .Some(1) && !log.refreshing && log.next() is .None
+}
+
+test "what each write reads again" {
+    for write in [PageWrite.Review, .NoticeRetry, .Answers, .MessageRetry, .TelemetrySync] { assert write.outdates() == .Board }
+    assert PageWrite.GitRefresh.outdates() == .Git
+}
+
+test "the title of the page" {
+    assert board_title(0) == "NF board"
+    assert board_title(3) == "(3) NF board"
+}

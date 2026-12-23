@@ -1,0 +1,338 @@
+namespace nf.view
+
+pub fn FileChangeKind.title(kind: FileChangeKind) -> str {
+    match kind {
+        .Added => "Added",
+        .Deleted => "Deleted",
+        .Modified => "Modified",
+        .Renamed => "Renamed",
+        .Copied => "Copied",
+    }
+}
+
+pub fn FileChangeKind.tone(kind: FileChangeKind) -> BadgeTone {
+    match kind {
+        .Added => .Success,
+        .Deleted => .Destructive,
+        .Modified => .Neutral,
+        .Renamed => .Info,
+        .Copied => .Info,
+    }
+}
+
+priv fn plain_count(count: i64, one: str, many: str) -> str { "$count ${if count == 1 { one } else { many }}" }
+
+pub fn changes_spoken(additions: i64, deletions: i64) -> str {
+    "${plain_count(additions, "addition", "additions")}, ${plain_count(deletions, "deletion", "deletions")}"
+}
+
+pub fn files_text(count: i64) -> str { plain_count(count, "file", "files") }
+
+pub fn expand_text(count: i64) -> str { "Expand ${plain_count(count, "line", "lines")}" }
+
+/// What a line is read as before its text.
+pub fn DiffLine.spoken(line: DiffLine) -> str {
+    match line.kind {
+        .Added => "Added, line ${line.new_line}",
+        .Removed => "Removed, line ${line.old_line}",
+        .Context => "Line ${if line.new_line > 0 { line.new_line } else { line.old_line }}",
+    }
+}
+
+/// The five squares beside the counts: how many are of additions, and how many of deletions.
+@derive(std.Json, Eq, Copy, Show)
+pub struct ChangeBar {
+    pub added: i64,
+    pub removed: i64,
+}
+
+pub fn ChangeBar.of(additions: i64, deletions: i64) -> ChangeBar {
+    let total = additions + deletions
+    if total <= 5 { return ChangeBar { added: additions, removed: deletions } }
+    let added = (additions.to_f64() / total.to_f64() * 5.0 + 0.5).floor().to_i64()
+    if additions > 0 { added = max_i64(1, added) }
+    if deletions > 0 { added = min_i64(4, added) }
+    ChangeBar { added, removed: 5 - added }
+}
+
+/// What a file's line says of its change: its counts, a new mode, that it is binary, or nothing for
+/// a file that only moved.
+@derive(std.Json, Eq, Show)
+pub struct ChangeSummary {
+    pub binary: bool,
+    /// `Mode 100644 → 100755`, and how it is read.
+    pub mode: str,
+    pub mode_spoken: str,
+    pub counted: bool,
+    pub additions: str,
+    pub deletions: str,
+    pub spoken: str,
+    pub bar: ChangeBar,
+}
+
+pub fn ChangeSummary.of(diff: FileDiff) -> ChangeSummary {
+    let out = ChangeSummary {
+        binary: diff.binary,
+        mode: "",
+        mode_spoken: "",
+        counted: !diff.binary && (diff.hunks.len() > 0 || diff.too_large),
+        additions: "+${diff.additions}",
+        deletions: "−${diff.deletions}",
+        spoken: changes_spoken(diff.additions, diff.deletions),
+        bar: ChangeBar.of(diff.additions, diff.deletions),
+    }
+    let from = "${diff.old_mode ?? ""}"
+    let to = "${diff.new_mode ?? ""}"
+    if !diff.binary && from.len() > 0 && to.len() > 0 && from != to {
+        out.mode = "Mode $from → $to"
+        out.mode_spoken = "Mode changed from $from to $to"
+    }
+    out
+}
+
+/// A rename as git prints it, with what both paths share outside the braces: `docs/{a.md → b.md}`.
+pub fn rename_label(old_path: str, new_path: str) -> str {
+    let before = old_path.split("/")
+    let after = new_path.split("/")
+    let shorter = if before.len() < after.len() { before.len() } else { after.len() }
+    let head: u64 = 0
+    while head + 1 < shorter && before[head] == after[head] { head += 1 }
+    let tail: u64 = 0
+    while tail + head + 1 < shorter && before[before.len() - 1 - tail] == after[after.len() - 1 - tail] { tail += 1 }
+    let middle = "${path_part(before, head, before.len() - tail)} → ${path_part(after, head, after.len() - tail)}"
+    if head == 0 && tail == 0 { return middle }
+    let prefix = path_part(before, 0, head)
+    let suffix = path_part(before, before.len() - tail, before.len())
+    if prefix.len() == 0 && suffix.len() == 0 { return middle }
+    let open = if prefix.len() > 0 { "$prefix/" } else { "" }
+    let close = if suffix.len() > 0 { "/$suffix" } else { "" }
+    "$open{$middle}$close"
+}
+
+priv fn path_part(parts: Vec<str>, from: u64, to: u64) -> str {
+    std.text.join([parts[i].clone() for i in from..to], "/")
+}
+
+/// The line over a file's changes.
+@derive(std.Json, Eq, Show)
+pub struct DiffFileHeader {
+    pub path: str,
+    /// Both whole paths of a renamed file.
+    pub title: str,
+    pub spoken: str,
+    pub status: str,
+    pub tone: BadgeTone,
+    pub group: str,
+    pub change: ChangeSummary,
+}
+
+pub fn DiffFileHeader.of(file: DiffFile) -> DiffFileHeader {
+    let diff = file.diff
+    let before = "${diff.old_path ?? ""}"
+    let after = "${diff.new_path ?? ""}"
+    let moves = diff.status == .Renamed || diff.status == .Copied
+    let moved = moves && before.len() > 0 && after.len() > 0 && before != after
+    let shown = if file.group.len() == 0 { file.path.clone() } else { diff.path() }
+    let spoken = if moved { "$after, renamed from $before" } else { shown.clone() }
+    if file.group.len() > 0 { spoken.push(", ${file.group}") }
+    DiffFileHeader {
+        path: if moved { rename_label(before, after) } else { shown.clone() },
+        title: if moved { "$before → $after" } else { shown },
+        spoken,
+        status: diff.status.title(),
+        tone: diff.status.tone(),
+        group: file.group.clone(),
+        change: ChangeSummary.of(diff),
+    }
+}
+
+/// The header of the hunk after a gap; empty for the last gap.
+pub fn DiffFile.gap_header(file: DiffFile, gap: u64) -> str {
+    let hunk = file.gaps[gap].hunk
+    if hunk < 0 { "" } else { file.diff.hunks[hunk.to_u64()].header() }
+}
+
+/// The side that takes all the width in the split layout: a new file has only the new one, and a
+/// deleted one the old.
+@derive(std.Json, Eq, Copy, Show)
+pub enum DiffSides {
+    @std.Json(rename: "both") Both,
+    @std.Json(rename: "old") Old,
+    @std.Json(rename: "new") New,
+}
+
+pub fn DiffSides.of(diff: FileDiff) -> DiffSides {
+    match diff.status {
+        .Added => .New,
+        .Deleted => .Old,
+        _ => .Both,
+    }
+}
+
+/// A line of the tree beside a diff: a section, a folder or a file.
+@derive(std.Json, Eq, Show)
+pub struct DiffTreeRow {
+    /// What tells it apart; a folder repeats in each section.
+    pub key: str,
+    pub label: str,
+    pub level: u64,
+    /// One past the last row inside.
+    pub end: u64,
+    /// The files of a section, or -1.
+    pub count: i64,
+    /// Its file, or -1 for a section or a folder.
+    pub file: i64,
+}
+
+/// The tree beside a diff, all open at first: one of every file, or a section per group with its
+/// own tree, where a repeated file goes by its real name.
+pub fn diff_tree(files: Vec<DiffFile>, groups: Vec<str> = []) -> Vec<DiffTreeRow> {
+    let index: Map<str, i64> = Map.new()
+    for i in 0..files.len() { index.insert(files[i].path.clone(), i.to_i64()) }
+    let out: Vec<DiffTreeRow> = []
+    if groups.len() == 0 {
+        push_tree(mut out, files, [file.path.clone() for file in files], index, "", 0)
+        return out
+    }
+    for i in 0..groups.len() {
+        let paths: Vec<str> = [file.path.clone() for file in files if file.group == groups[i]]
+        let at = out.len()
+        out.push(DiffTreeRow { key: "\u{0}group:$i", label: groups[i].clone(), level: 1, end: 0, count: paths.len().to_i64(), file: -1 })
+        push_tree(mut out, files, paths, index, "\u{0}$i:", 1)
+        out[at].end = out.len()
+    }
+    out
+}
+
+priv fn push_tree(
+    mut out: Vec<DiffTreeRow>,
+    files: Vec<DiffFile>,
+    paths: Vec<str>,
+    index: Map<str, i64>,
+    scope: str,
+    depth: u64,
+) {
+    let base = out.len()
+    for node in tree_from_paths(paths) {
+        let row = DiffTreeRow {
+            key: node.path.clone(),
+            label: node.label.clone(),
+            level: node.level + depth,
+            end: base + node.end,
+            count: -1,
+            file: -1,
+        }
+        if node.folder {
+            row.key = "$scope${node.path}"
+        } else {
+            row.file = index.lookup(node.path) ?? -1
+            if depth > 0 && row.file >= 0 {
+                let real = files[row.file.to_u64()].diff.path()
+                let parts = real.split("/")
+                if real.len() > 0 { row.label = parts[parts.len() - 1].clone() }
+            }
+        }
+        out.push(row)
+    }
+}
+
+/// A piece of a line to draw, in bytes, with its colour and whether it changed.
+@derive(std.Json, Eq, Show, Copy)
+pub struct CodePiece {
+    pub from: u64,
+    pub to: u64,
+    pub tone: Option<CodeTone>,
+    pub changed: bool,
+}
+
+/// Cuts a line wherever its colour or its mark of change does. Both lists come in order.
+pub fn code_pieces(text: str, spans: Vec<CodeSpan>, changed: Vec<TextRange>) -> Vec<CodePiece> {
+    let out: Vec<CodePiece> = []
+    let (at, span, range) = (0u64, 0u64, 0u64)
+    while at < text.len() {
+        while span < spans.len() && spans[span].to <= at { span += 1 }
+        while range < changed.len() && changed[range].to <= at { range += 1 }
+        let to = text.len()
+        let tone: Option<CodeTone> = .None
+        let marked = false
+        if span < spans.len() {
+            if spans[span].from <= at {
+                tone = .Some(spans[span].tone)
+                if spans[span].to < to { to = spans[span].to }
+            } else if spans[span].from < to {
+                to = spans[span].from
+            }
+        }
+        if range < changed.len() {
+            if changed[range].from <= at {
+                marked = true
+                if changed[range].to < to { to = changed[range].to }
+            } else if changed[range].from < to {
+                to = changed[range].from
+            }
+        }
+        out.push(CodePiece { from: at, to, tone, changed: marked })
+        at = to
+    }
+    out
+}
+
+/// What the git API left out of a patch because of its size.
+@derive(std.Json, Eq, Show)
+pub struct Truncation {
+    pub shown: i64,
+    pub total: i64,
+    pub missing: Vec<str>,
+}
+
+/// None for a patch that came whole. A file is missing when the patch has no header for it.
+pub fn Truncation.of(files: Vec<nf.contracts.GitFileChange>, patch: str, truncated: bool) -> Option<Truncation> {
+    if !truncated { return .None }
+    let headers = [line.clone() for line in patch.split("\n") if line.starts_with("diff --git ")]
+    let missing: Vec<str> = []
+    for file in files {
+        let found = false
+        for header in headers {
+            if header.ends_with(" b/${file.path}") || header.ends_with(" \"b/${file.path}\"") { found = true }
+        }
+        if !found { missing.push(file.path.clone()) }
+    }
+    let total = files.len().to_i64()
+    .Some(Truncation { shown: total - missing.len().to_i64(), total, missing })
+}
+
+/// The two lines of the notice over a patch that was cut: what is missing, and which files.
+pub fn Truncation.text(cut: Truncation, what: str) -> (str, str) {
+    let limit = "$what stops at the git API's size limit:"
+    let first = if cut.shown < cut.total {
+        "$limit showing ${cut.shown} of ${cut.total} files."
+    } else {
+        "$limit part of it is not shown."
+    }
+    if cut.missing.len() == 0 { return (first, "") }
+    let listed: Vec<str> = [cut.missing[i].clone() for i in 0..cut.missing.len() if i < 5]
+    let more = if cut.missing.len() > 5 { " and ${cut.missing.len() - 5} more" } else { "" }
+    (first, "Not shown: ${std.text.join(listed, ", ")}$more.")
+}
+
+/// What a set of changes adds up to, for the lines that only give its size.
+@derive(std.Json, Eq, Show, Copy)
+pub struct PatchTotals {
+    pub files: i64,
+    pub additions: i64,
+    pub deletions: i64,
+}
+
+pub fn PatchTotals.of(files: Vec<nf.contracts.GitFileChange>) -> PatchTotals {
+    let out = PatchTotals { files: files.len().to_i64(), additions: 0, deletions: 0 }
+    for file in files {
+        out.additions += file.additions ?? 0
+        out.deletions += file.deletions ?? 0
+    }
+    out
+}
+
+/// `3 files`, `+12` and `−4`.
+pub fn PatchTotals.text(totals: PatchTotals) -> (str, str, str) {
+    ("${totals.files} files", "+${totals.additions}", "−${totals.deletions}")
+}

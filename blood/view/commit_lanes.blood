@@ -1,0 +1,285 @@
+namespace nf.view
+
+/// One row of the graph as `git log --graph` draws it, with only the first lanes. The node is in
+/// column `lane`. Above it, the lanes of `into` run into the node; below, the node runs out to the
+/// lanes of `out`; those of `through` pass by.
+@derive(std.Json, Eq, Show)
+pub struct LaneRow {
+    pub lane: u64,
+    /// How many lanes the row draws.
+    pub width: u64,
+    pub into: Vec<u64>,
+    pub out: Vec<u64>,
+    pub through: Vec<u64>,
+    /// Lanes too many to draw that run through the row: the `+N` beside the graph.
+    pub hidden: u64,
+    /// The node's own lane is one of those, and it goes in the `+N` column.
+    pub node_hidden: bool,
+    /// The colour of each lane it draws, at the top of the row and at its bottom.
+    pub tags_top: Vec<i64>,
+    pub tags_bottom: Vec<i64>,
+    pub tag: i64,
+}
+
+/// The rows of a graph from the top, each worked out once.
+pub struct LaneLayout {
+    pub rows: Vec<LaneRow>,
+    priv most: u64,
+    priv keep: bool,
+    priv lanes: Vec<Option<str>>,
+    priv tags: Vec<i64>,
+    priv waiting: Map<str, Vec<u64>>,
+    priv beyond: u64,
+    priv free: std.BinaryHeap<std.Reverse<u64>>,
+}
+
+/// A lane open before the first row: lane 0 for the base branch's head.
+@derive(std.Json, Eq, Show)
+pub struct ReservedLane {
+    pub id: str,
+    pub tag: i64,
+}
+
+pub const MOST_LANES: u64 = 12
+pub const MOST_BRANCH_LANES: u64 = 8
+
+/// With `keep`, a line stays in its lane down to where it meets another, as a branch does down to
+/// the commit it left from. Without it, it joins at once the lane that waits for the same parent.
+pub fn LaneLayout.new(most: u64 = 12, keep: bool = false, reserve: Vec<ReservedLane> = []) -> LaneLayout {
+    let layout = LaneLayout {
+        rows: [],
+        most: if most == 0 { 1 } else { most },
+        keep,
+        lanes: [],
+        tags: [],
+        waiting: Map.new(),
+        beyond: 0,
+        free: std.BinaryHeap.new(),
+    }
+    for lane in reserve {
+        let next = layout.lanes.len()
+        LaneLayout.open(mut layout, next, lane.id, lane.tag)
+    }
+    layout
+}
+
+priv fn LaneLayout.close(mut l: LaneLayout, lane: u64) {
+    let .Some(id) = l.lanes[lane].clone() else { return }
+    let list = l.waiting.take_or(id, [])
+    list.retain(|other| other != lane)
+    if list.len() > 0 { l.waiting.insert(id, list) }
+    if lane >= l.most { l.beyond -= 1 }
+    l.lanes[lane] = .None
+    l.free.push(std.Reverse.new(lane))
+}
+
+/// A lane that waits for commit `id`.
+priv fn LaneLayout.open(mut l: LaneLayout, lane: u64, id: str, tag: i64) {
+    if l.lanes.len() == lane { l.lanes.push(.None) }
+    for _ in l.tags.len()..lane + 1 { l.tags.push(0) }
+    if lane >= l.most { l.beyond += 1 }
+    l.lanes[lane] = .Some(id.clone())
+    l.tags[lane] = tag
+    l.waiting.push_entry(id.clone(), lane)
+}
+
+priv fn LaneLayout.first_waiting(l: LaneLayout, id: str) -> Option<u64> {
+    if l.waiting.lookup(id) is .Some(list) { .Some(list[0]) } else { .None }
+}
+
+/// The first free lane when it is at `from` or after, and a new one otherwise.
+priv fn LaneLayout.take_free(mut l: LaneLayout, from: u64) -> u64 {
+    while l.free.peek_cloned() is .Some(top) {
+        let lane = top.value
+        let usable = lane < l.lanes.len() && l.lanes[lane] is .None
+        if usable && lane < from { break }
+        let _ = l.free.pop()
+        if usable { return lane }
+    }
+    l.lanes.len()
+}
+
+priv fn LaneLayout.drawn(l: LaneLayout) -> u64 { if l.lanes.len() < l.most { l.lanes.len() } else { l.most } }
+
+priv fn LaneLayout.tags_to(l: LaneLayout, count: u64) -> Vec<i64> {
+    [if lane < l.tags.len() { l.tags[lane] } else { 0 } for lane in 0..count]
+}
+
+priv fn drawn_only(lanes: Vec<u64>, most: u64) -> Vec<u64> { [lane for lane in lanes if lane < most] }
+
+/// The rows up to `count` of those that show. `head_tags` gives the colour of the lanes that open
+/// at a branch's head.
+pub fn LaneLayout.reach(
+    mut l: LaneLayout,
+    graph: CommitGraph,
+    visible: VisibleRows,
+    count: u64,
+    head_tags: Map<str, i64>,
+) {
+    let to = if count > visible.rows.len() { visible.rows.len() } else { count }
+    while l.rows.len() < to {
+        let row = LaneLayout.step(mut l, graph, visible, visible.rows[l.rows.len()], head_tags)
+        l.rows.push(row)
+    }
+}
+
+priv fn LaneLayout.step(
+    mut l: LaneLayout,
+    graph: CommitGraph,
+    visible: VisibleRows,
+    row: u64,
+    head_tags: Map<str, i64>,
+) -> LaneRow {
+    let commit = graph.commits[row]
+    let into: Vec<u64> = if l.waiting.lookup(commit.id) is .Some(list) { list.clone() } else { [] }
+    into.sort()
+    let top = l.drawn()
+    let tags_top = l.tags_to(top)
+    let through: Vec<u64> = []
+    for lane in 0..top {
+        if l.lanes[lane] is .Some(id) { if id != commit.id { through.push(lane) } }
+    }
+    let hidden_top = l.beyond
+    let arrives = into.len() > 0
+    let node = if arrives { into[0] } else { LaneLayout.take_free(mut l, 0) }
+    let tag = if arrives { l.tags[node] } else if head_tags.lookup(commit.id) is .Some(tag) { tag } else { 0 }
+    for lane in into { LaneLayout.close(mut l, lane) }
+    if node == l.lanes.len() { l.lanes.push(.None) }
+
+    let out: Vec<u64> = []
+    let first = true
+    for parent in commit.parents {
+        if graph.row_of(parent) is .Some(at) { if visible.position[at] < 0 { continue } }
+        let waiting = l.first_waiting(parent)
+        if first && l.lanes[node] is .None && (waiting is .None || l.keep) {
+            LaneLayout.open(mut l, node, parent, tag)
+            out.push(node)
+        } else if waiting is .Some(lane) {
+            out.push(lane)
+        } else {
+            let lane = LaneLayout.take_free(mut l, node + 1)
+            LaneLayout.open(mut l, lane, parent, tag)
+            out.push(lane)
+        }
+        first = false
+    }
+    if l.lanes[node] is .None { l.free.push(std.Reverse.new(node)) }
+
+    let bottom = l.drawn()
+    let reached = if node + 1 > bottom { node + 1 } else { bottom }
+    let wide = if top > reached { top } else { reached }
+    let hidden = if hidden_top > l.beyond { hidden_top } else { l.beyond }
+    let tags_bottom = l.tags_to(bottom)
+    while l.lanes.len() > 0 && l.lanes[l.lanes.len() - 1] is .None { l.lanes.truncate(l.lanes.len() - 1) }
+    let width = if wide < l.most { wide } else { l.most }
+    for _ in top..width { tags_top.push(0) }
+    for _ in bottom..width { tags_bottom.push(0) }
+    LaneRow {
+        lane: if node < l.most { node } else { l.most },
+        width,
+        into: drawn_only(into, l.most),
+        out: drawn_only(out, l.most),
+        through,
+        hidden,
+        node_hidden: node >= l.most,
+        tags_top,
+        tags_bottom,
+        tag,
+    }
+}
+
+/// A straight piece of a lane: from the top, from the node's middle or from under the line, down to
+/// the node's middle or to the row's bottom.
+@derive(std.Json, Eq, Copy, Show)
+pub struct LaneRun {
+    pub lane: u64,
+    pub from: LaneSpot,
+    pub to: LaneSpot,
+    pub tag: i64,
+}
+
+@derive(std.Json, Eq, Copy, Show)
+pub enum LaneSpot {
+    @std.Json(rename: "top") Top,
+    @std.Json(rename: "middle") Middle,
+    @std.Json(rename: "line") Line,
+    @std.Json(rename: "bottom") Bottom,
+}
+
+pub fn lane_runs(row: LaneRow) -> Vec<LaneRun> {
+    let out: Vec<LaneRun> = [LaneRun { lane, from: .Top, to: .Bottom, tag: tag_at(row.tags_top, lane) } for lane in row.through]
+    if row.into.contains(row.lane) {
+        out.push(LaneRun { lane: row.lane, from: .Top, to: .Middle, tag: tag_at(row.tags_top, row.lane) })
+    }
+    for lane in row.out {
+        let from: LaneSpot = if lane == row.lane { .Middle } else { .Line }
+        out.push(LaneRun { lane, from, to: .Bottom, tag: tag_at(row.tags_bottom, lane) })
+    }
+    out
+}
+
+priv fn tag_at(tags: Vec<i64>, lane: u64) -> i64 { if lane < tags.len() { tags[lane] } else { 0 } }
+
+/// A line that changes lane inside the row's line, as a cubic curve.
+@derive(std.Json, Eq, Copy, Show)
+pub struct LaneCurve {
+    pub from_x: f64,
+    pub from_y: f64,
+    pub first_y: f64,
+    pub second_y: f64,
+    pub to_x: f64,
+    pub to_y: f64,
+    pub tag: i64,
+}
+
+/// The curves of a row whose lanes are `lane_width` wide and whose line is `line` high. The first
+/// control point is over the start and the second over the end.
+pub fn lane_curves(row: LaneRow, lane_width: f64 = 14.0, line: f64 = 30.0) -> Vec<LaneCurve> {
+    let middle = line / 2.0
+    let node = (row.lane.to_f64() + 0.5) * lane_width
+    let out: Vec<LaneCurve> = []
+    for lane in row.into {
+        if lane == row.lane { continue }
+        out.push(
+            LaneCurve {
+                from_x: (lane.to_f64() + 0.5) * lane_width,
+                from_y: 0.0,
+                first_y: middle * 0.6,
+                second_y: middle * 0.4,
+                to_x: node,
+                to_y: middle,
+                tag: tag_at(row.tags_top, lane),
+            },
+        )
+    }
+    for lane in row.out {
+        if lane == row.lane { continue }
+        out.push(
+            LaneCurve {
+                from_x: node,
+                from_y: middle,
+                first_y: middle * 1.6,
+                second_y: middle * 1.4,
+                to_x: (lane.to_f64() + 0.5) * lane_width,
+                to_y: line,
+                tag: tag_at(row.tags_bottom, lane),
+            },
+        )
+    }
+    out
+}
+
+/// The columns a row takes: its lanes and two more for `+N`.
+pub fn graph_columns(row: LaneRow) -> u64 { row.width + if row.hidden > 0 || row.node_hidden { 2 } else { 0 } }
+
+/// The columns the row's text starts after, on its line and under it.
+pub fn text_indent(row: LaneRow) -> (u64, u64) {
+    let columns = graph_columns(row)
+    if columns > row.width { return (columns, columns) }
+    let first = row.lane
+    for lane in row.through { if lane > first { first = lane } }
+    for lane in row.into { if lane > first { first = lane } }
+    let below = row.width
+    for lane in row.out { if lane + 1 > below { below = lane + 1 } }
+    (first + 1, below)
+}

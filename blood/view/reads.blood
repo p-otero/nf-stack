@@ -1,0 +1,179 @@
+namespace nf.view
+
+/// When a read of the API is repeated. Nothing is retried by itself: a failed read shows at once.
+@derive(std.Json, Eq, Copy, Show)
+pub struct ReadRule {
+    /// How long after the last answer it is asked again while the page is in sight, or 0 for never.
+    pub poll_ms: i64 = 0,
+    /// How long an answer is as good as new; below 0, for ever.
+    pub fresh_ms: i64 = 0,
+    /// Asked again when the page comes back into sight, unless the answer is as good as new.
+    pub on_return: bool = true,
+}
+
+/// The board, by project.
+pub fn board_reads() -> ReadRule { ReadRule { poll_ms: 5_000 } }
+
+/// The branch, the diff and the worktree of the task whose detail is open.
+pub fn task_git_reads() -> ReadRule { ReadRule { poll_ms: 15_000 } }
+
+/// A commit in a task's detail, which never changes.
+pub fn task_commit_reads() -> ReadRule { ReadRule { fresh_ms: -1 } }
+
+/// Everything in the Git tab.
+pub fn git_tab_reads() -> ReadRule { ReadRule { fresh_ms: 15_000, on_return: false } }
+
+/// The closed questions of the inbox.
+pub fn questions_reads() -> ReadRule { ReadRule {} }
+
+/// How long an answer that no screen shows is kept for its return.
+pub const KEPT_READ_MS: i64 = 300_000
+
+/// What a read has been through. The host asks it when to send, and tells it what came of that.
+@derive(std.Json, Eq, Copy, Show)
+pub struct ReadClock {
+    pub answered_at: Option<i64> = .None,
+    /// When it last started or ended.
+    pub moved_at: Option<i64> = .None,
+    pub reading: bool = false,
+    /// The answer is known to be old, whatever its age.
+    pub outdated: bool = false,
+}
+
+pub fn ReadClock.started(mut clock: ReadClock, now: i64) {
+    clock.reading = true
+    clock.moved_at = .Some(now)
+}
+
+pub fn ReadClock.answered(mut clock: ReadClock, now: i64) {
+    clock.reading = false
+    clock.outdated = false
+    clock.answered_at = .Some(now)
+    clock.moved_at = .Some(now)
+}
+
+pub fn ReadClock.failed(mut clock: ReadClock, now: i64) {
+    clock.reading = false
+    clock.outdated = true
+    clock.moved_at = .Some(now)
+}
+
+pub fn ReadClock.is_fresh(clock: ReadClock, rule: ReadRule, now: i64) -> bool {
+    let .Some(at) = clock.answered_at else { return false }
+    if clock.outdated { return false }
+    rule.fresh_ms < 0 || now < at + rule.fresh_ms
+}
+
+/// A screen that needs the answer opened.
+pub fn ReadClock.sends_on_open(clock: ReadClock, rule: ReadRule, now: i64) -> bool { !clock.reading && !clock.is_fresh(rule, now) }
+
+/// The page came back into sight, or online again.
+pub fn ReadClock.sends_on_return(clock: ReadClock, rule: ReadRule, now: i64) -> bool { rule.on_return && clock.sends_on_open(rule, now) }
+
+/// When to ask again if nothing happens before, for a page in sight.
+pub fn ReadClock.next_poll(clock: ReadClock, rule: ReadRule) -> Option<i64> {
+    if rule.poll_ms == 0 || clock.reading { return .None }
+    if clock.moved_at is .Some(at) { .Some(at + rule.poll_ms) } else { .None }
+}
+
+/// Something was written that the answer does not know. A read under way starts over, except the
+/// first one, which is left to end.
+pub fn ReadClock.sends_on_change(mut clock: ReadClock) -> bool {
+    clock.outdated = true
+    !clock.reading || clock.answered_at is .Some(_)
+}
+
+/// The reads that are asked again together.
+@derive(std.Json, Eq, Copy, Show)
+pub enum ReadGroup {
+    /// The board of every project.
+    Board,
+    /// Everything the Git tab has read. The branch in a task's detail is not part of it.
+    Git,
+}
+
+/// What a page does that makes its answers old.
+@derive(std.Json, Eq, Copy, Show)
+pub enum PageWrite {
+    Review,
+    NoticeRetry,
+    Answers,
+    MessageRetry,
+    TelemetrySync,
+    GitRefresh,
+}
+
+/// The reads to repeat once a write went well. One that failed changes nothing, except a review
+/// decision refused because its task had changed, which reads the board again.
+pub fn PageWrite.outdates(write: PageWrite) -> ReadGroup { if write == .GitRefresh { .Git } else { .Board } }
+
+/// The time that the relative times of a live page follow. It stops while the page is out of sight.
+@derive(std.Json, Eq, Copy, Show)
+pub struct PageClock {
+    pub now: i64,
+    pub in_sight: bool = true,
+}
+
+pub const CLOCK_MS: i64 = 30_000
+
+/// The next change of the clock, or none while the page is out of sight.
+pub fn PageClock.next(clock: PageClock) -> Option<i64> { if clock.in_sight { .Some(clock.now + CLOCK_MS) } else { .None } }
+
+pub fn PageClock.tick(mut clock: PageClock, now: i64) { if clock.in_sight { clock.now = now } }
+
+pub fn PageClock.seen(mut clock: PageClock, in_sight: bool, now: i64) {
+    clock.in_sight = in_sight
+    if in_sight { clock.now = now }
+}
+
+/// The pages of a history read so far. A refresh reads as many again, from the first one, and shows
+/// them together at the end.
+@derive(Eq, Show)
+pub struct LogPages {
+    pub pages: Vec<nf.contracts.GitLogPage> = [],
+    pub coming: Vec<nf.contracts.GitLogPage> = [],
+    pub refreshing: bool = false,
+}
+
+pub fn LogPages.start_refresh(mut log: LogPages) {
+    log.coming = []
+    log.refreshing = log.pages.len() > 0
+}
+
+/// The cursor of the page to read next: none inside for the first one, and nothing when there are
+/// no more.
+pub fn LogPages.next(log: LogPages) -> Option<Option<str>> {
+    let count = if log.refreshing { log.coming.len() } else { log.pages.len() }
+    if count == 0 { return .Some(.None) }
+    let cursor = if log.refreshing { log.coming[count - 1].next.clone() } else { log.pages[count - 1].next.clone() }
+    if cursor is .Some(_) { .Some(cursor) } else { .None }
+}
+
+pub fn LogPages.add(mut log: LogPages, move page: nf.contracts.GitLogPage) {
+    if !log.refreshing {
+        log.pages.push(page)
+        return
+    }
+    let last = page.next is .None
+    log.coming.push(page)
+    if last || log.coming.len() >= log.pages.len() {
+        log.pages = std.mem.replace(mut log.coming, [])
+        log.refreshing = false
+    }
+}
+
+pub fn LogPages.commits(log: LogPages) -> Vec<nf.contracts.GitCommit> {
+    let out: Vec<nf.contracts.GitCommit> = []
+    for page in log.pages { for commit in page.commits { out.push(commit.clone()) } }
+    out
+}
+
+/// How many commits there are in all, when git said so.
+pub fn LogPages.total(log: LogPages) -> Option<i64> { if log.pages.is_empty() { .None } else { log.pages[0].total } }
+
+/// How near its end a list asks for its next page.
+pub const REACH_END_PX: f64 = 200.0
+/// From this width the Git tab shows a pane beside its history, in rem.
+pub const WIDE_REM: f64 = 80.0
+/// Up to this width the files of a diff do not stand beside it, in rem.
+pub const NARROW_REM: f64 = 47.5

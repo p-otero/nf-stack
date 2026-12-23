@@ -1,0 +1,212 @@
+namespace nf.view
+
+/// The rows of a diff with its files open or closed. Changing one file makes only its rows again.
+pub struct DiffDocument {
+    pub files: Vec<DiffFile>,
+    pub rows: Vec<DiffRow>,
+    /// The row where each file starts.
+    pub file_start: Vec<u64>,
+    /// For each file, the row of each hunk's first change, or -1 while it is closed.
+    pub hunk_rows: Vec<Vec<i64>>,
+    /// The columns of the longest line, a tab being four.
+    pub longest: i64,
+    /// The highest line number, for the width of the numbers.
+    pub highest_line: i64,
+    pub layout: DiffLayout,
+    pub headers: bool,
+    priv closed: Vec<bool>,
+    priv open_gaps: Vec<Set<u64>>,
+    priv made: Vec<FileRows>,
+}
+
+pub fn DiffDocument.new(move files: Vec<DiffFile>, layout: DiffLayout = .Unified, headers: bool = true) -> DiffDocument {
+    let (longest, highest_line) = (0i64, 0i64)
+    for file in files {
+        longest = max_i64(longest, file.longest)
+        highest_line = max_i64(highest_line, file.highest_line)
+    }
+    let count = files.len()
+    let doc = DiffDocument {
+        files,
+        rows: [],
+        file_start: [],
+        hunk_rows: [],
+        longest,
+        highest_line,
+        layout,
+        headers,
+        closed: [false for _ in 0..count],
+        open_gaps: [Set.new() for _ in 0..count],
+        made: [FileRows { rows: [], hunk_rows: [] } for _ in 0..count],
+    }
+    for index in 0..count { DiffDocument.make(mut doc, index) }
+    DiffDocument.gather(mut doc)
+    doc
+}
+
+priv fn DiffDocument.make(mut doc: DiffDocument, index: u64) {
+    let shape = RowShape { layout: doc.layout, headers: doc.headers, closed: doc.closed[index] }
+    let made = rows_of_file(doc.files[index], index, shape, doc.open_gaps[index])
+    doc.made[index] = made
+}
+
+priv fn DiffDocument.gather(mut doc: DiffDocument) {
+    let rows: Vec<DiffRow> = []
+    let file_start: Vec<u64> = []
+    let hunk_rows: Vec<Vec<i64>> = []
+    for file in doc.made {
+        let start = rows.len()
+        file_start.push(start)
+        hunk_rows.push([if row < 0 { -1 } else { row + start.to_i64() } for row in file.hunk_rows])
+        for row in file.rows { rows.push(row) }
+    }
+    doc.rows = rows
+    doc.file_start = file_start
+    doc.hunk_rows = hunk_rows
+}
+
+pub fn DiffDocument.set_layout(mut doc: DiffDocument, layout: DiffLayout) {
+    if doc.layout == layout { return }
+    doc.layout = layout
+    for index in 0..doc.files.len() { DiffDocument.make(mut doc, index) }
+    DiffDocument.gather(mut doc)
+}
+
+pub fn DiffDocument.is_closed(doc: DiffDocument, file: u64) -> bool { doc.closed[file] }
+
+/// Closes or opens a file.
+pub fn DiffDocument.close_file(mut doc: DiffDocument, file: u64, closed: bool) {
+    if doc.closed[file] == closed { return }
+    doc.closed[file] = closed
+    DiffDocument.make(mut doc, file)
+    DiffDocument.gather(mut doc)
+}
+
+/// Shows what a gap hides, when it is known.
+pub fn DiffDocument.open_gap(mut doc: DiffDocument, file: u64, gap: u64) {
+    if !doc.files[file].gaps[gap].expandable || doc.open_gaps[file].contains(gap) { return }
+    doc.open_gaps[file].insert(gap)
+    DiffDocument.make(mut doc, file)
+    DiffDocument.gather(mut doc)
+}
+
+pub fn DiffDocument.file_at(doc: DiffDocument, path: str) -> Option<u64> {
+    for index in 0..doc.files.len() { if doc.files[index].path == path { return .Some(index) } }
+    .None
+}
+
+/// Opens a file, as its line in the tree does, and gives the row to scroll to the top.
+pub fn DiffDocument.open_file(mut doc: DiffDocument, path: str) -> Option<u64> {
+    let index = doc.file_at(path) ?? return .None
+    DiffDocument.close_file(mut doc, index, false)
+    .Some(doc.file_start[index])
+}
+
+pub fn DiffDocument.key(doc: DiffDocument, row: u64) -> str {
+    doc.files[doc.rows[row].file].row_key(doc.rows[row])
+}
+
+/// Where a row is after the rows were made again.
+pub fn DiffDocument.row_of(doc: DiffDocument, key: str) -> Option<u64> {
+    for file in 0..doc.files.len() {
+        if !key.starts_with(doc.files[file].path) { continue }
+        let end = if file + 1 < doc.files.len() { doc.file_start[file + 1] } else { doc.rows.len() }
+        for row in doc.file_start[file]..end { if doc.key(row) == key { return .Some(row) } }
+    }
+    .None
+}
+
+/// The first change of the hunk after `current`, or before it. `current` is the active row, or the
+/// one before the first in view; -1 before them all.
+pub fn DiffDocument.next_hunk(doc: DiffDocument, current: i64, back: bool = false) -> Option<u64> {
+    let found: Option<u64> = .None
+    for file in doc.hunk_rows {
+        for row in file {
+            if row < 0 { continue }
+            if back {
+                if row < current { found = .Some(row.to_u64()) }
+            } else if row > current {
+                return .Some(row.to_u64())
+            }
+        }
+    }
+    found
+}
+
+/// The next file, or the one before.
+pub fn DiffDocument.next_file(doc: DiffDocument, current: i64, back: bool = false) -> Option<u64> {
+    let found: Option<u64> = .None
+    for index in 0..doc.file_start.len() {
+        let row = doc.file_start[index].to_i64()
+        if back {
+            if row < current - 1 { found = .Some(index) }
+        } else if row > current {
+            return .Some(index)
+        }
+    }
+    found
+}
+
+/// The first row with a line of a file: the one that becomes active on moving to it.
+pub fn DiffDocument.first_line(doc: DiffDocument, file: u64) -> Option<u64> {
+    let end = if file + 1 < doc.files.len() { doc.file_start[file + 1] } else { doc.rows.len() }
+    for row in doc.file_start[file]..end {
+        if doc.rows[row].kind == .Line || doc.rows[row].kind == .Pair { return .Some(row) }
+    }
+    .None
+}
+
+/// How high each kind of row is, in pixels.
+@derive(std.Json, Eq, Copy, Show)
+pub struct DiffMetrics {
+    pub line: f64 = 20.0,
+    pub gap: f64 = 36.0,
+    pub header: f64 = 58.0,
+    pub notice: f64 = 36.0,
+}
+
+pub fn DiffMetrics.height(metrics: DiffMetrics, kind: DiffRowKind) -> f64 {
+    match kind {
+        .File => metrics.header,
+        .Gap => metrics.gap,
+        .Notice => metrics.notice,
+        .Line => metrics.line,
+        .Pair => metrics.line,
+    }
+}
+
+/// The lines that changed on both sides of a diff.
+pub fn change_totals(files: Vec<DiffFile>) -> (i64, i64) {
+    let (additions, deletions) = (0i64, 0i64)
+    for file in files {
+        additions += file.diff.additions
+        deletions += file.diff.deletions
+    }
+    (additions, deletions)
+}
+
+/// The text a find in the page looks for in a row, with what a closed file or gap hides.
+pub fn DiffDocument.findable(doc: DiffDocument, row: u64) -> Vec<str> {
+    let at = doc.rows[row]
+    let file = doc.files[at.file]
+    match at.kind {
+        .File => {
+            if !doc.closed[at.file] { return [file.path.clone()] }
+            let lines: Vec<str> = []
+            for hunk in file.diff.hunks { for line in hunk.lines { lines.push(line.text.clone()) } }
+            [file.path.clone(), std.text.join(lines, "\n")]
+        },
+        .Gap => {
+            let gap = file.gaps[at.gap.to_u64()]
+            if !gap.expandable { return [""] }
+            let lines: Vec<str> = []
+            for offset in 0..gap.count { if file.line(at, offset) is .Some(line) { lines.push(line.text.clone()) } }
+            [std.text.join(lines, "\n")]
+        },
+        .Notice => [""],
+        .Line => [text_of(file.line(at, at.left))],
+        .Pair => [text_of(file.line(at, at.left)), text_of(file.line(at, at.right))],
+    }
+}
+
+priv fn text_of(line: Option<DiffLine>) -> str { if line is .Some(found) { found.text.clone() } else { "" } }

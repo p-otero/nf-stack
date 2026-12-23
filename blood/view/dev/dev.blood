@@ -1,0 +1,157 @@
+namespace nf.view.dev
+
+priv fn read_file(path: str) -> str needs { std.sys.Fs } {
+    let text: Option<str> = try std.sys.Fs.read_text(path)
+    text ?? ""
+}
+
+priv fn print_line(line: str) needs { std.sys.Stdio } {
+    let written = try std.sys.Stdio.write_out("$line\n")
+    if written is .Err(_) { std.sys.Stdio.eprintln("nf-view-dev: the answer could not be written") }
+}
+
+priv fn hash(text: str) -> str {
+    let out = ""
+    std.enc.push_hex(mut out, std.crypto.sha256(text), 32)
+    out
+}
+
+priv fn side(line: Option<nf.view.DiffLine>) -> str {
+    let .Some(x) = line else { return "-" }
+    let mark = match x.kind {
+        .Added => "a",
+        .Removed => "r",
+        .Context => "c",
+    }
+    "$mark${x.old_line}:${x.new_line}"
+}
+
+priv fn text_of(line: Option<nf.view.DiffLine>) -> str { if line is .Some(x) { x.text.clone() } else { "" } }
+
+priv fn words(left: Option<nf.view.DiffLine>, right: Option<nf.view.DiffLine>) -> str {
+    let .Some(a) = left else { return "" }
+    let .Some(b) = right else { return "" }
+    if a.kind == .Context || b.kind == .Context { return "" }
+    let (old, new) = if a.kind == .Removed { (a.text.clone(), b.text.clone()) } else { (b.text.clone(), a.text.clone()) }
+    let .Some(found) = nf.view.intraline(old, new, .Word) else { return " none" }
+    let out = ""
+    for r in found.old { out.push(" <${old[r.from..r.to]}>") }
+    for r in found.new { out.push(" {${new[r.from..r.to]}}") }
+    out
+}
+
+priv fn rows_text(doc: nf.view.DiffDocument) -> str {
+    let out = ""
+    for at in 0..doc.rows.len() {
+        let row = doc.rows[at]
+        let file = doc.files[row.file]
+        out.push(doc.key(at))
+        if row.kind == .Gap {
+            let gap = file.gaps[row.gap.to_u64()]
+            out.push(" ${gap.old_start} ${gap.new_start} ${gap.count} ${gap.expandable}")
+        } else if row.kind == .Line || row.kind == .Pair {
+            let (left, right) = (file.line(row, row.left), file.line(row, row.right))
+            out.push(" ${side(left)} ${side(right)} ${text_of(left)}|${text_of(right)}${words(left, right)}")
+        }
+        out.push("\n")
+    }
+    out
+}
+
+priv fn files_text(files: Vec<nf.view.DiffFile>) -> str {
+    let out = ""
+    for file in files { out.push("${file.path} ${file.diff.additions} ${file.diff.deletions} ${file.diff.binary} ${file.diff.hunks.len()}\n") }
+    out
+}
+
+/// A line of counts and hashes, or with `whole` the text they are of.
+priv fn patch_line(patch: str, whole: bool) -> str {
+    let doc = nf.view.DiffDocument.new(nf.view.view_files(nf.view.parse_patch(patch)), .Unified, true)
+    let files = files_text(doc.files)
+    let unified = rows_text(doc)
+    let count = doc.rows.len()
+    nf.view.DiffDocument.set_layout(mut doc, .Split)
+    let split = rows_text(doc)
+    if whole { return "$files\n$unified\n$split" }
+    "${doc.files.len()} $count ${doc.rows.len()} ${hash(files)} ${hash(unified)} ${hash(split)}"
+}
+
+priv fn texts_line(before: str, after: str, whole: bool) -> str {
+    let out = ""
+    for algorithm in [nf.view.DiffAlgorithm.Histogram, nf.view.DiffAlgorithm.Myers] {
+        let found = nf.view.diff_text(before, after, nf.view.DiffOptions { algorithm })
+        let text = nf.view.format_hunks(found.hunks)
+        out.push(if whole { "$text\n" } else { "${found.additions} ${found.deletions} ${hash(text)} " })
+    }
+    out
+}
+
+priv fn spans_line(spans: Vec<nf.view.CodeSpan>) -> str { std.text.join(["${s.from},${s.to},${std.json.encode(s.tone)}" for s in spans], ";") }
+
+priv fn best_ms(times: Vec<u64>) -> str {
+    let best = times[0]
+    for t in times { if t < best { best = t } }
+    "${best.to_f64() / 1000000.0}"
+}
+
+priv fn time_patch(patch: str) -> str needs { std.sys.Clock } {
+    let (parsed, unified, split): (Vec<u64>, Vec<u64>, Vec<u64>) = ([], [], [])
+    let rows: u64 = 0
+    for _ in 0..7 {
+        let clock = std.time.Timer.start()
+        let files = nf.view.view_files(nf.view.parse_patch(patch))
+        parsed.push(clock.elapsed_ns())
+        let second = std.time.Timer.start()
+        let doc = nf.view.DiffDocument.new(move files, .Unified, true)
+        unified.push(second.elapsed_ns())
+        let third = std.time.Timer.start()
+        nf.view.DiffDocument.set_layout(mut doc, .Split)
+        split.push(third.elapsed_ns())
+        rows = doc.rows.len()
+    }
+    "parse ${best_ms(parsed)} unified ${best_ms(unified)} split ${best_ms(split)} rows $rows"
+}
+
+priv fn time_graph(text: str) -> str needs { std.sys.Clock } {
+    let read: Option<Vec<nf.view.HistoryCommit>> = try std.json.decode<Vec<nf.view.HistoryCommit>>(text)
+    let commits = read ?? []
+    let (graphs, lanes): (Vec<u64>, Vec<u64>) = ([], [])
+    let rows: u64 = 0
+    for _ in 0..7 {
+        let clock = std.time.Timer.start()
+        let graph = nf.view.CommitGraph.new(commits)
+        let expanded: Set<str> = Set.new()
+        for id in graph.merges() { let _ = expanded.insert(id.clone()) }
+        let visible = nf.view.visible_rows(graph, expanded)
+        graphs.push(clock.elapsed_ns())
+        let second = std.time.Timer.start()
+        let layout = nf.view.LaneLayout.new()
+        nf.view.LaneLayout.reach(mut layout, graph, visible, visible.rows.len(), Map.new())
+        lanes.push(second.elapsed_ns())
+        rows = layout.rows.len()
+    }
+    "graph ${best_ms(graphs)} lanes ${best_ms(lanes)} rows $rows"
+}
+
+/// `patches|patch|texts|syntax|time-patch|time-graph <file of paths>`: one answer for each line of the list.
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let mode = std.sys.Env.arg(0) ?? ""
+        for line in read_file(std.sys.Env.arg(1) ?? "").split("\n") {
+            if line.is_empty() { continue }
+            let parts = line.split("\t")
+            let text = read_file(parts[0])
+            if mode == "patches" { print_line(patch_line(text, false)) }
+            if mode == "patch" { print_line(patch_line(text, true)) }
+            if mode == "texts" { print_line(texts_line(text, read_file(parts[1]), false)) }
+            if mode == "text" { print_line(texts_line(text, read_file(parts[1]), true)) }
+            if mode == "syntax" {
+                for spans in nf.view.code_colours(text.split("\n"), nf.view.CodeLanguage.of(parts[1])) { print_line(spans_line(spans)) }
+                print_line("==")
+            }
+            if mode == "time-patch" { print_line(time_patch(text)) }
+            if mode == "time-graph" { print_line(time_graph(text)) }
+        }
+        0
+    }
+}

@@ -1,0 +1,341 @@
+namespace nf.view
+
+/// Where the Git tab is, as the page's address keeps it. A worktree of none is the repository's own
+/// checkout.
+@derive(std.Json, Eq, Show, Default)
+pub struct GitLocation {
+    pub repo: Option<str>,
+    pub branch: Option<str>,
+    pub commit: Option<str>,
+    pub worktree: Option<str>,
+}
+
+@derive(std.Json, Eq, Copy, Show)
+pub enum BoardView {
+    @std.Json(rename: "tasks") Tasks,
+    @std.Json(rename: "inbox") Inbox,
+    @std.Json(rename: "telemetry") Telemetry,
+    @std.Json(rename: "git") Git,
+}
+
+priv fn filled(query: Query, name: str) -> Option<str> {
+    let value = query.get(name) ?? return .None
+    if value.len() == 0 { .None } else { .Some(value) }
+}
+
+pub fn GitLocation.parse(search: str) -> GitLocation {
+    let query = Query.parse(search)
+    GitLocation {
+        repo: filled(query, "repo"),
+        branch: filled(query, "branch"),
+        commit: filled(query, "commit"),
+        worktree: filled(query, "worktree"),
+    }
+}
+
+/// The view an address names; the task board when it names none.
+pub fn BoardView.parse(search: str) -> BoardView {
+    match Query.parse(search).get("view") ?? "" {
+        "git" => .Git,
+        "telemetry" => .Telemetry,
+        "inbox" => .Inbox,
+        _ => .Tasks,
+    }
+}
+
+priv fn place(mut query: Query, git: GitLocation) {
+    Query.set(mut query, "repo", git.repo)
+    Query.set(mut query, "branch", git.branch)
+    Query.set(mut query, "commit", git.commit)
+    Query.set(mut query, "worktree", git.worktree)
+}
+
+/// The path and search that show `view`: only the Git tab keeps its place in the address.
+pub fn board_view_href(href: str, view: BoardView, git: GitLocation) -> str {
+    let (path, query) = path_and_query(href)
+    let name: Option<str> = match view {
+        .Tasks => .None,
+        .Inbox => .Some("inbox"),
+        .Telemetry => .Some("telemetry"),
+        .Git => .Some("git"),
+    }
+    Query.set(mut query, "view", name)
+    place(mut query, if view == .Git { git.clone() } else { GitLocation.default() })
+    address(path, query)
+}
+
+/// The address with the Git tab's place taken out, for a change of project.
+pub fn without_git_location(href: str) -> str {
+    let (path, query) = path_and_query(href)
+    place(mut query, GitLocation.default())
+    address(path, query)
+}
+
+/// A repository's name: the workspace's own goes by its folder.
+pub fn repo_name(id: str, path: str) -> str {
+    if id != "." { return id.clone() }
+    let last = ""
+    for part in path.replace("\\", "/").split("/") { if part.len() > 0 { last = part.clone() } }
+    if last.len() == 0 { path.clone() } else { last }
+}
+
+@derive(std.Json, Eq, Copy, Show)
+pub enum BadgeTone {
+    @std.Json(rename: "neutral") Neutral,
+    @std.Json(rename: "info") Info,
+    @std.Json(rename: "success") Success,
+    @std.Json(rename: "warning") Warning,
+    @std.Json(rename: "destructive") Destructive,
+    @std.Json(rename: "violet") Violet,
+    @std.Json(rename: "outline") Outline,
+    @std.Json(rename: "secondary") Secondary,
+    @std.Json(rename: "muted") Muted,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct StateBadge {
+    pub text: str,
+    pub tone: BadgeTone,
+}
+
+/// A repository as its picker lists it.
+@derive(std.Json, Eq, Show)
+pub struct RepositoryOption {
+    pub value: str,
+    pub name: str,
+    pub path: str,
+    pub branch: Option<str>,
+    pub badges: Vec<StateBadge>,
+}
+
+pub fn RepositoryOption.of(repo: nf.contracts.GitRepo) -> RepositoryOption {
+    let badges: Vec<StateBadge> = []
+    if repo.uncommitted > 0 { badges.push(StateBadge { text: "${repo.uncommitted} uncommitted", tone: .Warning }) }
+    if repo.ahead is .Some(n) { if n > 0 { badges.push(StateBadge { text: "$n ahead", tone: .Info }) } }
+    if repo.behind is .Some(n) { if n > 0 { badges.push(StateBadge { text: "$n behind", tone: .Outline }) } }
+    if repo.remote is .None {
+        badges.push(StateBadge { text: "No remote", tone: .Secondary })
+    } else if badges.len() == 0 && repo.upstream is .Some(_) {
+        badges.push(StateBadge { text: "Up to date", tone: .Success })
+    }
+    RepositoryOption {
+        value: repo.id.clone(),
+        name: repo_name(repo.id, repo.path),
+        path: repo.path.clone(),
+        branch: repo.branch.clone(),
+        badges,
+    }
+}
+
+/// The first seven characters of a commit's name.
+pub fn short_hash(sha: str) -> str { nf.domain.utf16_slice(sha, 0, 7) }
+
+/// The tags among the names git decorates a commit with.
+pub fn commit_tags(refs: Vec<str>) -> Vec<str> {
+    ["${name[5..]}" for name in refs if name.starts_with("tag: ") && name.len() > 5]
+}
+
+/// The commits of the API as the history shows them. A commit with any count unknown has no counts.
+pub fn history_commits(commits: Vec<nf.contracts.GitCommit>) -> Vec<HistoryCommit> {
+    let out: Vec<HistoryCommit> = []
+    for commit in commits {
+        let stats: Option<CommitStats> = .None
+        if commit.filesChanged is .Some(files) {
+            if commit.insertions is .Some(additions) {
+                if commit.deletions is .Some(deletions) { stats = .Some(CommitStats { files, additions, deletions }) }
+            }
+        }
+        out.push(
+            HistoryCommit {
+                id: commit.sha.clone(),
+                parents: commit.parents.clone(),
+                message: commit.subject.clone(),
+                date: commit.date.clone(),
+                author: .Some(commit.author.clone()),
+                body: if nf.domain.js_trim(commit.body).len() > 0 { .Some(commit.body.clone()) } else { .None },
+                tags: commit_tags(commit.refs),
+                stats,
+            },
+        )
+    }
+    out
+}
+
+/// The upstream's commit: the one git decorates with its name. None until its page is read.
+pub fn upstream_head(commits: Vec<nf.contracts.GitCommit>, upstream: Option<str>) -> Option<str> {
+    let name = upstream ?? return .None
+    for commit in commits { if commit.refs.contains(name) { return .Some(commit.sha.clone()) } }
+    .None
+}
+
+/// The changed files of a checkout, each path once and the untracked ones among the unstaged.
+@derive(std.Json, Eq, Copy, Show)
+pub struct WorktreeCounts {
+    pub staged: i64,
+    pub unstaged: i64,
+    pub untracked: i64,
+    pub files: i64,
+}
+
+priv fn add_paths(mut paths: Set<str>, files: Vec<nf.contracts.GitFileChange>) {
+    for file in files { paths.insert(file.path.clone()) }
+}
+
+pub fn WorktreeCounts.of(worktree: nf.contracts.GitWorktree) -> WorktreeCounts {
+    let staged: Set<str> = Set.new()
+    let unstaged: Set<str> = Set.new()
+    let untracked: Set<str> = Set.new()
+    let all: Set<str> = Set.new()
+    add_paths(mut staged, worktree.staged.files)
+    add_paths(mut unstaged, worktree.unstaged.files)
+    add_paths(mut unstaged, worktree.untracked.files)
+    add_paths(mut untracked, worktree.untracked.files)
+    add_paths(mut all, worktree.staged.files)
+    add_paths(mut all, worktree.unstaged.files)
+    add_paths(mut all, worktree.untracked.files)
+    WorktreeCounts {
+        staged: staged.len().to_i64(),
+        unstaged: unstaged.len().to_i64(),
+        untracked: untracked.len().to_i64(),
+        files: all.len().to_i64(),
+    }
+}
+
+/// A worktree by its branch, or by the commit it is detached at.
+pub fn worktree_branch_label(branch: Option<str>, head: Option<str>) -> str {
+    if branch is .Some(name) { return name.clone() }
+    if head is .Some(sha) { "Detached at ${short_hash(sha)}" } else { "Detached HEAD" }
+}
+
+/// The last two folders of a worktree's path.
+pub fn short_worktree_path(path: str) -> str {
+    let parts: Vec<str> = [part.clone() for part in path.split("/") if part.len() > 0]
+    let from = if parts.len() > 2 { parts.len() - 2 } else { 0 }
+    let tail = std.text.join([parts[i].clone() for i in from..parts.len()], "/")
+    if from > 0 { "…/$tail" } else { tail }
+}
+
+/// The worktree the address names, or the repository's own when that one is gone.
+pub fn picked_worktree(
+    worktrees: Vec<nf.contracts.GitWorktreeEntry>,
+    requested: Option<str>,
+) -> Option<nf.contracts.GitWorktreeEntry> {
+    if requested is .Some(path) {
+        for entry in worktrees { if entry.path == path && !entry.prunable { return .Some(entry.clone()) } }
+    }
+    for entry in worktrees { if entry.main { return .Some(entry.clone()) } }
+    .None
+}
+
+/// A worktree as its picker lists it.
+@derive(std.Json, Eq, Show)
+pub struct WorktreeOption {
+    pub value: str,
+    /// What the picker's search matches.
+    pub label: str,
+    pub branch: Option<str>,
+    /// What stands for the branch of a detached one.
+    pub branch_label: str,
+    pub short_path: str,
+    pub badges: Vec<StateBadge>,
+    pub disabled: bool,
+}
+
+pub fn WorktreeOption.of(entry: nf.contracts.GitWorktreeEntry) -> WorktreeOption {
+    let badges: Vec<StateBadge> = []
+    if entry.main { badges.push(StateBadge { text: "main worktree", tone: .Secondary }) }
+    if entry.locked { badges.push(StateBadge { text: "locked", tone: .Outline }) }
+    if entry.prunable { badges.push(StateBadge { text: "prunable", tone: .Warning }) }
+    let branch_label = worktree_branch_label(entry.branch, entry.head)
+    let short_path = short_worktree_path(entry.path)
+    WorktreeOption {
+        value: entry.path.clone(),
+        label: "$branch_label · $short_path",
+        branch: entry.branch.clone(),
+        branch_label,
+        short_path,
+        badges,
+        disabled: entry.prunable,
+    }
+}
+
+/// Where a repository's checkout stands against its upstream, in words.
+pub fn upstream_text(repo: nf.contracts.GitRepo) -> str {
+    let .Some(upstream) = repo.upstream else { return if repo.remote is .None { "no remote" } else { "no upstream" } }
+    if repo.ahead == .Some(0) && repo.behind == .Some(0) { return "up to date with $upstream" }
+    let drift: Vec<str> = []
+    if repo.ahead is .Some(n) { if n > 0 { drift.push("$n ahead") } }
+    if repo.behind is .Some(n) { if n > 0 { drift.push("$n behind") } }
+    if drift.len() > 0 { "${std.text.join(drift, ", ")} of $upstream" } else { upstream.clone() }
+}
+
+/// The line over the history of the repository's own checkout: what is there without commits, or
+/// that nothing is uncommitted. None when the changes speak for themselves.
+@derive(std.Json, Eq, Show)
+pub struct CheckoutStatus {
+    pub clean: bool,
+    pub pieces: Vec<MessagePiece>,
+}
+
+pub fn CheckoutStatus.of(repo: nf.contracts.GitRepo, branch: Option<str>, commits: u64) -> Option<CheckoutStatus> {
+    if commits == 0 {
+        let text = if branch is .Some(name) { "No commit on $name yet" } else { "No commit yet" }
+        if repo.dirty { text.push(" · the working tree has uncommitted changes") }
+        return .Some(CheckoutStatus { clean: false, pieces: [.Text(text)] })
+    }
+    if repo.dirty { return .None }
+    let rest = " · ${upstream_text(repo)}"
+    let pieces: Vec<MessagePiece> = if repo.branch is .Some(name) {
+        [.Text("Working tree clean on "), .Branch(name.clone()), .Text(rest)]
+    } else {
+        [.Text("Working tree clean on detached HEAD$rest")]
+    }
+    .Some(CheckoutStatus { clean: true, pieces })
+}
+
+/// What a commit's pane and page say about it besides its subject and its body.
+@derive(std.Json, Eq, Show)
+pub struct CommitHeading {
+    pub hash: str,
+    /// `Parent abc1234`, `Merge of abc1234 + def5678` or `Root commit`: the words, then the hashes.
+    pub parents_text: str,
+    pub parents: Vec<str>,
+    pub tags: Vec<str>,
+}
+
+pub fn CommitHeading.of(commit: nf.contracts.GitCommit) -> CommitHeading {
+    let count = commit.parents.len()
+    CommitHeading {
+        hash: short_hash(commit.sha),
+        parents_text: if count > 1 { "Merge of " } else if count == 0 { "Root commit" } else { "Parent " },
+        parents: [short_hash(parent) for parent in commit.parents],
+        tags: ["${name[5..]}" for name in commit.refs if name.starts_with("tag: ")],
+    }
+}
+
+/// The heading of the pane of uncommitted changes, under its title.
+@derive(std.Json, Eq, Show)
+pub struct WorktreeHeading {
+    pub place: Vec<MessagePiece>,
+    pub counts: Vec<str>,
+}
+
+pub fn WorktreeHeading.of(worktree: nf.contracts.GitWorktree) -> WorktreeHeading {
+    let files = WorktreeCounts.of(worktree).files
+    let place: Vec<MessagePiece> = [.Text("$files file${if files == 1 { "" } else { "s" }} on ")]
+    if worktree.branch is .Some(name) { place.push(.Branch(name.clone())) } else { place.push(.Text("detached HEAD")) }
+    place.push(.Text(" in "))
+    place.push(.Code(short_worktree_path(worktree.path)))
+    place.push(.Text(" · read-only"))
+    if worktree.head is .Some(sha) {
+        place.push(.Text(" · at "))
+        place.push(.Code(short_hash(sha)))
+    }
+    let counts: Vec<str> = [
+        "${worktree.staged.files.len()} staged",
+        "${worktree.unstaged.files.len()} unstaged",
+        "${worktree.untracked.files.len()} untracked",
+    ]
+    if worktree.untrackedTruncated { counts.push("the untracked list stops at the API's limit") }
+    WorktreeHeading { place, counts }
+}

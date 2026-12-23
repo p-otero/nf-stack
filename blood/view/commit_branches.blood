@@ -1,0 +1,175 @@
+namespace nf.view
+
+/// A branch and where its head is. `ahead` and `behind` are worked out against the base when they
+/// are missing.
+@derive(std.Json, Eq, Show)
+pub struct CommitBranch {
+    pub name: str,
+    pub head: str,
+    pub ahead: Option<i64> = .None,
+    pub behind: Option<i64> = .None,
+    pub updated_at: Option<str> = .None,
+    pub author: Option<str> = .None,
+}
+
+@derive(std.Json, Eq, Copy, Show)
+pub enum BranchState {
+    @std.Json(rename: "base") Base,
+    @std.Json(rename: "active") Active,
+    @std.Json(rename: "merged") Merged,
+    @std.Json(rename: "stale") Stale,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct BranchInfo {
+    pub name: str,
+    pub head: str,
+    pub ahead: i64,
+    pub behind: i64,
+    pub updated_at: Option<str>,
+    pub author: Option<str>,
+    /// The colour of its lane: 0 for the base and 1 to 5 of the charts for the others.
+    pub tag: i64,
+    /// Where it left the base's own line, when that commit is loaded.
+    pub merge_base: Option<str>,
+    pub state: BranchState,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct BranchModel {
+    pub all: Vec<BranchInfo>,
+    /// The ones not merged into the base, as indexes in `all`, the last updated first.
+    pub active: Vec<u64>,
+    /// For each row, the index in `active` of the branch it is ahead of the base on, or -1.
+    pub owner: Vec<i64>,
+}
+
+/// The colour a branch gets from its name.
+pub fn name_tag(name: str) -> i64 {
+    let hash: u64 = 0
+    for unit in nf.domain.utf16_units(name) { hash = (hash * 31 + unit.to_u64()) % 4_294_967_296 }
+    1 + (hash % 5).to_i64()
+}
+
+priv const STALE_AFTER: i64 = 2_592_000_000
+
+/// The rows from `head` down its first parents.
+priv fn first_parent(graph: CommitGraph, row: u64) -> Option<u64> {
+    let parents = graph.commits[row].parents
+    if parents.len() == 0 { .None } else { graph.row_of(parents[0]) }
+}
+
+/// Where each branch stands against the base: one pass down the base's first parents, and one down
+/// each branch's until it meets that line.
+pub fn BranchModel.of(
+    graph: CommitGraph,
+    branches: Vec<CommitBranch>,
+    base: Option<str>,
+    now: i64,
+    stale_after: i64 = 2_592_000_000,
+) -> BranchModel {
+    let on_base: Vec<i64> = [-1 for _ in 0..graph.commits.len()]
+    let base_index: Option<u64> = .None
+    if base is .Some(name) {
+        for i in 0..branches.len() {
+            if base_index is .None && branches[i].name == name { base_index = .Some(i) }
+        }
+    }
+    let at: Option<u64> = if base_index is .Some(i) { graph.row_of(branches[i].head) } else { .None }
+    let steps: i64 = 0
+    while at is .Some(row) {
+        if on_base[row] != -1 { break }
+        on_base[row] = steps
+        steps += 1
+        at = first_parent(graph, row)
+    }
+
+    let all: Vec<BranchInfo> = []
+    let ahead_rows: Vec<Vec<u64>> = []
+    for i in 0..branches.len() {
+        let branch = branches[i]
+        let head = graph.row_of(branch.head)
+        let rows: Vec<u64> = []
+        let meets: Option<u64> = .None
+        let walk = graph.row_of(branch.head)
+        while walk is .Some(row) {
+            if on_base[row] != -1 {
+                meets = .Some(row)
+                break
+            }
+            rows.push(row)
+            walk = first_parent(graph, row)
+        }
+        let updated: Option<str> = branch.updated_at.clone()
+        let author: Option<str> = branch.author.clone()
+        let merged = false
+        if head is .Some(row) {
+            if updated is .None { updated = .Some(graph.commits[row].date.clone()) }
+            if author is .None { author = graph.commits[row].author.clone() }
+            merged = graph.depth[row] > 0
+        }
+        let is_base = base_index is .Some(index) && index == i
+        let stale = updated is .Some(date) && now - (instant_ms(date) ?? now) > stale_after
+        let state: BranchState = if is_base { .Base } else if merged { .Merged } else if stale { .Stale } else { .Active }
+        let behind: i64 = if is_base { 0 } else if meets is .Some(row) { on_base[row] } else { 0 }
+        all.push(
+            BranchInfo {
+                name: branch.name.clone(),
+                head: branch.head.clone(),
+                ahead: branch.ahead ?? (if is_base { 0 } else { rows.len().to_i64() }),
+                behind: branch.behind ?? behind,
+                updated_at: updated,
+                author,
+                tag: if is_base { 0 } else { name_tag(branch.name) },
+                merge_base: if meets is .Some(row) { .Some(graph.commits[row].id.clone()) } else { .None },
+                state,
+            },
+        )
+        ahead_rows.push(rows)
+    }
+
+    let pending: Vec<u64> = [i for i in 0..all.len() if all[i].state == .Active || all[i].state == .Stale]
+    let by_name = pending.clone()
+    by_name.sort_by(|a, b| nf.domain.compare_units(all[a].name, all[b].name))
+    let taken: Set<i64> = Set.new()
+    for i in by_name {
+        let tag = all[i].tag
+        for _ in 0u64..5 { if taken.contains(tag) { tag = tag % 5 + 1 } }
+        all[i].tag = tag
+        taken.insert(tag)
+    }
+    pending.sort_by(|a, b| updated_ms(all[b]).cmp(updated_ms(all[a])))
+    let owner: Vec<i64> = [-1 for _ in 0..graph.commits.len()]
+    for index in 0..pending.len() {
+        for row in ahead_rows[pending[index]] { if owner[row] == -1 { owner[row] = index.to_i64() } }
+    }
+    BranchModel { all, active: pending, owner }
+}
+
+priv fn updated_ms(branch: BranchInfo) -> i64 {
+    if branch.updated_at is .Some(date) { instant_ms(date) ?? 0 } else { 0 }
+}
+
+pub fn BranchModel.base(model: BranchModel) -> Option<BranchInfo> {
+    for branch in model.all { if branch.state == .Base { return .Some(branch.clone()) } }
+    .None
+}
+
+/// The colour of the lane that opens at each head: that of the first branch that points at it.
+pub fn BranchModel.head_tags(model: BranchModel) -> Map<str, i64> {
+    let out: Map<str, i64> = Map.new()
+    for branch in model.all { if !out.contains(branch.head) { out.insert(branch.head.clone(), branch.tag) } }
+    out
+}
+
+/// The branches named beside a commit: those whose head it is and that are not merged.
+pub fn BranchModel.heads_at(model: BranchModel, id: str) -> Vec<BranchInfo> {
+    [branch.clone() for branch in model.all if branch.head == id && branch.state != .Merged]
+}
+
+/// The lanes of the view of every branch: the base keeps lane 0 and no line leaves its lane early.
+pub fn BranchModel.lanes(model: BranchModel) -> LaneLayout {
+    let reserve: Vec<ReservedLane> = []
+    if model.base() is .Some(base) { reserve.push(ReservedLane { id: base.head, tag: 0 }) }
+    LaneLayout.new(MOST_BRANCH_LANES, true, reserve)
+}

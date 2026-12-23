@@ -1,0 +1,16 @@
+/// What the board's screens compute before they draw: text, rows, geometry and when to fetch.
+Package {
+    name: "nf.view"
+    src: "."
+    caps: []
+    deps: [
+        Dep { name: "nf.contracts", source: .Path { path: "../contracts" } }
+        Dep { name: "nf.domain", source: .Path { path: "../domain" } }
+        Dep { name: "regex", source: .Blood }
+        Dep { name: "syntax", source: .Blood }
+    ]
+    batches: [
+        Batch { name: "nf.view", include: ["blood/view/*.blood"], exclude: ["blood/view/*_tests.blood"] }
+        Batch { name: "tests", marks: [.Test, .Leaf], include: ["blood/view/*_tests.blood"] }
+    ]
+}

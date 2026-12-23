@@ -1,0 +1,99 @@
+namespace nf.view
+
+priv fn desk_task() -> nf.contracts.TaskView {
+    read<nf.contracts.TaskView>(r##"{"id":"BX-014","title":"A","status":"review","dependsOn":[],"acceptance":[],"attempts":[{"id":"BX-014-A1","kind":"implementation","status":"succeeded","configured":{"provider":"pi","model":"m"},"startedAt":"2026-05-05T09:00:00Z","commits":["c1","c2"]},{"id":"BX-014-A2","kind":"review","status":"succeeded","configured":{"provider":"pi","model":"m"},"startedAt":"2026-05-05T09:00:00Z"}],"updatedAt":"2026-05-05T10:00:00Z"}"##)
+}
+
+priv fn desk_channel() -> WriteChannel { WriteChannel { actions: "/api/tasks", token: "t" } }
+
+test "a rejection without a comment says so until there is one" {
+    let desk = ReviewDesk {}
+    ReviewDesk.reject(mut desk, desk_task())
+    assert desk.rejecting && desk.error == .None
+    assert ReviewDesk.submit(mut desk, desk_channel(), " \n") is .None
+    assert desk.error == .Some("A comment is required: say what the next attempt must fix.") && !desk.sending
+    ReviewDesk.comment_changed(mut desk)
+    assert desk.error == .None
+}
+
+test "a refused rejection stays open with the reason" {
+    let desk = ReviewDesk {}
+    ReviewDesk.reject(mut desk, desk_task())
+    let .Some(request) = ReviewDesk.submit(mut desk, desk_channel(), "  Cut off ") else { assert false }
+    assert request.href == "/api/tasks/BX-014/reject"
+    assert request.body == r##"{"shown":{"attempt":"BX-014-A2","commit":"c2","updatedAt":"2026-05-05T10:00:00Z"},"comment":"Cut off"}"##
+    assert desk.sending
+    let effect = ReviewDesk.answered(mut desk, review_outcome(409, r##"{"error":"No longer in review"}"##), "  Cut off ")
+    assert desk.error == .Some("No longer in review") && desk.rejecting && !desk.sending
+    assert effect == DeskEffect {}
+}
+
+test "a task that changed keeps the comment and reads the board again" {
+    let desk = ReviewDesk {}
+    ReviewDesk.reject(mut desk, desk_task())
+    let _ = ReviewDesk.submit(mut desk, desk_channel(), "Cut off")
+    let effect = ReviewDesk.answered(mut desk, review_outcome(409, r##"{"error":"x","code":"task_changed"}"##), "Cut off")
+    assert effect.read_board && !effect.forget_comment && !desk.rejecting && desk.refused_open
+    let .Some(refused) = desk.refused.clone() else { assert false }
+    assert refused.title() == "BX-014 changed"
+    assert refused.text() == "It changed after this page showed it, so nothing was rejected. The board now has the latest version: look at it before you decide."
+    assert refused.kept_text() == .Some("Your comment was not sent. It is kept for when you reject BX-014:")
+    ReviewDesk.close_refused(mut desk)
+    assert !desk.refused_open
+}
+
+test "a rejection that is recorded forgets its comment" {
+    let desk = ReviewDesk {}
+    ReviewDesk.reject(mut desk, desk_task())
+    let _ = ReviewDesk.submit(mut desk, desk_channel(), "Cut off")
+    let effect = ReviewDesk.answered(mut desk, .Done, "Cut off")
+    assert effect.read_board && effect.forget_comment && !desk.rejecting
+    let approved = RefusedDecision { task: "BX-014", decision: .Accept, comment: "" }
+    assert approved.text().contains("nothing was approved") && approved.kept_text() is .None
+}
+
+test "comments of rejections survive a reload" {
+    let drafts = RejectDrafts.parse(.Some(r##"{"BX-1":"año 😀","BX-2":3,"BX-3":"b"}"##))
+    assert drafts.comment("BX-1") == "año 😀" && drafts.comment("BX-2") == ""
+    RejectDrafts.set(mut drafts, "BX-1", "again\n")
+    assert drafts.json() == r##"{"BX-3":"b","BX-1":"again\n"}"##
+    RejectDrafts.set(mut drafts, "BX-3", "")
+    RejectDrafts.set(mut drafts, "BX-1", "")
+    assert drafts.json() == "{}"
+    for broken in ["", "{", "3", "null", "[]"] { assert RejectDrafts.parse(.Some("$broken")).tasks.is_empty() }
+}
+
+test "a notice sent again reads as waiting until the board brings another one" {
+    let notice = nf.contracts.TaskNoticeView { id: "n1", state: .Failed, delivery: .None, reason: .Some("gone") }
+    let press = NoticePress {}
+    assert press.shown(notice).text() == "Not notified: gone"
+    NoticePress.press(mut press, notice)
+    assert press.shown(notice).text() == "Notifying coordinator…" && press.is_waiting(notice)
+    let next = nf.contracts.TaskNoticeView { id: "n1", state: .Sent, delivery: .None, reason: .None }
+    assert press.shown(next).text() == "Coordinator notified"
+    NoticePress.failed(mut press, "offline")
+    assert press.shown(notice).text() == "Not notified: gone" && press.error == .Some("offline")
+}
+
+test "the chosen change falls back to everything when it is gone" {
+    let branch = read<nf.contracts.TaskBranch>(r##"{"task":"BX-1","attempt":"BX-1-A1","repo":"api","repoPath":"C:/api","name":"feat/x","head":"h","base":"main","upstream":null,"ahead":1,"behind":0,"unpushed":null,"worktree":"C:/wt","uncommitted":null,"commits":[{"sha":"9be07d2aa","parents":[],"author":"A","email":"a@example.test","date":"2026-05-05T08:30:00Z","subject":"s","body":"","refs":[],"filesChanged":null,"insertions":null,"deletions":null,"pushed":true}],"commitsTruncated":false,"pullRequest":null}"##)
+    let changes = TaskChanges.of(branch, Fetched {}, Fetched {})
+    assert changes.selected("9be07d2aa") == "9be07d2aa" && changes.selected("gone") == ALL_CHANGES
+    assert changes.pane("9be07d2aa") == .Commit("9be07d2aa")
+    assert changes.pane(ALL_CHANGES) == .Waiting("Reading the changes")
+    assert changes.pane(WORKTREE_CHANGES) == .Waiting("Reading the uncommitted work")
+    let failed = TaskChanges.of(branch, Fetched { error: .Some("no ref") }, Fetched { error: .Some("no folder") })
+    assert failed.pane(ALL_CHANGES) == .Failed("Couldn't read the diff: no ref")
+    assert failed.pane(WORKTREE_CHANGES) == .Failed("Couldn't read the uncommitted work: no folder")
+    branch.head = .None
+    branch.worktree = .None
+    let bare = TaskChanges.of(branch, Fetched {}, Fetched {})
+    assert bare.pane(ALL_CHANGES) == .Nothing("No diff against the base.") && bare.pane(WORKTREE_CHANGES) == .Nothing("No diff against the base.")
+}
+
+test "a failed read of the branch shows over an older answer" {
+    let old: Option<nf.contracts.TaskBranch> = .None
+    assert TaskBranchState.of(true, Fetched { data: .Some(old.clone()) }) == .Missing
+    assert TaskBranchState.of(true, Fetched { data: .Some(old), error: .Some("x") }) == .Failed("x")
+    assert TaskBranchState.of(true, Fetched {}) == .Loading && TaskBranchState.of(false, Fetched {}) == .Unavailable
+}

@@ -1,0 +1,51 @@
+namespace nf.view
+
+test "a selection made by hand holds in the checkout it was made in" {
+    let made: Option<GitChoice> = .Some(GitChoice { key: "a", selection: .Commit("c1") })
+    assert git_selection(made, "a", true, .Some("c0")) == .Commit("c1")
+    assert git_selection(made, "b", true, .Some("c0")) == .WorkingTree
+    assert git_selection(made, "b", false, .Some("c0")) == .Commit("c0")
+    assert git_selection(.None, "b", false, .None) == .Nothing
+    assert !selects_in_pane(.Commit("c1"), false)
+    assert selects_in_pane(.WorkingTree, false)
+}
+
+priv fn bare(id: str, move parents: Vec<str>) -> HistoryCommit {
+    HistoryCommit { id: id.clone(), parents, message: "", date: "" }
+}
+
+test "pressing the selected row opens it" {
+    let graph = CommitGraph.new([bare("m", ["a", "b"]), bare("b", ["a"]), bare("a", [])])
+    assert row_press(graph, 0, .None) == .Select
+    assert row_press(graph, 0, .Some("m")) == .ToggleMerge
+    assert row_press(graph, 2, .Some("a")) == .ToggleDetails
+}
+
+test "an older page is asked for with the cursor of the one before" {
+    let repo = read<nf.contracts.GitRepo>(
+        r##"{"id":"api","path":"/w/api","branch":"main","head":null,"dirty":false,"uncommitted":0,"ahead":null,"behind":null,"upstream":null,"remote":null,"commits":null}"##,
+    )
+    let checkout = GitCheckout.of([repo], .None, false, GitLocation.default())
+    let .Some(at) = checkout else { assert false }
+    let api = GitApi.of("/api/board", "Ledger")
+    assert log_request(api, at, .Some("p 2")).href == "/api/git/log?project=Ledger&repo=api&branch=main&cursor=p+2"
+    assert git_shape_text(log_request(api, at)) == "the git API answered the history with an unexpected shape"
+    assert at.at(.Some("x"), .Some("c")).commit == .Some("c")
+}
+
+test "a checkout shows its changes from the first file, and while they are unknown" {
+    let repo = read<nf.contracts.GitRepo>(
+        r##"{"id":"api","path":"/w/api","branch":"main","head":null,"dirty":true,"uncommitted":1,"ahead":null,"behind":null,"upstream":null,"remote":null,"commits":null}"##,
+    )
+    let at = GitCheckout { repo, picked: .None, own: true, path: .None, branch: .Some("main"), awaiting: false }
+    assert at.maybe_dirty(.None)
+    assert at.maybe_dirty(.Some(WorktreeCounts { staged: 1, unstaged: 0, untracked: 0, files: 1 }))
+    assert !at.maybe_dirty(.Some(WorktreeCounts { staged: 0, unstaged: 0, untracked: 0, files: 0 }))
+    assert at.reads_changes()
+    at.repo.dirty = false
+    assert !at.maybe_dirty(.None) && !at.reads_changes()
+    at.own = false
+    assert at.maybe_dirty(.None) && at.reads_changes()
+    at.awaiting = true
+    assert !at.reads_changes()
+}

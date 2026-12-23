@@ -1,0 +1,166 @@
+namespace nf.view
+
+/// The nine colours code is drawn in.
+@derive(std.Json, Eq, Copy, Show)
+pub enum CodeTone {
+    @std.Json(rename: "keyword") Keyword,
+    @std.Json(rename: "string") String,
+    @std.Json(rename: "number") Number,
+    @std.Json(rename: "comment") Comment,
+    @std.Json(rename: "function") Function,
+    @std.Json(rename: "type") Type,
+    @std.Json(rename: "property") Property,
+    @std.Json(rename: "tag") Tag,
+    @std.Json(rename: "punctuation") Punctuation,
+}
+
+/// A coloured piece of a line, in bytes.
+@derive(std.Json, Eq, Copy, Show)
+pub struct CodeSpan {
+    pub from: u64,
+    pub to: u64,
+    pub tone: CodeTone,
+}
+
+@derive(std.Json, Eq, Copy, Show)
+pub enum CodeLanguage {
+    @std.Json(rename: "ts") Ts,
+    @std.Json(rename: "tsx") Tsx,
+    @std.Json(rename: "js") Js,
+    @std.Json(rename: "jsx") Jsx,
+    @std.Json(rename: "json") Json,
+    @std.Json(rename: "css") Css,
+    @std.Json(rename: "html") Html,
+    @std.Json(rename: "bash") Bash,
+    @std.Json(rename: "md") Markdown,
+    @std.Json(rename: "diff") Diff,
+    @std.Json(rename: "plaintext") Plain,
+}
+
+/// The language of a file's ending or of a fenced block's first word.
+pub fn CodeLanguage.of(name: str) -> CodeLanguage {
+    let word = nf.domain.js_trim(name)
+    for i in 0..word.len() {
+        if word.byte(i) <= ' ' {
+            word = "${word[..i]}"
+            break
+        }
+    }
+    match nf.domain.js_lower(word) {
+        "ts" => .Ts,
+        "typescript" => .Ts,
+        "mts" => .Ts,
+        "cts" => .Ts,
+        "tsx" => .Tsx,
+        "js" => .Js,
+        "javascript" => .Js,
+        "mjs" => .Js,
+        "cjs" => .Js,
+        "jsx" => .Jsx,
+        "json" => .Json,
+        "jsonc" => .Json,
+        "json5" => .Json,
+        "css" => .Css,
+        "html" => .Html,
+        "xml" => .Html,
+        "svg" => .Html,
+        "bash" => .Bash,
+        "sh" => .Bash,
+        "shell" => .Bash,
+        "zsh" => .Bash,
+        "console" => .Bash,
+        "terminal" => .Bash,
+        "md" => .Markdown,
+        "markdown" => .Markdown,
+        "mdx" => .Markdown,
+        "diff" => .Diff,
+        "patch" => .Diff,
+        _ => .Plain,
+    }
+}
+
+/// The lexer that colours a language. CSS, HTML and Markdown have none and stay plain.
+priv fn CodeLanguage.lexer_name(language: CodeLanguage) -> Option<str> {
+    match language {
+        .Ts => .Some("ts"),
+        .Tsx => .Some("tsx"),
+        .Js => .Some("js"),
+        .Jsx => .Some("jsx"),
+        .Json => .Some("json"),
+        _ => .None,
+    }
+}
+
+priv fn tone_of(tone: syntax.Tone) -> Option<CodeTone> {
+    match tone {
+        .Keyword => .Some(.Keyword),
+        .StringLit => .Some(.String),
+        .Comment => .Some(.Comment),
+        .Number => .Some(.Number),
+        .Type => .Some(.Type),
+        .Function => .Some(.Function),
+        .Property => .Some(.Property),
+        .Operator => .Some(.Punctuation),
+        .Punctuation => .Some(.Punctuation),
+        _ => .None,
+    }
+}
+
+priv fn push_span(mut spans: Vec<CodeSpan>, from: u64, to: u64, tone: Option<CodeTone>) {
+    let .Some(found) = tone else { return }
+    let top = spans.len()
+    if top > 0 && spans[top - 1].to == from && spans[top - 1].tone == found {
+        spans[top - 1].to = to
+    } else if to > from { spans.push(CodeSpan { from, to, tone: found }) }
+}
+
+/// The colours of each line of a text. A line over 2,000 characters is left plain.
+pub fn code_colours(lines: Vec<str>, language: CodeLanguage) -> Vec<Vec<CodeSpan>> {
+    let .Some(name) = language.lexer_name() else { return [[] for _ in 0..lines.len()] }
+    let lexer = syntax.start(name)
+    let script = ScriptContext { tags: language == .Tsx || language == .Jsx, types: language == .Ts || language == .Tsx }
+    let found: Vec<syntax.Span> = []
+    let out: Vec<Vec<CodeSpan>> = []
+    for line in lines {
+        found.clear()
+        syntax.lex_line(mut lexer, line, mut found)
+        let spans: Vec<CodeSpan> = []
+        if line.len() <= 2000 || nf.domain.utf16_len(line) <= 2000 {
+            if language == .Json {
+                for span in found { push_span(mut spans, span.start, span.end, if span.tone == .Constant { .Some(.Keyword) } else { tone_of(span.tone) }) }
+            } else { colour_script(mut script, line, found, mut spans) }
+        }
+        out.push(spans)
+    }
+    out
+}
+
+/// The colours of one side of a file, by line number: of the whole text when it is known, or of the
+/// lines its hunks show, read one after another.
+pub struct SideColours {
+    priv spans: Map<i64, Vec<CodeSpan>>,
+}
+
+pub fn SideColours.of(file: DiffFile, old: bool) -> SideColours {
+    let numbers: Vec<i64> = []
+    let lines: Vec<str> = []
+    let text = if old { file.diff.old_text.clone() } else { file.diff.new_text.clone() }
+    if text is .Some(whole) {
+        lines = split_lines(whole)
+        numbers = [i.to_i64() + 1 for i in 0..lines.len()]
+    } else {
+        for hunk in file.diff.hunks {
+            for line in hunk.lines {
+                if line.kind == (if old { .Added } else { .Removed }) { continue }
+                numbers.push(if old { line.old_line } else { line.new_line })
+                lines.push(line.text.clone())
+            }
+        }
+    }
+    let colours = code_colours(lines, CodeLanguage.of(file.language))
+    let spans: Map<i64, Vec<CodeSpan>> = Map.new()
+    for i in 0..numbers.len() { spans.insert(numbers[i], colours[i].clone()) }
+    SideColours { spans }
+}
+
+pub fn SideColours.line(colours: SideColours, number: i64) -> Vec<CodeSpan> { colours.spans.lookup(number) ?? [] }

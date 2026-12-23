@@ -1,0 +1,246 @@
+namespace nf.view
+
+@derive(std.Json, Eq, Copy, Show)
+pub enum TreeStatus {
+    @std.Json(rename: "added") Added,
+    @std.Json(rename: "modified") Modified,
+    @std.Json(rename: "deleted") Deleted,
+    @std.Json(rename: "renamed") Renamed,
+}
+
+pub fn TreeStatus.title(status: TreeStatus) -> str {
+    match status {
+        .Added => "Added",
+        .Modified => "Modified",
+        .Deleted => "Deleted",
+        .Renamed => "Renamed",
+    }
+}
+
+pub fn TreeStatus.mark(status: TreeStatus) -> str {
+    match status {
+        .Added => "A",
+        .Modified => "M",
+        .Deleted => "D",
+        .Renamed => "R",
+    }
+}
+
+pub fn TreeStatus.tone(status: TreeStatus) -> BadgeTone {
+    match status {
+        .Added => .Success,
+        .Modified => .Warning,
+        .Deleted => .Destructive,
+        .Renamed => .Info,
+    }
+}
+
+/// How the tree marks a change of git's; none for one git could not name.
+pub fn TreeStatus.of(status: nf.contracts.GitFileStatus) -> Option<TreeStatus> {
+    match status {
+        .Added => .Some(.Added),
+        .Copied => .Some(.Renamed),
+        .Renamed => .Some(.Renamed),
+        .Deleted => .Some(.Deleted),
+        .Modified => .Some(.Modified),
+        .TypeChanged => .Some(.Modified),
+        .Unmerged => .Some(.Modified),
+        .Unknown => .None,
+    }
+}
+
+@derive(std.Json, Eq, Copy, Show)
+pub enum FileKind {
+    @std.Json(rename: "code") Code,
+    @std.Json(rename: "data") Data,
+    @std.Json(rename: "image") Image,
+    @std.Json(rename: "text") Text,
+    @std.Json(rename: "other") Other,
+}
+
+priv const CODE_ENDS: str =
+    "|js|jsx|ts|tsx|cjs|cjsx|cts|ctsx|mjs|mjsx|mts|mtsx|css|html|vue|svelte|py|rb|go|rs|java|kt|swift|c|h|cpp|sh|"
+priv const DATA_ENDS: str = "|json|yaml|yml|toml|lock|"
+priv const IMAGE_ENDS: str = "|png|jpg|jpeg|gif|svg|webp|avif|ico|"
+priv const TEXT_ENDS: str = "|md|mdx|txt|rst|"
+
+/// What a file holds, by its name, for its icon.
+pub fn FileKind.of(path: str) -> FileKind {
+    let lower = std.text.lower(path)
+    let parts = lower.split("/")
+    let name = parts[parts.len() - 1].clone()
+    if name.contains(".") {
+        let ends = name.split(".")
+        let end = "|${ends[ends.len() - 1]}|"
+        if end.len() > 2 && !name.contains("|") {
+            if CODE_ENDS.contains(end) { return .Code }
+            if DATA_ENDS.contains(end) { return .Data }
+            if IMAGE_ENDS.contains(end) { return .Image }
+            if TEXT_ENDS.contains(end) { return .Text }
+        }
+    }
+    let documents = name.starts_with("readme") || name.starts_with("license") || name.starts_with("changelog")
+    if documents { .Text } else { .Other }
+}
+
+/// A folder or a file of a tree, with what is inside it right after it.
+@derive(std.Json, Eq, Show)
+pub struct TreeNode {
+    pub path: str,
+    pub label: str,
+    pub folder: bool,
+    /// From 1.
+    pub level: u64,
+    /// One past the last node inside.
+    pub end: u64,
+}
+
+priv struct TreeDraft {
+    path: str,
+    label: str,
+    folder: bool,
+    children: Vec<u64>,
+}
+
+/// The tree of some paths, folders before files and both in the order they come. A path that ends
+/// in `/` is an empty folder, and one repeated counts once.
+pub fn tree_from_paths(paths: Vec<str>) -> Vec<TreeNode> {
+    let drafts: Vec<TreeDraft> = [TreeDraft { path: "", label: "", folder: true, children: [] }]
+    let folders: Map<str, u64> = Map.new()
+    let files: Set<str> = Set.new()
+    for path in paths {
+        let parts = path.split("/")
+        let is_folder = parts[parts.len() - 1].len() == 0
+        if is_folder { parts.truncate(parts.len() - 1) }
+        let into: u64 = 0
+        let prefix = ""
+        for i in 0..parts.len() {
+            if prefix.len() > 0 { prefix.push("/") }
+            prefix.push(parts[i])
+            if i + 1 < parts.len() || is_folder {
+                if folders.lookup(prefix) is .Some(known) {
+                    into = known
+                    continue
+                }
+                let next = drafts.len()
+                folders.insert(prefix.clone(), next)
+                drafts.push(TreeDraft { path: prefix.clone(), label: parts[i].clone(), folder: true, children: [] })
+                drafts[into].children.push(next)
+                into = next
+            } else if !files.contains(prefix) && !drafts[into].children_have(drafts, prefix, folders) {
+                files.insert(prefix.clone())
+                drafts[into].children.push(drafts.len())
+                drafts.push(TreeDraft { path: prefix.clone(), label: parts[i].clone(), folder: false, children: [] })
+            }
+        }
+    }
+    let out: Vec<TreeNode> = []
+    lay_out(drafts, 0, 1, mut out)
+    out
+}
+
+priv fn TreeDraft.children_have(draft: TreeDraft, drafts: Vec<TreeDraft>, path: str, folders: Map<str, u64>) -> bool {
+    folders.contains(path) && draft.children.contains(folders.lookup(path) ?? 0)
+}
+
+priv fn lay_out(drafts: Vec<TreeDraft>, at: u64, level: u64, mut out: Vec<TreeNode>) {
+    for folders_now in [true, false] {
+        for child in drafts[at].children {
+            let draft = drafts[child]
+            if draft.folder != folders_now { continue }
+            let node = out.len()
+            out.push(TreeNode { path: draft.path.clone(), label: draft.label.clone(), folder: draft.folder, level, end: 0 })
+            if draft.folder { lay_out(drafts, child, level + 1, mut out) }
+            out[node].end = out.len()
+        }
+    }
+}
+
+/// The nodes that show with the folders of `expanded` open, as indexes of the tree.
+pub fn visible_nodes(tree: Vec<TreeNode>, expanded: Set<str>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let at: u64 = 0
+    while at < tree.len() {
+        out.push(at)
+        at = if tree[at].folder && !expanded.contains(tree[at].path) { tree[at].end } else { at + 1 }
+    }
+    out
+}
+
+/// The folders a path is in, from the outermost.
+pub fn parent_folders(path: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for at in 1..path.len() { if path.byte(at) == '/' { out.push("${path[..at]}") } }
+    if path.starts_with("/") { [] } else { out }
+}
+
+/// Opens the folders a path is in, as following it from elsewhere does; and the path too when it is
+/// a folder.
+pub fn open_to(mut expanded: Set<str>, path: str, folder: bool = false) {
+    for parent in parent_folders(path) { expanded.insert(parent.clone()) }
+    if folder { let _ = expanded.insert(path.clone()) }
+}
+
+/// The files at a commit, with the ones it changes marked.
+pub struct GitTree {
+    pub nodes: Vec<TreeNode>,
+    /// Folders with a change anywhere inside: they start open.
+    pub changed_folders: Set<str>,
+    priv status: Map<str, TreeStatus>,
+    priv from: Map<str, str>,
+}
+
+pub fn GitTree.of(paths: Vec<str>, changes: Vec<nf.contracts.GitFileChange>) -> GitTree {
+    let status: Map<str, TreeStatus> = Map.new()
+    let from: Map<str, str> = Map.new()
+    for file in changes {
+        let .Some(mark) = TreeStatus.of(file.status) else { continue }
+        status.insert(file.path.clone(), mark)
+        if file.from is .Some(old) { from.insert(file.path.clone(), old.clone()) } else { let _ = from.remove(file.path) }
+    }
+    let changed_folders: Set<str> = Set.new()
+    for path in paths { if status.contains(path) { open_to(mut changed_folders, path) } }
+    GitTree { nodes: tree_from_paths(paths), changed_folders, status, from }
+}
+
+/// A line of the tree of files.
+@derive(std.Json, Eq, Show)
+pub struct GitTreeRow {
+    pub path: str,
+    pub label: str,
+    pub folder: bool,
+    pub level: u64,
+    pub expanded: bool,
+    pub kind: FileKind,
+    pub status: Option<TreeStatus>,
+    /// `old → new`, for a renamed file.
+    pub title: Option<str>,
+    /// What is read after its name.
+    pub spoken: str,
+    pub changed_folder: bool,
+}
+
+pub fn GitTree.row(tree: GitTree, at: u64, expanded: Set<str>) -> GitTreeRow {
+    let node = tree.nodes[at]
+    let status = tree.status.lookup(node.path)
+    let from = tree.from.lookup(node.path)
+    let changed_folder = node.folder && tree.changed_folders.contains(node.path)
+    let spoken = ""
+    if status is .Some(mark) {
+        spoken.push(", ${mark.title()}")
+        if from is .Some(old) { spoken.push(", from $old") }
+    }
+    if changed_folder { spoken.push(", Has changes") }
+    GitTreeRow {
+        path: node.path.clone(),
+        label: node.label.clone(),
+        folder: node.folder,
+        level: node.level,
+        expanded: node.folder && expanded.contains(node.path),
+        kind: if node.folder { .Other } else { FileKind.of(node.path) },
+        status,
+        title: if from is .Some(old) { .Some("$old → ${node.path}") } else { .None },
+        spoken,
+        changed_folder,
+    }
+}

@@ -1,0 +1,105 @@
+namespace nf.view
+
+/// An amount as people read it: `text` on screen, `spoken` for a screen reader, and `title` for the
+/// tooltip that says where it comes from.
+@derive(std.Json, Eq, Show)
+pub struct QuantityText {
+    pub text: str,
+    pub spoken: str,
+    pub title: Option<str>,
+    pub quality: nf.contracts.Quality,
+}
+
+/// The amount when it is known, or nothing.
+pub fn known_value(quantity: nf.contracts.Quantity) -> Option<f64> {
+    if quantity.quality == .Unknown { return .None }
+    let .Some(value) = quantity.value else { return .None }
+    if value.is_finite() { .Some(value) } else { .None }
+}
+
+/// The quantity with its amount already written as `number`, which an unknown one ignores.
+pub fn quantity_text(quantity: nf.contracts.Quantity, number: str) -> QuantityText {
+    let known = known_value(quantity) is .Some(_)
+    let quality: nf.contracts.Quality = if known { quantity.quality } else { .Unknown }
+    let source = quantity.source ?? ""
+    let label = quality.text()
+    let title: Option<str> = if source != "" { .Some("$label: $source") } else if quality == .Measured { .None } else { .Some(label) }
+    if !known { return QuantityText { text: UNKNOWN_TEXT, spoken: "unknown", title, quality } }
+    if quality == .Estimated { return QuantityText { text: "~$number", spoken: "$number (estimated)", title, quality } }
+    QuantityText { text: number.clone(), spoken: number.clone(), title, quality }
+}
+
+@derive(Eq, Copy, Show)
+pub enum UsageKind {
+    Tokens,
+    Duration,
+    Cost,
+}
+
+/// A duration in its largest unit with one decimal: `1.5m`.
+pub fn format_usage_duration(ms: f64) -> str {
+    if ms < 60_000.0 { return format_unit(ms / 1000.0, "second", .Narrow, 1) }
+    if ms < 3_600_000.0 { return format_unit(ms / 60_000.0, "minute", .Narrow, 1) }
+    format_unit(ms / 3_600_000.0, "hour", .Narrow, 1)
+}
+
+pub fn format_usage(value: f64, kind: UsageKind) -> str {
+    match kind {
+        .Tokens => format_compact(value),
+        .Duration => format_usage_duration(value),
+        .Cost => format_usd(value),
+    }
+}
+
+/// A consumption figure, whose tooltip starts with the exact amount: `1,234,567 · measured`.
+pub fn usage_text(quantity: nf.contracts.Quantity, kind: UsageKind) -> QuantityText {
+    let out = quantity_text(quantity, format_usage(quantity.value ?? 0.0, kind))
+    let exact: Option<str> = .None
+    if quantity.quality != .Unknown && quantity.value is .Some(value) {
+        exact = match kind {
+            .Tokens => .Some(format_decimal(value)),
+            .Duration => .Some(format_unit(value, "millisecond", .Long)),
+            .Cost => .None,
+        }
+    }
+    if exact is .Some(text) { out.title = .Some(if out.title is .Some(title) { "$text · $title" } else { text }) }
+    out
+}
+
+@derive(std.Json, Eq, Show)
+pub struct UsageRow {
+    pub label: str,
+    pub value: QuantityText,
+}
+
+priv fn unknown_quantity() -> nf.contracts.Quantity { nf.contracts.Quantity { value: .None, quality: .Unknown, source: .None } }
+
+priv fn usage_row(label: str, quantity: nf.contracts.Quantity, kind: UsageKind) -> UsageRow {
+    UsageRow { label: label.clone(), value: usage_text(quantity, kind) }
+}
+
+/// The rows of a consumption table, unknown amounts included.
+pub fn usage_rows(usage: nf.contracts.UsageSummary) -> Vec<UsageRow> {
+    [
+        usage_row("Input tokens", usage.inputTokens, .Tokens),
+        usage_row("Output tokens", usage.outputTokens, .Tokens),
+        usage_row("Cache read", usage.cacheReadTokens, .Tokens),
+        usage_row("Cache write", usage.cacheWriteTokens, .Tokens),
+        usage_row("Reasoning tokens", usage.reasoningTokens, .Tokens),
+        usage_row("Duration", usage.durationMs ?? unknown_quantity(), .Duration),
+        usage_row("Active time", usage.activeMs ?? unknown_quantity(), .Duration),
+        usage_row("Cost", usage.costUsd, .Cost),
+    ]
+}
+
+/// A byte count in its largest unit: `2.4 MB`.
+pub fn format_file_size(bytes: i64) -> str {
+    let units: [str; 5] = ["byte", "kilobyte", "megabyte", "gigabyte", "terabyte"]
+    let value = bytes.to_f64()
+    let unit: u64 = 0
+    while value >= 1000.0 && unit < 4 {
+        value /= 1000.0
+        unit += 1
+    }
+    format_unit(value, units[unit], .Short, if unit == 0 { 0 } else { 1 })
+}

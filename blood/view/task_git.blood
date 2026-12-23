@@ -1,0 +1,345 @@
+namespace nf.view
+
+/// What a read of the API is known to be so far. A failed one keeps the answer it had before.
+@derive(Eq, Show)
+pub struct Fetched<T> {
+    pub data: Option<T> = .None,
+    pub error: Option<str> = .None,
+}
+
+/// The project part of a task key, or nothing when it is not one.
+pub fn project_of_task(key: str) -> Option<str> {
+    let at = key.find("-") ?? 0
+    if at == 0 || at + 1 >= key.len() { return .None }
+    for i in 0..key.len() {
+        let c = key.byte(i)
+        let digit = c >= '0' && c <= '9'
+        let letter = c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+        if i != at && !digit && !(letter && i < at) { return .None }
+    }
+    .Some("${key[..at]}")
+}
+
+pub fn bad_task_key_text(key: str) -> str { "'$key' is not a task key" }
+
+priv fn task_view_href(href: str, branch: nf.contracts.TaskBranch, move git: GitLocation) -> str {
+    let project = project_of_task(branch.task) ?? ""
+    let (path, query) = path_and_query(href)
+    Query.set(mut query, "project", .Some(project))
+    board_view_href(address(path, query), .Git, git)
+}
+
+/// The Git tab on the history of a task's branch.
+pub fn branch_history_href(href: str, branch: nf.contracts.TaskBranch) -> str {
+    task_view_href(href, branch, GitLocation { repo: .Some(branch.repo.clone()), branch: .Some(branch.name.clone()), commit: .None, worktree: .None })
+}
+
+/// The Git tab on one commit of a task's branch, in the attempt's worktree.
+pub fn commit_view_href(href: str, branch: nf.contracts.TaskBranch, sha: str) -> str {
+    let git = GitLocation {
+        repo: .Some(branch.repo.clone()),
+        branch: .Some(branch.name.clone()),
+        commit: .Some(sha.clone()),
+        worktree: branch.worktree.clone(),
+    }
+    task_view_href(href, branch, git)
+}
+
+pub fn task_branch_request(task: str) -> GitRequest {
+    GitRequest { href: "/api/tasks/${nf.domain.encode_uri_component(task)}/branch", what: "task branch" }
+}
+
+pub fn task_worktree_request(task: str) -> GitRequest {
+    GitRequest { href: "/api/git/worktree?task=${nf.domain.encode_uri_component(task)}", what: "worktree" }
+}
+
+/// The diff of a branch against its base, or nothing when it has no base to compare with.
+pub fn task_compare_request(branch: nf.contracts.TaskBranch) -> Option<GitRequest> {
+    let .Some(base) = branch.base else { return .None }
+    let .Some(head) = branch.head else { return .None }
+    let project = project_of_task(branch.task) ?? ""
+    let at = "project=${nf.domain.encode_uri_component(project)}&repo=${nf.domain.encode_uri_component(branch.repo)}"
+    .Some(GitRequest { href: "/api/git/compare?$at&base=${nf.domain.encode_uri_component(base)}&head=${nf.domain.encode_uri_component(head)}", what: "compare" })
+}
+
+pub fn task_commit_request(branch: nf.contracts.TaskBranch, sha: str) -> GitRequest {
+    let project = project_of_task(branch.task) ?? ""
+    let at = "project=${nf.domain.encode_uri_component(project)}&repo=${nf.domain.encode_uri_component(branch.repo)}"
+    GitRequest { href: "/api/git/commit?$at&sha=${nf.domain.encode_uri_component(sha)}", what: "commit" }
+}
+
+/// The message of an answer that does not hold what the task's detail asked for.
+pub fn task_git_shape_text(request: GitRequest) -> str { "the git API answered with an unexpected ${request.what}" }
+
+/// What a task's detail knows about its branch.
+@derive(Eq, Show)
+pub enum TaskBranchState {
+    Unavailable,
+    Loading,
+    Failed(str),
+    Missing,
+    Known(nf.contracts.TaskBranch),
+}
+
+/// `read` holds `None` inside when the task has no branch. A failure shows even over an older answer.
+pub fn TaskBranchState.of(live: bool, read: Fetched<Option<nf.contracts.TaskBranch>>) -> TaskBranchState {
+    if !live { return .Unavailable }
+    if read.error is .Some(message) { return .Failed(message.clone()) }
+    let .Some(found) = read.data else { return .Loading }
+    let .Some(branch) = found else { return .Missing }
+    .Known(branch.clone())
+}
+
+/// What stands in the place of the branch while there is none to show.
+pub fn TaskBranchState.text(state: TaskBranchState) -> str {
+    match state {
+        .Unavailable => "No branch data: this board is a snapshot",
+        .Loading => "Reading this task's branch…",
+        .Missing => "No branch: this task's attempts haven't created one",
+        .Failed(message) => "Couldn't read git: $message",
+        .Known(_) => "",
+    }
+}
+
+/// The work of a worktree that is in no commit yet.
+@derive(std.Json, Eq, Show)
+pub struct WorktreeChanges {
+    pub staged: PatchTotals,
+    pub unstaged: PatchTotals,
+    pub untracked: Vec<str>,
+    /// Paths with any change, each counted once.
+    pub uncommitted: i64,
+    pub more_untracked: bool,
+}
+
+pub fn WorktreeChanges.of(worktree: nf.contracts.GitWorktree) -> WorktreeChanges {
+    let paths: Set<str> = Set.new()
+    for file in worktree.staged.files { let _ = paths.insert(file.path.clone()) }
+    for file in worktree.unstaged.files { let _ = paths.insert(file.path.clone()) }
+    for file in worktree.untracked.files { let _ = paths.insert(file.path.clone()) }
+    WorktreeChanges {
+        staged: PatchTotals.of(worktree.staged.files),
+        unstaged: PatchTotals.of(worktree.unstaged.files),
+        untracked: [file.path.clone() for file in worktree.untracked.files],
+        uncommitted: paths.len().to_i64(),
+        more_untracked: worktree.untrackedTruncated,
+    }
+}
+
+priv fn WorktreeChanges.count(changes: WorktreeChanges) -> str { "${changes.uncommitted}${if changes.more_untracked { "+" } else { "" }}" }
+
+@derive(Eq, Show)
+pub enum WorktreeState {
+    Missing,
+    Loading,
+    Failed(str),
+    Known(WorktreeChanges),
+}
+
+/// An answer already there stays when a later read fails.
+pub fn WorktreeState.of(branch: nf.contracts.TaskBranch, read: Fetched<nf.contracts.GitWorktree>) -> WorktreeState {
+    if branch.worktree is .None { return .Missing }
+    if read.data is .Some(worktree) { return .Known(WorktreeChanges.of(worktree)) }
+    if read.error is .Some(message) { .Failed(message.clone()) } else { .Loading }
+}
+
+/// A row of the list of changes: everything, the uncommitted work, or a commit.
+@derive(std.Json, Eq, Show)
+pub struct ChangeItem {
+    pub id: str,
+    pub title: str,
+    pub subtitle: str,
+    /// `+12` and `−3`, or empty while they are not known.
+    pub additions: str,
+    pub deletions: str,
+    pub badges: Vec<StateBadge>,
+    /// When a commit was made.
+    pub when: str,
+}
+
+pub const ALL_CHANGES: str = "all"
+pub const WORKTREE_CHANGES: str = "worktree"
+
+/// What a task's branch changes: against its base, in each commit, and in its worktree.
+@derive(Eq, Show)
+pub struct TaskChanges {
+    pub base: str,
+    pub commits: Vec<nf.contracts.GitBranchCommit>,
+    pub commits_cut: bool,
+    pub unpushed: i64,
+    pub all: Option<PatchTotals>,
+    pub all_loading: bool,
+    pub all_error: Option<str>,
+    pub worktree: WorktreeState,
+}
+
+pub fn TaskChanges.of(
+    branch: nf.contracts.TaskBranch,
+    compare: Fetched<nf.contracts.GitCompare>,
+    worktree: Fetched<nf.contracts.GitWorktree>,
+) -> TaskChanges {
+    let comparable = branch.base is .Some(_) && branch.head is .Some(_)
+    let not_pushed: i64 = 0
+    for commit in branch.commits { if !commit.pushed { not_pushed += 1 } }
+    TaskChanges {
+        base: "${branch.base ?? branch.name}",
+        commits: branch.commits.clone(),
+        commits_cut: branch.commitsTruncated,
+        unpushed: branch.unpushed ?? not_pushed,
+        all: if compare.data is .Some(found) { .Some(PatchTotals.of(found.files)) } else { .None },
+        all_loading: comparable && compare.data is .None && compare.error is .None,
+        all_error: if comparable { compare.error.clone() } else { .None },
+        worktree: WorktreeState.of(branch, worktree),
+    }
+}
+
+pub fn TaskChanges.shows_worktree(changes: TaskChanges) -> bool {
+    match changes.worktree {
+        .Missing => false,
+        .Known(found) => found.uncommitted > 0,
+        _ => true,
+    }
+}
+
+priv fn counted_badge(count: u64, what: str, tone: BadgeTone) -> StateBadge { StateBadge { text: "$count $what", tone } }
+
+/// The rows of the list, with the commits last.
+pub fn TaskChanges.items(changes: TaskChanges, now: i64) -> Vec<ChangeItem> {
+    let all = ChangeItem {
+        id: ALL_CHANGES,
+        title: "All changes vs ${changes.base}",
+        subtitle: if changes.all_error is .Some(_) { "Couldn't read the diff" } else { "Reading…" },
+        additions: "",
+        deletions: "",
+        badges: [],
+        when: "",
+    }
+    if changes.all is .Some(totals) {
+        let (files, additions, deletions) = totals.text()
+        all.subtitle = files
+        all.additions = additions
+        all.deletions = deletions
+    }
+    let out: Vec<ChangeItem> = [move all]
+    if changes.shows_worktree() {
+        let badges: Vec<StateBadge> = []
+        let subtitle = "Reading…"
+        match changes.worktree {
+            .Known(found) => {
+                subtitle = "${found.count()} files"
+                if found.staged.files > 0 { badges.push(counted_badge(found.staged.files.to_u64(), "staged", .Success)) }
+                if found.unstaged.files > 0 { badges.push(counted_badge(found.unstaged.files.to_u64(), "unstaged", .Warning)) }
+                if found.untracked.len() > 0 { badges.push(counted_badge(found.untracked.len(), "untracked", .Neutral)) }
+            }
+            .Failed(message) => {
+                subtitle = message.clone()
+                badges.push(StateBadge { text: "Couldn't read", tone: .Destructive })
+            }
+            _ => {}
+        }
+        out.push(ChangeItem { id: WORKTREE_CHANGES, title: "Uncommitted in worktree", subtitle, additions: "", deletions: "", badges, when: "" })
+    }
+    for one in changes.commits {
+        out.push(ChangeItem {
+            id: one.commit.sha.clone(),
+            title: one.commit.subject.clone(),
+            subtitle: short_hash(one.commit.sha),
+            additions: "",
+            deletions: "",
+            badges: if one.pushed { [] } else { [StateBadge { text: "not pushed", tone: .Warning }] },
+            when: format_ago(one.commit.date, now, .Short),
+        })
+    }
+    out
+}
+
+/// The row that stays chosen: the one asked for while it is still listed, or everything.
+pub fn TaskChanges.selected(changes: TaskChanges, asked: str) -> str {
+    if asked == WORKTREE_CHANGES && changes.shows_worktree() { return WORKTREE_CHANGES }
+    for one in changes.commits { if one.commit.sha == asked { return asked.clone() } }
+    ALL_CHANGES
+}
+
+/// What stands beside the list for the chosen row.
+@derive(std.Json, Eq, Show)
+pub enum ChangePane {
+    /// The diff against the base, with its name and what a cut one is called.
+    Diff { label: str, what: str },
+    Worktree,
+    Commit(str),
+    Waiting(str),
+    Failed(str),
+    Nothing(str),
+}
+
+pub fn TaskChanges.pane(changes: TaskChanges, asked: str) -> ChangePane {
+    let chosen = changes.selected(asked)
+    if chosen == WORKTREE_CHANGES {
+        return match changes.worktree {
+            .Known(_) => .Worktree,
+            .Failed(message) => .Failed("Couldn't read the uncommitted work: $message"),
+            _ => .Waiting("Reading the uncommitted work"),
+        }
+    }
+    if chosen != ALL_CHANGES { return .Commit(chosen) }
+    if changes.all is .Some(_) {
+        return .Diff { label: "All changes against ${changes.base}", what: "The diff against ${changes.base}" }
+    }
+    if changes.all_error is .Some(message) { return .Failed("Couldn't read the diff: $message") }
+    if changes.all_loading { .Waiting("Reading the changes") } else { .Nothing("No diff against the base.") }
+}
+
+pub fn reading_commit_text(sha: str) -> str { "Reading commit ${short_hash(sha)}" }
+
+pub fn commit_failure_text(message: str) -> str { "Couldn't read the commit: $message" }
+
+pub const COMMITS_CUT_TEXT: str = "Only the newest commits are listed"
+pub const NO_CHANGES_TITLE: str = "No changes to show"
+pub const NO_CHANGES_TEXT: str = "This task has no branch. When an attempt creates one, its commits, uncommitted work and diff against the base show here."
+
+/// `3 not pushed`, `2 uncommitted` or that the uncommitted work could not be read.
+pub fn TaskChanges.badges(changes: TaskChanges) -> Vec<StateBadge> {
+    let out: Vec<StateBadge> = []
+    if changes.unpushed > 0 { out.push(StateBadge { text: "${changes.unpushed} not pushed", tone: .Warning }) }
+    match changes.worktree {
+        .Known(found) => { if found.uncommitted > 0 { out.push(StateBadge { text: "${found.count()} uncommitted", tone: .Warning }) } }
+        .Failed(_) => out.push(StateBadge { text: "Couldn't read uncommitted work", tone: .Destructive }),
+        _ => {}
+    }
+    out
+}
+
+/// The line under a task's title about its branch.
+@derive(std.Json, Eq, Show)
+pub struct TaskGitLine {
+    pub name: str,
+    pub base: Option<str>,
+    /// `2 ahead · 0 behind`, or nothing when neither is known.
+    pub distance: Option<str>,
+    pub upstream: StateBadge,
+    pub totals: Option<PatchTotals>,
+    pub badges: Vec<StateBadge>,
+    pub pull_request: str,
+    pub pull_request_href: Option<str>,
+}
+
+pub fn TaskGitLine.of(branch: nf.contracts.TaskBranch, changes: TaskChanges) -> TaskGitLine {
+    let distance: Option<str> = if branch.ahead is .None && branch.behind is .None { .None } else {
+        .Some("${branch.ahead ?? 0} ahead · ${branch.behind ?? 0} behind")
+    }
+    let (request, href): (str, Option<str>) = ("No pull request", .None)
+    if branch.pullRequest is .Some(pr) {
+        request = if pr.number is .Some(n) { "Pull request #$n" } else { "Pull request" }
+        href = .Some(pr.url.clone())
+    }
+    TaskGitLine {
+        name: branch.name.clone(),
+        base: branch.base.clone(),
+        distance,
+        upstream: if branch.upstream is .None { StateBadge { text: "Local only", tone: .Warning } } else { StateBadge { text: "Pushed", tone: .Success } },
+        totals: changes.all,
+        badges: changes.badges(),
+        pull_request: request,
+        pull_request_href: href,
+    }
+}

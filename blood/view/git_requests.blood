@@ -1,0 +1,110 @@
+namespace nf.view
+
+/// One read of the git API: where it is, what tells it apart from the others, and what an error
+/// calls it.
+@derive(std.Json, Eq, Show)
+pub struct GitRequest {
+    pub href: str,
+    pub what: str,
+}
+
+/// The git API for a project.
+@derive(std.Json, Eq, Show)
+pub struct GitApi {
+    pub base: str,
+    pub project: str,
+}
+
+/// The git API is beside the board's own.
+pub fn GitApi.of(board: str, project: str) -> GitApi {
+    let base = if board.ends_with("/api/board") { "${board[..board.len() - 10]}/api/git" } else { "/api/git" }
+    GitApi { base, project: project.clone() }
+}
+
+priv fn git_request(
+    api: GitApi,
+    route: str,
+    what: str,
+    move repo: Option<str> = .None,
+    move worktree: Option<str> = .None,
+    move branch: Option<str> = .None,
+    move cursor: Option<str> = .None,
+    move sha: Option<str> = .None,
+) -> GitRequest {
+    let query = Query { names: ["project"], values: [api.project.clone()] }
+    for (name, value) in [("repo", repo), ("worktree", worktree), ("branch", branch), ("cursor", cursor), ("sha", sha)] {
+        if value is .Some(text) {
+            if text.len() > 0 {
+                query.names.push(name.clone())
+                query.values.push(text.clone())
+            }
+        }
+    }
+    GitRequest { href: "${api.base}/$route?${query.text()}", what: what.clone() }
+}
+
+pub fn repositories_request(api: GitApi) -> GitRequest {
+    git_request(api, "repos", "the repositories")
+}
+
+pub fn worktrees_request(api: GitApi, checkout: GitCheckout) -> GitRequest {
+    git_request(api, "worktrees", "the worktrees", .Some(checkout.repo.id.clone()))
+}
+
+pub fn branches_request(api: GitApi, checkout: GitCheckout) -> GitRequest {
+    git_request(api, "branches", "the branches", .Some(checkout.repo.id.clone()), checkout.path.clone())
+}
+
+/// A page of the history: the first one without a cursor, and the next ones with the `next` of the
+/// page before.
+pub fn log_request(api: GitApi, checkout: GitCheckout, cursor: Option<str> = .None) -> GitRequest {
+    git_request(
+        api,
+        "log",
+        "the history",
+        .Some(checkout.repo.id.clone()),
+        checkout.path.clone(),
+        checkout.branch.clone(),
+        cursor.clone(),
+    )
+}
+
+pub fn changes_request(api: GitApi, checkout: GitCheckout) -> GitRequest {
+    git_request(api, "worktree", "the working tree", .Some(checkout.repo.id.clone()), checkout.path.clone())
+}
+
+pub fn commit_request(api: GitApi, repo: str, sha: str) -> GitRequest {
+    git_request(api, "commit", "the commit", .Some(repo.clone()), .None, .None, .None, .Some(sha.clone()))
+}
+
+/// Everything the tab needs read with what it knows so far. Each answer can ask for more.
+pub fn git_tab_requests(
+    api: Option<GitApi>,
+    checkout: Option<GitCheckout>,
+    location: GitLocation,
+    pane: GitPane,
+) -> Vec<GitRequest> {
+    let .Some(git) = api else { return [] }
+    let out: Vec<GitRequest> = [repositories_request(git)]
+    let .Some(at) = checkout else { return out }
+    out.push(worktrees_request(git, at))
+    if !at.awaiting {
+        out.push(branches_request(git, at))
+        out.push(log_request(git, at))
+        if at.reads_changes() { out.push(changes_request(git, at)) }
+    }
+    if location.commit is .Some(sha) {
+        out.push(commit_request(git, at.repo.id, sha))
+    } else if pane is .Commit(sha) {
+        out.push(commit_request(git, at.repo.id, sha))
+    }
+    out
+}
+
+/// The message of an answer that is not a success: the server's own, or its status.
+pub fn git_error_text(status: i64, error: Option<str>) -> str {
+    if error is .Some(text) { text.clone() } else { "the git API answered $status" }
+}
+
+/// The message of an answer that does not hold what was asked for.
+pub fn git_shape_text(request: GitRequest) -> str { "the git API answered ${request.what} with an unexpected shape" }

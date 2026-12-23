@@ -1,0 +1,104 @@
+namespace nf.view
+
+/// From `from_ms` on, clocks are `offset_minutes` ahead of UTC. `label` is the short English name
+/// when it has letters, such as `EST`; without one it is `GMT+1`.
+@derive(std.Json, Eq, Show)
+pub struct ZoneSpan {
+    pub from_ms: i64,
+    pub offset_minutes: i64,
+    pub label: Option<str> = .None,
+}
+
+/// A time zone as its changes of offset, oldest first. A page cannot read the system's zones, so
+/// whoever has them gives this. `name` is what `Intl` resolves it to: `UTC`, not `Etc/UTC`.
+@derive(std.Json, Eq, Show)
+pub struct Zone {
+    pub name: str,
+    pub spans: Vec<ZoneSpan>,
+}
+
+pub fn Zone.utc() -> Zone { Zone.fixed("UTC", 0, .Some("UTC")) }
+
+pub fn Zone.fixed(name: str, offset_minutes: i64, label: Option<str> = .None) -> Zone {
+    Zone { name: name.clone(), spans: [ZoneSpan { from_ms: 0, offset_minutes, label: label.clone() }] }
+}
+
+priv fn Zone.span_at(z: Zone, ms: i64) -> u64 {
+    let low: u64 = 0
+    let high = z.spans.len()
+    while low + 1 < high {
+        let middle = (low + high) / 2
+        if z.spans[middle].from_ms <= ms { low = middle } else { high = middle }
+    }
+    low
+}
+
+/// How far ahead of UTC the zone's clocks are. Before the first change, as after it.
+pub fn Zone.offset_minutes(z: Zone, ms: i64) -> i64 {
+    if z.spans.len() == 0 { 0 } else { z.spans[z.span_at(ms)].offset_minutes }
+}
+
+/// `UTC`, `EST`, `GMT+5:30`.
+pub fn Zone.label(z: Zone, ms: i64) -> str {
+    if z.spans.len() == 0 { return "GMT" }
+    let span = z.spans[z.span_at(ms)]
+    if span.label is .Some(label) { label.clone() } else { gmt_label(span.offset_minutes) }
+}
+
+priv fn gmt_label(offset: i64) -> str {
+    if offset == 0 { return "GMT" }
+    let size = if offset < 0 { 0 - offset } else { offset }
+    let minutes = size % 60
+    let tail = if minutes == 0 { "" } else { ":${two_digits(minutes)}" }
+    "GMT${if offset < 0 { "-" } else { "+" }}${size / 60}$tail"
+}
+
+priv fn two_digits(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+/// The calendar day and the minute of it that clocks show.
+@derive(Copy)
+priv struct WallTime {
+    date: std.time.Date,
+    minute: i64,
+}
+
+priv fn Zone.wall(z: Zone, ms: i64) -> WallTime {
+    let local = ms + z.offset_minutes(ms) * MINUTE
+    let day = floor_div(local, DAY)
+    WallTime { date: std.time.civil_from_days(day), minute: (local - day * DAY) / MINUTE }
+}
+
+priv fn month_name(date: std.time.Date) -> str {
+    let names: [str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+    let month: u8 = date.month
+    names[month.to_u64() - 1].clone()
+}
+
+/// `Dec 23`.
+pub fn format_month_day(ms: i64, zone: Zone) -> str {
+    let date = zone.wall(ms).date
+    let day: u8 = date.day
+    "${month_name(date)} $day"
+}
+
+/// `Dec 23, 2026`.
+pub fn format_date_ms(ms: i64, zone: Zone) -> str { "${format_month_day(ms, zone)}, ${zone.wall(ms).date.year}" }
+
+/// `Dec 23, 2026, 3:05 PM`.
+priv fn date_time(ms: i64, zone: Zone) -> str {
+    let minute = zone.wall(ms).minute
+    let hour = minute / 60
+    let shown = if hour % 12 == 0 { 12 } else { hour % 12 }
+    let half = if hour < 12 { "AM" } else { "PM" }
+    "${format_date_ms(ms, zone)}, $shown:${two_digits(minute % 60)} $half"
+}
+
+/// An instant on the clocks of `zone`, which it names when they are not the viewer's.
+pub fn format_instant_ms(ms: i64, zone: Zone, viewer: Zone) -> str {
+    let text = date_time(ms, zone)
+    if zone.name == viewer.name { text } else { "$text ${zone.label(ms)}" }
+}
+
+pub fn format_instant(at: str, zone: Zone, viewer: Zone) -> str {
+    if instant_ms(at) is .Some(ms) { format_instant_ms(ms, zone, viewer) } else { UNKNOWN_TEXT }
+}

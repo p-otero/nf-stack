@@ -1,0 +1,159 @@
+namespace nf.view
+
+priv const SECOND: i64 = 1000
+priv const MINUTE: i64 = 60_000
+priv const HOUR: i64 = 3_600_000
+priv const DAY: i64 = 86_400_000
+priv const WEEK: i64 = 604_800_000
+priv const MONTH: i64 = 2_592_000_000
+priv const YEAR: i64 = 31_536_000_000
+
+/// What stands for a date that cannot be read, and for an unknown amount.
+pub const UNKNOWN_TEXT: str = "—"
+
+/// The instant of a date text, or nothing when it is not a date.
+pub fn instant_ms(text: str) -> Option<i64> { nf.domain.date_ms(text) }
+
+priv struct TimeUnit {
+    name: str,
+    size: i64,
+}
+
+priv fn unit_for(diff: i64) -> TimeUnit {
+    let size = if diff < 0 { 0 - diff } else { diff }
+    if size < MINUTE { return TimeUnit { name: "second", size: SECOND } }
+    if size < HOUR { return TimeUnit { name: "minute", size: MINUTE } }
+    if size < DAY { return TimeUnit { name: "hour", size: HOUR } }
+    if size < WEEK { return TimeUnit { name: "day", size: DAY } }
+    if size < MONTH { return TimeUnit { name: "week", size: WEEK } }
+    if size < YEAR { return TimeUnit { name: "month", size: MONTH } }
+    TimeUnit { name: "year", size: YEAR }
+}
+
+priv fn floor_div(a: i64, b: i64) -> i64 {
+    let q = a / b
+    if a % b < 0 { q - 1 } else { q }
+}
+
+/// `Math.round(a / b)`: a half goes up.
+priv fn round_div(a: i64, b: i64) -> i64 { floor_div(2 * a + b, 2 * b) }
+
+/// What a relative time calls a unit when it is not alone: `min.`, `days`, `mo`.
+priv fn relative_unit(unit: str, width: UnitWidth, one: bool) -> str {
+    if width == .Long { return if one { " $unit" } else { " ${unit}s" } }
+    let short = width == .Short
+    match unit {
+        "second" => if short { " sec." } else { "s" },
+        "minute" => if short { " min." } else { "m" },
+        "hour" => if short { " hr." } else { "h" },
+        "day" => if !short { "d" } else if one { " day" } else { " days" },
+        "week" => if short { " wk." } else { "w" },
+        "month" => if short { " mo." } else { "mo" },
+        _ => if short { " yr." } else { "y" },
+    }
+}
+
+/// `yesterday`, `next week`: the words English has for the unit beside this one.
+priv fn neighbour(unit: str, ahead: bool, width: UnitWidth) -> Option<str> {
+    if unit == "day" { return .Some(if ahead { "tomorrow" } else { "yesterday" }) }
+    let name = match unit {
+        "week" => if width == .Long { "week" } else { "wk." },
+        "month" => if width == .Long { "month" } else { "mo." },
+        "year" => if width == .Long { "year" } else { "yr." },
+        _ => return .None,
+    }
+    .Some(if ahead { "next $name" } else { "last $name" })
+}
+
+/// How far `at` is from `now` in one unit: `5 minutes ago`, `tomorrow`.
+pub fn format_relative_ms(at: i64, now: i64, width: UnitWidth = .Long) -> str {
+    let diff = at - now
+    let unit = unit_for(diff)
+    let amount = round_div(diff, unit.size)
+    if amount == 0 { return "now" }
+    let ahead = amount > 0
+    let count = if ahead { amount } else { 0 - amount }
+    if count == 1 && neighbour(unit.name, ahead, width) is .Some(word) { return word }
+    let text = "${format_count(count)}${relative_unit(unit.name, width, count == 1)}"
+    if ahead { "in $text" } else { "$text ago" }
+}
+
+pub fn format_relative(at: str, now: i64, width: UnitWidth = .Long) -> str {
+    if instant_ms(at) is .Some(ms) { format_relative_ms(ms, now, width) } else { UNKNOWN_TEXT }
+}
+
+/// The clock a relative time is read with: it runs up to one tick late, and something that has
+/// just happened must not be in the future.
+pub fn now_without_tick_lag(at: i64, now: i64, interval_ms: i64 = 30_000) -> i64 {
+    if at > now && at - now < interval_ms { at } else { now }
+}
+
+/// The text of a `<time>` that follows the clock.
+pub fn format_ago(at: str, now: i64, width: UnitWidth = .Long) -> str {
+    let .Some(ms) = instant_ms(at) else { return UNKNOWN_TEXT }
+    format_relative_ms(ms, now_without_tick_lag(ms, now), width)
+}
+
+/// How long ago, in the largest whole unit: `26m`, `3h`, `2 mths`. The future reads `0s`.
+pub fn format_elapsed_ms(at: i64, now: i64) -> str {
+    let diff = max_i64(0, now - at)
+    let unit = unit_for(diff)
+    let width: UnitWidth = if unit.name == "month" { .Short } else { .Narrow }
+    format_unit((diff / unit.size).to_f64(), unit.name, width)
+}
+
+pub fn format_elapsed(at: str, now: i64) -> str {
+    if instant_ms(at) is .Some(ms) { format_elapsed_ms(ms, now) } else { UNKNOWN_TEXT }
+}
+
+@derive(Eq, Copy, Show)
+pub enum SpanUnit {
+    Day,
+    Hour,
+    Minute,
+    Second,
+}
+
+priv fn SpanUnit.rank(u: SpanUnit) -> u64 {
+    match u {
+        .Day => 0,
+        .Hour => 1,
+        .Minute => 2,
+        .Second => 3,
+    }
+}
+
+priv fn span_unit(rank: u64) -> TimeUnit {
+    match rank {
+        0 => TimeUnit { name: "day", size: DAY },
+        1 => TimeUnit { name: "hour", size: HOUR },
+        2 => TimeUnit { name: "minute", size: MINUTE },
+        _ => TimeUnit { name: "second", size: SECOND },
+    }
+}
+
+/// A length of time without its sign, in its largest units: `1h 29m`.
+pub fn format_time_span(
+    ms: i64,
+    width: UnitWidth = .Narrow,
+    max_units: u64 = 2,
+    smallest: SpanUnit = .Second,
+    largest: SpanUnit = .Day,
+) -> str {
+    let last = smallest.rank()
+    let first = if largest.rank() < last { largest.rank() } else { last }
+    let rest = if ms < 0 { 0 - ms } else { ms }
+    let parts: Vec<str> = []
+    let counted: u64 = 0
+    for rank in first..last + 1 {
+        let unit = span_unit(rank)
+        let amount = rest / unit.size
+        rest = rest % unit.size
+        if amount == 0 && counted == 0 { continue }
+        counted += 1
+        if counted > max_units && counted > 1 { break }
+        if amount > 0 { parts.push(format_unit(amount.to_f64(), unit.name, width)) }
+    }
+    if parts.len() == 0 { return format_unit(0.0, span_unit(last).name, width) }
+    std.text.join(parts, if width == .Narrow { " " } else { ", " })
+}

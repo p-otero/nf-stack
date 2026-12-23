@@ -1,0 +1,151 @@
+namespace nf.view
+
+/// A piece of a line, in bytes: from the first one to one past the last.
+@derive(std.Json, Eq, Copy, Show)
+pub struct TextRange {
+    pub from: u64,
+    pub to: u64,
+}
+
+/// What changed between a removed line and the added one it pairs with.
+@derive(std.Json, Eq, Show)
+pub struct Intraline {
+    pub old: Vec<TextRange>,
+    pub new: Vec<TextRange>,
+}
+
+@derive(std.Json, Eq, Copy, Show)
+pub enum IntralineMode {
+    @std.Json(rename: "word") Word,
+    @std.Json(rename: "char") Char,
+}
+
+priv fn is_word_char(c: u32) -> bool {
+    if c < 128 { return std.text.is_ascii_alnum(c.to_u8()) || c == 0x5f }
+    let (low, high) = (0u64, WORD_RUNS.len())
+    while low < high {
+        let middle = (low + high) / 2
+        if WORD_RUNS[middle] <= c { low = middle + 1 } else { high = middle }
+    }
+    low % 2 == 1
+}
+
+priv struct Tokens {
+    ends: Vec<u64>,
+    /// How long each one is for JavaScript, which the rules below count in.
+    units: Vec<u64>,
+    single_space: Vec<bool>,
+}
+
+priv fn tokens_of(text: str, mode: IntralineMode) -> Tokens {
+    let out = Tokens { ends: [], units: [], single_space: [] }
+    let at: u64 = 0
+    let last: u8 = 3
+    for c in text.chars() {
+        let units: u64 = if c > 0xffff { 2 } else { 1 }
+        let space = nf.domain.is_js_space(c)
+        let kind: u8 = if mode == .Char { 3 } else if is_word_char(c) { 1 } else if space { 2 } else { 3 }
+        at += char_size(c)
+        if kind != 3 && kind == last {
+            let top = out.ends.len() - 1
+            out.ends[top] = at
+            out.units[top] += units
+            out.single_space[top] = false
+        } else {
+            out.ends.push(at)
+            out.units.push(units)
+            out.single_space.push(space)
+        }
+        last = kind
+    }
+    out
+}
+
+priv fn intern_tokens(text: str, tokens: Tokens, mut ids: Map<str, i64>) -> Vec<i64> {
+    let out: Vec<i64> = []
+    let from: u64 = 0
+    for end in tokens.ends {
+        let key = "${text[from..end]}"
+        let next = ids.len().to_i64()
+        let id = ids.lookup(key) ?? next
+        if id == next { ids.insert(key, next) }
+        out.push(id)
+        from = end
+    }
+    out
+}
+
+/// The changed tokens joined into ranges, with a single space between two of them, and how long
+/// they are together.
+priv fn changed_ranges(tokens: Tokens, changed: Vec<bool>) -> (Vec<TextRange>, u64) {
+    let out: Vec<TextRange> = []
+    let units: u64 = 0
+    let from: u64 = 0
+    for i in 0..changed.len() {
+        let end = tokens.ends[i]
+        let top = out.len()
+        let joins = top > 0 && out[top - 1].to == from
+        if changed[i] {
+            units += tokens.units[i]
+            if joins { out[top - 1].to = end } else { out.push(TextRange { from, to: end }) }
+        } else if tokens.single_space[i] && i > 0 && i + 1 < changed.len() && changed[i - 1] && changed[i + 1] && joins {
+            units += tokens.units[i]
+            out[top - 1].to = end
+        }
+        from = end
+    }
+    (out, units)
+}
+
+/// The words, or the characters, that changed between two paired lines. None when they are equal,
+/// when either is over `longest`, or when most of both changed: a line written again.
+pub fn intraline(
+    old_text: str,
+    new_text: str,
+    mode: IntralineMode = .Word,
+    longest: u64 = 1000,
+    most_changed: f64 = 0.6,
+) -> Option<Intraline> {
+    if old_text == new_text { return .None }
+    let old_size = nf.domain.utf16_len(old_text)
+    let new_size = nf.domain.utf16_len(new_text)
+    if old_size > longest || new_size > longest { return .None }
+    let old_tokens = tokens_of(old_text, mode)
+    let new_tokens = tokens_of(new_text, mode)
+    let ids: Map<str, i64> = Map.new()
+    let a = intern_tokens(old_text, old_tokens, mut ids)
+    let b = intern_tokens(new_text, new_tokens, mut ids)
+    let matches = sequence_match(a, b, .Myers)
+    let old_changed: Vec<bool> = [at < 0 for at in matches]
+    let new_changed: Vec<bool> = [true for _ in 0..b.len()]
+    for at in matches { if at >= 0 { new_changed[at.to_u64()] = false } }
+    let (old, old_units) = changed_ranges(old_tokens, old_changed)
+    let (new, new_units) = changed_ranges(new_tokens, new_changed)
+    if old.len() == 0 && new.len() == 0 { return .None }
+    let old_ratio = if old_size == 0 { 1.0 } else { old_units.to_f64() / old_size.to_f64() }
+    let new_ratio = if new_size == 0 { 1.0 } else { new_units.to_f64() / new_size.to_f64() }
+    if old_ratio > most_changed && new_ratio > most_changed { .None } else { .Some(Intraline { old, new }) }
+}
+
+/// Pairs the removed and the added lines of each change in order, as both layouts line them up: for
+/// each line, the index of the other one, or -1.
+pub fn pair_lines(lines: Vec<DiffLine>) -> Vec<i64> {
+    let out: Vec<i64> = [-1 for _ in 0..lines.len()]
+    let at: u64 = 0
+    while at < lines.len() {
+        if lines[at].kind == .Context {
+            at += 1
+            continue
+        }
+        let removed = at
+        while at < lines.len() && lines[at].kind == .Removed { at += 1 }
+        let added = at
+        while at < lines.len() && lines[at].kind == .Added { at += 1 }
+        let pairs = if added - removed < at - added { added - removed } else { at - added }
+        for k in 0..pairs {
+            out[removed + k] = (added + k).to_i64()
+            out[added + k] = (removed + k).to_i64()
+        }
+    }
+    out
+}

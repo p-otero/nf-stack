@@ -1,0 +1,426 @@
+namespace nf.view
+
+/// What a person picked or wrote for a question, before it is sent.
+@derive(std.Json, Eq, Show)
+pub struct AnswerDraft {
+    pub text: str = "",
+    @std.Json(omit_empty: true) pub option: Option<str> = .None,
+}
+
+pub fn AnswerDraft.is_ready(draft: AnswerDraft) -> bool { draft.option is .Some(_) || !nf.domain.js_trim(draft.text).is_empty() }
+
+/// The drafts of a browser, by question.
+@derive(Eq, Show)
+pub struct AnswerDrafts {
+    pub questions: Vec<str> = [],
+    pub drafts: Vec<AnswerDraft> = [],
+}
+
+pub const ANSWER_DRAFTS_KEY: str = "nf-board.inbox-drafts"
+
+pub fn AnswerDrafts.parse(stored: Option<str>) -> AnswerDrafts {
+    let out = AnswerDrafts {}
+    let .Some(record) = nf.domain.parse_json_object(stored) else { return out }
+    for question in object_keys(record) {
+        let .Some(entry) = nf.domain.object_field(record, question) else { continue }
+        if nf.domain.text_field(entry, "text") is .Some(text) {
+            out.questions.push(question.clone())
+            out.drafts.push(AnswerDraft { text, option: nf.domain.text_field(entry, "option") })
+        }
+    }
+    out
+}
+
+pub fn AnswerDrafts.json(drafts: AnswerDrafts) -> str {
+    let parts = ["${nf.contracts.encode(drafts.questions[i])}:${nf.contracts.encode(drafts.drafts[i])}" for i in 0..drafts.questions.len()]
+    "{${std.text.join(parts, ",")}}"
+}
+
+pub fn AnswerDrafts.get(drafts: AnswerDrafts, question: str) -> Option<AnswerDraft> {
+    for i in 0..drafts.questions.len() { if drafts.questions[i] == question { return .Some(drafts.drafts[i].clone()) } }
+    .None
+}
+
+pub fn AnswerDrafts.clear(mut drafts: AnswerDrafts, questions: Vec<str>) {
+    let next = AnswerDrafts {}
+    for i in 0..drafts.questions.len() {
+        if !questions.contains(drafts.questions[i]) {
+            next.questions.push(drafts.questions[i].clone())
+            next.drafts.push(drafts.drafts[i].clone())
+        }
+    }
+    drafts = next
+}
+
+/// Keeps an answer as it is written. One without an option or a single letter is forgotten.
+pub fn AnswerDrafts.set(mut drafts: AnswerDrafts, question: str, move draft: AnswerDraft) {
+    AnswerDrafts.clear(mut drafts, [question.clone()])
+    if draft.option is .None && draft.text.is_empty() { return }
+    drafts.questions.push(question.clone())
+    drafts.drafts.push(draft)
+}
+
+/// A message sent to a coordinator with the questions it answered.
+@derive(std.Json, Eq, Show)
+pub struct SentGroup {
+    pub message: nf.contracts.MessageView,
+    pub questions: Vec<nf.contracts.QuestionView>,
+}
+
+/// A thread that asked: what still waits, what it was sent, and what closed without this page.
+@derive(std.Json, Eq, Show)
+pub struct CoordinatorGroup {
+    pub coordinator: nf.contracts.CoordinatorView,
+    pub waiting: Vec<nf.contracts.QuestionView> = [],
+    pub sent: Vec<SentGroup> = [],
+    pub closed: Vec<nf.contracts.QuestionView> = [],
+}
+
+/// What blocks the most tasks first, then the oldest.
+priv fn by_urgency(a: nf.contracts.QuestionView, b: nf.contracts.QuestionView) -> std.Ordering {
+    if a.blocks.len() != b.blocks.len() { return if a.blocks.len() > b.blocks.len() { .Less } else { .Greater } }
+    nf.domain.locale_compare(a.askedAt, b.askedAt)
+}
+
+priv fn group_at(mut groups: Vec<CoordinatorGroup>, inbox: nf.contracts.InboxView, project: str, thread: str) -> u64 {
+    for i in 0..groups.len() {
+        if groups[i].coordinator.project == project && groups[i].coordinator.thread == thread { return i }
+    }
+    let coordinator = nf.contracts.CoordinatorView { thread: thread.clone(), project: project.clone(), title: "Coordinator" }
+    for one in inbox.coordinators { if one.project == project && one.thread == thread { coordinator = one.clone() } }
+    groups.push(CoordinatorGroup { coordinator })
+    groups.len() - 1
+}
+
+/// The inbox of a page, and what the page did in it since it was opened.
+@derive(Eq, Show)
+pub struct InboxState {
+    /// The messages this page sent.
+    pub sent_here: Vec<str> = [],
+    /// The questions that were seen waiting.
+    pub seen_waiting: Vec<str> = [],
+    pub refused: Vec<str> = [],
+    pub reasons: Vec<str> = [],
+    pub sending: bool = false,
+    pub error: Option<str> = .None,
+}
+
+/// Remembers what waits, so that a question closed later stays as no longer needed.
+pub fn InboxState.look(mut state: InboxState, inbox: nf.contracts.InboxView) {
+    for question in inbox.questions {
+        if question.state == .Waiting && !state.seen_waiting.contains(question.id) { state.seen_waiting.push(question.id.clone()) }
+    }
+}
+
+/// One group for each thread that asked. The messages of this page, and those not delivered, stay
+/// with their answers.
+pub fn InboxState.groups(state: InboxState, inbox: nf.contracts.InboxView) -> Vec<CoordinatorGroup> {
+    let groups: Vec<CoordinatorGroup> = []
+    for question in inbox.questions {
+        if question.state == .Waiting {
+            let at = group_at(mut groups, inbox, question.project, question.thread)
+            groups[at].waiting.push(question.clone())
+        } else if question.message is .None && (state.seen_waiting.contains(question.id)) {
+            let at = group_at(mut groups, inbox, question.project, question.thread)
+            groups[at].closed.push(question.clone())
+        }
+    }
+    for message in inbox.messages {
+        if !state.sent_here.contains(message.id) && message.state != .Failed { continue }
+        let questions = [question.clone() for question in inbox.questions if (question.message ?? "") == message.id]
+        if questions.is_empty() { continue }
+        let at = group_at(mut groups, inbox, questions[0].project, message.thread)
+        groups[at].sent.push(SentGroup { message: message.clone(), questions })
+    }
+    for group in mut groups { group.waiting.sort_by(|a, b| -> std.Ordering { by_urgency(a, b) }) }
+    groups.sort_by(|a, b| -> std.Ordering {
+        if a.waiting.is_empty() || b.waiting.is_empty() {
+            if a.waiting.len() == b.waiting.len() { .Equal } else if a.waiting.is_empty() { .Greater } else { .Less }
+        } else { by_urgency(a.waiting[0], b.waiting[0]) }
+    })
+    groups
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Answer {
+    pub question: str,
+    @std.Json(omit_empty: true) pub option: Option<str> = .None,
+    @std.Json(omit_empty: true) pub text: Option<str> = .None,
+}
+
+/// The answers a send carries, in the order of the cards.
+pub fn ready_answers(groups: Vec<CoordinatorGroup>, drafts: AnswerDrafts) -> Vec<Answer> {
+    let out: Vec<Answer> = []
+    for group in groups {
+        for question in group.waiting {
+            let .Some(draft) = drafts.get(question.id) else { continue }
+            if !draft.is_ready() { continue }
+            let text = nf.domain.js_trim(draft.text)
+            out.push(Answer { question: question.id.clone(), option: draft.option.clone(), text: if text.is_empty() { .None } else { .Some(text) } })
+        }
+    }
+    out
+}
+
+/// The bar that sends what is ready.
+@derive(std.Json, Eq, Show)
+pub struct ReadyBar {
+    /// `2 answers ready`
+    pub title: str,
+    /// `1 for Checkout · 1 for Shipping`
+    pub detail: str,
+    pub button: str,
+    pub can_send: bool,
+}
+
+/// None while there is nothing to send and nothing went wrong.
+pub fn ReadyBar.of(groups: Vec<CoordinatorGroup>, drafts: AnswerDrafts, error: Option<str>) -> Option<ReadyBar> {
+    let ready = ready_answers(groups, drafts).len()
+    if ready == 0 && error is .None { return .None }
+    let parts: Vec<str> = []
+    for group in groups {
+        let count: u64 = 0
+        for question in group.waiting { if drafts.get(question.id) is .Some(draft) { if draft.is_ready() { count += 1 } } }
+        if count > 0 { parts.push("$count for ${group.coordinator.title}") }
+    }
+    .Some(ReadyBar {
+        title: plain_count(ready.to_i64(), "answer ready", "answers ready"),
+        detail: std.text.join(parts, " · "),
+        button: if ready > 1 { "Send all" } else { "Send" },
+        can_send: ready > 0,
+    })
+}
+
+/// How many questions wait in a project, or in all of them.
+pub fn waiting_count(inbox: nf.contracts.InboxView, project: Option<str>) -> i64 {
+    if project is .Some(prefix) { return inbox.waiting.lookup(prefix) ?? 0 }
+    let total: i64 = 0
+    for count in inbox.waiting.values_view() { total += count }
+    total
+}
+
+/// The other projects with something waiting while one is selected.
+pub fn waiting_elsewhere(inbox: nf.contracts.InboxView, project: Option<str>) -> Vec<(str, i64)> {
+    let .Some(shown) = project else { return [] }
+    let out: Vec<(str, i64)> = []
+    for prefix in inbox.waiting.keys_view() {
+        let count = inbox.waiting.lookup(prefix) ?? 0
+        if prefix != shown && count > 0 { out.push((prefix.clone(), count)) }
+    }
+    out
+}
+
+/// What a question's card shows besides its title and its context.
+@derive(std.Json, Eq, Show)
+pub struct QuestionCard {
+    pub blocks: Vec<str>,
+    pub asked: str,
+    /// The context starts folded.
+    pub folds: bool,
+    /// `Why: …` under the recommended option.
+    pub why: Option<str>,
+    pub placeholder: str,
+    /// `Ready for Checkout`
+    pub ready: Option<str>,
+}
+
+pub fn QuestionCard.of(question: nf.contracts.QuestionView, coordinator: str, draft: Option<AnswerDraft>, now: i64) -> QuestionCard {
+    let picked = false
+    let ready = false
+    if draft is .Some(written) {
+        picked = written.option is .Some(_)
+        ready = written.is_ready()
+    }
+    let placeholder = if question.options.is_empty() { "Write your answer" } else if picked { "Add a note (optional)" } else { "Or write your own answer" }
+    QuestionCard {
+        blocks: [task.id.clone() for task in question.blocks],
+        asked: "Asked ${format_relative(question.askedAt, now)}",
+        folds: nf.domain.utf16_len(question.context ?? "") > 280,
+        why: if question.recommendationReason is .Some(reason) { .Some("Why: $reason") } else { .None },
+        placeholder,
+        ready: if ready { .Some("Ready for $coordinator") } else { .None },
+    }
+}
+
+priv fn option_label(question: nf.contracts.QuestionView, option: Option<str>) -> Option<str> {
+    let .Some(id) = option else { return .None }
+    for one in question.options { if one.id == id { return .Some(one.label.clone()) } }
+    .None
+}
+
+/// The words of an answer: the option that was picked, and the text that went with it or alone.
+pub fn answer_lines(question: nf.contracts.QuestionView) -> Vec<str> {
+    let .Some(answer) = question.answer else { return [] }
+    let out: Vec<str> = []
+    let label = option_label(question, answer.option)
+    if label is .Some(text) { out.push(text.clone()) }
+    if answer.text is .Some(text) { out.push(if label is .Some(_) { "Note: $text" } else { text.clone() }) }
+    out
+}
+
+/// What became of the answers sent to a coordinator.
+@derive(std.Json, Eq, Show)
+pub struct SentCard {
+    pub title: str,
+    pub delivery: Delivery,
+    pub may_retry: bool,
+}
+
+/// `retrying` while the message is being sent again.
+pub fn SentCard.of(sent: SentGroup, retrying: bool = false) -> SentCard {
+    let state = match sent.message.state {
+        .Pending => nf.contracts.CoordinatorNoticeState.Pending,
+        .Sending => nf.contracts.CoordinatorNoticeState.Sending,
+        .Sent => nf.contracts.CoordinatorNoticeState.Sent,
+        .Failed => nf.contracts.CoordinatorNoticeState.Failed,
+    }
+    let failed = sent.message.state == .Failed
+    let count = plain_count(sent.questions.len().to_i64(), "answer", "answers")
+    let delivery = Delivery { state, delivery: sent.message.delivery, reason: sent.message.reason.clone() }
+    if retrying {
+        delivery.state = .Pending
+        delivery.reason = .None
+    }
+    SentCard { title: if failed { "$count saved, not delivered" } else { "$count sent" }, delivery, may_retry: failed }
+}
+
+/// A question closed by its coordinator while it was on screen: why, and the answer it did not get.
+@derive(std.Json, Eq, Show)
+pub struct ClosedCard {
+    pub why: str,
+    pub unsent: Option<str>,
+}
+
+pub fn ClosedCard.of(question: nf.contracts.QuestionView, draft: Option<AnswerDraft>) -> ClosedCard {
+    let how = match question.state {
+        .Answered => "answered elsewhere",
+        .AnsweredInChat => "answered in chat",
+        .Withdrawn => "withdrawn",
+        .Waiting => "waiting",
+    }
+    let parts: Vec<str> = []
+    if draft is .Some(written) {
+        if option_label(question, written.option) is .Some(label) { if label.len() > 0 { parts.push(label.clone()) } }
+        let text = nf.domain.js_trim(written.text)
+        if text.len() > 0 { parts.push(text) }
+    }
+    ClosedCard {
+        why: "No longer needed: ${question.closeReason ?? how}",
+        unsent: if parts.is_empty() { .None } else { .Some("Your answer was not sent: ${std.text.join(parts, "\n")}") },
+    }
+}
+
+/// A closed question in the history.
+@derive(std.Json, Eq, Show)
+pub struct HistoryEntry {
+    pub answer: str,
+    /// Only for what is not a plain answer on the board.
+    pub mark: Option<str>,
+    pub when: str,
+}
+
+pub fn HistoryEntry.of(question: nf.contracts.QuestionView, now: i64) -> HistoryEntry {
+    let lines = answer_lines(question)
+    HistoryEntry {
+        answer: if lines.is_empty() { "${question.closeReason ?? ""}" } else { std.text.join(lines, ". ") },
+        mark: match question.state {
+            .AnsweredInChat => .Some("Answered in chat"),
+            .Withdrawn => .Some("Withdrawn"),
+            _ => .None,
+        },
+        when: "${question.key} · closed ${format_relative(question.closedAt ?? question.askedAt, now)}",
+    }
+}
+
+@derive(std.Json)
+priv struct AnswersBody {
+    answers: Vec<Answer>,
+}
+
+/// A path beside the board's API, so that a page served under a prefix still finds it.
+priv fn beside_board(api: str, path: str) -> str {
+    if api.ends_with("/api/board") { "${api[..api.len() - 10]}$path" } else { path.clone() }
+}
+
+pub fn answers_request(api: str, answers: Vec<Answer>) -> PostRequest {
+    PostRequest { href: beside_board(api, "/api/answers"), body: nf.contracts.encode(AnswersBody { answers: answers.clone() }) }
+}
+
+pub fn message_retry_request(api: str, message: str) -> PostRequest {
+    PostRequest { href: beside_board(api, "/api/messages/${nf.domain.encode_uri_component(message)}/retry"), body: "{}" }
+}
+
+pub fn message_retry_outcome(status: i64, body: str) -> WriteOutcome {
+    if is_success(status) { .Done } else { .Failed("${server_error(body) ?? "the message retry answered $status"}") }
+}
+
+/// The closed questions of a project, newest first, that match a search.
+pub fn questions_request(api: str, project: Option<str>, search: str) -> str {
+    let query = Query { names: ["state"], values: ["closed"] }
+    if project is .Some(prefix) { Query.set(mut query, "project", .Some(prefix.clone())) }
+    let words = nf.domain.js_trim(search)
+    if words.len() > 0 { Query.set(mut query, "search", .Some(words)) }
+    "${beside_board(api, "/api/questions")}?${query.text()}"
+}
+
+priv fn list_field(record: std.json.Value, name: str) -> Option<Vec<std.json.Value>> {
+    let .Some(found) = record.get_view(name) else { return .None }
+    match found {
+        .List { items } => .Some([items[i].clone() for i in 0..items.len()]),
+        _ => .None,
+    }
+}
+
+/// The answer to the answers that were sent. A 409 records none, and says why for each one.
+pub fn InboxState.answered(mut state: InboxState, mut drafts: AnswerDrafts, status: i64, body: str) -> bool {
+    state.sending = false
+    let record = nf.domain.parse_json_object(.Some(body.clone()))
+    let outcomes: Option<Vec<std.json.Value>> = if record is .Some(found) { list_field(found, "answers") } else { .None }
+    if !is_success(status) && !(status == 409 && outcomes is .Some(_)) {
+        state.error = .Some("${server_error(body) ?? "the answers route answered $status"}")
+        return false
+    }
+    if record is .Some(found) {
+        for message in list_field(found, "messages") ?? [] {
+            if nf.domain.text_field(message, "id") is .Some(id) { if !state.sent_here.contains(id) { state.sent_here.push(id) } }
+        }
+    }
+    let done: Vec<str> = []
+    state.refused = []
+    state.reasons = []
+    for outcome in outcomes ?? [] {
+        let .Some(question) = nf.domain.text_field(outcome, "question") else { continue }
+        let what = nf.domain.text_field(outcome, "outcome") ?? ""
+        if what == "answered" { done.push(question.clone()) }
+        if what == "refused" {
+            if nf.domain.text_field(outcome, "reason") is .Some(reason) {
+                state.refused.push(question)
+                state.reasons.push(reason)
+            }
+        }
+    }
+    AnswerDrafts.clear(mut drafts, done)
+    true
+}
+
+pub fn InboxState.start_sending(mut state: InboxState) {
+    state.sending = true
+    state.error = .None
+}
+
+pub fn InboxState.send_failed(mut state: InboxState, message: str) {
+    state.sending = false
+    state.error = .Some(message.clone())
+}
+
+/// `Not sent: …` for a question the server refused at the last send.
+pub fn InboxState.refusal(state: InboxState, question: str) -> Option<str> {
+    let out: Option<str> = .None
+    for i in 0..state.refused.len() { if state.refused[i] == question { out = .Some("Not sent: ${state.reasons[i]}") } }
+    out
+}
+
+pub const NOTHING_WAITING_TITLE: str = "Nothing is waiting for you"
+pub const NOTHING_WAITING_TEXT: str = "Coordinators ask here with nf question ask; a new question shows up as it comes."
+pub const HISTORY_NEEDS_LIVE_TEXT: str = "History needs the live board."
+pub const NO_HISTORY_TITLE: str = "No answers yet"

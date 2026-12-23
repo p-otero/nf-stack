@@ -1,0 +1,107 @@
+namespace nf.view
+
+/// The search of an address as `URLSearchParams` keeps it: pairs in order, read and written as an
+/// HTML form.
+@derive(std.Json, Eq, Show)
+pub struct Query {
+    pub names: Vec<str>,
+    pub values: Vec<str>,
+}
+
+pub fn Query.new() -> Query { Query { names: [], values: [] } }
+
+priv fn form_decoded(text: str) -> str {
+    let out = ""
+    std.enc.push_percent_decode_form_lossy(mut out, text)
+    out
+}
+
+priv fn push_form_encoded(mut out: str, text: str) {
+    let hex = "0123456789ABCDEF"
+    for i in 0..text.len() {
+        let byte = text.byte(i)
+        if std.text.is_ascii_alnum(byte) || byte == '*' || byte == '-' || byte == '.' || byte == '_' {
+            out.push(text[i..i + 1])
+        } else if byte == ' ' {
+            out.push("+")
+        } else {
+            let (high, low) = ((byte / 16).to_u64(), (byte % 16).to_u64())
+            out.push("%")
+            out.push(hex[high..high + 1])
+            out.push(hex[low..low + 1])
+        }
+    }
+}
+
+/// Reads `?a=b&c=d`, with or without its question mark.
+pub fn Query.parse(search: str) -> Query {
+    let out = Query.new()
+    let text = if search.starts_with("?") { "${search[1..]}" } else { search.clone() }
+    for pair in text.split("&") {
+        if pair.len() == 0 { continue }
+        let at = pair.find("=") ?? pair.len()
+        out.names.push(form_decoded("${pair[..at]}"))
+        out.values.push(if at < pair.len() { form_decoded("${pair[at + 1..]}") } else { "" })
+    }
+    out
+}
+
+pub fn Query.get(q: Query, name: str) -> Option<str> {
+    for i in 0..q.names.len() { if q.names[i] == name { return .Some(q.values[i].clone()) } }
+    .None
+}
+
+/// Gives a name one value, in the place of its first one or at the end; none takes it out.
+pub fn Query.set(mut q: Query, name: str, value: Option<str>) {
+    let names: Vec<str> = []
+    let values: Vec<str> = []
+    let placed = false
+    for i in 0..q.names.len() {
+        if q.names[i] != name {
+            names.push(q.names[i].clone())
+            values.push(q.values[i].clone())
+        } else if value is .Some(text) {
+            if !placed {
+                names.push(name.clone())
+                values.push(text.clone())
+            }
+            placed = true
+        }
+    }
+    if value is .Some(text) {
+        if !placed {
+            names.push(name.clone())
+            values.push(text.clone())
+        }
+    }
+    q = Query { names, values }
+}
+
+pub fn Query.text(q: Query) -> str {
+    let out = ""
+    for i in 0..q.names.len() {
+        if i > 0 { out.push("&") }
+        push_form_encoded(mut out, q.names[i])
+        out.push("=")
+        push_form_encoded(mut out, q.values[i])
+    }
+    out
+}
+
+/// The path and the search of a whole address, or of one that starts at its path.
+priv fn path_and_query(href: str) -> (str, Query) {
+    let text = "${href[..href.find("#") ?? href.len()]}"
+    if text.contains("://") {
+        let rest = "${text[(text.find("://") ?? 0) + 3..]}"
+        let from = min_i64((rest.find("/") ?? rest.len()).to_i64(), (rest.find("?") ?? rest.len()).to_i64())
+        text = "${rest[from.to_u64()..]}"
+    }
+    let at = text.find("?") ?? text.len()
+    let path = if at == 0 { "/" } else { "${text[..at]}" }
+    (path, Query.parse("${text[at..]}"))
+}
+
+priv fn address(path: str, query: Query) -> str {
+    let search = query.text()
+    if search.len() == 0 { path.clone() } else { "$path?$search" }
+}
