@@ -320,6 +320,7 @@ pub fn search(
                 return
             }
             v.field("field", hint, value, ui.FieldSpec { w: .Fixed(w - lead - pad - 1.0 - trail), h: .Fixed(std.num.min(h - 4.0, 28.0)), style }, send)
+            if boxed && value != "" { v.on_key(.Escape, ui.Mods {}, send("")) }
         }
     }
 }

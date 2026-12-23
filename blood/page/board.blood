@@ -27,7 +27,8 @@ priv fn beside_views(s: State, board: model.BoardData, sp: theme.Space, room: f3
 
 priv fn heading_height(s: State, board: model.BoardData, sp: theme.Space, room: f32) -> f32 {
     if s.live { return sp.control }
-    sp.control + sp.group + (if beside_views(s, board, sp, room) { 0.0 } else { LABEL + sp.items }) + sp.control
+    let page = theme.Space.of(s.density is .Compact)
+    page.control + page.group + (if beside_views(s, board, sp, room) { 0.0 } else { LABEL + sp.items }) + sp.control
 }
 
 /// The switch between views, the first control of the page.
@@ -56,8 +57,8 @@ priv fn title_row(mut v: ui.View<Msg>, s: State, board: model.BoardData, t: them
         }
         return
     }
-    v.col("heading", ui.Box { w: .Fill, h: .Hug, gap: sp.group }) { mut v =>
-        title(mut v, t, sp)
+    v.col("heading", ui.Box { w: .Fill, h: .Hug, gap: t.space.group }) { mut v =>
+        title(mut v, t, t.space)
         if beside_views(s, board, sp, room) {
             v.row("picture", ui.Box { w: .Fill, h: .Fixed(sp.control), align: .Center }) { mut v =>
                 when_taken(mut v, s, board, t, sp)

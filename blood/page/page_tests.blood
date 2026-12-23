@@ -126,6 +126,31 @@ test "search, stage and Clear filters narrow the board and open it again" {
     assert d.w.rect_of(card("done", "TDW-001")) is .None
     d.send(.ClearFilters)
     assert d.w.rect_of(card("todo", "TDW-010")) is .Some(_)
+    d.act(.Commit { text: "berth" })
+    d.key(.Escape, ui.Mods {})
+    assert d.s.filters.query == "" && d.w.focused() == choices().child("query").child("box").child("search").child("find").child("field")
+}
+
+test "the view and the filters of Tasks stay while the person looks at another screen" {
+    let d = Desk.open(1440.0, 900.0)
+    d.send(.Query("berth"))
+    d.send(.Tasks(.Table))
+    d.send(.Go(.Inbox))
+    d.send(.Go(.Tasks))
+    assert d.s.filters.query == "berth" && d.s.tasks_view is .Table
+}
+
+test "a column folds to a strip with its name, and opens again" {
+    let d = Desk.open(1440.0, 900.0)
+    let lane = columns().child("todo")
+    d.send(.Fold("todo"))
+    let .Some(strip) = d.w.rect_of(lane) else { assert false; return }
+    assert strip.w < 60.0 && d.w.rect_of(card("todo", "TDW-010")) is .None
+    let named = false
+    for i in 0u64..d.w.slab.v.decl.id.len() { if d.name(d.w.slab.v.decl.id[i]) == "Expand To do" { named = true } }
+    assert named
+    d.send(.Fold("todo"))
+    assert d.w.rect_of(card("todo", "TDW-010")) is .Some(_)
 }
 
 test "arrows walk the cards and Enter opens one" {

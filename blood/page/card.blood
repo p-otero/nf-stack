@@ -243,6 +243,10 @@ pub fn natural(s: nf.page.State, board: nf.page.model.BoardData, at: u64, sp: nf
     title.max(chips - sp.items) + 2.0 * sp.item_pad_x + 2.0
 }
 
+priv const PULL: f32 = 24.0
+
+priv fn top_height(task: nf.contracts.TaskView) -> f32 { if pull_request(task) is .Some(_) { PULL } else { 20.0 } }
+
 /// Measures the task at `at` for a card `w` wide.
 pub fn plan(s: nf.page.State, board: nf.page.model.BoardData, at: u64, w: f32, sp: nf.page.theme.Space) -> Plan {
     measured(s, board, board.tasks[at], at, w, sp)
@@ -252,7 +256,7 @@ priv fn measured(s: nf.page.State, board: nf.page.model.BoardData, task: nf.cont
     let room = w - 2.0 * sp.item_pad_x - 2.0
     let title = nf.page.metrics.wrap(task.title, 14.0, MEDIUM, title_room(w, sp), 2u64)
     let chips = chip_lines(chips_of(s, task, board.stages, sp, room), sp, room)
-    let h = 2.0 + 2.0 * sp.item_pad_y + 20.0 + sp.inline + (TITLE_LINE * title.len().to_f32()).max(20.0) + sp.inline + 16.0
+    let h = 2.0 + 2.0 * sp.item_pad_y + top_height(task) + sp.inline + (TITLE_LINE * title.len().to_f32()).max(20.0) + sp.inline + 16.0
     if !chips.is_empty() {
         h += sp.inline + sp.items * (chips.len() - 1u64).to_f32()
         for line in chips { h += line.h }
@@ -489,12 +493,11 @@ pub fn draw(mut v: ui.View<nf.page.Msg>, s: nf.page.State, board: nf.page.model.
         v.on_input { move event => grid.answer(board, lane, row, event, under) }
         let t = t.scrolling(grid.around(lane).of(v.scope_id()))
         v.col("face", ui.Box { w: .Fill, h: .Fill, gap: sp.inline, style: v.style(ui.Style { pad: ui.Insets { left: sp.item_pad_x + 1.0, right: sp.item_pad_x + 1.0, top: sp.item_pad_y + 1.0, bottom: sp.item_pad_y + 1.0 } }) }) { mut v =>
-            v.row("top", ui.Box { w: .Fill, h: .Fixed(20.0), align: .Center, gap: sp.inline }) { mut v =>
+            v.row("top", ui.Box { w: .Fill, h: .Fixed(top_height(task)), align: .Center, gap: sp.inline }) { mut v =>
                 nf.page.controls.line(mut v, "id", task.id, CAPTION, nf.page.metrics.MONO, t.quiet, 16.0)
                 v.spacer("rest", .Fill, .Fixed(1.0))
                 if pull_request(task) is .Some(link) {
-                    let ink = if link.state is .Some(.Merged) { t.tint(.Success).solid } else { t.quiet }
-                    nf.page.controls.icon_button(mut v, "pull", "Open pull request ${link.label}", nf.page.icon.PULL_REQUEST, 20.0, ink, nf.page.controls.Skin.ghost(t, base, t.shape.control_at(20.0)), .Link("${link.href}"))
+                    nf.page.controls.icon_button(mut v, "pull", "Open pull request ${link.label}", nf.page.icon.PULL_REQUEST, PULL, t.quiet, nf.page.controls.Skin.ghost(t, base, t.shape.control_at(PULL)), .Link("${link.href}"), 0u8, 14.0)
                 }
                 nf.page.agent.avatar(mut v, t, base, match nf.page.model.active_attempt(task) { .Some(at) => .Some(task.attempts[at].clone()), .None => .None })
             }
