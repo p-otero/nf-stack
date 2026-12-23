@@ -8,7 +8,7 @@
  * Every server has a temporary home and a port of its own, and Tailscale is always a fake.
  */
 import { execFileSync, spawn } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer as createHttp, request } from "node:http";
 import { connect, createServer } from "node:net";
 import { networkInterfaces } from "node:os";
@@ -17,7 +17,7 @@ import { createRequire } from "node:module";
 import { DatabaseSync } from "node:sqlite";
 import { parseArgs } from "node:util";
 import { fakeTailscale, statusJson } from "../../../packages/cli/test/fake-tailscale.ts";
-import { buildFakeGh } from "../../board/fixtures/data-home.mjs";
+import { buildFake, buildFakeGh } from "../../board/fixtures/data-home.mjs";
 import { oddState } from "../../sources/fixtures/odd-t3.mjs";
 import { inCheckout, openTwins } from "./twins.mjs";
 
@@ -25,7 +25,7 @@ const sharp = createRequire(resolve(import.meta.dirname, "../../../packages/core
 const { values: flags, positionals } = parseArgs({ allowPositionals: true, options: { only: { type: "string" }, show: { type: "boolean" } } });
 const exe = resolve(positionals[0] ?? "");
 if (!inCheckout(exe)) throw new Error("usage: compare-serve.mjs <nf executable inside the checkout>");
-const { SIDES, twins, same, equal, results, close, report } = openTwins(exe);
+const { SIDES, twins, same, equal, settled, results, close, report } = openTwins(exe);
 
 const wait = (ms) => new Promise((done) => setTimeout(done, ms));
 async function until(check, what) {
@@ -279,6 +279,35 @@ const SCENARIOS = {
     };
     for (const [name, path] of Object.entries(asked)) equal(`limits: ${name}`, both, await Promise.all(both.map((at) => body(at, path))));
     await Promise.all(servers.map(({ end }) => end()));
+  },
+  "what git is asked": async (both) => {
+    await Promise.all(both.map(crowdedRepository));
+    await same("git: init", both, ["init", "--prefix", "BX"]);
+    await same("git: task", both, TASK);
+    await same("git: attempt", both, ["attempt", "start", "BX-001", "--kind", "implementation", "--mechanism", "delegate_task", "--provider", "pi", "--model", "small/model", "--branch", "long"]);
+    const real = execFileSync("where", ["git"], { encoding: "utf8" }).split(/\r?\n/)[0];
+    for (const at of both) {
+      const bin = join(at.root, "bin");
+      mkdirSync(bin);
+      buildFake(join(bin, "git.exe"), join(import.meta.dirname, "fake-git.cs"));
+      const [path] = Object.keys(at.env).filter((name) => name.toUpperCase() === "PATH");
+      Object.assign(at.env, { [path]: `${bin};${at.env[path]}`, NF_REAL_GIT: real, NF_FAKE_GIT_LOG: join(at.root, "git-log"), GIT_DIR: join(at.root, "nowhere"), GIT_WORK_TREE: at.root, GIT_INDEX_FILE: join(at.root, "no-index"), PAGER: "less", LC_ALL: "es_ES.UTF-8" });
+    }
+    const git = (route, query = "") => `/api/git/${route}?project=BX&repo=.${query}`;
+    const ask = async (name, env, paths) => {
+      for (const at of both) {
+        Object.assign(at.env, env);
+        rmSync(at.env.NF_FAKE_GIT_LOG, { force: true });
+      }
+      const servers = await Promise.all(both.map((at) => terminal(at)));
+      for (const path of paths) equal(`git: ${name}, ${path}`, both, await Promise.all(both.map((at) => body(at, path))));
+      await Promise.all(servers.map(({ end }) => end()));
+      const asked = (at) => [...new Set(settled(readFileSync(at.env.NF_FAKE_GIT_LOG, "utf8"), at).split("\n"))].toSorted().join("\n");
+      equal(`git: ${name}, the commands`, both, both.map(asked));
+    };
+    await ask("each read", {}, ["/api/git/repos?project=BX", git("worktrees"), git("branches"), git("log", "&all=1"), git("log", "&branch=long&limit=3"), git("commit", "&sha=main"), git("compare", "&base=main&head=long"), git("worktree"), "/api/tasks/BX-001/branch"]);
+    await ask("one that takes a minute", { NF_FAKE_GIT_WORD: "log", NF_FAKE_GIT_WAIT: "60000" }, [git("log")]);
+    await ask("one that says 80 MiB", { NF_FAKE_GIT_WORD: "worktree", NF_FAKE_GIT_WAIT: "", NF_FAKE_GIT_MB: "80" }, [git("worktrees")]);
   },
   "a workspace of 5,000 folders": async (both) => {
     for (const at of both) {
