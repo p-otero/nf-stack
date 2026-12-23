@@ -150,7 +150,6 @@ pub fn Feed.turn(mut f: Feed, mut s: nf.page.State, now_ms: i64) -> Vec<Errand> 
             }
             .OpenTask(id) => .Some(.Task { id: "$id" }),
             .OpenLink(href) => .Some(.Link { href: "$href" }),
-            _ => .None,
         }
         if errand is .Some(own) { out.push(own.clone()) }
     }
@@ -158,7 +157,6 @@ pub fn Feed.turn(mut f: Feed, mut s: nf.page.State, now_ms: i64) -> Vec<Errand> 
         let errand: Option<Errand> = match ask {
             .Copy(text) => .Some(.Copy { text: "$text" }),
             .Keep { key, value } => .Some(.Keep { key: "$key", value: "$value" }),
-            .Reject { .. } => .None,
             .Call { key, method, path, body } => if path.starts_with("/api/") { f.send(.Some("$key"), method, path, body) } else { .None },
         }
         if errand is .Some(own) { out.push(own.clone()) }
