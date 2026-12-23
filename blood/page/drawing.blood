@@ -1,0 +1,83 @@
+/// Lines, curves, areas and pictures for the views. The same calls paint in the native window and in
+/// the browser. Everything else (bars, dots, frames) is a `v.rect` with a style.
+namespace nf.page.drawing
+
+pub fn at(x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt.new(x, y) }
+
+/// How a line looks; `dash` is the length of one dash and its gap together, 0 for a solid line.
+@derive(Copy)
+pub struct Pen {
+    pub ink: ui.Color
+    pub width: f32 = 1.5
+    pub dash: f32 = 0.0
+}
+
+priv fn Pen.style(p: Pen) -> ui.canvas.StrokeStyle {
+    let caps = if p.dash > 0.0 { ui.CAP_DASH } else { ui.CAP_ROUND }
+    ui.canvas.StrokeStyle { width: p.width, ink: p.ink, caps, dash_period: p.dash, dash_duty: 0.5 }
+}
+
+pub fn line(mut c: ui.canvas.Ctx, from: ui.canvas.Pt, to: ui.canvas.Pt, pen: Pen) { c.line(from, to, pen.style()) }
+
+/// A commit graph lane: leaves `from` and reaches `to` going straight down, bending between them.
+pub fn lane(mut c: ui.canvas.Ctx, from: ui.canvas.Pt, to: ui.canvas.Pt, pen: Pen) {
+    if from.x == to.x { line(mut c, from, to, pen); return }
+    let middle = (from.y + to.y) / 2.0
+    c.cubic_bezier(from, at(from.x, middle), at(to.x, middle), to, pen.style())
+}
+
+pub fn polyline(mut c: ui.canvas.Ctx, points: [ui.canvas.Pt], pen: Pen) {
+    if points.len() < 2u64 { return }
+    for i in 1u64..points.len() { line(mut c, points[i - 1u64], points[i], pen) }
+}
+
+/// A filled dot, or a ring when `width` is less than the radius.
+pub fn dot(mut c: ui.canvas.Ctx, center: ui.canvas.Pt, radius: f32, ink: ui.Color, width: Option<f32> = .None) {
+    let w = (width ?? radius).min(radius)
+    c.arc(center, radius - w / 2.0, 0.0, std.f32.TAU, ui.canvas.StrokeStyle { width: w, ink })
+}
+
+/// The area between a line and `floor`, fading from `high` at `ceiling` to `low` at `floor`.
+/// Uses two triangles per pair of points, so 65 points fill one canvas.
+pub fn area(mut c: ui.canvas.Ctx, points: [ui.canvas.Pt], ceiling: f32, floor: f32, high: ui.Color, low: ui.Color) {
+    if points.len() < 2u64 || floor <= ceiling { return }
+    for i in 1u64..points.len() {
+        let a = points[i - 1u64]
+        let b = points[i]
+        let ink_a = fade(high, low, (a.y - ceiling) / (floor - ceiling))
+        let ink_b = fade(high, low, (b.y - ceiling) / (floor - ceiling))
+        c.tri(a, b, at(a.x, floor), ink_a, ink_b, low, 0u32)
+        c.tri(b, at(b.x, floor), at(a.x, floor), ink_b, low, low, 0u32)
+    }
+}
+
+priv fn fade(high: ui.Color, low: ui.Color, t: f32) -> ui.Color {
+    let share = t.max(0.0).min(1.0)
+    ui.Color {
+        r: high.r + (low.r - high.r) * share, g: high.g + (low.g - high.g) * share
+        b: high.b + (low.b - high.b) * share, a: high.a + (low.a - high.a) * share
+    }
+}
+
+/// The key of the node that tells the host where a picture is; see [[picture]].
+pub const SOURCE: str = "picture-source"
+
+/// The id a picture has until the host puts its own, so that nobody has to keep a table of them.
+pub fn picture_id(source: [u8]) -> ui.ImageId {
+    let bits = ui.Id.root().child_bytes(source).bits
+    ui.ImageId { raw: ((bits ^ (bits >> 32)) & 0x3FFFFFFFu64).to_u32() | 0x40000000u32 }
+}
+
+/// A PNG or JPEG shown at `size`, named `alt` to a screen reader. The host loads `source` the first
+/// time it is drawn: an address of the server in the browser, a file in the native window. Nothing is
+/// painted until it is ready, so draw the frame or the colour behind it as part of the view.
+pub fn picture<Msg>(mut v: ui.View<Msg>, key: str, source: str, size: ui.Size, alt: str, radius: f32 = 0.0) {
+    let round = v.style(ui.Style { radius, clip_children: radius > 0.0 })
+    let clear = v.style(ui.Style { color: .Some(ui.Color.clear()), font: ui.Font.sized(1.0, nf.page.metrics.REGULAR), skip_text_measure: true })
+    v.stack(key, ui.Box { w: .Fixed(size.w), h: .Fixed(size.h), style: round }) { mut v =>
+        v.image("image", size, picture_id(source))
+        v.text_box(SOURCE, source, .Fixed(1.0), .Fixed(1.0), clear)
+        v.decorative()
+        if alt != "" { v.text_box("alt", alt, .Fixed(1.0), .Fixed(1.0), clear) }
+    }
+}
