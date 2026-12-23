@@ -18,6 +18,20 @@ test "a failed read names the command, the folder and git's first line" {
     }
 }
 
+test "git is asked for its version again after a failure, and once it answers no more" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("nf-git-version")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let missing = "${dir.path()}/none"
+        provide { Git.Installed(read_only_env()) } {
+            assert Git.version(missing) is .None
+            let answered = Git.version(dir.path())
+            assert answered is .Some(_)
+            assert Git.version(missing) == answered
+        }
+    }
+}
+
 test "numbers and fields read as JavaScript reads them" {
     assert leading_int("12\tx") == .Some(12i64)
     assert leading_int("-") is .None

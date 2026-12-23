@@ -7,7 +7,7 @@
  * `--home` keeps the invented home of the board for the next run. The executable has to lie inside the
  * checkout. Every server has a temporary home and a port of its own.
  */
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
@@ -75,6 +75,65 @@ const SETUPS = {
     }
     await same("setup: a store that is not one", both, ["setup"], { code: 1 });
   },
+};
+
+const CATALOG = join(ROOT, "packages/core/test/fixtures/t3-capabilities-local.json");
+const HAND_WRITTEN = `version: 1
+analysis_mode: review
+x-routes:
+  - &first { provider: pi, model: opencode-go/glm-5.3-flash, options: { thinking: no } }
+  - &second { provider: pi, model: 'gone/model', options: { effort: on } }
+profiles:
+  "10": [ *second, *first ]
+  "2": { candidates: [ *first ], max_input_per_m: 2 }
+  bounded:
+    - *first
+disabled: []
+context_transfer: { default: fresh, never_reuse_for: [ review ] }
+recovery: { pi_usage_limit_with_reset: schedule_task, max_repair_cycles: 2, reasoning_escalations: 1 }
+limits: { per_route: { "pi:gone/model": 2 } }
+own: |
+  a note of the user
+`;
+/** The YAML library of the TypeScript version moves comments to other lines; Blood leaves them where they were. */
+const settledYaml = (text) => text.replaceAll(/\s+/g, " ");
+const policyFiles = (at) =>
+  readdirSync(at.home).filter((name) => name.startsWith("policy")).map((name) => `${name}\n${settledYaml(readFileSync(join(at.home, name), "utf8"))}`).join("\n");
+/** Keeps a file open without letting anyone delete or replace it, as some editors and antivirus programs do. */
+async function holding(file, run) {
+  const script = "$f = [IO.File]::Open($env:NF_HELD, 'Open', 'Read', 'ReadWrite'); 'held'; [Console]::In.ReadLine() | Out-Null; $f.Close()";
+  const holder = spawn("powershell.exe", ["-NoProfile", "-Command", script], { env: { ...process.env, NF_HELD: file }, stdio: ["pipe", "pipe", "ignore"], windowsHide: true });
+  const gone = new Promise((done) => holder.on("exit", done));
+  await new Promise((held) => holder.stdout.once("data", held));
+  try {
+    return await run();
+  } finally {
+    holder.stdin.end("\n");
+    await gone;
+  }
+}
+const POLICIES = Object.fromEntries(
+  Object.entries({ "written by hand": HAND_WRITTEN, "with a byte order mark": `\uFEFF${HAND_WRITTEN}`, "with Windows line ends": HAND_WRITTEN.replaceAll("\n", "\r\n"), "with an unknown alias": HAND_WRITTEN.replace("*second", "*third") }).map(([name, text]) => [
+    name,
+    async (both) => {
+      const code = name.includes("alias") ? 1 : 0;
+      // The words are the YAML library's own.
+      const loose = (text) => text.replace(/yaml: (?=Unresolved|undefined).*/, "yaml: <no such alias>");
+      for (const at of both) writePolicy(at, text);
+      await same(`policy ${name}: show`, both, ["policy", "show", "--json"], { code, loose });
+      await same(`policy ${name}: check`, both, ["policy", "check", "--file", CATALOG], { code, loose });
+      await same(`policy ${name}: resolve`, both, ["policy", "resolve", "2", "--json"], { code: null, loose });
+      await same(`policy ${name}: propose`, both, ["policy", "propose", "--file", CATALOG], { code, loose });
+    },
+  ]),
+);
+POLICIES["held by another program"] = async (both) => {
+  for (const at of both) writePolicy(at);
+  await same("policy held: check", both, ["policy", "check", "--file", CATALOG]);
+  await same("policy held: propose", both, ["policy", "propose", "--file", CATALOG]);
+  const files = both.map((at) => join(at.home, "policy.yaml"));
+  await holding(files[0], () => holding(files[1], () => same("policy held: apply", both, ["policy", "apply"], { code: 1, look: policyFiles, loose: (text) => text.replace(/(?<=--- err\n)[^]*?(?=\n--- left)/, (said) => (/EPERM|EBUSY|EACCES|denied|used by/i.test(said) ? "<the system refuses>" : said)) })));
+  await same("policy held: apply once it is free", both, ["policy", "apply"], { look: policyFiles, loose: (text) => text.replaceAll(/STAMP-\d+/g, "STAMP") });
 };
 
 const health = (port) => fetch(`http://127.0.0.1:${port}/api/health`, { headers: { Connection: "close" } }).then((answer) => answer.json(), () => null);
@@ -241,7 +300,7 @@ async function compareBoards() {
 const started = performance.now();
 const wanted = (name) => flags.only === undefined || name.includes(flags.only);
 try {
-  const scenarios = [...Object.entries(SETUPS).map(([name, run]) => [`setup: ${name}`, run]), ...Object.entries(SERVES).map(([name, run]) => [`serve: ${name}`, run])].filter(([name]) => wanted(name));
+  const scenarios = [...Object.entries(SETUPS).map(([name, run]) => [`setup: ${name}`, run]), ...Object.entries(POLICIES).map(([name, run]) => [`policy: ${name}`, run]), ...Object.entries(SERVES).map(([name, run]) => [`serve: ${name}`, run])].filter(([name]) => wanted(name));
   const runs = scenarios.map(async ([name, run], index) => {
     await run(await twins(`s${index}`)).catch((error) => results.push({ name: `${name} ended early`, same: false, ts: String(error.stack), blood: "" }));
   });

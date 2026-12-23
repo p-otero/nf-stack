@@ -198,6 +198,17 @@ async function drawPictures() {
   return pictures;
 }
 
+/** Puts the `git` that writes down what it is asked first in the path. */
+function useFakeGit(at) {
+  const bin = join(at.root, "bin");
+  mkdirSync(bin);
+  buildFake(join(bin, "git.exe"), join(import.meta.dirname, "fake-git.cs"));
+  const [path] = Object.keys(at.env).filter((name) => name.toUpperCase() === "PATH");
+  const [real] = execFileSync("where", ["git"], { encoding: "utf8" }).split(/\r?\n/);
+  Object.assign(at.env, { [path]: `${bin};${at.env[path]}`, NF_REAL_GIT: real, NF_FAKE_GIT_LOG: join(at.root, "git-log") });
+}
+const askedOfGit = (at) => [...new Set(settled(readFileSync(at.env.NF_FAKE_GIT_LOG, "utf8"), at).split("\n"))].toSorted().join("\n");
+
 /** A repository with one more of each thing than a git read answers. */
 function crowdedRepository(at) {
   const lines = [];
@@ -285,13 +296,9 @@ const SCENARIOS = {
     await same("git: init", both, ["init", "--prefix", "BX"]);
     await same("git: task", both, TASK);
     await same("git: attempt", both, ["attempt", "start", "BX-001", "--kind", "implementation", "--mechanism", "delegate_task", "--provider", "pi", "--model", "small/model", "--branch", "long"]);
-    const real = execFileSync("where", ["git"], { encoding: "utf8" }).split(/\r?\n/)[0];
     for (const at of both) {
-      const bin = join(at.root, "bin");
-      mkdirSync(bin);
-      buildFake(join(bin, "git.exe"), join(import.meta.dirname, "fake-git.cs"));
-      const [path] = Object.keys(at.env).filter((name) => name.toUpperCase() === "PATH");
-      Object.assign(at.env, { [path]: `${bin};${at.env[path]}`, NF_REAL_GIT: real, NF_FAKE_GIT_LOG: join(at.root, "git-log"), GIT_DIR: join(at.root, "nowhere"), GIT_WORK_TREE: at.root, GIT_INDEX_FILE: join(at.root, "no-index"), PAGER: "less", LC_ALL: "es_ES.UTF-8" });
+      useFakeGit(at);
+      Object.assign(at.env, { GIT_DIR: join(at.root, "nowhere"), GIT_WORK_TREE: at.root, GIT_INDEX_FILE: join(at.root, "no-index"), PAGER: "less", LC_ALL: "es_ES.UTF-8" });
     }
     const git = (route, query = "") => `/api/git/${route}?project=BX&repo=.${query}`;
     const ask = async (name, env, paths) => {
@@ -302,8 +309,7 @@ const SCENARIOS = {
       const servers = await Promise.all(both.map((at) => terminal(at)));
       for (const path of paths) equal(`git: ${name}, ${path}`, both, await Promise.all(both.map((at) => body(at, path))));
       await Promise.all(servers.map(({ end }) => end()));
-      const asked = (at) => [...new Set(settled(readFileSync(at.env.NF_FAKE_GIT_LOG, "utf8"), at).split("\n"))].toSorted().join("\n");
-      equal(`git: ${name}, the commands`, both, both.map(asked));
+      equal(`git: ${name}, the commands`, both, both.map(askedOfGit));
     };
     await ask("each read", {}, ["/api/git/repos?project=BX", git("worktrees"), git("branches"), git("log", "&all=1"), git("log", "&branch=long&limit=3"), git("commit", "&sha=main"), git("compare", "&base=main&head=long"), git("worktree"), "/api/tasks/BX-001/branch"]);
     await ask("one that takes a minute", { NF_FAKE_GIT_WORD: "log", NF_FAKE_GIT_WAIT: "60000" }, [git("log")]);
@@ -344,7 +350,11 @@ const SCENARIOS = {
     await Promise.all(again.map(({ end }) => end()));
   },
   "a background server's process": async (both) => {
-    for (const at of both) ownPort(at);
+    await same("process: init", both, ["init", "--prefix", "BX"]);
+    for (const at of both) {
+      ownPort(at);
+      useFakeGit(at);
+    }
     await same("process: background", both, ["serve", "--background"]);
     const lines = both.map((at) => {
       const { pid } = JSON.parse(readFileSync(state(at, "server.json"), "utf8"));
@@ -352,6 +362,9 @@ const SCENARIOS = {
       return found.slice(found.indexOf("serve")).replace(/(?<==)[0-9a-f]{64}\b/, "STAMP");
     });
     equal("process: its command line", both, lines);
+    for (const at of both) rmSync(at.env.NF_FAKE_GIT_LOG, { force: true });
+    equal("process: its repositories", both, await Promise.all(both.map((at) => body(at, "/api/git/repos?project=BX"))));
+    equal("process: git gets no window", both, both.map((at) => `${askedOfGit(at).includes("WINDOW") ? "A WINDOW\n" : ""}${askedOfGit(at)}`));
     await same("process: stop", both, ["serve", "stop"]);
   },
   "a silent port": async (both) => {

@@ -1,18 +1,21 @@
 // A `git` that writes down what it is asked in `$NF_FAKE_GIT_LOG` and asks the one in `$NF_REAL_GIT`.
-// `$NF_FAKE_GIT_WORD` names the commands that wait `$NF_FAKE_GIT_WAIT` ms or say `$NF_FAKE_GIT_MB` MiB instead.
+// A command that got a console window of its own says so. `$NF_FAKE_GIT_WORD` names the commands that wait `$NF_FAKE_GIT_WAIT` ms or say `$NF_FAKE_GIT_MB` MiB instead.
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 
 class FakeGit {
+  [DllImport("kernel32.dll")] static extern IntPtr GetConsoleWindow();
   static readonly string[] Seen = { "GIT_OPTIONAL_LOCKS", "GIT_TERMINAL_PROMPT", "GIT_PAGER", "PAGER", "LC_ALL", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR" };
   static string Get(string name) { return Environment.GetEnvironmentVariable(name) ?? ""; }
 
   static int Main(string[] args) {
     StringBuilder line = new StringBuilder(string.Join(" ", args).Replace("\n", "\\n") + " |");
     foreach (string name in Seen) if (Get(name) != "") line.Append(" " + name + "=" + Get(name));
+    if (GetConsoleWindow() != IntPtr.Zero) line.Append(" WINDOW");
     for (int i = 0; i < 200; i++) {
       try { File.AppendAllText(Get("NF_FAKE_GIT_LOG"), line + "\n"); break; } catch (IOException) { Thread.Sleep(5); }
     }

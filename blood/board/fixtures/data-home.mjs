@@ -135,8 +135,10 @@ function oldQuestions(file) {
   const model = db.prepare("SELECT * FROM questions WHERE title = 'Answered in the chat'").get();
   const columns = Object.keys(model);
   const insert = db.prepare(`INSERT INTO questions (${columns.join(", ")}) VALUES (${columns.map(() => "?").join(", ")})`);
+  // Another random part, which no question of the same millisecond can have.
+  const id = `${model.id.slice(0, 10)}${model.id[10] === "0" ? "1" : "0"}${model.id.slice(11, -2)}`;
   for (let i = 7; i < 60; i += 1) {
-    const own = { ...model, id: `${model.id.slice(0, -2)}${String(i).padStart(2, "0")}`, seq: i, title: `Old question ${i} 100% _x_`, answer_text: `answer ${i}` };
+    const own = { ...model, id: `${id}${String(i).padStart(2, "0")}`, seq: i, title: `Old question ${i} 100% _x_`, answer_text: `answer ${i}` };
     insert.run(...columns.map((column) => own[column]));
   }
   db.close();
