@@ -133,6 +133,7 @@ const SETUPS = {
   "a new machine, twice": async (both) => {
     await same("setup: a new machine", both, ["setup"], { look: linked });
     await same("setup: again", both, ["setup"], { look: linked });
+    await same("setup: asked for JSON", both, ["setup", "--json"], { look: linked });
   },
   "a registered project with a policy": async (both) => {
     for (const at of both) writePolicy(at);

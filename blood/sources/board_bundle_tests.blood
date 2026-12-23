@@ -57,3 +57,18 @@ test "a page whose build fails is an error with what the build printed" {
         assert built is .Err(e) && e.code == "board_build_failed" && e.message.contains("bun run board:build")
     }
 }
+
+test "an install without its page, or with another file in its place, is broken" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.r#test.TempDir.with_prefix("nf-shipped")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = child(dir.path(), "index.html")
+        let missing: Result<str, nf.contracts.NfError> = try shipped_board_page(path)
+        assert missing is .Err(e) && e.code == "board_not_built" && e.message == "$path cannot be read; reinstall @p.otero/nf-stack"
+        write_file(path, "<!doctype html>")?
+        let foreign: Result<str, nf.contracts.NfError> = try shipped_board_page(path)
+        assert foreign is .Err(e) && e.code == "board_not_built" && e.message == "$path is not an NF Board page; reinstall @p.otero/nf-stack"
+        write_file(path, "<body>$BOARD_DATA_MARKER</body>")?
+        assert shipped_board_page(path)? == "<body>$BOARD_DATA_MARKER</body>"
+    }
+}
