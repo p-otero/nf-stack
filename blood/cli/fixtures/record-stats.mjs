@@ -41,7 +41,7 @@ s.test("contexts", view("ContextStats", "context_stats_text", t.contextText, [
   { by: "context", ...scope, rows: [context({}), context({ context: "compact", tasks: 0, n: 0, first_pass_rate: 0 })], price_sources: ["manual"] },
   { by: "context", ...scope, rows: [context({ tasks: 0, n: 10 })], price_sources: [] },
 ]));
-const coordinator = (more) => ({ coordinator: "claude", tasks: 4, accepted: 3, n: 3, first_pass: 2, first_pass_rate: 2 / 3, repairs: 1, human_interventions: 0, coordination_cost: cost(1, "estimated"), worker_cost: cost(2), cost_per_accepted_task: 0.75, ...more });
+const coordinator = (more) => ({ coordinator: "robin", tasks: 4, accepted: 3, n: 3, first_pass: 2, first_pass_rate: 2 / 3, repairs: 1, human_interventions: 0, coordination_cost: cost(1, "estimated"), worker_cost: cost(2), cost_per_accepted_task: 0.75, ...more });
 s.test("coordinators, with and without profiles", view("CoordinatorStats", "coordinator_stats_text", t.coordinatorText, [
   { by: "coordinator", ...scope, profile_breakdown: false, rows: [], price_sources: [] },
   { by: "coordinator", ...every, profile_breakdown: false, rows: [coordinator({ n: 10 }), coordinator({ coordinator: null, cost_per_accepted_task: null, first_pass_rate: null, coordination_cost: NONE, n: 11 })], price_sources: [] },
