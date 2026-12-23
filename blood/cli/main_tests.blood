@@ -129,3 +129,59 @@ test "a failed change of a task leaves nothing half done" {
         assert ran(["task", "list", "--project", "havana"], home, "")?.out == "HV-001  todo      Paint\n"
     }
 }
+
+test "clean deletes the backups it lists and keeps the newest" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.TlsRoots.Live, std.sys.Dns.Live, http.DnsLookup, nf.sqlite.Sys } {
+        let dir = std.r#test.TempDir.with_prefix("nf-main")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let home = dir.path()
+        register(home)?
+        let backups = child_path(home, "backups")
+        std.sys.Fs.make_dir_all(backups)?
+        let (oldest, newest) = (child_path(backups, "nf-20260110T000000Z.db"), child_path(backups, "nf-20260111T000000Z.db"))
+        std.sys.write_text(oldest, "12345")?
+        std.sys.write_text(newest, "12345")?
+        assert ran(["clean", "--keep-backups", "1"], home, "")?.code == 0
+        assert nf.sources.path_exists(oldest)
+        let done = ran(["clean", "--keep-backups", "1", "--yes"], home, "")?
+        assert done.code == 0 && done.out.contains("deleted 1 item, freed 5 B")
+        assert !nf.sources.path_exists(oldest) && nf.sources.path_exists(newest)
+    }
+}
+
+test "the T3 project file is named with the slashes of the system" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.TlsRoots.Live, std.sys.Dns.Live, http.DnsLookup, nf.sqlite.Sys } {
+        let dir = std.r#test.TempDir.with_prefix("nf-main")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let home = dir.path()
+        register(home)?
+        let repo = child_path(home, "repo")
+        std.sys.Fs.make_dir_all(repo)?
+        let made = ran(["t3", "init", "--project", "havana"], home, "")?
+        assert made.code == 0
+        assert made.out.starts_with("nf t3 init: created ${child_path(repo, "t3.json")}\n")
+    }
+}
+
+test "an attempt goes from its start to the acceptance of its task" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.TlsRoots.Live, std.sys.Dns.Live, http.DnsLookup, nf.sqlite.Sys } {
+        let dir = std.r#test.TempDir.with_prefix("nf-main")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let home = dir.path()
+        register(home)?
+        let added = ran(["task", "add", "--project", "havana", "--title", "Paint", "--goal", "g", "--acceptance", "a"], home, "")?
+        assert added.code == 0
+        let start: Vec<str> = ["attempt", "start", "HV-001", "--project", "havana", "--kind", "implementation", "--mechanism", "direct", "--provider", "pi", "--model", "small"]
+        assert ran(start.clone(), home, "")?.code == 0
+        let twice = ran(start, home, "")?
+        assert twice.code == 1
+        assert twice.err == "nf: HV-001 already has a writing attempt HV-001-A1 (dispatching); finish or reconcile it first\n"
+        assert ran(["attempt", "finish", "HV-001-A1", "--project", "havana", "--status", "succeeded", "--outcome", "ok"], home, "")?.code == 0
+        assert ran(["task", "check", "HV-001", "--project", "havana", "--item", "1", "--result", "pass"], home, "")?.code == 0
+        assert ran(["task", "set", "HV-001", "--project", "havana", "--status", "review"], home, "")?.code == 0
+        assert ran(["task", "reject", "HV-001", "--project", "havana", "--comment", "darker"], home, "")?.code == 0
+        assert ran(["task", "set", "HV-001", "--project", "havana", "--status", "review"], home, "")?.code == 0
+        assert ran(["task", "accept", "HV-001", "--project", "havana"], home, "")?.code == 0
+        assert ran(["task", "list", "--project", "havana"], home, "")?.out.starts_with("HV-001  done")
+    }
+}
