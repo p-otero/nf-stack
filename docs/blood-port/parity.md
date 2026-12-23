@@ -108,6 +108,10 @@ ejecutarlo aquí.
 | 37 | La ventana nativa mezcla los colores translúcidos en luz lineal | El fondo de los diálogos se ve más claro y las áreas de las gráficas más fuertes que en el navegador | Mezclar antes con `theme.over` donde deban coincidir | Probado |
 | 38 | `pkg/image` rechaza un PNG con la suma de comprobación mal o con datos detrás del final | Miniaturas de capturas dañadas | Los datos de detrás se cortan antes. Un PNG dañado se ve sin miniatura | Resuelto en parte |
 | 39 | Pasar a Windows un `Option` de una estructura transparente manda un valor equivocado | Ninguno | Usar `u64` | Probado |
+| 40 | `pkg/ui` no tiene papeles de accesibilidad de opción, aviso, estado ni grupo | Un lector de pantalla no anuncia los errores ni las opciones de Inbox como tales | En el navegador, por ver con la capa de texto | Probado |
+| 41 | El foco que mueve el programa se pinta como si fuera del teclado | Una pestaña queda algo más clara después de pulsarla | Por ver en el repaso final | Probado |
+| 42 | `pkg/ui` no pinta bordes discontinuos ni el brillo superior de las tarjetas | Tarjetas de aviso con borde continuo | Aceptarlo, o dibujar el borde con `nf.page.drawing` | Probado |
+| 43 | El navegador pinta las sombras el doble de fuertes que la ventana | Inbox usa un valor intermedio | Por ver: corregirlo en `blood/web` | Probado |
 
 Dos puntos no son huecos de Blood, pero cambian con un binario nativo:
 
@@ -165,13 +169,20 @@ Hora local del 2026-12-23. La espera se cuenta aparte.
 | 3c. Datos reales del tablero, `nf serve`, `board` y `setup` | 09:22 | 13:19 | 138 min | Un subagente Opus. Sin contar la pausa de 09:41 a 11:20 |
 | 3d. Tokens, piezas compartidas, Table y Backlog | 11:42 | 12:48 | 66 min | Un subagente Opus |
 | 3e. Texto y dibujos en el navegador, y ventana nativa | 11:42 | 13:03 | 81 min | Un subagente Opus |
-| 3f. Inbox | 12:52 | | | Un subagente Opus |
+| 3f. Inbox | 12:53 | 13:42 | 49 min | Un subagente Opus |
 | 3g. Detalle de tarea | 12:52 | | | Un subagente Opus |
 | 3h. Tablero con muchas tarjetas y foco | 12:52 | | | El agente de 3d |
 | 3i. Git | 13:09 | | | Un subagente Opus |
 | 3j. Telemetry | 13:09 | | | Un subagente Opus |
 | 3k. Peticiones de la página al servidor y ajustes guardados | 13:09 | | | El agente de 3e |
 | 4. Tests y mediciones | | | | |
+
+## Repaso final del front
+
+- La instantánea (`nf board`) enseña Git y las flechas de cambio de proyecto; React los oculta.
+- Con dedo, React da 44 px de alto mínimo a los controles y Blood no.
+- La cuenta de Inbox en la instantánea sale 2 y en React 3.
+- Pestaña con foco tras pulsarla, sombras del navegador y bordes discontinuos (huecos 41, 42 y 43).
 
 ## Mediciones frente a la 0.7.1
 
