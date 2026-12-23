@@ -17,3 +17,16 @@ test "a long title wraps at spaces and ends in an ellipsis" {
     assert short.ends_with("…")
     assert width(short, 12.0, MEDIUM) <= 80.0
 }
+
+test "text over several lines keeps its breaks, wraps its words and cuts what is too long" {
+    let mark = std.text.from_scalar(BREAK)
+    let text = "Waiting list for full weekends${mark}${mark}end"
+    let own = lines(text, 14.0, REGULAR, 150.0)
+    let said: Vec<str> = ["${text[line.from..line.to]}" for line in own]
+    assert said == ["Waiting list for full", "weekends", "", "end"]
+    let long = "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz"
+    let pieces = lines(long, 14.0, REGULAR, 100.0)
+    assert pieces.len() > 2u64
+    assert pieces[pieces.len() - 1u64].to == long.len
+    for line in pieces { assert width(long[line.from..line.to], 14.0, REGULAR) <= 100.0 }
+}

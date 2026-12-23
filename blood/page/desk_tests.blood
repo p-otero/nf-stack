@@ -1,0 +1,99 @@
+/// The page on an invented board, driven by messages, keys and the mouse.
+namespace nf.page.tests
+
+fn task(id: str, title: str, status: str, more: str) -> str {
+    "{\"id\":\"$id\",\"title\":\"$title\",\"project\":\"Tidewater\",\"status\":\"$status\",\"analysisMode\":\"autonomous\",\"dependsOn\":[],\"acceptance\":[],\"attempts\":[],\"updatedAt\":\"2026-12-21T20:42:29.000Z\"$more}"
+}
+
+fn board() -> str {
+    let tasks: Vec<str> = [
+        task("TDW-010", "Message templates", "todo", ",\"profile\":\"implementation\"")
+        task("TDW-002", "Season prices", "todo", ",\"profile\":\"bounded\"")
+        task("TDW-006", "Hold a berth", "working", ",\"location\":{\"stage\":\"branch\"}")
+        task("TDW-005", "Harbour map", "review", ",\"awaitingApproval\":true")
+        task("TDW-001", "Berth calendar", "done", "")
+    ]
+    board_of(tasks)
+}
+
+fn board_of(tasks: Vec<str>) -> str {
+    let list = std.text.join(tasks, ",")
+    "{\"tasks\":[$list],\"stages\":[{\"id\":\"branch\",\"label\":\"Branch\",\"tone\":\"info\"}],\"inbox\":{\"questions\":[],\"messages\":[],\"coordinators\":[],\"waiting\":{\"TDW\":2}},\"projects\":[{\"prefix\":\"LMN\",\"name\":\"Lumen Notes\"},{\"prefix\":\"TDW\",\"name\":\"Tidewater\"}],\"generatedAt\":\"2026-12-22T20:42:29.000Z\"}"
+}
+
+fn on(mut s: nf.page.State, move msg: nf.page.Msg, move cmds: ui.Cmds<nf.page.Msg>) -> ui.Cmds<nf.page.Msg> {
+    let queue = move cmds
+    nf.page.on(mut s, move msg, mut queue)
+    move queue
+}
+
+struct Desk {
+    w: ui.Scene<nf.page.Msg>
+    s: nf.page.State
+    sh: ui.FakeShell
+    now_ns: u64 = 0u64
+}
+
+fn Desk.open(width: f32, height: f32) -> Desk {
+    let d = Desk { w: ui.Scene.open<nf.page.Msg>(4096u64, width, height), s: nf.page.State.open(.Some("TDW")), sh: ui.FakeShell {} }
+    d.w.prefer(.Instant)
+    d.send(.Load(board()))
+    move d
+}
+
+fn Desk.show(mut d: Desk) {
+    let _ = d.w.step_with(d.s, mut d.sh, ui.OutlineText {}, nf.page.draw)
+}
+
+fn Desk.send(mut d: Desk, move msg: nf.page.Msg) {
+    ui.dispatch_with(mut d.w, mut d.s, move msg, nf.page.draw, on)
+    d.show()
+}
+
+fn Desk.act(mut d: Desk, ev: ui.Input) {
+    d.w.input_with(mut d.s, ev, nf.page.draw, on)
+    d.show()
+}
+
+fn Desk.key(mut d: Desk, key: ui.KeyIn, mods: ui.Mods) { d.act(.Key { key, mods }) }
+
+fn Desk.click(mut d: Desk, id: ui.Id) -> bool {
+    let .Some(r) = d.w.rect_of(id) else { return false }
+    d.press((r.x + r.w / 2.0, r.y + r.h / 2.0))
+    true
+}
+
+fn Desk.press(mut d: Desk, at: (f32, f32)) {
+    let (x, y) = at
+    d.act(.Move { x, y })
+    d.act(.Down { x, y })
+    d.act(.Up { x, y })
+}
+
+/// Lets `ms` go by, for what waits on the clock.
+fn Desk.wait(mut d: Desk, ms: u64) {
+    d.now_ns += ms * 1000000u64
+    d.act(.Tick { now_ns: d.now_ns })
+}
+
+fn bar() -> ui.Id { ui.key("nf").child("shell").child("column").child("topbar").child("bar") }
+
+fn content() -> ui.Id { ui.key("nf").child("shell").child("column").child("content") }
+
+fn Desk.told(d: Desk, id: ui.Id) -> bool { d.w.a11y.curr.find(id) is .Some(_) }
+
+fn view() -> ui.Id { content().child("main").child("tasks") }
+
+fn table_row(id: str) -> ui.Id { nf.page.table.rows_id(view(), nf.page.tasks_table.NAME).child(id).child("hit") }
+
+fn table_head(column: u64) -> ui.Id { nf.page.table.head_id(view(), nf.page.tasks_table.NAME, column) }
+
+fn backlog_row(id: str) -> ui.Id { view().child("backlog").child(id).child("hit") }
+
+/// What the button at `id` is called.
+fn Desk.name(d: Desk, id: ui.Id) -> str {
+    let .Some(at) = d.w.a11y.curr.find(id) else { return "" }
+    let own = d.w.a11y.curr.nodes[at]
+    let from = own.label_at.to_u64()
+    std.text.from_utf8_lossy(d.w.a11y.curr.bytes[from..from + own.label_len.to_u64()])
+}

@@ -1,0 +1,127 @@
+/// The tokens against the stylesheet of the board they come from.
+namespace nf.page.theme
+
+priv const STYLES: str = "packages/board/src/index.css"
+
+/// What the blocks of `selector` set, the later ones over the earlier ones.
+priv fn declared(css: str, selector: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let inside = false
+    for line in css.split("\n") {
+        let own = line.trim()
+        if inside && own == "}" { return move out }
+        if inside {
+            let at = own.find(":") ?? own.len
+            if at < own.len { out.push(("${own[0u64..at]}", "${own[at + 1u64..own.len].trim().replace(";", "")}")) }
+        }
+        if own == "$selector {" { inside = true }
+    }
+    move out
+}
+
+/// The page's own values, which the stylesheet keeps in two blocks.
+priv fn at_root(css: str) -> Vec<(str, str)> {
+    let out = declared(css, ":root")
+    for own in declared(css, ":where(:root)") { out.push(own.clone()) }
+    move out
+}
+
+priv fn value_of(vars: Vec<(str, str)>, name: str) -> str {
+    for back in 1u64..vars.len() + 1u64 {
+        if vars[vars.len() - back].0 == name { return vars[vars.len() - back].1.clone() }
+    }
+    "0"
+}
+
+/// Splits `text` at the last `mark` outside brackets.
+priv fn cut(text: str, marks: str) -> Option<(str, u8, str)> {
+    let depth: i64 = 0
+    for back in 1u64..text.len + 1u64 {
+        let at = text.len - back
+        let own = text.byte(at)
+        if own == 41u8 { depth += 1 }
+        if own == 40u8 { depth -= 1 }
+        if depth == 0 && at > 0u64 {
+            for i in 0u64..marks.len {
+                if marks.byte(i) == own && text.byte(at - 1u64) == 32u8 { return .Some(("${text[0u64..at].trim()}", own, "${text[at + 1u64..text.len].trim()}")) }
+            }
+        }
+    }
+    .None
+}
+
+priv fn inner(text: str, name: str) -> Option<str> {
+    if text.starts_with("$name(") && text.ends_with(")") { .Some("${text[name.len + 1u64..text.len - 1u64]}") } else { .None }
+}
+
+/// A length in pixels: rem, px, plain numbers, `var`, `calc`, `min` and the four operations.
+priv fn pixels(vars: Vec<(str, str)>, text: str) -> f32 {
+    if cut(text, "+-") is .Some((a, mark, b)) { return pixels(vars, a) + (if mark == 45u8 { 0.0 - pixels(vars, b) } else { pixels(vars, b) }) }
+    if cut(text, "*/") is .Some((a, mark, b)) { return if mark == 47u8 { pixels(vars, a) / pixels(vars, b) } else { pixels(vars, a) * pixels(vars, b) } }
+    if inner(text, "calc") is .Some(own) { return pixels(vars, own) }
+    if inner(text, "var") is .Some(own) { return pixels(vars, value_of(vars, own)) }
+    if inner(text, "min") is .Some(own) {
+        let depth: i64 = 0
+        for at in 0u64..own.len {
+            if own.byte(at) == 40u8 { depth += 1 }
+            if own.byte(at) == 41u8 { depth -= 1 }
+            if own.byte(at) == 44u8 && depth == 0 { return pixels(vars, own[0u64..at].trim()).min(pixels(vars, own[at + 1u64..own.len].trim())) }
+        }
+    }
+    if text.ends_with("rem") { return 16.0 * number(text[0u64..text.len - 3u64]) }
+    number(text.replace("px", ""))
+}
+
+priv fn number(text: str) -> f32 { ((try std.num.parse_f64(text)).ok() ?? -1.0).to_f32() }
+
+test "corners and spacing are the stylesheet's, whichever are put together" {
+    provide { std.sys.SystemFs } {
+        let css = std.bytes.to_str(std.sys.Fs.read(STYLES)?)?
+        for (density, compact) in [("[data-density=\"default\"]", false), ("[data-density=\"compact\"]", true)] {
+            let sp = Space.of(compact)
+            for (corners, value) in [(Corners.Default, ""), (.None, "none"), (.Small, "sm"), (.Medium, "md"), (.Large, "lg"), (.Full, "full")] {
+                let vars = at_root(css)
+                for own in declared(css, density) { vars.push(own.clone()) }
+                if value == "" {
+                    for (name, own) in at_root(css) { if name.ends_with("radius") { vars.push((name.clone(), own.clone())) } }
+                } else {
+                    for own in declared(css, "[data-radius=\"$value\"]") { vars.push(own.clone()) }
+                }
+                let shape = Shape.of(corners, sp)
+                let ours: [(str, f32); 28] = [
+                    ("--radius", shape.card), ("--control-radius", shape.control), ("--choice-radius", shape.choice)
+                    ("--surface-radius", shape.surface), ("--floating-radius", shape.floating), ("--gap-inline", sp.inline)
+                    ("--gap-items", sp.items), ("--gap-group", sp.group), ("--gap-section", sp.section)
+                    ("--control-height", sp.control), ("--control-height-sm", sp.control_small), ("--control-height-lg", sp.control_large)
+                    ("--control-padding", sp.control_pad), ("--surface-padding", sp.surface_pad), ("--chip-padding-x", sp.chip_pad)
+                    ("--item-padding-x", sp.item_pad_x), ("--item-padding-y", sp.item_pad_y), ("--board-column-max-width", sp.column)
+                    ("--sidebar-width", sp.sidebar), ("--floating-offset", sp.floating_offset), ("--type-caption-size", sp.caption.size)
+                    ("--type-caption-leading", sp.caption.line), ("--type-body-size", sp.body.size), ("--type-body-leading", sp.body.line)
+                    ("--type-title-size", sp.title.size), ("--type-title-leading", sp.title.line), ("--type-display-sm-size", sp.display.size)
+                    ("--type-display-sm-leading", sp.display.line)
+                ]
+                let wrong: Vec<str> = []
+                for (name, own) in ours {
+                    let theirs = pixels(vars, value_of(vars, name))
+                    if (theirs - own).abs() > 0.001 { wrong.push("$name $value: $theirs in the stylesheet, $own here") }
+                }
+                assert std.text.join(wrong, "; ") == ""
+            }
+        }
+    }
+}
+
+test "a corner never passes half its height, and dots stay round" {
+    for corners in [Corners.Default, .None, .Small, .Medium, .Large, .Full] {
+        let shape = Shape.of(corners, Space.of(false))
+        for h in [4.0f32, 20.0, 36.0, 300.0] {
+            for radius in [shape.control_at(h), shape.card_at(h), shape.surface_at(h), shape.floating_at(h), shape.choice_at(h), shape.chip_at(h), shape.key_at(h)] {
+                assert radius >= 0.0
+                assert radius <= h / 2.0
+            }
+        }
+    }
+    assert Shape.of(.None, Space.of(false)).control_at(36.0) == 0.0
+    assert Shape.of(.Full, Space.of(false)).control_at(36.0) == 18.0
+    assert circle(8.0) == 4.0
+}

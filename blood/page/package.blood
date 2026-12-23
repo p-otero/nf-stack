@@ -2,6 +2,7 @@ Package {
     name: "nf.page"
     src: "."
     caps: []
+    test_caps: [.Fs]
     deps: [
         Dep { name: "nf.contracts", source: .Path { path: "../contracts" } }
         Dep { name: "nf.domain", source: .Path { path: "../domain" } }
