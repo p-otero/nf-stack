@@ -118,7 +118,8 @@ Comprobado con `blood 0.0.19` en Windows:
 - `std.path.join_in` pierde la primera carpeta si la segunda parte empieza por barra.
 - No hay patrones de lista en un `let`: usa una tupla.
 - `http.DnsLookup` solo se puede dar en `main` o en un test.
-- Dos `blood test` a la vez en la misma carpeta se cancelan entre sí: pasa todo en una sola ejecución.
+- Dos `blood test` o `blood build` a la vez en la misma carpeta se cancelan entre sí: una sola ejecución, o una
+  copia de la carpeta para cada una.
 - Los pasos de una capa son llamadas a funciones con nombre y argumentos simples. Una capa no se puede dar dentro del
   cierre de `par_map`: llama a una función con nombre que la dé.
 - `scope(max_concurrency = N)` solo admite un literal. En bucles, `std.tasks.par_for` o `par_map_dynamic`.
@@ -164,6 +165,10 @@ Trampas de `pkg/ui` ya conocidas:
 - Una capa que bloquea toda la ventana esconde los menús posteriores del árbol de accesibilidad.
 - Pasa `check` antes que `test`: una definición rechazada hizo crecer `blood test` hasta 1,6 GB.
 - Tres niveles de cierres anidados no se admiten.
+- Un cierre que se pasa a una función propia no admite dentro otros cierres con varias instrucciones.
+- Lo que crece con los datos se dibuja solo si está a la vista, y se mueve con `nf.page.place`: el tema lleva el
+  sitio, y cada control se pone a la vista al recibir el foco.
+- `pkg/ui` no saca un nodo del orden del tabulador.
 - Un campo que recibe el foco antes de dibujarse no se entera.
 - Todo nodo que escucha el puntero se vuelve parada del tabulador, también sin nombre.
 - Los tests que leen ficheros necesitan `test_caps: [.Fs]`.

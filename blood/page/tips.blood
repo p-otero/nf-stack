@@ -52,13 +52,16 @@ pub fn State.hide(mut s: State) {
 
 /// Gives the press target just declared a tooltip.
 pub fn attach(mut v: ui.View<nf.page.Msg>, text: str) {
-    v.on_input { move event =>
-        let spot = Spot { x: event.rect.x, y: event.rect.y, w: event.rect.w, h: event.rect.h }
-        match event.kind {
-            .Move | .Focus => .Send(.Piece(.Tip(.Over("$text", spot)))),
-            .Leave | .Blur => .Send(.Piece(.Tip(.Out(spot)))),
-            _ => .Pass,
-        }
+    v.on_input { move event => match heard(text, event) { .Some(act) => .Send(.Piece(.Tip(act))), .None => .Pass } }
+}
+
+/// What an event over a target called `text` does to its tooltip.
+pub fn heard(text: str, event: ui.InputEvent) -> Option<Act> {
+    let spot = Spot { x: event.rect.x, y: event.rect.y, w: event.rect.w, h: event.rect.h }
+    match event.kind {
+        .Move | .Focus => .Some(.Over("$text", spot)),
+        .Leave | .Blur => .Some(.Out(spot)),
+        _ => .None,
     }
 }
 

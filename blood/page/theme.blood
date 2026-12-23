@@ -49,7 +49,11 @@ pub struct Theme {
     pub scrim: ui.Color
     pub shape: Shape
     pub space: Space
+    /// Where the controls drawn with this theme scroll.
+    pub place: nf.page.place.Place = nf.page.place.Place {}
 }
+
+pub fn Theme.scrolling(t: Theme, place: nf.page.place.Place) -> Theme { Theme { place, ..t } }
 
 priv fn hex(value: u32) -> ui.Color { ui.Color.from_rgb(value, 1.0) }
 
@@ -87,7 +91,7 @@ priv fn night(shape: Shape, space: Space) -> Theme {
     }
 }
 
-/// `space` and `corners` are independent choices; the colours of another palette would come in here.
+/// The colours of another palette would come in here.
 pub fn Theme.of(dark: bool, space: Space, corners: Corners) -> Theme {
     let shape = Shape.of(corners, space)
     if dark { night(shape, space) } else { light(shape, space) }
@@ -166,7 +170,7 @@ priv const PILL: f32 = 9999.0
 
 pub fn Shape.of(corners: Corners, space: Space) -> Shape {
     let half = space.control_small / 2.0
-    match corners {
+    match if corners is .Default { space.corners } else { corners } {
         .None => Shape { card: 0.0, control: 0.0, choice: 0.0, surface: 0.0, floating: 0.0 },
         .Small => Shape { card: 4.0, control: 6.0, choice: 2.0, surface: 8.0, floating: 8.0 },
         .Medium => Shape { card: 8.0, control: 8.0, choice: 4.0, surface: 12.0, floating: 12.0 },
@@ -207,9 +211,10 @@ pub struct Type {
     pub line: f32
 }
 
-/// The spacing, sizes and type of `data-density`.
+/// The spacing, sizes and type of `data-density`, and the corners it has when none are chosen.
 @derive(Copy, Eq, Show)
 pub struct Space {
+    pub corners: Corners
     pub inline: f32
     pub items: f32
     pub group: f32
@@ -236,6 +241,7 @@ pub struct Space {
 }
 
 priv const ROOMY: Space = Space {
+    corners: .Large
     inline: 6.0, items: 8.0, group: 16.0, section: 24.0
     control: 36.0, control_small: 32.0, control_large: 40.0, control_pad: 14.0
     surface_pad: 24.0, chip_pad: 8.0, item_pad_x: 10.0, item_pad_y: 8.0
@@ -246,6 +252,7 @@ priv const ROOMY: Space = Space {
 }
 
 priv const COMPACT: Space = Space {
+    corners: .Medium
     inline: 4.0, items: 6.0, group: 12.0, section: 16.0
     control: 32.0, control_small: 28.0, control_large: 36.0, control_pad: 10.0
     surface_pad: 16.0, chip_pad: 6.0, item_pad_x: 8.0, item_pad_y: 6.0

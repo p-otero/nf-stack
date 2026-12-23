@@ -62,7 +62,7 @@ priv fn drawn(key: str) -> ui.Id { nf.page.detail.body_home().child(key) }
 
 priv fn corner(key: str) -> ui.Id { ui.key("nf").child("overlay").child("detail").child("place").child("line").child("task").child("corner").child(key).child("hit") }
 
-priv fn board_card(column: str, id: str) -> ui.Id { nf.page.card_id(view().child("board").child("track").child("columns"), column, id) }
+priv fn board_card(column: str, id: str) -> ui.Id { nf.page.card_id(columns(), column, id) }
 
 fn Desk.press_id(mut d: Desk, id: ui.Id) {
     d.send(.Focus(id))
@@ -112,7 +112,7 @@ test "a row of the table and a line of the backlog get the keyboard back" {
 
 test "a dependency on a card opens its task and gets the keyboard back" {
     let d = Desk.harbour(1440.0)
-    let card = view().child("board").child("track").child("columns").child("review").child("inside").child("cards").child("TDW-005")
+    let card = nf.page.card_node(columns(), "review", "TDW-005")
     let found: Option<ui.Id> = .None
     for line in 0u64..4u64 {
         for at in 0u64..8u64 {
@@ -293,7 +293,7 @@ test "an approval from a card waits and fails on the card" {
     d.send(.Approve("TDW-005"))
     let (key, _, _) = d.call()
     d.send(.Answered(key.clone(), 500, LOCKED))
-    let face = view().child("board").child("track").child("columns").child("review").child("inside").child("cards").child("TDW-005").child("face")
+    let face = nf.page.card_node(columns(), "review", "TDW-005").child("face")
     assert d.w.rect_of(face.child("approve-wrong")) is .Some(_)
     d.send(.Approve("TDW-005"))
     d.send(.Answered(key.clone(), 409, REFUSED))
