@@ -37,6 +37,10 @@ pub struct Table {
     pub empty: str
     /// The order it opens with.
     pub sort: Sort
+    /// What each cell of a row says when the pointer rests on it, or nothing for a table without that.
+    pub tips: Vec<Vec<str>> = []
+    /// Whether every title has the ink of the text, and not only the one the rows are ordered by.
+    pub loud: bool = false
 }
 
 priv const MARK: f32 = 14.0
@@ -181,7 +185,7 @@ priv fn title(mut v: ui.View<nf.page.Msg>, own: Table, i: u64, w: f32, sort: Sor
         if column.sorts {
             let next: nf.view.SortDirection = if sorted && rising { .Descending } else { .Ascending }
             let msg = nf.page.Msg.Piece(.Sort("${own.name}", Sort { column: "${column.id}", direction: next }))
-            sorter(mut v, column, sorted, rising, move msg, t, sp)
+            sorter(mut v, column, sorted, rising, own.loud, move msg, t, sp)
         } else {
             nf.page.controls.line(mut v, "text", column.title, HEAD.size, nf.page.metrics.MEDIUM, t.quiet, HEAD.line)
         }
@@ -189,12 +193,12 @@ priv fn title(mut v: ui.View<nf.page.Msg>, own: Table, i: u64, w: f32, sort: Sor
     }
 }
 
-priv fn sorter(mut v: ui.View<nf.page.Msg>, column: Column, sorted: bool, rising: bool, move msg: nf.page.Msg, t: nf.page.theme.Theme, sp: nf.page.theme.Space) {
+priv fn sorter(mut v: ui.View<nf.page.Msg>, column: Column, sorted: bool, rising: bool, loud: bool, move msg: nf.page.Msg, t: nf.page.theme.Theme, sp: nf.page.theme.Space) {
     let h = HEAD.line + 4.0
     let w = head_width(column.title, true, sp) + 2.0 * sp.chip_pad
     let skin = nf.page.controls.Skin { fill: ui.Color.clear(), hover: ui.Color.clear(), radius: t.shape.control_at(h) }
     let flags = if sorted { ui.SELECTED | ui.SELECTABLE } else { 0u8 }
-    let lit = sorted || v.hover_within(v.scope_id().child("sort"))
+    let lit = loud || sorted || v.hover_within(v.scope_id().child("sort"))
     let ink = if lit { t.ink } else { t.quiet }
     let mark = if !sorted { nf.page.icon.CHEVRONS_UP_DOWN } else if rising { nf.page.icon.CHEVRON_UP } else { nf.page.icon.CHEVRON_DOWN }
     let name = if !sorted { "Sort by ${column.title}" } else if rising { "Sort by ${column.title}, ascending" } else { "Sort by ${column.title}, descending" }
@@ -220,12 +224,25 @@ priv fn line(
     v.stack(row.id, ui.Box { w: .Fill, h: .Fixed(own.row) }) { mut v =>
         let skin = nf.page.controls.Skin { fill: t.page, hover: nf.page.theme.over(t.page, t.muted, 0.5) }
         v.button_box("hit", row.name, .Fill, .Fill, v.style(skin.style()), row.msg.clone())
-        v.on_input { move event => nf.page.rows.answer(walk, i, event) }
+        v.on_input { move event => if i < own.tips.len() && (event.kind is .Move || event.kind is .Leave) { hint(own, i, widths, event) } else { nf.page.rows.answer(walk, i, event) } }
         v.col("face", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             v.row("cells", ui.Box { w: .Fill, h: .Fixed(own.row - 1.0) }) { mut v => cells(mut v, own, i, widths, sp, cell) }
             if i + 1u64 < own.rows.len() { edge(mut v, "under", t) }
         }
     }
+}
+
+/// The tooltip of the cell under the pointer: the row hears for all of them.
+priv fn hint(own: Table, i: u64, widths: Vec<f32>, event: ui.InputEvent) -> ui.Reply<nf.page.Msg> {
+    let from: f32 = 0.0
+    for j in 0..widths.len() {
+        if event.kind is .Move && event.x >= from && event.x < from + widths[j] && own.tips[i][j] != "" {
+            let spot = nf.page.tips.Spot { x: event.rect.x + from, y: event.rect.y, w: widths[j], h: event.rect.h }
+            return .Send(.Piece(.Tip(.Over("${own.tips[i][j]}", spot))))
+        }
+        from += widths[j]
+    }
+    .Send(.Piece(.Tip(.Away)))
 }
 
 priv fn cells(
