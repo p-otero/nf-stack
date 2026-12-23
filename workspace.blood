@@ -1,1 +1,8 @@
-Workspace { members: ["blood/sqlite", "blood/probe", "blood/contracts", "blood/domain", "blood/store", "blood/sources", "blood/sources/probe"] }
+Workspace {
+    members: ["blood/sqlite", "blood/probe", "blood/contracts", "blood/domain", "blood/store", "blood/sources", "blood/sources/probe"]
+    grants: [
+        Grant { via: ["http", "schedule"], caps: [.Clock] }
+        Grant { via: ["http", "tls"], caps: [.Fs] }
+        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
+    ]
+}

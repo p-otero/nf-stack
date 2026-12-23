@@ -62,6 +62,7 @@ priv struct TurnRow {
     priv payload_json: Cell,
 }
 
+@derive(Copy)
 priv struct Skipped {
     priv rows: i64 = 0,
     priv spawns: i64 = 0,

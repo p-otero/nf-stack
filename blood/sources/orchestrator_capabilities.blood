@@ -30,31 +30,27 @@ priv struct Capabilities {
     priv providers: Vec<CapabilityProvider>,
 }
 
-priv fn maybe(name: str, move shapes: Vec<nf.contracts.Shape>) -> nf.contracts.ShapeField {
-    let all = shapes.clone()
-    all.push(.Undefined)
-    nf.contracts.optional(name, .OneOf(all))
-}
+priv fn maybe(name: str, move shape: nf.contracts.Shape) -> nf.contracts.ShapeField { nf.contracts.optional(name, .OneOf([shape, .Undefined])) }
 
 priv fn scalar_shape() -> nf.contracts.Shape { .OneOf([.Text, .Flag, .Number]) }
 
 priv fn capabilities_shape() -> nf.contracts.Shape {
     let option: nf.contracts.Shape = .Fields([
         nf.contracts.required("id", .Text),
-        maybe("values", [.List([scalar_shape()])]),
-        maybe("default", [scalar_shape()]),
+        maybe("values", .List([scalar_shape()])),
+        maybe("default", scalar_shape()),
     ])
     let model: nf.contracts.Shape = .Fields([
         nf.contracts.required("id", .Text),
-        maybe("label", [.OneOf([.Text, .Null])]),
-        maybe("options", [.List([option])]),
+        maybe("label", .OneOf([.Text, .Null])),
+        maybe("options", .List([option])),
     ])
     let provider: nf.contracts.Shape = .Fields([
         nf.contracts.required("providerInstanceId", .Text),
-        maybe("displayName", [.OneOf([.Text, .Null])]),
-        maybe("models", [.List([model])]),
-        maybe("canRunChildTask", [.Flag]),
-        maybe("constraints", [.List([.Text])]),
+        maybe("displayName", .OneOf([.Text, .Null])),
+        maybe("models", .List([model])),
+        maybe("canRunChildTask", .Flag),
+        maybe("constraints", .List([.Text])),
     ])
     .Fields([nf.contracts.required("providers", .List([provider]))])
 }

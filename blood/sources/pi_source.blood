@@ -85,10 +85,7 @@ priv fn read_headers(paths: Vec<str>) -> Vec<PiHeader> needs { std.sys.Fs } fail
         parents.insert(norm_path(file), header.parent.clone())
         headers.push(header)
     }
-    for i in 0..headers.len() {
-        let depth = depth_of(headers[i], parents)
-        headers[i].depth = depth
-    }
+    for header in mut headers { header.depth = depth_of(header, parents) }
     headers.sort_by { a, b =>
         if a.depth != b.depth { if a.depth < b.depth { .Less } else { .Greater } } else { nf.domain.locale_compare(nf.domain.js_lower(a.file), nf.domain.js_lower(b.file)) }
     }
