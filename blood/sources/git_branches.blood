@@ -1,0 +1,135 @@
+namespace nf.sources
+
+priv const BRANCH_LIMIT: str = "--count=200"
+priv const AHEAD_BEHIND_VERSION: Version = Version { major: 2, minor: 41, patch: 0 }
+priv const BRANCH_FORMAT: str = "--format=%(refname:short)%00%(objectname)%00%(upstream)%00%(upstream:short)%00%(upstream:track,nobracket)%00%(committerdate:iso-strict)%00%(authorname)%00%(HEAD)"
+
+/// Git 2.41 added the `%(ahead-behind:<committish>)` atom to for-each-ref.
+pub fn git_supports_ahead_behind(version: str) -> bool { meets_minimum(parse_version(version), AHEAD_BEHIND_VERSION) }
+
+@derive(Eq, Show)
+priv struct BranchRow {
+    priv name: str,
+    priv head: str,
+    priv upstream_ref: str,
+    priv upstream_name: str,
+    priv track: str,
+    priv updated_at: str,
+    priv author: str,
+    priv current: bool,
+    priv distance: str,
+}
+
+/// What git told about a branch besides its row.
+@derive(Copy)
+priv struct BranchDistance {
+    priv has_upstream: bool,
+    priv ahead: Option<i64>,
+    priv behind: Option<i64>,
+    priv unpushed: Option<i64>,
+}
+
+priv fn parse_branch_rows(text: str) -> Vec<BranchRow> {
+    let rows: Vec<BranchRow> = []
+    for line in std.text.split(text, "\n") {
+        let fields = std.text.split(line, "\0")
+        if !is_sha(text_at(fields, 1)) { continue }
+        rows.push(BranchRow {
+            name: text_at(fields, 0),
+            head: text_at(fields, 1),
+            upstream_ref: text_at(fields, 2),
+            upstream_name: text_at(fields, 3),
+            track: text_at(fields, 4),
+            updated_at: text_at(fields, 5),
+            author: text_at(fields, 6),
+            current: text_at(fields, 7) == "*",
+            distance: text_at(fields, 8),
+        })
+    }
+    rows
+}
+
+priv fn branch_of(row: BranchRow, distance: BranchDistance, base: Option<BaseBranch>) -> nf.contracts.GitBranch {
+    nf.contracts.GitBranch {
+        name: row.name.clone(),
+        head: row.head.clone(),
+        current: row.current,
+        upstream: if distance.has_upstream { .Some(row.upstream_name.clone()) } else { .None },
+        ahead: distance.ahead,
+        behind: distance.behind,
+        unpushed: distance.unpushed,
+        base: match base { .Some(branch) => .Some(branch.name.clone()), .None => .None },
+        updatedAt: some_text(row.updated_at),
+        author: some_text(row.author),
+    }
+}
+
+/// The commits only the branch has, from git's `ahead 1, behind 2`.
+priv fn unpushed_of(track: str) -> Option<i64> {
+    if track == "" { return .Some(0) }
+    for part in std.text.split(track, ", ") {
+        if part.starts_with("ahead ") && part.len() > 6 && std.text.is_ascii_digit(part.byte(6)) { return leading_int(part[6..]) }
+    }
+    if track.starts_with("behind ") && is_digits(track[7..]) { .Some(0) } else { .None }
+}
+
+priv fn branch_args(format: str) -> Vec<str> { ["for-each-ref", "--sort=-committerdate", BRANCH_LIMIT, format.clone(), "refs/heads"] }
+
+priv fn list_branches_batched(cwd: str, base: Option<BaseBranch>) -> Vec<nf.contracts.GitBranch> needs { Git, std.tasks.Tasks } fails { nf.contracts.NfError } {
+    let format = match base { .Some(branch) => "$BRANCH_FORMAT%00%(ahead-behind:${branch.sha})", .None => BRANCH_FORMAT }
+    let reads = read_all(cwd, [
+        GitRead { args: branch_args(format), options: GitReadOptions {} },
+        GitRead { args: ["for-each-ref", "--format=%(refname)%00%(objectname)"], options: GitReadOptions {} },
+    ])
+    let text = without_final_newline(answer(reads[0])?.stdout)
+    let refs: Set<str> = Set.new()
+    for line in std.text.split(without_final_newline(answer(reads[1])?.stdout), "\n") {
+        let fields = std.text.split(line, "\0")
+        if is_sha(text_at(fields, 1)) { let _ = refs.insert(text_at(fields, 0)) }
+    }
+    let out: Vec<nf.contracts.GitBranch> = []
+    for row in parse_branch_rows(text) {
+        let has_upstream = row.upstream_ref.len() > 0 && row.track != "gone" && refs.contains(row.upstream_ref)
+        let counts = std.text.split(row.distance, " ")
+        let known = base is .Some(_)
+        out.push(branch_of(row, BranchDistance {
+            has_upstream,
+            ahead: if known { leading_int(text_at(counts, 0)) } else { .None },
+            behind: if known { leading_int(text_at(counts, 1)) } else { .None },
+            unpushed: if has_upstream { unpushed_of(row.track) } else { .None },
+        }, base))
+    }
+    out
+}
+
+priv fn branch_alone(cwd: str, row: BranchRow, base: Option<BaseBranch>) -> nf.contracts.GitBranch needs { Git } {
+    let upstream: Option<str> = if row.upstream_ref.len() > 0 && row.track != "gone" { commit_of(cwd, row.upstream_ref) } else { .None }
+    let counts: (Option<i64>, Option<i64>) = match base { .Some(branch) => left_right(cwd, row.head, branch.sha), .None => (.None, .None) }
+    let unpushed: Option<i64> = match upstream { .Some(sha) => count(list_commits(cwd, row.head, [sha.clone()], .Count)), .None => .None }
+    branch_of(row, BranchDistance { has_upstream: upstream is .Some(_), ahead: counts.0, behind: counts.1, unpushed }, base)
+}
+
+/// For a git without the ahead-behind atom.
+priv fn list_branches_one_by_one(cwd: str, base: Option<BaseBranch>) -> Vec<nf.contracts.GitBranch> needs { Git, std.tasks.Tasks } fails { nf.contracts.NfError } {
+    let rows = parse_branch_rows(git_text(cwd, branch_args(BRANCH_FORMAT))?)
+    let out: Vec<nf.contracts.GitBranch> = []
+    let at: u64 = 0
+    while at < rows.len() {
+        let to = std.num.min(at + REPO_CONCURRENCY, rows.len())
+        let batch = std.tasks.par_map(rows.view_of()[at..to], { row => branch_alone(cwd, row, base) })
+        for branch in move batch { out.push(branch) }
+        at = to
+    }
+    out
+}
+
+/// Local branches, most recently committed first, with their distance from the default branch.
+/// `ahead_behind` overrides the git version probe.
+pub fn list_branches(cwd: str, configured_base: Option<str>, ahead_behind: Option<bool>) -> Vec<nf.contracts.GitBranch> needs { Git, std.tasks.Tasks } fails { nf.contracts.NfError } {
+    let base = default_branch(cwd, configured_base)
+    let batched = match ahead_behind {
+        .Some(asked) => asked,
+        .None => git_supports_ahead_behind(Git.version(cwd) ?? ""),
+    }
+    if batched { list_branches_batched(cwd, base)? } else { list_branches_one_by_one(cwd, base)? }
+}

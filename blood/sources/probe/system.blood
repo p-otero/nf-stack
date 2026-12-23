@@ -1,0 +1,99 @@
+namespace nf.sources_probe
+
+@derive(std.Json, Copy)
+priv struct MachineShown {
+    priv syncIntervalMs: Option<i64>,
+    priv serveAutoStart: Option<bool>,
+}
+
+@derive(std.Json)
+priv struct ReviewShown {
+    priv paths: Vec<str>,
+    priv maxChangedLines: i64,
+    priv maxChangedFiles: i64,
+    priv newScreens: nf.contracts.UiReviewDecision,
+    priv themeOrTokens: nf.contracts.UiReviewDecision,
+}
+
+@derive(std.Json)
+priv struct ProjectShown {
+    priv t3DeepLinks: bool,
+    priv defaultBranch: Option<str>,
+    priv stages: Vec<nf.sources.ProjectStageSpec>,
+    priv themes: Vec<nf.contracts.AttachmentTheme>,
+    priv uiReview: Option<ReviewShown>,
+}
+
+@derive(std.Json)
+priv struct ArtifactShown {
+    priv size: i64,
+    priv sha256: str,
+    priv mime: Option<str>,
+}
+
+priv fn failed(message: str) -> str { failure(nf.contracts.NfError { code: "Error", message: message.clone() }) }
+
+priv fn machine_shown(home: str) -> str needs { std.sys.Fs } {
+    match (try nf.sources.load_machine_config(home)) {
+        .Ok(c) => nf.contracts.encode(MachineShown { syncIntervalMs: c.sync_interval_ms, serveAutoStart: c.serve_auto_start }),
+        .Err(e) => failure(e),
+    }
+}
+
+priv fn project_shown(home: str, prefix: str) -> str needs { std.sys.Fs } {
+    match (try nf.sources.load_project_config(home, prefix)) {
+        .Ok(c) => {
+            let review: Option<ReviewShown> = .None
+            if c.ui_review is .Some(r) {
+                review = .Some(ReviewShown { paths: r.paths.clone(), maxChangedLines: r.max_changed_lines, maxChangedFiles: r.max_changed_files, newScreens: r.new_screens, themeOrTokens: r.theme_or_tokens })
+            }
+            nf.contracts.encode(ProjectShown { t3DeepLinks: c.t3_deep_links, defaultBranch: c.default_branch.clone(), stages: c.stages.clone(), themes: c.themes.clone(), uiReview: review })
+        }
+        .Err(e) => failure(e),
+    }
+}
+
+priv fn artifact_shown(file: str) -> str needs { std.sys.Fs } {
+    match (try nf.sources.read_artifact_source(file)) {
+        .Ok(a) => nf.contracts.encode(ArtifactShown { size: a.size, sha256: a.sha256.clone(), mime: nf.sources.artifact_mime_type(file) }),
+        .Err(e) => failure(e),
+    }
+}
+
+/// `skills_dir`, `home` and the words `dry` and `force`.
+priv fn linked(a: Vec<str>) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let options = nf.sources.LinkOptions { skills_dir: a[1].clone(), home: a[2].clone(), dry_run: a[3] == "dry", force: a[4] == "force" }
+    match (try nf.sources.link_skills(options)) { .Ok(done) => nf.contracts.encode(done), .Err(e) => failed(e.message) }
+}
+
+priv fn front(file: str) -> str needs { std.sys.Fs } {
+    let text: Option<Vec<u8>> = try std.sys.Fs.read(file)
+    let source = match text { .Some(bytes) => std.text.from_utf8_lossy(bytes.view_of()), .None => "" }
+    match (try nf.sources.parse_skill_frontmatter("nf-x", source)) { .Ok(value) => nf.contracts.encode(value), .Err(e) => failed(e.message) }
+}
+
+priv fn skill_names(folder: str) -> str needs { std.sys.Fs } {
+    let names: Option<Vec<str>> = try nf.sources.list_skills(folder)
+    nf.contracts.encode(names)
+}
+
+priv fn file_text(file: str) -> str needs { std.sys.Fs } {
+    let text: Option<str> = try std.sys.Fs.read_text(file)
+    nf.contracts.encode(text)
+}
+
+priv fn system_answer(a: Vec<str>) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let ask = a[0].clone()
+    if ask == "machine" { return machine_shown(a[1]) }
+    if ask == "project" { return project_shown(a[1], a[2]) }
+    if ask == "artifact" { return artifact_shown(a[1]) }
+    if ask == "link" { return linked(a) }
+    if ask == "skills" { return skill_names(a[1]) }
+    if ask == "front" { return front(a[1]) }
+    if ask == "page" { return shown(try nf.sources.shipped_board_page(a[1])) }
+    if ask == "embed" { return nf.contracts.encode(nf.sources.render_board_snapshot(a[1], a[2])) }
+    if ask == "t3" { return shown(try nf.sources.init_board_script(nf.sources.BoardScriptOptions { root: a[1].clone(), command: a[2].clone(), port: (std.num.parse_u64(a[3]) ?? 0).to_u16(), prefix: a[4].clone() })) }
+    if ask == "text" { return file_text(a[1]) }
+    if ask == "home" { return nf.contracts.encode<Vec<str>>([nf.sources.nf_home(), nf.sources.t3_state_path(), nf.sources.prices_path(), "${nf.sources.backup_keep()}"]) }
+    "unknown question"
+}

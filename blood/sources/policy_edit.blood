@@ -1,0 +1,244 @@
+namespace nf.sources
+
+/// Text is quoted wherever a plain word would be read as something else.
+priv fn yaml_word(value: str, flow: bool) -> str {
+    if !needs_quotes(value, flow) { return value.clone() }
+    if value.contains("\"") && !value.contains("'") && !has_control(value) { "'$value'" } else { std.json.encode(value) }
+}
+
+priv fn has_control(value: str) -> bool {
+    let raw: [u8] = value
+    for c in raw {
+        if c < ' ' || c == 0x7F { return true }
+    }
+    false
+}
+
+/// A mark that a plain text cannot start with.
+priv fn is_indicator(c: u8) -> bool { c == '#' || c == '&' || c == '*' || c == '!' || c == '|' || c == '>' || c == '%' || c == '@' || c == '`' }
+
+priv fn needs_quotes(value: str, flow: bool) -> bool {
+    if value.len() == 0 || has_control(value) || is_core_scalar(value) { return true }
+    let raw: [u8] = value
+    let first = raw[0]
+    if is_break(first) || is_flow_mark(first) || is_quote(first) || is_indicator(first) { return true }
+    if (first == '?' || first == '-') && (raw.len == 1 || raw[1] == ' ') { return true }
+    let last = raw[raw.len - 1]
+    if last == ' ' || last == ':' || value.contains(": ") || value.contains(" #") { return true }
+    if !flow { return false }
+    for c in raw {
+        if is_flow_mark(c) { return true }
+    }
+    false
+}
+
+/// Whether YAML reads the plain text as null, a flag or a number.
+priv fn is_core_scalar(text: str) -> bool {
+    for word in ["~", "null", "Null", "NULL", "true", "True", "TRUE", "false", "False", "FALSE", ".nan", ".NaN", ".NAN"] {
+        if text == word { return true }
+    }
+    let digits = if text.starts_with("-") || text.starts_with("+") { text[1..].clone() } else { text.clone() }
+    if digits == ".inf" || digits == ".Inf" || digits == ".INF" || is_decimal(digits) { return true }
+    if text.starts_with("0x") { return all_in(text[2..], "0123456789abcdefABCDEF") }
+    text.starts_with("0o") && all_in(text[2..], "01234567")
+}
+
+priv fn all_in(text: str, allowed: str) -> bool {
+    for i in 0..text.len() {
+        if text.byte(i) >= 0x80 || !allowed.contains(text[i..i + 1]) { return false }
+    }
+    text.len() > 0
+}
+
+priv fn yaml_options(options: Map<str, nf.contracts.OptionScalar>) -> str {
+    let parts: Vec<str> = []
+    for (id, value) in options.entries() {
+        let shown = match value {
+            .Text(text) => yaml_word(text, true),
+            _ => nf.contracts.encode(value),
+        }
+        parts.push("${yaml_word(id, true)}: $shown")
+    }
+    if parts.len() == 0 { "{}" } else { "{ ${std.text.join(parts, ", ")} }" }
+}
+
+/// A candidate as one readable flow mapping.
+priv fn yaml_candidate(candidate: nf.contracts.PolicyCandidate) -> str {
+    let parts: Vec<str> = ["provider: ${yaml_word(candidate.provider, true)}", "model: ${yaml_word(candidate.model, true)}"]
+    if candidate.options is .Some(options) { parts.push("options: ${yaml_options(options)}") }
+    if candidate.max_options is .Some(options) { parts.push("max_options: ${yaml_options(options)}") }
+    if candidate.pinned == .Some(true) { parts.push("pinned: true") }
+    "{ ${std.text.join(parts, ", ")} }"
+}
+
+@derive(Copy)
+priv struct CommentLine {
+    priv column: u64,
+    priv from: u64,
+    priv to: u64,
+}
+
+/// What stands between a value and the next entry.
+priv struct Tail {
+    /// The comment on the line where the value ends.
+    priv beside: Option<CommentLine>,
+    priv below: Vec<CommentLine>,
+    /// The end of the last line before the next entry.
+    priv to: u64,
+}
+
+priv fn past_blanks(text: str, from: u64) -> u64 {
+    let at = from
+    while at < text.len() && text.byte(at) != '\n' && is_break(text.byte(at)) { at += 1 }
+    at
+}
+
+priv fn comment_at(text: str, from: u64, start: u64) -> CommentLine { CommentLine { column: from - start, from, to: end_of_words(text, from) } }
+
+priv fn tail_of(text: str, end: u64) -> Tail {
+    let at = past_blanks(text, end)
+    let out = Tail { beside: .None, below: [], to: end }
+    if at_byte(text, at) == '#' {
+        let found = comment_at(text, at, line_start(text, at))
+        out.to = found.to
+        out.beside = .Some(found)
+    }
+    let next = line_end(text, at)
+    while next + 1 < text.len() {
+        let start = next + 1
+        let word = past_blanks(text, start)
+        next = line_end(text, start)
+        if word < next {
+            if text.byte(word) != '#' { break }
+            out.below.push(comment_at(text, word, start))
+        }
+        out.to = end_of_words(text, start)
+    }
+    out
+}
+
+/// How many of the lines below a value hang from its last words: those deeper than the innermost
+/// collection still open there.
+priv fn hanging(tail: Tail, value: YamlSpan, column: u64) -> u64 {
+    let innermost = column
+    let inner = value.clone()
+    while !inner.flow && inner.entries.len() > 0 {
+        innermost = inner.column
+        inner = inner.entries[inner.entries.len() - 1].value.clone()
+    }
+    let count: u64 = 0
+    while count < tail.below.len() && tail.below[count].column > innermost { count += 1 }
+    count
+}
+
+/// The end of a value with the comments YAML gives to it, in a collection at `column`. The lines that
+/// do not hang from its last words go together to the first collection that one of them reaches, never
+/// to one at the margin.
+priv fn owned_end(text: str, value: YamlSpan, end: u64, column: u64) -> u64 {
+    let tail = tail_of(text, end)
+    let count = hanging(tail, value, column)
+    if !value.flow && value.entries.len() > 0 && value.column > 0 {
+        for i in count..tail.below.len() {
+            if tail.below[i].column >= value.column { return tail.to }
+        }
+    }
+    if count > 0 { return tail.below[count - 1].to }
+    if tail.beside is .Some(comment) { comment.to } else { end }
+}
+
+/// The end of the line at `at`, before a carriage return.
+priv fn end_of_words(text: str, at: u64) -> u64 {
+    let to = line_end(text, at)
+    if to > at && text.byte(to - 1) == '\r' { to - 1 } else { to }
+}
+
+priv fn line_break(text: str) -> str { if text.contains("\r\n") { "\r\n" } else { "\n" } }
+
+priv fn splice(text: str, from: u64, to: u64, with: str) -> str { "${text[..from]}$with${text[to..]}" }
+
+/// Each item on its own line at `column`, every line opened by a line end.
+priv fn block_items(text: str, items: Vec<str>, column: u64) -> str {
+    let lead = "${line_break(text)}${" ".repeat(column)}- "
+    std.text.join([ "$lead$item" for item in items ], "")
+}
+
+priv fn flow_items(items: Vec<str>) -> str { if items.len() == 0 { "[]" } else { "[ ${std.text.join(items, ", ")} ]" } }
+
+/// Puts `items` in the place of the list at `entry`, keeping the comments around the list.
+priv fn replace_list(text: str, entry: YamlEntry, column: u64, flow: bool, items: Vec<str>) -> str {
+    let value = entry.value
+    let end = span_end(value, entry.after)
+    if flow { return splice(text, entry.after, end, " ${flow_items(items)}") }
+    if items.len() == 0 { return splice(text, entry.after, owned_end(text, value, end, column), " []") }
+    if value.kind is .List && !value.flow {
+        let first = value.entries[0].after - 1
+        let last = value.entries[value.entries.len() - 1]
+        let to = owned_end(text, last.value, end, value.column)
+        let named = value.from < first
+        let from = if named { value.from } else { line_edge(text, first) }
+        return splice(text, from, to, block_items(text, items, value.column))
+    }
+    let inline = line_start(text, value.from) <= entry.after
+    let indent = if inline { column + 2 } else { column_of(text, value.from) }
+    let from = if inline { entry.after } else { line_edge(text, value.from) }
+    splice(text, from, owned_end(text, value, end, column), "${block_items(text, items, indent)}${carried(text, value, end, column, indent)}")
+}
+
+/// The comments of a flow list, under the block list that takes its place.
+priv fn carried(text: str, value: YamlSpan, end: u64, column: u64, indent: u64) -> str {
+    let tail = tail_of(text, end)
+    let lines: Vec<CommentLine> = []
+    if tail.beside is .Some(comment) { lines.push(comment) }
+    for i in 0..hanging(tail, value, column) { lines.push(tail.below[i]) }
+    let lead = "${line_break(text)}${" ".repeat(indent)}"
+    std.text.join(["$lead${text[line.from..line.to]}" for line in lines], "")
+}
+
+/// The end of the line before the one at `at`.
+priv fn line_edge(text: str, at: u64) -> u64 {
+    let edge = line_start(text, at)
+    if edge > 0 { edge -= 1 }
+    if edge > 0 && text.byte(edge - 1) == '\r' { edge - 1 } else { edge }
+}
+
+/// Adds `key` with `items` after the last entry of `map`.
+priv fn add_yaml_entry(text: str, map: YamlSpan, key: str, items: Vec<str>) -> str fails { Unfollowed } {
+    if map.entries.len() == 0 {
+        if !map.flow { fail Unfollowed { at: map.from } }
+        return splice(text, map.from, map.to, "{ ${yaml_word(key, true)}: ${flow_items(items)} }")
+    }
+    let last = map.entries[map.entries.len() - 1]
+    let end = span_end(last.value, last.after)
+    if map.flow { return splice(text, end, end, ", ${yaml_word(key, true)}: ${flow_items(items)}") }
+    let at = owned_end(text, last.value, end, map.column)
+    let lead = "${line_break(text)}${" ".repeat(map.column)}${yaml_word(key, false)}:"
+    let list = if items.len() == 0 { " []" } else { block_items(text, items, map.column + 2) }
+    splice(text, at, at, "$lead$list")
+}
+
+priv fn has_profile(text: str, name: str) -> bool fails { Unfollowed } {
+    let .Some(section) = entry_of(document_span(text)?, "profiles") else { return false }
+    entry_of(section.value, name) is .Some(_)
+}
+
+priv fn set_candidates(text: str, name: str, candidates: Vec<nf.contracts.PolicyCandidate>) -> str fails { Unfollowed } {
+    let root = document_span(text)?
+    let .Some(section) = entry_of(root, "profiles") else { fail Unfollowed { at: 0 } }
+    let profiles = section.value
+    if !(profiles.kind is .Map) { fail Unfollowed { at: section.after } }
+    let items: Vec<str> = [yaml_candidate(candidate) for candidate in candidates]
+    let .Some(profile) = entry_of(profiles, name) else { return add_yaml_entry(text, profiles, name, items)? }
+    if !(profile.value.kind is .Map) { return replace_list(text, profile, profiles.column, profiles.flow, items) }
+    let .Some(list) = entry_of(profile.value, "candidates") else { return add_yaml_entry(text, profile.value, "candidates", items)? }
+    replace_list(text, list, profile.value.column, profile.value.flow, items)
+}
+
+/// `disabled` becomes a plain list, without the comments it had.
+priv fn set_disabled(text: str, routes: Vec<str>) -> str fails { Unfollowed } {
+    let root = document_span(text)?
+    let items: Vec<str> = [yaml_word(route, root.flow) for route in routes]
+    let .Some(entry) = entry_of(root, "disabled") else { return add_yaml_entry(text, root, "disabled", items)? }
+    if root.flow { return replace_list(text, entry, 0, true, items) }
+    let to = owned_end(text, entry.value, span_end(entry.value, entry.after), root.column)
+    splice(text, entry.after, to, block_items(text, items, root.column + 2))
+}

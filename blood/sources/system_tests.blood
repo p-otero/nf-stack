@@ -1,0 +1,117 @@
+namespace nf.sources
+
+priv fn machine_error(text: str) -> str {
+    match (try parse_machine_config(text, "config.yaml")) { .Ok(_) => "", .Err(e) => "${e.code}: ${e.message}" }
+}
+
+test "the machine config sets the interval and rejects what it does not know" {
+    assert parse_machine_config("", "c")? == ResolvedMachineConfig {}
+    assert parse_machine_config("sync: {}\n", "c")? == ResolvedMachineConfig {}
+    assert parse_machine_config("sync:\n  intervalMinutes: 3\n", "c")?.sync_interval_ms == .Some(180_000i64)
+    assert parse_machine_config("sync:\n  intervalMinutes: 0\n", "c")?.sync_interval_ms == .None
+    assert parse_machine_config("serve:\n  autoStart: false\n", "c")?.serve_auto_start == .Some(false)
+    let heading = "invalid_machine_config: invalid machine config config.yaml:\n  "
+    assert machine_error("telemetry: {}\n") == "${heading}telemetry: unknown key (one of sync|serve)"
+    assert machine_error("sync:\n  minutes: 4\n") == "${heading}sync.minutes: unknown key (one of intervalMinutes)"
+    assert machine_error("sync:\n  intervalMinutes: -5\n") == "${heading}sync.intervalMinutes: must not be negative"
+    assert machine_error("sync:\n  intervalMinutes: soon\n") == "${heading}sync.intervalMinutes: Expected number"
+    assert machine_error("sync: [\n").starts_with("${heading}yaml: ")
+}
+
+priv const PROJECT: str = "defaultBranch: ' develop '\nstages:\n  staging:\n    branch: develop\n    label: Staging\n  prod:\n    tag: v*\n    tone: green\nui:\n  themes: [dark]\n  review:\n    maxChangedLines: 40\n"
+
+test "the project config keeps its stages in order and fills the review policy" {
+    let config = parse_project_config(PROJECT, "p")?
+    assert config.default_branch == .Some("develop")
+    assert config.t3_deep_links
+    assert config.stages == [
+        ProjectStageSpec { id: "staging", label: "Staging", tone: .None, branch: .Some("develop"), tag: .None },
+        ProjectStageSpec { id: "prod", label: "prod", tone: .Some("green"), branch: .None, tag: .Some("v*") },
+    ]
+    assert config.themes == [nf.contracts.AttachmentTheme.Dark]
+    let review = config.ui_review ?? nf.domain.ui_review_policy(.None)
+    assert (review.max_changed_lines, review.max_changed_files) == (40i64, 6i64)
+    let found = match (try parse_project_config("stages:\n  pr:\n    branch: a\n  x:\n    branch: a\n", "p")) { .Ok(_) => "", .Err(e) => e.message.clone() }
+    assert found == "invalid project config p:\n  stages.pr: 'pr' is a built-in stage\n  stages.x: branch a is already used by stages.pr"
+}
+
+test "a frontmatter is read between its fences" {
+    let read = parse_skill_frontmatter("nf-a", "---\r\nname: nf-a\r\n---\r\nbody")?
+    assert nf.domain.text_field(read, "name") == .Some("nf-a")
+    let missing = match (try parse_skill_frontmatter("nf-a", "name: x\n")) { .Ok(_) => "", .Err(e) => e.message.clone() }
+    assert missing == "nf-a: SKILL.md has no frontmatter"
+}
+
+test "linking skills is repeatable and never deletes a real folder" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("nf-skills")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let base = std.r#test.TempDir.path(dir)
+        let skills = child(base, "skills & 100%")
+        for name in ["nf-b", "nf-a"] {
+            std.sys.Fs.make_dir_all(child(skills, name))?
+            std.sys.write_text(child(child(skills, name), "SKILL.md"), "---\nname: $name\n---\n")?
+        }
+        let mine = child(child(child(base, ".claude"), "skills"), "nf-b")
+        std.sys.Fs.make_dir_all(mine)?
+        std.sys.write_text(child(mine, "mine.txt"), "kept")?
+        let first = link_skills(LinkOptions { home: base.clone(), skills_dir: skills.clone() })?
+        assert [r.action for r in first] == [LinkAction.Created, LinkAction.Created, LinkAction.Created, LinkAction.Skipped]
+        assert path_exists(child(child(child(child(base, ".agents"), "skills"), "nf-a"), "SKILL.md"))
+        let again = link_skills(LinkOptions { home: base.clone(), skills_dir: skills.clone(), force: true })?
+        assert [r.action for r in again] == [LinkAction.Linked, LinkAction.Linked, LinkAction.Linked, LinkAction.Replaced]
+        let aside = (again[3].note ?? "").replace("previous folder kept at ", "")
+        assert std.sys.Fs.read_text(child(aside, "mine.txt"))? == "kept"
+        assert path_exists(child(mine, "SKILL.md"))
+    }
+}
+
+test "t3.json gains the board script once and keeps its other keys" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("nf-t3json")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = std.r#test.TempDir.path(dir)
+        std.sys.write_text(child(root, "t3.json"), "{\"later\":1,\"scripts\":[{\"name\":\"Dev\",\"command\":\"bun dev\"}]}")?
+        let options = BoardScriptOptions { root: root.clone(), command: "nf serve", port: 4650, prefix: "AB" }
+        let done = init_board_script(options)?
+        assert (done.created, done.changed) == (false, true)
+        assert !init_board_script(options)?.changed
+        let text = std.sys.Fs.read_text(child(root, "t3.json"))?
+        assert text.starts_with("{\n  \"$$schema\": \"https://t3.codes/schema/t3.json\",\n  \"later\": 1,\n  \"scripts\": [\n    {\n      \"name\": \"Dev\"")
+        assert text.contains("\"previewUrl\": \"http://localhost:4650/?project=AB\"")
+    }
+}
+
+test "an artifact is hashed, never overwritten, and a missing one says so" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("nf-artifact")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let target = child(child(std.r#test.TempDir.path(dir), "año"), "captura.png")
+        write_artifact(target, [97u8, 98u8, 99u8])?
+        write_artifact(target, [97u8])?
+        let source = read_artifact_source(target)?
+        assert (source.size, source.sha256.clone()) == (3i64, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+        assert artifact_mime_type(target) == .Some("image/png")
+        remove_file(target)?
+        remove_file(target)?
+        let gone = match (try read_artifact_source(target)) { .Ok(_) => "", .Err(e) => e.code.clone() }
+        assert gone == "artifact_unreadable"
+    }
+}
+
+test "page data cannot close its script element" {
+    let page = render_board_snapshot("a${BOARD_DATA_MARKER}b", "</script>")
+    assert page == "a<script type=\"application/json\" id=\"board-data\">\"\\u003c/script>\"</script>b"
+}
+
+test "nf is asked about itself through its own command" {
+    provide { std.sys.Host } {
+        let options = SetupOptions { command: "git", args: [], home: "none", cwd: ".", env: read_only_env() }
+        assert check_policy(options)? is .Missing
+        assert check_tools()?.git.len() > 0
+        assert version_text("git version 2.43.0\n") == "2.43.0"
+        assert check_version(options)?.starts_with("git version ")
+        let refused = match (try check_status(options)) { .Ok(_) => "", .Err(e) => e.message.clone() }
+        assert refused.starts_with("nf status --json printed no JSON") || refused.starts_with("nf status failed")
+    }
+}

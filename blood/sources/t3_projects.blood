@@ -1,0 +1,31 @@
+namespace nf.sources
+
+@derive(sql.Row)
+priv struct ProjectRow {
+    priv workspace_root: Cell,
+    priv deleted_at: Cell,
+    priv live: i64,
+}
+
+priv fn workspace_rows() -> Vec<str> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    if !has_table("projection_projects")? { return [] }
+    let roots: Vec<str> = []
+    for row in source_rows<ProjectRow>(sql"SELECT workspace_root, deleted_at, deleted_at IS NULL AS live FROM projection_projects")? {
+        if row.workspace_root.text is .Some(root) && row.live == 1 { roots.push(root.clone()) }
+    }
+    roots
+}
+
+/// The workspace roots of T3 Code's live projects, read-only. A missing or unreadable source yields
+/// none, so callers fall back to the NF project's own checkout.
+pub fn t3_workspace_roots(file: str) -> Vec<str> needs { std.sys.Fs, std.sys.Clock, nf.sqlite.Sys } {
+    let read: Result<Vec<str>, nf.contracts.NfError> = try read_source(file) {
+        try {
+            provide { nf.sqlite.Open(file, open_source()), Snapshot } { .Ok(workspace_rows()?) }
+        } catch {
+            nf.contracts.NfError { code, message } => .Err(nf_error(code, message)),
+            e => .Err(open_error(e)),
+        }
+    }
+    match move read { .Ok(roots) => move roots, .Err(_) => [] }
+}

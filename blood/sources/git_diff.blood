@@ -1,0 +1,215 @@
+namespace nf.sources
+
+priv const DIFF_FLAGS: [str; 6] = ["--no-color", "--no-ext-diff", "--no-textconv", "--find-renames", "--src-prefix=a/", "--dst-prefix=b/"]
+
+priv const DIFF_HEADER: str = "diff --git "
+priv const DIFF_HEADER_LINE: str = "\ndiff --git "
+
+@derive(Copy, Eq, Show)
+pub struct NumStat {
+    pub additions: Option<i64>,
+    pub deletions: Option<i64>,
+}
+
+@derive(Eq, Show)
+pub struct NamedStatus {
+    pub path: str,
+    pub status: nf.contracts.GitFileStatus,
+    pub from: Option<str>,
+}
+
+@derive(Eq, Show)
+pub struct CappedPatch {
+    pub patch: str,
+    pub truncated: bool,
+}
+
+priv fn status_of(code: str) -> nf.contracts.GitFileStatus {
+    if code.len() == 0 { return .Unknown }
+    match code.byte(0) {
+        'A' => .Added,
+        'M' => .Modified,
+        'D' => .Deleted,
+        'R' => .Renamed,
+        'C' => .Copied,
+        'T' => .TypeChanged,
+        'U' => .Unmerged,
+        _ => .Unknown,
+    }
+}
+
+/// `--name-status -z`: a status, then one path, or two for a rename or copy.
+pub fn parse_name_status(text: str) -> Vec<NamedStatus> {
+    let fields = nul_fields(text)
+    let files: Vec<NamedStatus> = []
+    let at: u64 = 0
+    while at < fields.len() {
+        let status = status_of(fields[at])
+        let two = status is .Renamed | .Copied
+        let from: Option<str> = if two && at + 1 < fields.len() { .Some(fields[at + 1].clone()) } else { .None }
+        let path = text_at(fields, if two { at + 2 } else { at + 1 })
+        at += if two { 3 } else { 2 }
+        if path.len() > 0 { files.push(NamedStatus { path, status, from }) }
+    }
+    files
+}
+
+/// `--numstat -z`: counts and a path, or counts, an empty path, then the old and new paths.
+pub fn parse_num_stat(text: str) -> Map<str, NumStat> {
+    let fields = nul_fields(text)
+    let stats: Map<str, NumStat> = Map.new()
+    let at: u64 = 0
+    while at < fields.len() {
+        let parts = std.text.split(fields[at], "\t")
+        let stat = NumStat { additions: leading_int(text_at(parts, 0)), deletions: leading_int(text_at(parts, 1)) }
+        let path = text_at(parts, 2)
+        if path.len() == 0 {
+            stats.insert(text_at(fields, at + 2), stat)
+            at += 3
+        } else {
+            stats.insert(path, stat)
+            at += 1
+        }
+    }
+    stats
+}
+
+/// Cut a patch at a file boundary so it carries at most `GIT_PATCH_LIMIT_FILES` and
+/// `GIT_PATCH_LIMIT_BYTES`.
+pub fn cap_patch(patch: str, cut: bool) -> CappedPatch {
+    let starts: Vec<u64> = []
+    if patch.starts_with(DIFF_HEADER) { starts.push(0) }
+    let from: u64 = 0
+    while std.text.find_sub_in(patch, from, patch.len(), DIFF_HEADER_LINE) is .Some(at) {
+        starts.push(at + 1)
+        from = at + 1
+    }
+    let files = nf.contracts.GIT_PATCH_LIMIT_FILES.to_u64()
+    if starts.len() > files { return CappedPatch { patch: patch[..starts[files]].clone(), truncated: true } }
+    if !cut && patch.len() <= nf.contracts.GIT_PATCH_LIMIT_BYTES.to_u64() {
+        return CappedPatch { patch: patch.clone(), truncated: false }
+    }
+    let last: u64 = if starts.len() > 0 { starts[starts.len() - 1] } else { 0 }
+    CappedPatch { patch: patch[..last].clone(), truncated: true }
+}
+
+priv fn patch_options() -> GitReadOptions {
+    GitReadOptions { max_bytes: nf.contracts.GIT_PATCH_LIMIT_BYTES.to_u64() + 1 }
+}
+
+priv fn diff_args(command: Vec<str>, output: Vec<str>) -> Vec<str> {
+    let args = command.clone()
+    for flag in DIFF_FLAGS { args.push(flag.clone()) }
+    for flag in output { args.push(flag.clone()) }
+    args
+}
+
+priv struct GitRead {
+    priv args: Vec<str>,
+    priv options: GitReadOptions,
+}
+
+/// Runs the reads at the same time and answers them in order.
+priv fn read_all(cwd: str, reads: Vec<GitRead>) -> Vec<Result<GitOutput, nf.contracts.NfError>> needs { Git, std.tasks.Tasks } {
+    std.tasks.par_map(reads.view_of(), { read => try Git.read(cwd, read.args, read.options) })
+}
+
+priv fn answer(read: Result<GitOutput, nf.contracts.NfError>) -> GitOutput fails { nf.contracts.NfError } {
+    match read {
+        .Ok(output) => output.clone(),
+        .Err(e) => fail e.clone(),
+    }
+}
+
+/// The files, line counts and capped patch of one diff. `command` is the git command and its
+/// revisions (`diff-tree -r A B`, `diff --cached`), to which the output flags are added.
+pub fn change_set(cwd: str, command: Vec<str>) -> nf.contracts.GitChangeSet needs { Git, std.tasks.Tasks } fails { nf.contracts.NfError } {
+    let reads = read_all(cwd, [
+        GitRead { args: diff_args(command, ["--name-status", "-z"]), options: GitReadOptions {} },
+        GitRead { args: diff_args(command, ["--numstat", "-z"]), options: GitReadOptions {} },
+        GitRead { args: diff_args(command, ["--patch"]), options: patch_options() },
+    ])
+    let names = answer(reads[0])?
+    let stats = parse_num_stat(answer(reads[1])?.stdout)
+    let printed = answer(reads[2])?
+    let patch = cap_patch(printed.stdout, printed.cut)
+    let files: Vec<nf.contracts.GitFileChange> = []
+    for file in parse_name_status(names.stdout) {
+        let stat = stats.lookup(file.path) ?? NumStat { additions: .None, deletions: .None }
+        files.push(nf.contracts.GitFileChange {
+            path: file.path.clone(),
+            status: file.status,
+            from: file.from.clone(),
+            additions: stat.additions,
+            deletions: stat.deletions,
+        })
+    }
+    nf.contracts.GitChangeSet { files, patch: patch.patch.clone(), truncated: patch.truncated }
+}
+
+priv const RECORD: str = "\u{1e}"
+/// Hash, parents, author, email, date, decorations, subject, body; each closed by a NUL.
+pub const COMMIT_FORMAT: str = "--format=\u{1e}%H%x00%P%x00%an%x00%ae%x00%aI%x00%D%x00%s%x00%b%x00"
+
+/// The number before the first `<digits> <word>` in `text`, for any of `words`.
+priv fn number_before(text: str, words: Vec<str>) -> Option<i64> {
+    let best: Option<(u64, i64)> = .None
+    for word in words {
+        let from: u64 = 0
+        while std.text.find_sub_in(text, from, text.len(), word) is .Some(at) {
+            let start = at
+            while start > 0 && std.text.is_ascii_digit(text.byte(start - 1)) { start -= 1 }
+            if start < at {
+                let nearer = match best { .Some(b) => start < b.0, .None => true }
+                if nearer { best = .Some((start, leading_int(text[start..at]) ?? 0)) }
+                break
+            }
+            from = at + 1
+        }
+    }
+    match best { .Some(b) => .Some(b.1), .None => .None }
+}
+
+priv fn without_final_newlines(text: str) -> str {
+    let to = text.len()
+    while to > 0 && text.byte(to - 1) == '\n' { to -= 1 }
+    text[..to].clone()
+}
+
+/// Commits printed with `COMMIT_FORMAT`, optionally followed by their `--shortstat` line.
+pub fn parse_commits(text: str) -> Vec<nf.contracts.GitCommit> {
+    let out: Vec<nf.contracts.GitCommit> = []
+    for record in std.text.split(text, RECORD) {
+        let fields = std.text.split(record, "\0")
+        let sha = text_at(fields, 0)
+        if sha.len() == 0 { continue }
+        let rest: Vec<str> = []
+        for i in 8u64..fields.len() { rest.push(fields[i].clone()) }
+        let stat = std.text.join(rest, "\0")
+        let files_changed = number_before(stat, [" file changed", " files changed"])
+        let counted = files_changed is .Some(_)
+        let parents: Vec<str> = []
+        for parent in std.text.split(text_at(fields, 1), " ") {
+            if parent.len() > 0 { parents.push(parent.clone()) }
+        }
+        let refs: Vec<str> = []
+        for ref_name in std.text.split(text_at(fields, 5), ", ") {
+            let trimmed = nf.domain.js_trim(ref_name)
+            if trimmed.len() > 0 { refs.push(trimmed) }
+        }
+        out.push(nf.contracts.GitCommit {
+            sha,
+            parents,
+            author: text_at(fields, 2),
+            email: text_at(fields, 3),
+            date: text_at(fields, 4),
+            subject: text_at(fields, 6),
+            body: without_final_newlines(text_at(fields, 7)),
+            refs,
+            filesChanged: files_changed,
+            insertions: if counted { .Some(number_before(stat, [" insertion(+)", " insertions(+)"]) ?? 0) } else { .None },
+            deletions: if counted { .Some(number_before(stat, [" deletion(-)", " deletions(-)"]) ?? 0) } else { .None },
+        })
+    }
+    out
+}

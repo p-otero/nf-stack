@@ -1,0 +1,20 @@
+/// Read-only sources of nf: git, T3, Pi, prices, the policy file and the configuration files.
+Package {
+    name: "nf.sources"
+    src: "."
+    caps: [.Env, .Fs, .Clock, .Net, .Process, .Random, .Scheduler, .Stdio]
+    ffi: Ffi { symbols: [] }
+    deps: [
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "yaml", source: .Blood, caps: [] }
+        Dep { name: "sql", source: .Blood, caps: [.Clock] }
+        Dep { name: "nf.sqlite", source: .Path { path: "../sqlite" }, allow_ffi: true, caps: [.Clock] }
+        Dep { name: "nf.store", source: .Path { path: "../store" }, allow_ffi: true, caps: [.Clock, .Fs, .Random, .Stdio] }
+        Dep { name: "nf.contracts", source: .Path { path: "../contracts" }, caps: [] }
+        Dep { name: "nf.domain", source: .Path { path: "../domain" }, caps: [] }
+    ]
+    batches: [
+        Batch { name: "nf.sources", include: ["blood/sources/*.blood"], exclude: ["blood/sources/*_tests.blood"] }
+        Batch { name: "tests", marks: [.Test, .Leaf], include: ["blood/sources/*_tests.blood"] }
+    ]
+}

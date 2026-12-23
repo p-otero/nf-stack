@@ -1,0 +1,81 @@
+namespace nf.sources
+
+test "status fields read the branch, its distance and every changed path" {
+    let status = parse_status("# branch.oid abc\0# branch.head feat/a b\0# branch.upstream origin/x\0# branch.ab +2 -1\01 M. N... 1 1 1 a b c.txt\02 R. N... 1 1 1 a b R100 new.txt\0old.txt\0? ñ.txt\0! skipped\0")
+    assert status.head == .Some("abc")
+    assert status.branch == .Some("feat/a b")
+    assert (status.ahead, status.behind) == (.Some(2i64), .Some(1i64))
+    assert status.uncommitted == 3
+    assert status.untracked == ["ñ.txt"]
+    let fresh = parse_status("# branch.oid (initial)\0# branch.head (detached)\0")
+    assert fresh == GitStatus {}
+}
+
+test "name-status and numstat keep renames, binary files and unknown letters" {
+    let files = parse_name_status("M\0a\0R090\0old\0new\0X\0odd\0")
+    assert files.len() == 3
+    assert files[1] == NamedStatus { path: "new", status: .Renamed, from: .Some("old") }
+    assert files[2].status is .Unknown
+    let stats = parse_num_stat("1\t2\ta\0-\t-\tb.png\03\t0\t\0old\0new\0")
+    assert stats.lookup("a") == .Some(NumStat { additions: .Some(1), deletions: .Some(2) })
+    assert stats.lookup("b.png") == .Some(NumStat { additions: .None, deletions: .None })
+    assert stats.lookup("new") == .Some(NumStat { additions: .Some(3), deletions: .Some(0) })
+}
+
+test "a patch is cut at a file boundary" {
+    let one = "diff --git a/a b/a\n+x\n"
+    let two = "${one}diff --git a/b b/b\n+y\n"
+    assert cap_patch(two, false) == CappedPatch { patch: two.clone(), truncated: false }
+    assert cap_patch(two, true) == CappedPatch { patch: one, truncated: true }
+    assert cap_patch("", true) == CappedPatch { patch: "", truncated: true }
+    let many = ""
+    for i in 0u64..301 { many.push("diff --git a/$i b/$i\n") }
+    let cut = cap_patch(many, false)
+    assert cut.truncated
+    assert !cut.patch.contains("a/300 ")
+    assert cut.patch.contains("a/299 ")
+}
+
+test "commits keep their body and count nothing for a merge" {
+    let text = "\u{1e}aa\0p1 p2\0Ana\0ana@example.test\02026-01-01T00:00:00Z\0HEAD -> main, tag: v1\0Merge\0Body\n\nmore\n\n\0\n\u{1e}bb\0\0Ana\0ana@example.test\0d\0\0Root\0\0\n\n 2 files changed, 12 insertions(+)\n"
+    let commits = parse_commits(text)
+    assert commits.len() == 2
+    assert commits[0].parents == ["p1", "p2"]
+    assert commits[0].refs == ["HEAD -> main", "tag: v1"]
+    assert commits[0].body == "Body\n\nmore"
+    assert commits[0].filesChanged is .None
+    assert commits[0].insertions is .None
+    assert commits[1].parents == []
+    assert (commits[1].filesChanged, commits[1].insertions, commits[1].deletions) == (.Some(2i64), .Some(12i64), .Some(0i64))
+}
+
+test "worktrees keep their branch, lock and lost folder" {
+    let listed = parse_worktree_list("worktree C:/a b\nHEAD 11\nbranch refs/heads/main\n\nworktree C:/c\nHEAD 22\ndetached\nlocked kept\n\nworktree C:/d\nHEAD 33\nbranch refs/heads/x/y\nprunable gone\n")
+    assert listed.len() == 3
+    assert (listed[0].main, listed[1].main) == (true, false)
+    assert listed[1].branch is .None
+    assert listed[1].locked
+    assert listed[2].branch == .Some("x/y")
+    assert listed[2].prunable
+}
+
+test "knows which git versions have the ahead-behind atom" {
+    assert !git_supports_ahead_behind("git version 2.40.1")
+    assert git_supports_ahead_behind("git version 2.41.0")
+    assert git_supports_ahead_behind("git version 2.52.0.windows.1")
+    assert git_supports_ahead_behind("git version 3.0")
+    assert !git_supports_ahead_behind("")
+    assert parse_version(">=24.13") == Version { major: 24, minor: 13, patch: 0 }
+}
+
+test "unpushed commits come from git's own distance" {
+    assert unpushed_of("") == .Some(0i64)
+    assert unpushed_of("ahead 3, behind 1") == .Some(3i64)
+    assert unpushed_of("behind 4") == .Some(0i64)
+    assert unpushed_of("gone") is .None
+}
+
+test "refs that could be options, ranges or paths are refused" {
+    for name in ["", "-x", "a..b", "a b", "a:b", "a\\b", "a?", "a*", "a[0]", "a\u{85}b"] { assert !valid_ref(name) }
+    for name in ["main", "HEAD~2^1", "feat/ñ", "v1.0.0"] { assert valid_ref(name) }
+}

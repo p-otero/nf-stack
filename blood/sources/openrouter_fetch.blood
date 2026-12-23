@@ -1,0 +1,25 @@
+namespace nf.sources
+
+/// The words of `fetch` in Node: an answer with a bad status names it, anything else only that it failed.
+priv fn fetch_words(e: http.ClientError) -> str {
+    match e {
+        .Response { status, .. } => "HTTP $status",
+        .Request { .. } => "fetch failed",
+    }
+}
+
+priv fn models_text(request: http.ClientRequest) -> str needs { http.Client } fails { http.ClientError } {
+    http.execute_with_redirects(request, http.RedirectConfig {})?.filter_status_ok()?.text()?
+}
+
+priv fn fetch_models(fetched_at_ms: i64) -> OpenRouterCatalog needs { http.Client } fails { nf.contracts.NfError } {
+    let named: Option<http.ClientRequest> = try http.ClientRequest.get(OPENROUTER_MODELS_URL).with_header("accept", "application/json")
+    let .Some(request) = named else { fail refresh_failed("fetch failed") }
+    let text = try { models_text(request)? } catch { e => fail refresh_failed(fetch_words(e)) }
+    parse_openrouter_models(text, fetched_at_ms)?
+}
+
+/// `GET /api/v1/models`: public, unauthenticated, and carrying nothing about this machine.
+pub layer OpenRouter.Https: OpenRouter needs { http.Client } {
+    fn models(fetched_at_ms: i64) -> OpenRouterCatalog fails { nf.contracts.NfError } { fetch_models(fetched_at_ms)? }
+}

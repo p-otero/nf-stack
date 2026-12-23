@@ -1,0 +1,116 @@
+namespace nf.sources
+
+priv const BRANCH_COMMIT_LIMIT: u64 = 200
+
+/// Where a task's code is, as its latest writing attempt recorded it.
+@derive(Eq, Show)
+pub struct TaskCheckout {
+    pub task: str,
+    pub attempt: str,
+    pub workspace_root: str,
+    /// The branch the attempt recorded, else the one its worktree has checked out.
+    pub branch: Option<str>,
+    /// The repository folder, the primary checkout.
+    pub repo: str,
+    /// The attempt's worktree when it still exists.
+    pub worktree: Option<str>,
+}
+
+/// `pullRequest` is left for the caller, who finds it from `remote_url` and the branch name.
+@derive(Eq, Show)
+pub struct TaskBranchFacts {
+    pub branch: nf.contracts.TaskBranch,
+    pub remote_url: Option<str>,
+}
+
+priv struct BranchTracking {
+    priv upstream: Option<str> = .None,
+    priv upstream_sha: Option<str> = .None,
+    priv remote: Option<str> = .None,
+}
+
+/// A local branch's upstream, read by its full ref so the name never reaches git as a revision.
+priv fn branch_tracking(repo: str, ref_name: str) -> BranchTracking needs { Git } {
+    let format = "--format=%(refname)%00%(upstream)%00%(upstream:short)%00%(upstream:remotename)%00%(upstream:track,nobracket)"
+    let text = Git.text_or_none(repo, ["for-each-ref", format, ref_name.clone()]) ?? ""
+    for line in std.text.split(text, "\n") {
+        let fields = std.text.split(line, "\0")
+        if text_at(fields, 0) != ref_name { continue }
+        let upstream_ref = text_at(fields, 1)
+        let sha: Option<str> = if upstream_ref.len() > 0 && text_at(fields, 4) != "gone" { commit_of(repo, upstream_ref) } else { .None }
+        return BranchTracking {
+            upstream: if sha is .Some(_) { .Some(text_at(fields, 2)) } else { .None },
+            upstream_sha: sha,
+            remote: some_text(text_at(fields, 3)),
+        }
+    }
+    BranchTracking {}
+}
+
+priv fn unpushed_text(repo: str, head: str, tracking: BranchTracking, base: Option<BaseBranch>) -> Option<str> needs { Git } {
+    if tracking.upstream_sha is .Some(sha) { return list_commits(repo, head, [sha.clone()], .List) }
+    let exclude: Vec<str> = []
+    if base is .Some(branch) { exclude.push(branch.sha.clone()) }
+    list_commits(repo, head, exclude, .ListUnpublished)
+}
+
+priv fn branch_commits(repo: str, head: str, base: Option<BaseBranch>) -> Vec<nf.contracts.GitCommit> needs { Git } fails { nf.contracts.NfError } {
+    let args: Vec<str> = ["log", "--topo-order", "--shortstat", COMMIT_FORMAT, "--max-count=${BRANCH_COMMIT_LIMIT + 1}", "--end-of-options", sha_arg(head)]
+    if base is .Some(branch) { args.push("^${sha_arg(branch.sha)}") }
+    args.push("--")
+    parse_commits(git_text(repo, args)?)
+}
+
+/// The task's branch: its distance from the base and upstream, its commits and its worktree.
+/// None when neither the attempt nor its worktree names a branch.
+pub fn task_branch(checkout: TaskCheckout, configured_base: Option<str>) -> Option<TaskBranchFacts> needs { Git, std.sys.Fs } fails { nf.contracts.NfError } {
+    let repo = checkout.repo.clone()
+    let status: Option<GitStatus> = .None
+    if checkout.worktree is .Some(worktree) { status = .Some(read_status(worktree)?) }
+    let checked_out: Option<str> = match status { .Some(s) => s.branch.clone(), .None => .None }
+    let named = if checkout.branch is .Some(_) { checkout.branch.clone() } else { checked_out }
+    let .Some(name) = named else { return .None }
+    let ref_name = "refs/heads/$name"
+    let head = commit_of(repo, ref_name)
+    let base = default_branch(repo, configured_base)
+    let tracking = branch_tracking(repo, ref_name)
+    let distance: (Option<i64>, Option<i64>) = (.None, .None)
+    let listed: Option<str> = .None
+    let commits: Vec<nf.contracts.GitCommit> = []
+    if head is .Some(sha) {
+        if base is .Some(branch) { distance = left_right(repo, sha, branch.sha) }
+        listed = unpushed_text(repo, sha, tracking, base)
+        commits = branch_commits(repo, sha, base)?
+    }
+    let unpushed: Set<str> = Set.new()
+    for sha in std.text.split(listed ?? "", "\n") {
+        if sha.len() > 0 { let _ = unpushed.insert(sha.clone()) }
+    }
+    let known = listed is .Some(_)
+    let shown: Vec<nf.contracts.GitBranchCommit> = []
+    for i in 0..std.num.min(commits.len(), BRANCH_COMMIT_LIMIT) {
+        shown.push(nf.contracts.GitBranchCommit { commit: commits[i].clone(), pushed: known && !unpushed.contains(commits[i].sha) })
+    }
+    let remote = tracking.remote ?? "origin"
+    .Some(TaskBranchFacts {
+        branch: nf.contracts.TaskBranch {
+            task: checkout.task.clone(),
+            attempt: checkout.attempt.clone(),
+            repo: repo_id(checkout.workspace_root, repo),
+            repoPath: forward_slashes(repo),
+            name,
+            head,
+            base: match base { .Some(branch) => .Some(branch.name.clone()), .None => .None },
+            upstream: tracking.upstream.clone(),
+            ahead: distance.0,
+            behind: distance.1,
+            unpushed: if known { .Some(unpushed.len().to_i64()) } else { .None },
+            worktree: match checkout.worktree { .Some(path) => .Some(forward_slashes(path)), .None => .None },
+            uncommitted: match status { .Some(s) => .Some(s.uncommitted), .None => .None },
+            commits: shown,
+            commitsTruncated: commits.len() > BRANCH_COMMIT_LIMIT,
+            pullRequest: .None,
+        },
+        remote_url: Git.text_or_none(repo, ["config", "--get", "remote.$remote.url"]),
+    })
+}

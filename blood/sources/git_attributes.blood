@@ -1,0 +1,23 @@
+namespace nf.sources
+
+priv const PATH_BATCH: u64 = 100
+
+/// The changed paths `.gitattributes` marks `linguist-generated`, read by git's own rules.
+pub fn generated_paths(root: str, paths: Vec<str>) -> Set<str> needs { Git } {
+    let generated: Set<str> = Set.new()
+    let at: u64 = 0
+    while at < paths.len() {
+        let to = std.num.min(at + PATH_BATCH, paths.len())
+        let args: Vec<str> = ["check-attr", "-z", "linguist-generated", "--"]
+        for i in at..to { args.push(paths[i].clone()) }
+        let fields = nul_fields(Git.text_or_none(root, args) ?? "")
+        let field: u64 = 0
+        while field + 2 < fields.len() {
+            let value = fields[field + 2].clone()
+            if value != "unspecified" && value != "unset" { let _ = generated.insert(fields[field].clone()) }
+            field += 3
+        }
+        at = to
+    }
+    generated
+}

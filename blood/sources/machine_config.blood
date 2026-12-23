@@ -1,0 +1,49 @@
+namespace nf.sources
+
+/// The schedule's default between two telemetry syncs.
+pub const DEFAULT_SYNC_INTERVAL_MINUTES: i64 = 10
+
+@derive(Copy, Eq, Show)
+pub struct ResolvedMachineConfig {
+    /// Milliseconds between two scheduled syncs; none when the schedule is off.
+    pub sync_interval_ms: Option<i64> = .Some(600_000),
+    /// `serve.autoStart` as written; none when the file does not say.
+    pub serve_auto_start: Option<bool> = .None,
+}
+
+/// `$NF_HOME/config.yaml`, the machine's own settings.
+pub fn machine_config_file(home: str) -> str { child(home, "config.yaml") }
+
+priv fn invalid_machine(source: str, issues: Vec<str>) -> nf.contracts.NfError { invalid_file("invalid_machine_config", "machine config $source", issues) }
+
+priv fn machine_issues(document: std.json.Value, config: nf.contracts.MachineConfig) -> Vec<str> {
+    let issues = unknown_keys(.Some(document.clone()), nf.contracts.machine_config_keys(), "")
+    add_lines(mut issues, unknown_keys(nf.domain.object_field(document, "sync"), nf.contracts.sync_config_keys(), "sync."))
+    add_lines(mut issues, unknown_keys(nf.domain.object_field(document, "serve"), nf.contracts.serve_config_keys(), "serve."))
+    if config.sync is .Some(sync) && (sync.intervalMinutes ?? 0) < 0 { issues.push("sync.intervalMinutes: must not be negative") }
+    issues
+}
+
+/// Parse and validate the machine config; every problem is a `path: message` line.
+pub fn parse_machine_config(text: str, source: str) -> ResolvedMachineConfig fails { nf.contracts.NfError } {
+    let read = try { parse_yaml(text)? } catch { e => fail invalid_machine(source, ["yaml: ${e.reason}"]) }
+    let document = if read.is_null() { std.json.object().finish() } else { read }
+    let config: nf.contracts.MachineConfig = try { nf.contracts.decode_value(nf.contracts.MachineConfig.shape(), document)? } catch {
+        e => fail invalid_machine(source, [e.line("")])
+    }
+    let issues = machine_issues(document, config)
+    if issues.len() > 0 { fail invalid_machine(source, issues) }
+    let minutes = DEFAULT_SYNC_INTERVAL_MINUTES
+    if config.sync is .Some(sync) { minutes = sync.intervalMinutes ?? minutes }
+    let auto_start: Option<bool> = .None
+    if config.serve is .Some(serve) { auto_start = serve.autoStart }
+    ResolvedMachineConfig { sync_interval_ms: if minutes == 0 { .None } else { .Some(minutes * 60_000) }, serve_auto_start: auto_start }
+}
+
+/// The machine's config file, or the defaults when it does not exist.
+pub fn load_machine_config(home: str) -> ResolvedMachineConfig needs { std.sys.Fs } fails { nf.contracts.NfError } {
+    let file = machine_config_file(home)
+    if !path_exists(file) { return ResolvedMachineConfig {} }
+    let text = try { read_file(file)? } catch { e => fail invalid_machine(file, ["cannot be read: ${read_failure(e, file)}"]) }
+    parse_machine_config(text, file)?
+}

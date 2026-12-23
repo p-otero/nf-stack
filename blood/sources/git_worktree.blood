@@ -1,0 +1,136 @@
+namespace nf.sources
+
+priv const UNTRACKED_LIMIT: u64 = 2_000
+priv const UNTRACKED_BATCH: u64 = 8
+
+priv fn short_branch(ref_name: str) -> str {
+    if ref_name.starts_with("refs/heads/") { ref_name[11..].clone() } else { ref_name.clone() }
+}
+
+/// `git worktree list --porcelain`: one block per checkout, the repository's own first.
+pub fn parse_worktree_list(text: str) -> Vec<nf.contracts.GitWorktreeEntry> {
+    let entries: Vec<nf.contracts.GitWorktreeEntry> = []
+    let open = false
+    for line in std.text.split(text, "\n") {
+        if line.len() == 0 {
+            open = false
+        } else if line.starts_with("worktree ") {
+            entries.push(nf.contracts.GitWorktreeEntry {
+                path: line[9..].clone(),
+                branch: .None,
+                head: .None,
+                main: entries.len() == 0,
+                locked: false,
+                prunable: false,
+            })
+            open = true
+        } else if open {
+            let last = entries.len() - 1
+            if line.starts_with("HEAD ") {
+                entries[last].head = .Some(line[5..].clone())
+            } else if line.starts_with("branch ") {
+                entries[last].branch = .Some(short_branch(line[7..].clone()))
+            } else if line == "locked" || line.starts_with("locked ") {
+                entries[last].locked = true
+            } else if line == "prunable" || line.starts_with("prunable ") {
+                entries[last].prunable = true
+            }
+        }
+    }
+    entries
+}
+
+/// Every checkout of the repository: its own, and the worktrees linked to it.
+pub fn list_worktrees(repo: str) -> Vec<nf.contracts.GitWorktreeEntry> needs { Git } fails { nf.contracts.NfError } {
+    parse_worktree_list(git_text(repo, ["worktree", "list", "--porcelain"])?)
+}
+
+/// The checkout a `worktree` parameter names: the repository itself when none is asked for, else one
+/// of its worktrees; a path that is not one of them is refused rather than read.
+pub fn worktree_at(repo: str, requested: Option<str>) -> str needs { Git, std.sys.Fs } fails { nf.contracts.NfError } {
+    let .Some(asked) = requested else { return repo.clone() }
+    let key = path_key(asked)
+    for entry in list_worktrees(repo)? {
+        if path_key(entry.path) == key { return entry.path.clone() }
+    }
+    fail nf_error("invalid_value", "'$asked' is not a worktree of this repository")
+}
+
+priv fn added_file(path: str, stat: NumStat) -> nf.contracts.GitFileChange {
+    nf.contracts.GitFileChange { path: path.clone(), status: .Added, from: .None, additions: stat.additions, deletions: stat.deletions }
+}
+
+priv fn counts_of(patch: str) -> NumStat {
+    if patch.contains("\nBinary files ") { return NumStat { additions: .None, deletions: .None } }
+    let additions: i64 = 0
+    if std.text.find_sub_in(patch, 0, patch.len(), "\n@@ ") is .Some(hunks) {
+        let shown: str = patch[hunks + 1..].clone()
+        for line in std.text.split(shown, "\n") {
+            if line.starts_with("+") { additions += 1 }
+        }
+    }
+    NumStat { additions: .Some(additions), deletions: .Some(0) }
+}
+
+/// `git diff --no-index` of an untracked file against nothing: an added file, its contents and
+/// git's own binary and no-newline markers. A file that vanished after git listed it reads as none.
+priv fn untracked_patch(cwd: str, path: str) -> Option<GitOutput> needs { Git } {
+    let options = patch_options()
+    options.one_is_ok = true
+    try Git.read(cwd, diff_args(["diff"], ["--no-index", "--", "/dev/null", path.clone()]), options)
+}
+
+/// Untracked files as one change set of added files, bounded like every other patch.
+priv fn untracked_changes(cwd: str, paths: [str]) -> nf.contracts.GitChangeSet needs { Git, std.tasks.Tasks } {
+    let max_files = nf.contracts.GIT_PATCH_LIMIT_FILES.to_u64()
+    let max_bytes = nf.contracts.GIT_PATCH_LIMIT_BYTES.to_u64()
+    let files: Vec<nf.contracts.GitFileChange> = []
+    let joined = ""
+    let patches: u64 = 0
+    let capped = false
+    let at: u64 = 0
+    while at < paths.len() {
+        let to = std.num.min(at + UNTRACKED_BATCH, paths.len())
+        if capped || patches >= max_files || joined.len() >= max_bytes {
+            capped = true
+            for path in paths[at..to] { files.push(added_file(path, NumStat { additions: .None, deletions: .None })) }
+            at = to
+            continue
+        }
+        let read = std.tasks.par_map(paths[at..to], { path => untracked_patch(cwd, path) })
+        for i in 0..read.len() {
+            let stat = NumStat { additions: .None, deletions: .None }
+            if read[i] is .Some(output) {
+                if output.cut || capped || patches >= max_files || joined.len() >= max_bytes {
+                    capped = true
+                } else {
+                    joined.push(output.stdout)
+                    patches += 1
+                    stat = counts_of(output.stdout)
+                }
+            }
+            files.push(added_file(paths[at + i], stat))
+        }
+        at = to
+    }
+    let cut = cap_patch(joined, capped)
+    nf.contracts.GitChangeSet { files, patch: cut.patch.clone(), truncated: cut.truncated }
+}
+
+/// The checkout's staged, unstaged and untracked changes; nothing is staged or written.
+pub fn worktree_changes(repo: str, path: str) -> nf.contracts.GitWorktree needs { Git, std.tasks.Tasks } fails { nf.contracts.NfError } {
+    let status = read_status(path)?
+    let staged = change_set(path, ["diff", "--cached"])?
+    let unstaged = change_set(path, ["diff"])?
+    let shown = std.num.min(status.untracked.len(), UNTRACKED_LIMIT)
+    nf.contracts.GitWorktree {
+        repo: repo.clone(),
+        path: forward_slashes(path),
+        branch: status.branch.clone(),
+        head: status.head.clone(),
+        staged,
+        unstaged,
+        untracked: untracked_changes(path, status.untracked.view_of()[0..shown]),
+        untrackedTruncated: status.untracked.len() > UNTRACKED_LIMIT,
+    }
+}

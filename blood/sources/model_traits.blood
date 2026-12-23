@@ -1,0 +1,130 @@
+namespace nf.sources
+
+/// One profile a model suits: `rank` (lower is better) and the options to route it with.
+@derive(std.Json, Eq, Show)
+pub struct TraitFit {
+    pub rank: i64,
+    @std.Json(omit_empty: true) pub options: Option<Map<str, nf.contracts.OptionScalar>> = .None,
+    @std.Json(omit_empty: true) pub max: Option<Map<str, nf.contracts.OptionScalar>> = .None,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ModelTrait {
+    /// Glob over the catalog model id (`*` matches any run); the first matching entry wins.
+    pub pattern: str,
+    pub family: str,
+    /// The model's id in OpenRouter's public catalog, for prices LiteLLM does not carry.
+    @std.Json(omit_empty: true) pub openrouter: Option<str> = .None,
+    pub reasoning: bool,
+    pub reasoning_options: Vec<str>,
+    pub context_window: Option<i64>,
+    pub profiles: Map<str, TraitFit>,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ModelTraits {
+    pub version: i64,
+    pub profiles: Vec<str>,
+    /// Candidates a proposal tops a profile up to; existing candidates are never removed.
+    pub limit: i64,
+    pub models: Vec<ModelTrait>,
+}
+
+priv fn options_shape() -> nf.contracts.Shape {
+    .OneOf([.Record([.OneOf([.Text, .Flag, .Number])]), .Undefined])
+}
+
+priv fn traits_shape() -> nf.contracts.Shape {
+    let fit: nf.contracts.Shape = .Fields([
+        nf.contracts.required("rank", .Int),
+        nf.contracts.optional("options", options_shape()),
+        nf.contracts.optional("max", options_shape()),
+    ])
+    let model: nf.contracts.Shape = .Fields([
+        nf.contracts.required("pattern", .Text),
+        nf.contracts.required("family", .Text),
+        nf.contracts.optional("openrouter", .OneOf([.Text, .Undefined])),
+        nf.contracts.required("reasoning", .Flag),
+        nf.contracts.required("reasoning_options", .List([.Text])),
+        nf.contracts.required("context_window", .OneOf([.Int, .Null])),
+        nf.contracts.required("profiles", .Record([fit])),
+    ])
+    .Fields([
+        nf.contracts.required("version", .LiteralNumber(1)),
+        nf.contracts.required("profiles", .List([.Text])),
+        nf.contracts.required("limit", .Int),
+        nf.contracts.required("models", .List([model])),
+    ])
+}
+
+priv fn invalid_traits(file: str, issues: Vec<str>) -> nf.contracts.NfError { invalid_file("invalid_traits", "model traits $file", issues) }
+
+priv fn option_names(fit: TraitFit) -> Vec<str> {
+    let out: Vec<str> = []
+    for given in [fit.options.clone(), fit.max.clone()] {
+        let .Some(options) = given else { continue }
+        for (id, _) in options.entries() { out.push(id.clone()) }
+    }
+    out
+}
+
+priv fn fit_issues(at: str, trait_: ModelTrait, profiles: Vec<str>) -> Vec<str> {
+    let issues: Vec<str> = []
+    for (name, fit) in trait_.profiles.entries() {
+        if !profiles.contains(name) { issues.push("$at.profiles.$name: not a declared profile") }
+        if fit.rank < 1 { issues.push("$at.profiles.$name.rank: must be 1 or more") }
+        for id in option_names(fit) {
+            if !trait_.reasoning_options.contains(id) { issues.push("$at.profiles.$name: option '$id' is not in reasoning_options") }
+        }
+    }
+    issues
+}
+
+/// Rules the shape cannot express: known profiles, positive ranks, declared option names.
+priv fn trait_issues(traits: ModelTraits) -> Vec<str> {
+    let issues: Vec<str> = []
+    if unique(traits.profiles).len() != traits.profiles.len() { issues.push("profiles: duplicate profile name") }
+    if traits.limit < 1 { issues.push("limit: must be 1 or more") }
+    for index in 0..traits.models.len() {
+        let trait_ = traits.models[index]
+        let at = "models[$index]"
+        if nf.domain.js_trim(trait_.pattern).len() == 0 { issues.push("$at.pattern: must not be empty") }
+        if trait_.openrouter is .Some(id) && id.contains(":batch") { issues.push("$at.openrouter: must not name a batch variant") }
+        add_lines(mut issues, fit_issues(at, trait_, traits.profiles))
+    }
+    issues
+}
+
+/// Whether `text` is `pattern`, where `*` stands for any run of characters; case is ignored.
+priv fn wildcard_matches(pattern: str, text: str) -> bool {
+    let parts = std.text.split(nf.domain.js_lower(pattern), "*")
+    let left = nf.domain.js_lower(text)
+    let last = parts.len() - 1
+    if last == 0 { return left == parts[0] }
+    if !left.starts_with(parts[0]) { return false }
+    left = left[parts[0].len()..].clone()
+    for i in 1..last {
+        let at = left.find(parts[i]) ?? return false
+        left = left[at + parts[i].len()..].clone()
+    }
+    left.ends_with(parts[last])
+}
+
+/// The first traits entry whose pattern matches `model`, or none when the model is unclassified.
+pub fn match_trait(traits: ModelTraits, model: str) -> Option<ModelTrait> {
+    traits.models.find { it => wildcard_matches(it.pattern, model) }
+}
+
+/// Validates a traits table; a broken one is a rejection, never a default.
+pub fn parse_model_traits(text: str, file: str) -> ModelTraits fails { nf.contracts.NfError } {
+    let document = try { parse_yaml(text)? } catch { e => fail invalid_traits(file, ["yaml: ${e.reason}"]) }
+    let traits: ModelTraits = try { nf.contracts.decode_value(traits_shape(), document)? } catch { e => fail invalid_traits(file, [e.line("")]) }
+    let issues = trait_issues(traits)
+    if issues.len() > 0 { fail invalid_traits(file, issues) }
+    traits
+}
+
+pub fn load_model_traits(file: str) -> ModelTraits needs { std.sys.Fs } fails { nf.contracts.NfError } {
+    let text = try { read_file(file)? } catch { _ => fail invalid_traits(file, ["file cannot be read"]) }
+    parse_model_traits(text, file)?
+}

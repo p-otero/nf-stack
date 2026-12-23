@@ -1,0 +1,73 @@
+namespace nf.sources
+
+@derive(Eq, Show)
+pub struct GitStatus {
+    /// None before the first commit.
+    pub head: Option<str> = .None,
+    /// None on a detached HEAD.
+    pub branch: Option<str> = .None,
+    pub upstream: Option<str> = .None,
+    /// None without an upstream, or when the upstream ref is gone.
+    pub ahead: Option<i64> = .None,
+    pub behind: Option<i64> = .None,
+    /// Changed, conflicted and untracked paths.
+    pub uncommitted: i64 = 0,
+    pub untracked: Vec<str> = [],
+}
+
+priv fn named(value: str, absent: str) -> Option<str> {
+    if value == absent { .None } else { .Some(value.clone()) }
+}
+
+/// `+2 -1`, or none.
+priv fn ahead_behind_field(value: str) -> Option<(i64, i64)> {
+    let parts = std.text.split(value, " ")
+    if parts.len() != 2 || !parts[0].starts_with("+") || !parts[1].starts_with("-") { return .None }
+    let (ahead, behind) = (parts[0][1..].clone(), parts[1][1..].clone())
+    if !is_digits(ahead) || !is_digits(behind) { return .None }
+    .Some((leading_int(ahead) ?? 0, leading_int(behind) ?? 0))
+}
+
+priv fn read_header_line(mut status: GitStatus, field: str) {
+    let parts = std.text.split(field, " ")
+    let key = text_at(parts, 1)
+    let from = key.len() + 3
+    let value = if from <= field.len() { field[from..].clone() } else { "" }
+    if key == "branch.oid" {
+        status.head = named(value, "(initial)")
+    } else if key == "branch.head" {
+        status.branch = named(value, "(detached)")
+    } else if key == "branch.upstream" {
+        status.upstream = .Some(value)
+    } else if key == "branch.ab" {
+        if ahead_behind_field(value) is .Some(counts) {
+            status.ahead = .Some(counts.0)
+            status.behind = .Some(counts.1)
+        }
+    }
+}
+
+/// `git status --porcelain=v2 --branch -z`.
+pub fn parse_status(text: str) -> GitStatus {
+    let status = GitStatus {}
+    let fields = nul_fields(text)
+    let at: u64 = 0
+    while at < fields.len() {
+        let field = fields[at].clone()
+        at += 1
+        if field.starts_with("# ") {
+            read_header_line(mut status, field)
+            continue
+        }
+        if field.starts_with("!") { continue }
+        status.uncommitted += 1
+        if field.starts_with("?") { status.untracked.push(if field.len() > 2 { field[2..].clone() } else { "" }) }
+        if field.starts_with("2") { at += 1 }
+    }
+    status
+}
+
+pub fn read_status(cwd: str) -> GitStatus needs { Git } fails { nf.contracts.NfError } {
+    let output = Git.read(cwd, ["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all"], GitReadOptions {})?
+    parse_status(output.stdout)
+}

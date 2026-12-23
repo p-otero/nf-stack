@@ -1,0 +1,92 @@
+namespace nf.sources
+
+/// The aliases one document may follow, so that a small file cannot unfold into a huge one.
+priv const ALIAS_BUDGET: u64 = 10_000
+
+priv struct BadYaml {
+    priv reason: str,
+}
+
+/// YAML text as the value JavaScript would hold, or the first line of what is wrong with it.
+priv fn parse_yaml(text: str) -> std.json.Value fails { BadYaml } {
+    let options = yaml.Options { allow_duplicate_keys: false, validate_aliases: true }
+    let source = if text.starts_with("\u{feff}") { text[3..].clone() } else { text.clone() }
+    let doc = try { yaml.parse_with(source, options)? } catch {
+        e => fail BadYaml { reason: "${e.msg} at line ${e.line}, column ${e.col}:" }
+    }
+    let .Some(root) = doc.root_id() else { return .Null }
+    let budget = ALIAS_BUDGET
+    let value = yaml_node(doc, root, mut budget)?
+    nf.contracts.parse_json(std.json.encode(value)) ?? .Null
+}
+
+priv fn yaml_node(doc: yaml.Doc, given: yaml.NodeId, mut budget: u64) -> std.json.Value fails { BadYaml } {
+    let .Some(id) = doc.resolve_with_budget(given, mut budget) else { fail BadYaml { reason: "Excessive alias count indicates a resource exhaustion attack" } }
+    match doc.kind(id) {
+        .Map => {
+            let out = std.json.object()
+            let next = doc.first_child(id)
+            while next is .Some(key) {
+                let .Some(item) = doc.next_child(id, key) else { break }
+                out.push(key_text(yaml_node(doc, key, mut budget)?), yaml_node(doc, item, mut budget)?)
+                next = doc.next_child(id, item)
+            }
+            out.finish()
+        }
+        .Seq => {
+            let items: Vec<std.json.Value> = []
+            let next = doc.first_child(id)
+            while next is .Some(item) {
+                items.push(yaml_node(doc, item, mut budget)?)
+                next = doc.next_child(id, item)
+            }
+            std.json.Value.List { items: items.items }
+        }
+        _ => yaml_scalar(doc, id),
+    }
+}
+
+priv fn yaml_scalar(doc: yaml.Doc, id: yaml.NodeId) -> std.json.Value {
+    if doc.is_null(id) { return .Null }
+    if doc.as_bool(id) is .Some(flag) { return .Bool { value: flag } }
+    if yaml_number(doc, id) is .Some(n) { return .Number { value: std.json.Number { text: nf.contracts.number_text(n) } } }
+    .Str { value: doc.as_str(id) ?? "" }
+}
+
+/// `as_f64` leaves out `0x10` and `0o17`.
+priv fn yaml_number(doc: yaml.Doc, id: yaml.NodeId) -> Option<f64> {
+    if doc.as_u64(id) is .Some(n) { return .Some(n.to_f64()) }
+    doc.as_f64(id)
+}
+
+/// A map key as a property name.
+priv fn key_text(key: std.json.Value) -> str {
+    match key {
+        .Null => "",
+        .Str { value } => value.clone(),
+        _ => std.json.encode(key),
+    }
+}
+
+/// The keys of an object, in order.
+priv fn value_keys(value: std.json.Value) -> Vec<str> {
+    let .Object { keys, .. } = value else { return [] }
+    let out: Vec<str> = []
+    for i in 0..keys.len() { out.push(keys[i].clone()) }
+    out
+}
+
+/// `path: message` lines under a heading, the shape of every rejected file.
+priv fn invalid_file(code: str, what: str, issues: Vec<str>) -> nf.contracts.NfError {
+    nf_error(code, "invalid $what:\n  ${std.text.join(issues, "\n  ")}")
+}
+
+/// `prefix` names the section, as in `sync.`.
+priv fn unknown_keys(value: Option<std.json.Value>, known: Vec<str>, prefix: str) -> Vec<str> {
+    let .Some(section) = value else { return [] }
+    let out: Vec<str> = []
+    for key in value_keys(section) {
+        if !known.contains(key) { out.push("$prefix$key: unknown key (one of ${std.text.join(known, "|")})") }
+    }
+    out
+}

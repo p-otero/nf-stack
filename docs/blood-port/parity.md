@@ -73,8 +73,8 @@ ejecutarlo aquí.
 | 5 | No hay equivalente a `Intl` ni a `localeCompare` en lo revisado | Fechas, plurales y orden alfabético | En el navegador, `Intl` a través del cargador. En la CLI, reglas propias | Leído |
 | 6 | `pkg/syntax` no es lezer | Los colores del código pueden cambiar en los diffs | Usar `pkg/syntax` y enseñar las diferencias | Leído |
 | 7 | `pkg/image` no aplica la rotación EXIF, y su JPEG no sale igual byte a byte que el de `sharp` | Miniaturas de las capturas | Leer la orientación aparte y aceptar igualdad visual, no de bytes | Leído |
-| 8 | TLS en alfa temprana y sin auditar, según Blood | Precios de OpenRouter, que se piden por HTTPS | Usarlo solo para ese catálogo público. Nunca con credenciales | Leído |
-| 9 | `pkg/yaml` descarta los comentarios al leer (`pkg/yaml/parse/state.blood:135`) | `nf policy apply` conserva los de `policy.yaml` | Editar el texto por tramos y usar `pkg/yaml` solo para leer | Leído |
+| 8 | TLS en alfa temprana y sin auditar, según Blood. Solo TLS 1.3, IPv4 y respuestas de hasta 8 MiB | Precios de OpenRouter, que se piden por HTTPS | Usarlo solo para ese catálogo público. Nunca con credenciales | Probado: verifica el certificado y lee los 394 modelos |
+| 9 | `pkg/yaml` descarta los comentarios y no da la posición de cada nodo (`pkg/yaml/parse/state.blood:135`) | `nf policy apply` conserva los de `policy.yaml` | `yaml_spans.blood` edita el texto por tramos. Un fichero que no se puede editar sin riesgo da `policy_not_editable` y no se toca | Probado |
 | 10 | Un `package.lock` escrito en Windows se rechaza en Linux ([#633](https://github.com/anomalyco/blood/issues/633)) | CI en Linux | Generarlo en Linux | Leído |
 | 11 | Desde una ruta de carpeta larga, `blood build` y `blood test` fallan en Windows con `emit: I/O errno 2` | Tests y compilación en carpetas profundas | Trabajar desde una ruta corta. [#142](https://github.com/anomalyco/blood/issues/142) figura como cerrado después de la 0.0.19 | Probado |
 | 12 | Un paquete que solo pasa una capa con FFI de otro debe declarar también `ffi` | `nf.store` lo declara con la lista de símbolos vacía | Ninguna. No enlaza nada | Probado |
@@ -93,6 +93,7 @@ ejecutarlo aquí.
 | 25 | En Windows, `pkg/ui` no informa del tema claro u oscuro del sistema | «System» siempre sale claro en la ventana nativa | Leer el ajuste de Windows por FFI | Probado |
 | 26 | `pkg/ui` solo carga fuentes nativas desde un fichero | El ejecutable necesita sus fuentes al lado, o escribirlas en una carpeta al arrancar | Por decidir | Probado |
 | 27 | El efecto de cristal solo existe en macOS | La opción «Liquid» de Appearance no está | Quitarla en Windows y en el navegador | Leído |
+| 28 | `Fs.symlink` no funciona en Windows (`std/os/fd/paths.blood:150`) | `nf skills link` | Crear las uniones con `cmd /c mklink /J` | Probado |
 
 Dos puntos no son huecos de Blood, pero cambian con un binario nativo:
 
@@ -100,6 +101,19 @@ Dos puntos no son huecos de Blood, pero cambian con un binario nativo:
 - **Convivencia:** el servidor TS y el de Blood comparten `server.json` y comparan versiones. Uno de Blood con
   versión igual o menor reutilizaría el antiguo en vez de sustituirlo ([parity/server.md](parity/server.md), 1.9).
   La primera versión publicada en Blood tiene que llevar un número mayor que la última TS.
+
+## Comparaciones con la TS
+
+Las mismas preguntas a las dos versiones. Se ejecutan con Node, que es la referencia: con Bun cambia el texto
+de algún error del sistema. Las casillas de cada lista se marcan línea a línea al final, no por sección.
+
+| Parte | Programa | Iguales | Secciones que cubre en `integrations.md` |
+|---|---|---|---|
+| Git | `blood/sources/fixtures/compare-git.mjs` | 102 de 102 | 5.1 a 5.5 |
+| Sistema | `compare-system.mjs` | 186 de 186 | 6.1, 6.4, 6.5, 6.7 y 6.3 sin `serve` |
+| T3, Pi y precios | `compare-sources.mjs` | 1029 de 1029 | 1.1 a 1.5, 1.10, 2.4 y 2.6 |
+| Política | `compare-policy.mjs` | 1867 de 1867 | 4.1 a 4.5, sin los textos de la CLI |
+| Catálogo de OpenRouter | `compare-openrouter.mjs` | 5 de 5 | 2.6 |
 
 ## Tiempos
 
@@ -115,7 +129,7 @@ Hora local del 2026-12-23. La espera se cuenta aparte.
 | 1a. Motor del store: abrir, copiar y migrar | 06:20 | 06:38 | 18 min | Un subagente Opus. 26 de 27 casos iguales a la TS; el otro cambia el texto de un error |
 | 1b. Tipos y reglas | 06:20 | 06:54 | 34 min | Un subagente Opus, a la vez que 1a. Los tests comparan con respuestas grabadas de la TS |
 | 1c. Consultas del store | 07:00 | | | Un subagente Opus |
-| 1d. Git, T3, política y sistema | 07:00 | | | Un subagente Opus |
+| 1d. Git, T3, política y sistema | 06:57 | 08:14 | 77 min | Un subagente Opus. Falta lo que necesita `nf.db`: operaciones de política, bloqueos y sincronización del consumo |
 | 2a. Base de la CLI: argumentos, ayuda y textos | 07:05 | 07:43 | 38 min | Un subagente Opus. Los comandos que necesitan datos se conectan después |
 | 2b. Comandos con datos | | | | |
 | 3a. Servidor HTTP del tablero | 07:06 | 07:59 | 53 min | Un subagente Opus. Los datos del tablero se conectan después |

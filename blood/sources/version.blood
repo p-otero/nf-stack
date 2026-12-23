@@ -1,0 +1,39 @@
+namespace nf.sources
+
+@derive(Eq, Copy, Show)
+pub struct Version {
+    pub major: i64,
+    pub minor: i64,
+    pub patch: i64,
+}
+
+/// The numbers of `>=24.13` or `24.13.0`; zeros when the text has none.
+pub fn parse_version(text: str) -> Version {
+    let at: u64 = 0
+    while at < text.len() {
+        let major = digits_end(text, at)
+        if major == at {
+            at += 1
+            continue
+        }
+        if major < text.len() && text.byte(major) == '.' {
+            let minor = digits_end(text, major + 1)
+            if minor > major + 1 {
+                let patch = if minor < text.len() && text.byte(minor) == '.' { digits_end(text, minor + 1) } else { minor }
+                return Version {
+                    major: leading_int(text[at..major]) ?? 0,
+                    minor: leading_int(text[major + 1..minor]) ?? 0,
+                    patch: if patch > minor + 1 { leading_int(text[minor + 1..patch]) ?? 0 } else { 0 },
+                }
+            }
+        }
+        at = major
+    }
+    Version { major: 0, minor: 0, patch: 0 }
+}
+
+pub fn meets_minimum(found: Version, minimum: Version) -> bool {
+    if found.major != minimum.major { return found.major > minimum.major }
+    if found.minor != minimum.minor { return found.minor > minimum.minor }
+    found.patch >= minimum.patch
+}

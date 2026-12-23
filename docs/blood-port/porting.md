@@ -91,6 +91,15 @@ Comprobado con `blood 0.0.19` en Windows:
 - En Windows, quita del entorno las entradas que empiezan por `=` antes de `Command.env`.
 - `blood test --dev` compila más rápido. Úsalo mientras trabajas, desde una ruta corta.
 
+- Cortar un `str` en mitad de un carácter y desbordar un entero paran el programa. Compara bytes y resta los
+  tokens en `f64`.
+- Una llamada con punto no encuentra una `priv fn Tipo.método`: usa una función suelta.
+- `Clone` es automático y `@derive` va una sola vez por tipo.
+- Un `$` literal se escribe `$$`. Un bloque `sql"""` necesita un salto de línea tras abrirse.
+- `Vec` no tiene `.iter()`: `for x in mut xs`, o un índice.
+- Una lista literal guardada en un `let` y pasada como `Vec<T>` necesita su tipo escrito.
+- Los permisos para dependencias de una dependencia van solo en el `workspace.blood` raíz.
+
 ## Front
 
 - Se hace con `pkg/ui` (`ui.View`, `ui.kit`). La misma vista se abre en una ventana nativa y en el navegador con

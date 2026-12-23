@@ -1,0 +1,55 @@
+namespace nf.sources
+
+/// A message T3 recorded for a thread, and the run it belongs to.
+@derive(std.Json, Eq, Show)
+pub struct LandedMessage {
+    pub message_id: str,
+    pub run_id: Option<str>,
+}
+
+@derive(Eq, Show)
+pub struct LandedQuery {
+    pub thread_id: str,
+    /// The notice's text: T3 stores a message as it was sent, so the match is exact.
+    pub text: str,
+    /// A notice's own send cannot be older than the notice itself.
+    pub since: str,
+}
+
+@derive(sql.Row)
+priv struct MessageRow {
+    priv message_id: Cell,
+    priv run_id: Cell,
+    priv payload_json: Cell,
+}
+
+priv fn landed_row(query: LandedQuery) -> Option<LandedMessage> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    if !has_table("orchestration_v2_projection_messages")? { return .None }
+    let rows: Vec<MessageRow> = source_rows(sql"""
+        SELECT message_id, run_id, payload_json
+        FROM orchestration_v2_projection_messages
+        WHERE thread_id = ${query.thread_id} AND role = 'user' AND created_at >= ${query.since}
+        ORDER BY created_at, message_id
+    """)?
+    for row in rows {
+        let .Some(id) = row.message_id.text else { continue }
+        let .Some(payload) = object_of(row.payload_json) else { continue }
+        if nf.domain.text_field(payload, "text") is .Some(text) && text == query.text {
+            return .Some(LandedMessage { message_id: id.clone(), run_id: id_of(row.run_id) })
+        }
+    }
+    .None
+}
+
+/// The user message T3 projected for `query.thread_id` at or after `query.since` whose text is exactly
+/// the notice's: what an uncertain `t3 thread send` wrote when the request did reach the server.
+pub fn find_landed_message(file: str, query: LandedQuery) -> Option<LandedMessage> needs { std.sys.Fs, std.sys.Clock, nf.sqlite.Sys } fails { nf.contracts.NfError } {
+    read_source(file) {
+        try {
+            provide { nf.sqlite.Open(file, open_source()), Snapshot } { .Ok(landed_row(query)?) }
+        } catch {
+            nf.contracts.NfError { code, message } => .Err(nf_error(code, message)),
+            e => .Err(open_error(e)),
+        }
+    }?
+}

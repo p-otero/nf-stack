@@ -1,0 +1,227 @@
+namespace nf.sources
+
+priv const TREE_BYTES: u64 = 4_194_304
+priv const COMPARE_COMMIT_LIMIT: u64 = 300
+pub const LOG_PAGE_DEFAULT: i64 = 100
+priv const LOG_PAGE_MAX: i64 = 500
+priv const REF_LIMIT: u64 = 256
+
+priv fn count(text: Option<str>) -> Option<i64> {
+    let .Some(value) = text else { return .None }
+    leading_int(value)
+}
+
+priv fn is_ref_char(c: u32) -> bool {
+    let control = c < 32 || (c >= 127 && c < 160)
+    !control && !nf.domain.is_js_space(c) && c != ':' && c != '\\' && c != '?' && c != '*' && c != '[' && c != ']'
+}
+
+/// A ref, a sha or `HEAD`, with `~`/`^` suffixes; never an option, a range or a path.
+priv fn valid_ref(ref_name: str) -> bool {
+    if ref_name.len() == 0 || nf.domain.utf16_len(ref_name) > REF_LIMIT || ref_name.starts_with("-") || ref_name.contains("..") { return false }
+    for c in ref_name.chars() {
+        if !is_ref_char(c) { return false }
+    }
+    true
+}
+
+pub fn is_sha(text: str) -> bool {
+    if text.len() != 40 && text.len() != 64 { return false }
+    let raw: [u8] = text
+    for c in raw {
+        if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) { return false }
+    }
+    true
+}
+
+/// A ref name can read like an option (`refs/heads/--output=x` is a valid branch), so a name only
+/// ever reaches git here, after `--end-of-options`; every other command gets the resolved sha.
+pub fn commit_of(cwd: str, ref_name: str) -> Option<str> needs { Git } {
+    let .Some(sha) = Git.text_or_none(cwd, ["rev-parse", "--verify", "--quiet", "--end-of-options", "$ref_name^{commit}"]) else { return .None }
+    if is_sha(sha) { .Some(sha) } else { .None }
+}
+
+/// A revision for a git command line: a resolved sha only.
+priv fn sha_arg(value: str) -> str {
+    assert is_sha(value)
+    value.clone()
+}
+
+/// The commit a requested ref names, or a failure.
+pub fn resolve_commit(cwd: str, ref_name: str) -> str needs { Git } fails { nf.contracts.NfError } {
+    if !valid_ref(ref_name) { fail nf_error("invalid_value", "'$ref_name' is not a branch, tag or commit") }
+    commit_of(cwd, ref_name) ?? fail nf_error("not_found", "'$ref_name' is not a commit here")
+}
+
+@derive(Eq, Show)
+pub struct BaseBranch {
+    /// As shown: `main`, or `origin/main` when only the remote copy exists.
+    pub name: str,
+    pub sha: str,
+}
+
+/// The branch merges land on: the configured name, else `origin/HEAD`, else `main` or `master`;
+/// the local branch first, then its `origin/` copy.
+pub fn default_branch(cwd: str, configured: Option<str>) -> Option<BaseBranch> needs { Git } {
+    let remote_prefix = "refs/remotes/origin/"
+    let names: Vec<str> = []
+    if configured is .Some(name) { names.push(name.clone()) }
+    if Git.text_or_none(cwd, ["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"]) is .Some(head) {
+        if head.starts_with(remote_prefix) { names.push(head[remote_prefix.len()..].clone()) }
+    }
+    names.push("main")
+    names.push("master")
+    for name in names {
+        if !valid_ref(name) { continue }
+        if commit_of(cwd, "refs/heads/$name") is .Some(sha) { return .Some(BaseBranch { name: name.clone(), sha: sha.clone() }) }
+        if commit_of(cwd, "$remote_prefix$name") is .Some(sha) { return .Some(BaseBranch { name: "origin/$name", sha: sha.clone() }) }
+    }
+    .None
+}
+
+/// Commits only in `left` and only in `right`.
+pub fn left_right(cwd: str, left: str, right: str) -> (Option<i64>, Option<i64>) needs { Git } {
+    let range = "${sha_arg(left)}...${sha_arg(right)}"
+    let .Some(text) = Git.text_or_none(cwd, ["rev-list", "--left-right", "--count", "--end-of-options", range, "--"]) else { return (.None, .None) }
+    let words = std.text.split_whitespace(text)
+    (leading_int(text_at(words, 0)), leading_int(text_at(words, 1)))
+}
+
+@derive(Eq, Copy, Show)
+pub enum CommitListing {
+    Count,
+    List,
+    /// Listed, leaving out what any remote branch already has.
+    ListUnpublished,
+}
+
+/// Commits reachable from `include` and from none of `exclude`.
+pub fn list_commits(cwd: str, include: str, exclude: Vec<str>, listing: CommitListing) -> Option<str> needs { Git } {
+    let args: Vec<str> = ["rev-list"]
+    if listing is .Count { args.push("--count") }
+    if listing is .ListUnpublished {
+        for flag in ["--not", "--remotes", "--not"] { args.push(flag.clone()) }
+    }
+    args.push("--end-of-options")
+    args.push(sha_arg(include))
+    for sha in exclude { args.push("^${sha_arg(sha)}") }
+    args.push("--")
+    Git.text_or_none(cwd, args)
+}
+
+@derive(Eq, Show)
+pub struct LogQuery {
+    pub branch: Option<str>,
+    pub all: bool,
+    pub cursor: Option<str>,
+    pub limit: Option<str>,
+}
+
+priv fn page_number(text: str) -> Option<i64> {
+    if !is_digits(text) || text.len() > 9 { return .None }
+    leading_int(text)
+}
+
+/// The log's commits: one, or HEAD with every branch, remote branch and tag.
+priv fn log_revisions(cwd: str, query: LogQuery) -> Vec<str> needs { Git } fails { nf.contracts.NfError } {
+    if !query.all {
+        if query.branch is .Some(branch) { return [resolve_commit(cwd, branch)?] }
+    }
+    match commit_of(cwd, "HEAD") {
+        .Some(head) => [head.clone()],
+        .None => [],
+    }
+}
+
+/// One page of history in topological order; the cursor is the number of commits already read.
+pub fn commit_log(cwd: str, query: LogQuery) -> nf.contracts.GitLogPage needs { Git, std.tasks.Tasks } fails { nf.contracts.NfError } {
+    let skip: i64 = 0
+    if query.cursor is .Some(cursor) {
+        skip = page_number(cursor) ?? fail nf_error("invalid_value", "cursor '$cursor' is not one this log returned")
+    }
+    let limit = LOG_PAGE_DEFAULT
+    if query.limit is .Some(asked) { limit = page_number(asked) ?? 0 }
+    if limit < 1 || limit > LOG_PAGE_MAX { fail nf_error("invalid_value", "limit must be a whole number from 1 to $LOG_PAGE_MAX") }
+    let revs = log_revisions(cwd, query)?
+    if revs.len() == 0 && !query.all { return nf.contracts.GitLogPage { commits: [], total: .Some(0), next: .None } }
+    let selection: Vec<str> = if query.all { ["--branches", "--remotes", "--tags"] } else { [] }
+    selection.push("--end-of-options")
+    for sha in revs { selection.push(sha_arg(sha)) }
+    selection.push("--")
+    let log_args: Vec<str> = ["log", "--topo-order", "--shortstat", COMMIT_FORMAT, "--skip=$skip", "--max-count=${limit + 1}"]
+    let count_args: Vec<str> = ["rev-list", "--count"]
+    for arg in selection {
+        log_args.push(arg.clone())
+        count_args.push(arg.clone())
+    }
+    let reads = read_all(cwd, [GitRead { args: log_args, options: GitReadOptions {} }, GitRead { args: count_args, options: GitReadOptions {} }])
+    let commits = parse_commits(without_final_newline(answer(reads[0])?.stdout))
+    let total: Option<i64> = if reads[1] is .Ok(output) { leading_int(output.stdout) } else { .None }
+    let more = commits.len() > limit.to_u64()
+    if more { commits.truncate(limit.to_u64()) }
+    nf.contracts.GitLogPage { commits, total, next: if more { .Some("${skip + limit}") } else { .None } }
+}
+
+priv fn commit_metadata(cwd: str, sha: str) -> nf.contracts.GitCommit needs { Git } fails { nf.contracts.NfError } {
+    let text = git_text(cwd, ["log", "-1", "--shortstat", COMMIT_FORMAT, "--end-of-options", sha_arg(sha), "--"])?
+    let commits = parse_commits(text)
+    if commits.len() == 0 { fail nf_error("not_found", "'$sha' is not a commit here") }
+    commits[0].clone()
+}
+
+/// The diff command between two commits, or of a root commit against nothing.
+pub fn diff_command(from: Option<str>, to: str) -> Vec<str> {
+    match from {
+        .None => ["diff-tree", "-r", "--root", "--no-commit-id", sha_arg(to)],
+        .Some(sha) => ["diff-tree", "-r", sha_arg(sha), sha_arg(to)],
+    }
+}
+
+/// A commit, its change against its first parent, and every path in its tree.
+pub fn commit_detail(cwd: str, ref_name: str) -> nf.contracts.GitCommitDetail needs { Git, std.tasks.Tasks } fails { nf.contracts.NfError } {
+    let sha = resolve_commit(cwd, ref_name)?
+    let commit = commit_metadata(cwd, sha)?
+    let parent: Option<str> = if commit.parents.len() > 0 { .Some(commit.parents[0].clone()) } else { .None }
+    let changes = change_set(cwd, diff_command(parent, sha))?
+    let tree = Git.read(cwd, ["ls-tree", "-r", "--name-only", "-z", sha_arg(sha)], GitReadOptions { max_bytes: TREE_BYTES })?
+    let paths = nul_fields(tree.stdout)
+    if tree.cut && paths.len() > 0 { paths.truncate(paths.len() - 1) }
+    nf.contracts.GitCommitDetail {
+        commit,
+        parent,
+        files: changes.files.clone(),
+        patch: changes.patch.clone(),
+        truncated: changes.truncated,
+        tree: paths,
+        treeTruncated: tree.cut,
+    }
+}
+
+/// What `head` adds over `base`: its commits and the diff from their merge base.
+pub fn compare_refs(cwd: str, base: str, head: str) -> nf.contracts.GitCompare needs { Git, std.tasks.Tasks } fails { nf.contracts.NfError } {
+    let base_sha = resolve_commit(cwd, base)?
+    let head_sha = resolve_commit(cwd, head)?
+    let found = Git.read(cwd, ["merge-base", sha_arg(base_sha), sha_arg(head_sha)], GitReadOptions { one_is_ok: true })?
+    let merged = nf.domain.js_trim(found.stdout)
+    let merge_base: Option<str> = if is_sha(merged) { .Some(merged) } else { .None }
+    let (behind, ahead) = left_right(cwd, base_sha, head_sha)
+    let logged = git_text(cwd, [
+        "log", "--topo-order", "--shortstat", COMMIT_FORMAT, "--max-count=${COMPARE_COMMIT_LIMIT + 1}", "--end-of-options", "$base_sha..$head_sha", "--",
+    ])?
+    let commits = parse_commits(logged)
+    let more = commits.len() > COMPARE_COMMIT_LIMIT
+    if more { commits.truncate(COMPARE_COMMIT_LIMIT) }
+    let changes = change_set(cwd, diff_command(if merge_base is .Some(_) { merge_base.clone() } else { .Some(base_sha.clone()) }, head_sha))?
+    nf.contracts.GitCompare {
+        base: base.clone(),
+        head: head.clone(),
+        mergeBase: merge_base,
+        ahead,
+        behind,
+        commits,
+        commitsTruncated: more,
+        files: changes.files.clone(),
+        patch: changes.patch.clone(),
+        truncated: changes.truncated,
+    }
+}

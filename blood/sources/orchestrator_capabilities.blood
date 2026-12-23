@@ -1,0 +1,88 @@
+namespace nf.sources
+
+/// The subset of T3's `orchestrator_capabilities` that routing needs. T3 also sends runtime modes,
+/// inherited model options and features; those are ignored, and an unknown field never rejects a payload.
+@derive(std.Json)
+priv struct CapabilityOption {
+    priv id: str,
+    priv values: Option<Vec<nf.contracts.OptionScalar>> = .None,
+    priv default: Option<nf.contracts.OptionScalar> = .None,
+}
+
+@derive(std.Json)
+priv struct CapabilityModel {
+    priv id: str,
+    priv label: Option<str> = .None,
+    priv options: Option<Vec<CapabilityOption>> = .None,
+}
+
+@derive(std.Json)
+priv struct CapabilityProvider {
+    priv providerInstanceId: str,
+    priv displayName: Option<str> = .None,
+    priv models: Option<Vec<CapabilityModel>> = .None,
+    priv canRunChildTask: Option<bool> = .None,
+    priv constraints: Option<Vec<str>> = .None,
+}
+
+@derive(std.Json)
+priv struct Capabilities {
+    priv providers: Vec<CapabilityProvider>,
+}
+
+priv fn maybe(name: str, move shape: nf.contracts.Shape) -> nf.contracts.ShapeField { nf.contracts.optional(name, .OneOf([shape, .Undefined])) }
+
+priv fn scalar_shape() -> nf.contracts.Shape { .OneOf([.Text, .Flag, .Number]) }
+
+priv fn capabilities_shape() -> nf.contracts.Shape {
+    let option: nf.contracts.Shape = .Fields([
+        nf.contracts.required("id", .Text),
+        maybe("values", .List([scalar_shape()])),
+        maybe("default", scalar_shape()),
+    ])
+    let model: nf.contracts.Shape = .Fields([
+        nf.contracts.required("id", .Text),
+        maybe("label", .OneOf([.Text, .Null])),
+        maybe("options", .List([option])),
+    ])
+    let provider: nf.contracts.Shape = .Fields([
+        nf.contracts.required("providerInstanceId", .Text),
+        maybe("displayName", .OneOf([.Text, .Null])),
+        maybe("models", .List([model])),
+        maybe("canRunChildTask", .Flag),
+        maybe("constraints", .List([.Text])),
+    ])
+    .Fields([nf.contracts.required("providers", .List([provider]))])
+}
+
+priv fn catalog_model(model: CapabilityModel) -> nf.contracts.CatalogModel {
+    let options: Vec<nf.contracts.CatalogOption> = []
+    for option in model.options ?? [] {
+        options.push(nf.contracts.CatalogOption { id: option.id.clone(), values: option.values.clone() ?? [], default: option.default.clone() })
+    }
+    nf.contracts.CatalogModel { id: model.id.clone(), label: model.label.clone(), options }
+}
+
+/// T3 marks an instance it will not run with a constraint that says `disabled`; the others are advisory.
+priv fn catalog_provider(provider: CapabilityProvider) -> nf.contracts.CatalogProvider {
+    let constraints = provider.constraints.clone() ?? []
+    nf.contracts.CatalogProvider {
+        provider_instance_id: provider.providerInstanceId.clone(),
+        display_name: provider.displayName.clone(),
+        can_run_child_task: provider.canRunChildTask ?? false,
+        disabled: constraints.any({ it => nf.domain.js_lower(it).contains("disabled") }),
+        constraints,
+        models: [catalog_model(model) for model in provider.models ?? []],
+    }
+}
+
+/// Decodes one `orchestrator_capabilities` payload (or a `search` result of the same shape).
+pub fn decode_capabilities(text: str, source: str) -> Vec<nf.contracts.CatalogProvider> fails { nf.contracts.NfError } {
+    let .Some(json) = nf.contracts.parse_json(text) else {
+        fail nf_error("invalid_catalog", "$source is not valid JSON; pipe the orchestrator_capabilities result to 'nf policy check'")
+    }
+    let decoded: Capabilities = try { nf.contracts.decode_value(capabilities_shape(), json)? } catch {
+        e => fail invalid_file("invalid_catalog", "catalog from $source", [e.line("")])
+    }
+    [catalog_provider(provider) for provider in decoded.providers]
+}

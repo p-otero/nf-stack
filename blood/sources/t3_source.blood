@@ -1,0 +1,314 @@
+namespace nf.sources
+
+@derive(std.Json, Eq, Show)
+pub struct T3Thread {
+    pub provider_thread_id: str,
+    pub thread_id: str,
+    pub provider: Option<str>,
+    pub native_id: Option<str>,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct PiThread {
+    pub thread_id: str,
+    pub is_subagent: bool,
+}
+
+pub struct T3Read {
+    pub threads: Map<str, T3Thread>,
+    /// Pi session file name (lowercase) to the T3 thread that drives it.
+    pub pi_files: Map<str, PiThread>,
+    pub subagent_threads: Set<str>,
+    pub spawns: Vec<nf.contracts.SubagentSpawnInput>,
+    pub events: Vec<nf.contracts.UsageEventInput>,
+    pub warnings: Vec<str>,
+}
+
+@derive(sql.Row)
+priv struct ThreadRow {
+    priv provider_thread_id: Cell,
+    priv thread_id: Cell,
+    priv provider: Cell,
+    priv payload_json: Cell,
+}
+
+@derive(sql.Row)
+priv struct SubagentRow {
+    priv subagent_id: Cell,
+    priv thread_id: Cell,
+    priv run_id: Cell,
+    priv provider: Cell,
+    priv child_thread_id: Cell,
+    priv origin: Cell,
+    priv started_at: Cell,
+    priv completed_at: Cell,
+    priv payload_json: Cell,
+}
+
+@derive(sql.Row)
+priv struct RunAttemptRow {
+    priv attempt_id: Cell,
+    priv run_id: Cell,
+}
+
+@derive(sql.Row)
+priv struct TurnRow {
+    priv provider_turn_id: Cell,
+    priv provider_thread_id: Cell,
+    priv thread_id: Cell,
+    priv run_attempt_id: Cell,
+    priv started_at: Cell,
+    priv completed_at: Cell,
+    priv payload_json: Cell,
+}
+
+@derive(Copy)
+priv struct Skipped {
+    priv rows: i64 = 0,
+    priv spawns: i64 = 0,
+    priv unparseable: i64 = 0,
+    priv undated: i64 = 0,
+}
+
+pub struct T3Tokens {
+    pub tokens: nf.contracts.TokenFields,
+    pub clamped: bool,
+}
+
+/// T3's `turnTokenUsage`, with T3's field semantics: `inputTokens` includes cache reads
+/// (`cachedInputTokens`) and writes (`cacheCreationTokens`), `outputTokens` includes reasoning. The
+/// cache parts are taken away so that `input_tokens` means uncached input and cost never charges the
+/// same token twice. A missing cache part contributes zero, as T3 built the total.
+pub fn t3_tokens(usage: std.json.Value) -> T3Tokens {
+    let read = nf.domain.token_count(usage, "cachedInputTokens")
+    let write = nf.domain.token_count(usage, "cacheCreationTokens")
+    let uncached: Option<i64> = .None
+    let clamped = false
+    if nf.domain.token_count(usage, "inputTokens") is .Some(input) {
+        let left = input.to_f64() - (read ?? 0).to_f64() - (write ?? 0).to_f64()
+        clamped = left < 0.0
+        uncached = .Some(if clamped { 0 } else { left.to_i64() })
+        read = .Some(read ?? 0)
+        write = .Some(write ?? 0)
+    }
+    T3Tokens {
+        tokens: nf.contracts.TokenFields {
+            input_tokens: uncached,
+            output_tokens: nf.domain.token_count(usage, "outputTokens"),
+            cache_read_tokens: read,
+            cache_write_tokens: write,
+            reasoning_tokens: nf.domain.token_count(usage, "reasoningTokens"),
+        },
+        clamped,
+    }
+}
+
+priv fn native_name(native_id: Option<str>) -> Option<str> {
+    let .Some(path) = native_id else { return .None }
+    some_text(nf.domain.js_lower(file_name(forward_slashes(path))))
+}
+
+priv fn is_pi(provider: Option<str>) -> bool {
+    if provider is .Some(name) { nf.domain.js_lower(name) == "pi" } else { false }
+}
+
+/// The text under `inner` of the object under `outer`.
+priv fn nested_id(record: Option<std.json.Value>, outer: str, inner: str) -> Option<str> {
+    let .Some(root) = record else { return .None }
+    let .Some(found) = nf.domain.object_field(root, outer) else { return .None }
+    nf.domain.text_id(nf.domain.text_field(found, inner))
+}
+
+priv fn payload_text(record: Option<std.json.Value>, key: str) -> Option<str> {
+    let .Some(root) = record else { return .None }
+    nf.domain.text_id(nf.domain.text_field(root, key))
+}
+
+priv fn read_threads(mut read: T3Read, mut skipped: Skipped) needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let rows: Vec<ThreadRow> = source_rows(sql"SELECT provider_thread_id, thread_id, provider, payload_json FROM orchestration_v2_projection_provider_threads ORDER BY provider_thread_id")?
+    for row in rows {
+        let .Some(id) = row.provider_thread_id.text else { skipped.rows += 1; continue }
+        let .Some(thread) = id_of(row.thread_id) else { continue }
+        let native = nested_id(object_of(row.payload_json), "nativeThreadRef", "nativeId")
+        let provider = id_of(row.provider)
+        if is_pi(provider) && native_name(native) is .Some(name) && !read.pi_files.contains(name) {
+            read.pi_files.insert(name.clone(), PiThread { thread_id: thread.clone(), is_subagent: false })
+        }
+        read.threads.insert(id.clone(), T3Thread { provider_thread_id: id.clone(), thread_id: thread, provider, native_id: native })
+    }
+}
+
+priv fn spawn_kind(origin: Option<str>) -> Option<nf.contracts.SubagentKind> {
+    let .Some(name) = origin else { return .None }
+    if name == "app_owned" { return .Some(.AppOwned) }
+    if name == "provider_native" { .Some(.Native) } else { .None }
+}
+
+/// An app-owned child always has a thread of its own; a native one has none.
+priv fn spawn_of(row: SubagentRow) -> Option<nf.contracts.SubagentSpawnInput> {
+    let .Some(id) = row.subagent_id.text else { return .None }
+    let .Some(kind) = spawn_kind(id_of(row.origin)) else { return .None }
+    let .Some(parent) = id_of(row.thread_id) else { return .None }
+    let .Some(started) = time_of(row.started_at) else { return .None }
+    let child: Option<str> = if kind is .AppOwned { id_of(row.child_thread_id) } else { .None }
+    if kind is .AppOwned && child is .None { return .None }
+    .Some(nf.contracts.SubagentSpawnInput {
+        source_key: "t3:subagent:$id",
+        parent_t3_thread_id: parent,
+        parent_run_id: id_of(row.run_id),
+        child_t3_thread_id: child,
+        provider: id_of(row.provider),
+        model: payload_text(object_of(row.payload_json), "model"),
+        kind,
+        started_at: started,
+        ended_at: time_of(row.completed_at),
+    })
+}
+
+priv fn read_spawns(mut read: T3Read, mut skipped: Skipped) needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let rows: Vec<SubagentRow> = source_rows(sql"""
+        SELECT subagent_id, thread_id, run_id, provider, child_thread_id, origin, started_at, completed_at, payload_json
+        FROM orchestration_v2_projection_subagents ORDER BY subagent_id
+        """)?
+    for row in rows {
+        if row.subagent_id.text is .Some(_) && id_of(row.child_thread_id) is .Some(child) { read.subagent_threads.insert(child) }
+        if spawn_of(row) is .Some(spawn) { read.spawns.push(spawn) } else { skipped.spawns += 1 }
+    }
+    if skipped.spawns > 0 { read.warnings.push("T3: ${skipped.spawns} malformed subagent rows were skipped") }
+}
+
+priv fn run_attempts() -> Map<str, str> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let runs: Map<str, str> = Map.new()
+    if !has_table("orchestration_v2_projection_run_attempts")? { return runs }
+    let rows: Vec<RunAttemptRow> = source_rows(sql"SELECT attempt_id, run_id FROM orchestration_v2_projection_run_attempts WHERE attempt_id IS NOT NULL AND run_id IS NOT NULL")?
+    for row in rows {
+        if id_of(row.attempt_id) is .Some(attempt) && id_of(row.run_id) is .Some(run) { runs.insert(attempt, run) }
+    }
+    runs
+}
+
+priv fn first_model(usage: Option<std.json.Value>) -> Option<str> {
+    let .Some(found) = usage else { return .None }
+    let .Some(models) = found.get_view("models") else { return .None }
+    let .Some(first) = models.at_view(0) else { return .None }
+    nf.domain.text_id(first.as_str())
+}
+
+/// `otherUsage` carries provider-native subagent consumption even when `hasSubagents` is false, so the
+/// numbers decide inclusion. It has no cache split, so its cost stays unknown and stats report these
+/// tokens outside the priced totals.
+priv fn other_event(turn: str, usage: std.json.Value, base: nf.contracts.UsageEventInput) -> Option<nf.contracts.UsageEventInput> {
+    let .Some(other) = nf.domain.object_field(usage, "otherUsage") else { return .None }
+    let input = nf.domain.token_count(other, "inputTokens")
+    let output = nf.domain.token_count(other, "outputTokens")
+    if (input ?? 0) == 0 && (output ?? 0) == 0 { return .None }
+    let event = base.clone()
+    event.tokens = nf.domain.empty_tokens()
+    event.tokens.input_tokens = input
+    event.tokens.output_tokens = output
+    event.source_key = "${nf.contracts.AGGREGATE_SOURCE_PREFIX}$turn"
+    event.is_subagent = true
+    event.cost_usd = .None
+    event.cost_quality = .Unknown
+    event.price_source = .None
+    event.price_date = .None
+    .Some(event)
+}
+
+priv fn add_turn(row: TurnRow, runs: Map<str, str>, prices: PriceBook, mut read: T3Read, mut skipped: Skipped) {
+    let (.Some(turn), .Some(provider_thread)) = (row.provider_turn_id.text.clone(), row.provider_thread_id.text.clone()) else { skipped.rows += 1; return }
+    let thread = read.threads.lookup(provider_thread)
+    let thread_id = id_of(row.thread_id)
+    let provider: Option<str> = .None
+    let native: Option<str> = .None
+    if thread is .Some(known) {
+        if thread_id is .None { thread_id = .Some(known.thread_id.clone()) }
+        provider = known.provider.clone()
+        native = known.native_id.clone()
+    }
+    // Pi consumption is read from Pi's own JSONL, never from T3's context snapshots.
+    if is_pi(provider) { return }
+    let payload = object_of(row.payload_json)
+    let usage: Option<std.json.Value> = .None
+    if payload is .Some(root) { usage = nf.domain.object_field(root, "turnTokenUsage") } else { skipped.unparseable += 1 }
+    let tokens = nf.domain.empty_tokens()
+    let status: nf.contracts.UsageStatus = .Unavailable
+    if usage is .Some(given) {
+        // A local-command result's counters describe that command, not model work.
+        if given.get_view("localCommand") is .Some(local) && local.as_bool() == .Some(true) { return }
+        let normalized = t3_tokens(given)
+        tokens = normalized.tokens.clone()
+        status = if normalized.clamped { .Partial } else { nf.domain.usage_status(tokens, nf.domain.text_field(given, "usageStatus")) }
+    }
+    let ts = time_of(row.completed_at)
+    if ts is .None { ts = time_of(row.started_at) }
+    let .Some(at) = ts else { skipped.undated += 1; return }
+    let model = payload_text(payload, "model")
+    if model is .None { model = first_model(usage) }
+    let cost = prices.cost(model, tokens)
+    let run: Option<str> = if id_of(row.run_attempt_id) is .Some(attempt) { runs.lookup(attempt) } else { .None }
+    let base = nf.contracts.UsageEventInput {
+        tokens,
+        source: .T3,
+        source_key: "t3:turn:$turn",
+        t3_thread_id: thread_id.clone(),
+        native_session_id: native,
+        run_id: run,
+        turn_id: .Some(nested_id(payload, "nativeTurnRef", "nativeId") ?? turn.clone()),
+        provider,
+        model,
+        ts: at,
+        usage_status: status,
+        is_subagent: if thread_id is .Some(id) { read.subagent_threads.contains(id) } else { false },
+        cost_usd: cost.cost_usd,
+        cost_quality: cost.cost_quality,
+        price_source: cost.price_source.clone(),
+        price_date: cost.price_date.clone(),
+    }
+    read.events.push(base.clone())
+    if usage is .Some(given) && other_event(turn, given, base) is .Some(event) { read.events.push(event) }
+}
+
+priv fn read_turns(file: str, prices: PriceBook, mut read: T3Read, mut skipped: Skipped) needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    require_table(file, "orchestration_v2_projection_provider_turns")?
+    let runs = run_attempts()?
+    let rows: Vec<TurnRow> = source_rows(sql"""
+        SELECT provider_turn_id, thread_id, provider_thread_id, run_attempt_id, started_at, completed_at, payload_json
+        FROM orchestration_v2_projection_provider_turns ORDER BY provider_turn_id
+        """)?
+    for row in rows { add_turn(row, runs, prices, mut read, mut skipped) }
+    if skipped.unparseable > 0 { read.warnings.push("T3: ${skipped.unparseable} unparseable turn payloads") }
+    if skipped.undated > 0 { read.warnings.push("T3: ${skipped.undated} turns without a timestamp were skipped") }
+}
+
+priv fn t3_rows(file: str, with_turns: bool, prices: PriceBook) -> T3Read needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let read = T3Read { threads: Map.new(), pi_files: Map.new(), subagent_threads: Set.new(), spawns: [], events: [], warnings: [] }
+    let skipped = Skipped {}
+    require_table(file, "orchestration_v2_projection_provider_threads")?
+    read_threads(mut read, mut skipped)?
+    if has_table("orchestration_v2_projection_subagents")? {
+        read_spawns(mut read, mut skipped)?
+    } else {
+        read.warnings.push("T3 subagent projection is missing; subagent flags may be incomplete")
+    }
+    let pi_files: Map<str, PiThread> = Map.new()
+    for (name, thread) in read.pi_files.entries() {
+        pi_files.insert(name.clone(), PiThread { thread_id: thread.thread_id.clone(), is_subagent: read.subagent_threads.contains(thread.thread_id) })
+    }
+    read.pi_files = pi_files
+    if with_turns { read_turns(file, prices, mut read, mut skipped)? }
+    if skipped.rows > 0 { read.warnings.push("T3: ${skipped.rows} malformed rows were skipped") }
+    read
+}
+
+/// T3 threads (always) and per-turn usage (when `with_turns`) from `statev2.sqlite`, read-only.
+pub fn read_t3(file: str, with_turns: bool, prices: PriceBook) -> T3Read needs { std.sys.Fs, std.sys.Clock, nf.sqlite.Sys } fails { nf.contracts.NfError } {
+    read_source(file) {
+        try {
+            provide { nf.sqlite.Open(file, open_source()), Snapshot } { .Ok(t3_rows(file, with_turns, prices)?) }
+        } catch {
+            nf.contracts.NfError { code, message } => .Err(nf_error(code, message)),
+            e => .Err(open_error(e)),
+        }
+    }?
+}

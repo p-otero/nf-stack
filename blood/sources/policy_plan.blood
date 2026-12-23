@@ -1,0 +1,262 @@
+namespace nf.sources
+
+@derive(std.Json, Eq, Hash, Copy, Show)
+pub enum ProposalAction {
+    @std.Json(rename: "add") Add,
+    @std.Json(rename: "keep") Keep,
+    @std.Json(rename: "reorder") Reorder,
+    @std.Json(rename: "remove") Remove,
+    @std.Json(rename: "unavailable") Unavailable,
+    @std.Json(rename: "over_cap") OverCap,
+}
+
+impl nf.contracts.Literal for ProposalAction {
+    fn all() -> Vec<Self> { [.Add, .Keep, .Reorder, .Remove, .Unavailable, .OverCap] }
+    fn text(x: Self) -> str {
+        match x {
+            .Add => "add",
+            .Keep => "keep",
+            .Reorder => "reorder",
+            .Remove => "remove",
+            .Unavailable => "unavailable",
+            .OverCap => "over_cap",
+        }
+    }
+}
+
+/// One candidate of the proposed profile, in the order `nf policy apply` writes it.
+@derive(std.Json, Eq, Show)
+pub struct ProposalCandidate {
+    pub provider: str,
+    pub model: str,
+    @std.Json(omit_empty: true) pub options: Option<Map<str, nf.contracts.OptionScalar>> = .None,
+    @std.Json(omit_empty: true) pub max_options: Option<Map<str, nf.contracts.OptionScalar>> = .None,
+    @std.Json(omit_empty: true) pub pinned: Option<bool> = .None,
+    pub action: ProposalAction,
+    pub reason: str,
+}
+
+/// A route the profile's price rules keep out of the proposal, with the price it was judged on.
+@derive(std.Json, Eq, Show)
+pub struct ProposalOverCap {
+    pub profile: str,
+    pub provider: str,
+    pub model: str,
+    pub price: str,
+    pub reason: str,
+}
+
+pub fn ProposalCandidate.route(candidate: ProposalCandidate) -> nf.contracts.PolicyCandidate {
+    nf.contracts.PolicyCandidate {
+        provider: candidate.provider.clone(),
+        model: candidate.model.clone(),
+        options: candidate.options.clone(),
+        max_options: candidate.max_options.clone(),
+        pinned: candidate.pinned,
+    }
+}
+
+/// A `remove` candidate is reported but never written; every other action keeps its slot.
+pub fn ProposalCandidate.is_written(candidate: ProposalCandidate) -> bool { !(candidate.action is .Remove) }
+
+pub struct PlanInput {
+    pub name: str,
+    pub rules: Option<nf.contracts.ProfilePolicy>,
+    pub routes: Vec<Route>,
+    pub limit: i64,
+    pub context: nf.domain.CandidateContext,
+    pub prices: PriceBook,
+    pub reorder: bool,
+}
+
+@derive(Eq, Show)
+pub struct ProfilePlan {
+    pub candidates: Vec<ProposalCandidate>,
+    /// Routes to disable, as `provider:model` keys.
+    pub disabled: Vec<str>,
+    pub over_cap: Vec<ProposalOverCap>,
+}
+
+/// An existing candidate in the proposed profile; without `ranked` its slot is fixed.
+priv struct ExistingPlan {
+    priv candidate: nf.contracts.PolicyCandidate,
+    priv action: ProposalAction,
+    priv reason: str,
+    priv ranked: Option<Ranked> = .None,
+}
+
+priv fn key_of(candidate: nf.contracts.PolicyCandidate) -> str { nf.contracts.route_key(candidate.provider, candidate.model) }
+
+priv fn no_price_rule(_: nf.contracts.PolicyCandidate) -> Option<str> { .None }
+
+/// Why `candidate` cannot be delegated now.
+priv fn candidate_reason(candidate: nf.contracts.PolicyCandidate, context: nf.domain.CandidateContext) -> Option<str> {
+    nf.domain.judge_candidate(candidate, context, { it => no_price_rule(it) }).reason
+}
+
+/// A policy route the catalog no longer offers: a disabled provider, or the model removed.
+priv fn catalog_gap(catalog: nf.contracts.Catalog, candidate: nf.contracts.PolicyCandidate) -> bool {
+    !nf.domain.route_available(catalog, candidate.provider, candidate.model)
+}
+
+priv fn pinned_reason(info: str, cap: Option<str>, reason: Option<str>, absent: bool) -> str {
+    let notes: Vec<str> = ["pinned", info.clone()]
+    if cap is .Some(text) { notes.push(text.clone()) }
+    if reason is .Some(text) { notes.push(if absent { "broken: $text" } else { text.clone() }) }
+    std.text.join(notes, " · ")
+}
+
+priv fn fixed(candidate: nf.contracts.PolicyCandidate, action: ProposalAction, reason: str) -> ExistingPlan {
+    ExistingPlan { candidate: candidate.clone(), action, reason: reason.clone() }
+}
+
+priv fn existing_plan(input: PlanInput, candidate: nf.contracts.PolicyCandidate) -> ExistingPlan {
+    let catalog = input.context.catalog
+    if input.context.disabled.contains(key_of(candidate)) { return fixed(candidate, .Keep, "already disabled in policy") }
+    let route = input.routes.find { it => it.provider == candidate.provider && it.model.id == candidate.model }
+    let traits: Option<ModelTrait> = if route is .Some(found) { found.traits.clone() } else { .None }
+    let price = price_details(input.prices, candidate.model)
+    let info = fit_text(input.name, traits, price.text)
+    let cap: Option<str> = if input.rules is .Some(rules) { over_cap_reason(rules, price.rates) } else { .None }
+    let reason = candidate_reason(candidate, input.context)
+    let absent = provider_absent(catalog, candidate.provider)
+    if candidate.pinned == .Some(true) { return fixed(candidate, .Keep, pinned_reason(info, cap, reason, absent)) }
+    if absent { return fixed(candidate, .Remove, reason ?? "provider not in catalog") }
+    if reason is .Some(text) { return fixed(candidate, if catalog_gap(catalog, candidate) { .Unavailable } else { .Keep }, text) }
+    if cap is .Some(text) { return fixed(candidate, .OverCap, "$info · $text") }
+    let rank = if trait_fit(traits, input.name) is .Some(fit) { fit.rank } else { UNRANKED }
+    let plan = fixed(candidate, .Keep, info)
+    plan.ranked = .Some(Ranked { candidate: candidate.clone(), rank, price: price.score, family: trait_family(traits), reason: info })
+    plan
+}
+
+/// Whether the profile may gain `route` before its price is looked at.
+priv fn may_gain(input: PlanInput, existing: Set<str>, route: Route) -> bool {
+    let key = nf.contracts.route_key(route.provider, route.model.id)
+    if input.context.disabled.contains(key) || existing.contains(key) { return false }
+    if nf.domain.active_block(input.context.blocks, route.provider, route.model.id, input.context.now_ms) is .Some(_) { return false }
+    let .Some(rules) = input.rules else { return true }
+    rules.models is .None || allows_model(rules, route.model.id)
+}
+
+priv struct Additions {
+    priv ranked: Vec<Ranked>,
+    priv over_cap: Vec<ProposalOverCap>,
+}
+
+/// Routes the profile may gain, ranked by traits then price, and those its price rules refuse.
+priv fn plan_additions(input: PlanInput, candidates: Vec<nf.contracts.PolicyCandidate>) -> Additions {
+    let existing: Set<str> = Set.new()
+    for candidate in candidates { existing.insert(key_of(candidate)) }
+    let out = Additions { ranked: [], over_cap: [] }
+    for route in input.routes {
+        if !may_gain(input, existing, route) { continue }
+        let .Some(fit) = trait_fit(route.traits, input.name) else { continue }
+        let price = price_details(input.prices, route.model.id)
+        let refused: Option<str> = if input.rules is .Some(rules) { price_rule_reason(rules, price, route.model.id) } else { .None }
+        if refused is .Some(reason) {
+            out.over_cap.push(ProposalOverCap { profile: input.name.clone(), provider: route.provider.clone(), model: route.model.id.clone(), price: price.text.clone(), reason: reason.clone() })
+            continue
+        }
+        let candidate = nf.contracts.PolicyCandidate {
+            provider: route.provider.clone(),
+            model: route.model.id.clone(),
+            options: accepted_options(route.model, fit.options),
+            max_options: accepted_options(route.model, fit.max),
+        }
+        out.ranked.push(Ranked { candidate, rank: fit.rank, price: price.score, family: trait_family(route.traits), reason: fit_text(input.name, route.traits, price.text) })
+    }
+    out
+}
+
+priv fn proposed(candidate: nf.contracts.PolicyCandidate, action: ProposalAction, reason: str) -> ProposalCandidate {
+    ProposalCandidate {
+        provider: candidate.provider.clone(),
+        model: candidate.model.clone(),
+        options: candidate.options.clone(),
+        max_options: candidate.max_options.clone(),
+        pinned: candidate.pinned,
+        action,
+        reason: reason.clone(),
+    }
+}
+
+/// The best additions that fit under the limit; a `remove` frees its slot.
+priv fn fitting(input: PlanInput, plans: Vec<ExistingPlan>, additions: Vec<Ranked>) -> Vec<Ranked> {
+    let room = input.limit
+    for plan in plans {
+        if !(plan.action is .Remove) { room -= 1 }
+    }
+    let out = additions.clone()
+    out.sort_by { a, b => by_preference(a, b) }
+    if room < 0 { room = 0 }
+    if out.len() > room.to_u64() { out.truncate(room.to_u64()) }
+    out
+}
+
+/// The user's order first, new routes after it: nothing existing moves.
+priv fn keep_order(plans: Vec<ExistingPlan>, additions: Vec<Ranked>) -> Vec<ProposalCandidate> {
+    let out: Vec<ProposalCandidate> = []
+    for plan in plans { out.push(proposed(plan.candidate, plan.action, plan.reason)) }
+    for entry in additions { out.push(proposed(entry.candidate, .Add, entry.reason)) }
+    out
+}
+
+/// `--reorder`: ranks every movable candidate, keeping fixed ones in their slot.
+priv fn rank_candidates(plans: Vec<ExistingPlan>, additions: Vec<Ranked>) -> Vec<ProposalCandidate> {
+    let queue: Vec<Ranked> = []
+    let places: Map<str, u64> = Map.new()
+    for index in 0..plans.len() {
+        places.insert(key_of(plans[index].candidate), index)
+        if plans[index].ranked is .Some(entry) { queue.push(entry.clone()) }
+    }
+    for entry in additions { queue.push(entry.clone()) }
+    queue.sort_by { a, b => by_preference(a, b) }
+    let out: Vec<ProposalCandidate> = []
+    let next: u64 = 0
+    for position in 0..plans.len() + additions.len() {
+        if position < plans.len() && plans[position].ranked is .None {
+            out.push(proposed(plans[position].candidate, plans[position].action, plans[position].reason))
+            continue
+        }
+        if next >= queue.len() { continue }
+        out.push(placed(queue[next], places.lookup(key_of(queue[next].candidate)), position))
+        next += 1
+    }
+    out
+}
+
+priv fn placed(entry: Ranked, before: Option<u64>, position: u64) -> ProposalCandidate {
+    let .Some(from) = before else { return proposed(entry.candidate, .Add, entry.reason) }
+    if from == position { return proposed(entry.candidate, .Keep, entry.reason) }
+    proposed(entry.candidate, .Reorder, "${entry.reason} · moved from ${from + 1} to ${position + 1}")
+}
+
+/// A profile must keep a candidate: when every route left the catalog, disabling them reports the same
+/// problem without an empty list the policy would refuse.
+priv fn settle(mut plans: Vec<ExistingPlan>) {
+    if plans.len() == 0 { return }
+    for plan in plans {
+        if !(plan.action is .Remove) { return }
+    }
+    for plan in mut plans { plan.action = .Unavailable }
+}
+
+/// The candidate list a proposal writes for one profile, and what it refuses to add.
+pub fn plan_profile(input: PlanInput) -> ProfilePlan {
+    let existing: Vec<nf.contracts.PolicyCandidate> = if input.rules is .Some(rules) { rules.candidates.clone() } else { [] }
+    let plans: Vec<ExistingPlan> = []
+    for candidate in existing { plans.push(existing_plan(input, candidate)) }
+    settle(mut plans)
+    let additions = plan_additions(input, existing)
+    let fits = fitting(input, plans, additions.ranked)
+    let disabled: Vec<str> = []
+    for plan in plans {
+        if plan.action is .Unavailable { disabled.push(key_of(plan.candidate)) }
+    }
+    ProfilePlan {
+        candidates: if input.reorder { rank_candidates(plans, fits) } else { keep_order(plans, fits) },
+        disabled,
+        over_cap: additions.over_cap.clone(),
+    }
+}

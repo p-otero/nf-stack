@@ -1,0 +1,51 @@
+namespace nf.sources
+
+/// What T3 shows for a thread: its title and when it was opened.
+@derive(std.Json, Eq, Show)
+pub struct T3ThreadTitle {
+    pub title: Option<str>,
+    pub created_at: Option<str>,
+}
+
+@derive(sql.Row)
+priv struct TitleRow {
+    priv thread_id: Cell,
+    priv title: Cell,
+    priv created_at: Cell,
+}
+
+/// Each text once, in the order they first appear.
+priv fn unique(texts: Vec<str>) -> Vec<str> {
+    let seen: Set<str> = Set.new()
+    let out: Vec<str> = []
+    for text in texts {
+        if seen.contains(text) { continue }
+        seen.insert(text.clone())
+        out.push(text.clone())
+    }
+    out
+}
+
+priv fn title_rows(ids: Vec<str>) -> Map<str, T3ThreadTitle> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let titles: Map<str, T3ThreadTitle> = Map.new()
+    if ids.len() == 0 || !has_table("orchestration_v2_projection_threads")? { return titles }
+    let rows: Vec<TitleRow> = source_rows(sql"SELECT thread_id, title, created_at FROM orchestration_v2_projection_threads WHERE thread_id IN ${sql.list(ids)}")?
+    for row in rows {
+        let .Some(id) = row.thread_id.text else { continue }
+        titles.insert(id.clone(), T3ThreadTitle { title: id_of(row.title), created_at: id_of(row.created_at) })
+    }
+    titles
+}
+
+/// The titles T3 Code's `statev2.sqlite` holds for these threads, read-only. A thread T3 does not know
+/// is left out; a database without the projection answers an empty map.
+pub fn read_thread_titles(file: str, thread_ids: Vec<str>) -> Map<str, T3ThreadTitle> needs { std.sys.Fs, std.sys.Clock, nf.sqlite.Sys } fails { nf.contracts.NfError } {
+    read_source(file) {
+        try {
+            provide { nf.sqlite.Open(file, open_source()), Snapshot } { .Ok(title_rows(unique(thread_ids))?) }
+        } catch {
+            nf.contracts.NfError { code, message } => .Err(nf_error(code, message)),
+            e => .Err(open_error(e)),
+        }
+    }?
+}

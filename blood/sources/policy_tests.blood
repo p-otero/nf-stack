@@ -1,0 +1,198 @@
+namespace nf.sources
+
+priv const AT: i64 = 1_794_823_200_000
+
+priv const POLICY: str = "# machine policy: hand-edited\nversion: 1\nanalysis_mode: review\n\nprofiles:\n  bounded:                     # cheap first\n    - { provider: pi, model: go/flash-4, options: { thinking: max } }\n    - { provider: pi, model: retired/model-x }\n  review:\n    - { provider: pi, model: codex/terra, options: { thinking: high }, pinned: true }\n    - { provider: pi, model: openai/sol, options: { thinking: medium } }\n  house:\n    - { provider: pi, model: openai/sol }\n\ndisabled: []   # nothing yet\ncontext_transfer: { default: fresh, never_reuse_for: [ review ] }\nrecovery: { pi_usage_limit_with_reset: schedule_task, max_repair_cycles: 2, reasoning_escalations: 1 }\n\nnotes: hand-written, not part of the schema\n"
+
+priv const RANKS: str = "version: 1\nprofiles: [bounded, review]\nlimit: 4\nmodels:\n  - { pattern: '*flash-4', family: flash, reasoning: true, reasoning_options: [thinking], context_window: null, profiles: { bounded: { rank: 1, options: { thinking: max } }, review: { rank: 4 } } }\n  - { pattern: '*terra', family: terra, reasoning: true, reasoning_options: [thinking], context_window: null, profiles: { review: { rank: 3, options: { thinking: high } } } }\n  - { pattern: '*sol', family: sol, reasoning: true, reasoning_options: [thinking], context_window: null, profiles: { review: { rank: 2, options: { thinking: medium }, max: { thinking: high } } } }\n  - { pattern: '*glm', family: glm, reasoning: true, reasoning_options: [thinking], context_window: null, profiles: { bounded: { rank: 2 }, review: { rank: 1, options: { thinking: xhigh } } } }\n"
+
+priv const LITELLM: str = "{\"fetchedAtMs\":1794823200000,\"document\":{\"flash-4\":{\"input_cost_per_token\":1e-7,\"output_cost_per_token\":5e-7},\"terra\":{\"input_cost_per_token\":1e-6,\"output_cost_per_token\":5e-6},\"sol\":{\"input_cost_per_token\":2e-6,\"output_cost_per_token\":1e-5}}}"
+
+priv fn offered(id: str) -> nf.contracts.CatalogModel {
+    nf.contracts.CatalogModel { id: id.clone(), label: .None, options: [nf.contracts.CatalogOption { id: "thinking", values: [.Text("medium"), .Text("high"), .Text("max")] }] }
+}
+
+priv fn catalog(models: Vec<str>) -> nf.contracts.Catalog {
+    let provider = nf.contracts.CatalogProvider { provider_instance_id: "pi", display_name: .None, can_run_child_task: true, disabled: false, constraints: [], models: [offered(id) for id in models] }
+    nf.contracts.Catalog { environment_id: "local", checked_at: "2026-11-16T10:00:00.000Z", providers: [provider] }
+}
+
+priv fn rated(dir: str) -> PriceBook needs { std.sys.Fs } fails { nf.contracts.NfError, std.sys.IoError } {
+    write_file(child(dir, "rates.json"), LITELLM)?
+    provide { OpenRouter.Unreachable("offline") } {
+        load_prices(PricesInput { home: dir.clone(), litellm_file: child(dir, "rates.json"), manual: Map.new(), traits: parse_model_traits(RANKS, "ranks")?, now_ms: AT, offline: true })?
+    }
+}
+
+/// The proposal for the policy file of `home`, or for none.
+priv fn proposal_of(home: str, text: Option<str>, models: Vec<str>, reorder: bool) -> PolicyProposal needs { std.sys.Fs } fails { nf.contracts.NfError, std.sys.IoError } {
+    let policy: Option<nf.contracts.Policy> = .None
+    let hash: Option<str> = .None
+    if text is .Some(given) {
+        write_file(policy_file(home), given)?
+        policy = .Some(parse_policy(given, "p")?)
+        hash = .Some(content_hash(given))
+    }
+    build_proposal(ProposalInput { policy, environment: "local", policy_file: policy_file(home), policy_hash: hash, catalog: catalog(models), traits: parse_model_traits(RANKS, "ranks")?, blocks: [], prices: rated(home)?, now_ms: AT, reorder })
+}
+
+priv fn apply_text(home: str, text: str) -> Result<ApplyResult, nf.contracts.NfError> needs { std.sys.Fs } {
+    try apply_policy(ApplyInput { home: home.clone(), template: child(home, "none.yaml"), text: text.clone(), source: "test proposal", now: std.time.Timestamp { ns: AT * 1_000_000 } })
+}
+
+priv fn lines_of(proposal: PolicyProposal, name: str) -> Vec<str> {
+    let .Some(profile) = proposal.profiles.find { it => it.name == name } else { return [] }
+    ["${c.action.text()} ${c.model} > ${c.reason}" for c in profile.candidates]
+}
+
+priv const EVERY: [str; 4] = ["go/flash-4", "codex/terra", "openai/sol", "zai/glm"]
+
+priv fn every() -> Vec<str> { [id.clone() for id in EVERY] }
+
+test "one line per offending path, and each rule the shape cannot express" {
+    assert parse_policy(POLICY, "p")?.profiles.len() == 3
+    let wrong = POLICY.replace("version: 1", "version: 2").replace("model: go/flash-4", "model: 7")
+    assert refused(try parse_policy(wrong, "test policy")).starts_with("invalid_policy: invalid policy test policy:\n  version: Expected 1")
+    assert refused(try parse_policy(wrong, "p")).contains("profiles.bounded[0].model: Expected string")
+    assert refused(try parse_policy(POLICY.replace("disabled: []", "disabled: [ glm ]"), "p")) == "invalid_policy: invalid policy p:\n  disabled[0]: expected provider:model, got 'glm'"
+    assert refused(try parse_policy(POLICY.replace("  house:\n    - { provider: pi, model: openai/sol }", "  house: []"), "p")).contains("profiles.house: must list at least one candidate")
+    assert refused(try parse_policy(POLICY.replace("retired/model-x", "go/flash-4"), "p")).contains("profiles.bounded[1]: duplicate route pi:go/flash-4")
+    assert refused(try parse_policy("version: 1\n\tprofiles: x\n", "p")).contains("\n  yaml: ")
+    assert refused(try parse_policy(POLICY.replace("escalations: 1", "escalations: 1, dispatch_timeout_minutes: 0"), "p")).contains("recovery.dispatch_timeout_minutes")
+    assert parse_policy(POLICY.replace("escalations: 1", "escalations: 1, dispatch_timeout_minutes: 25"), "p")?.recovery.dispatch_timeout_minutes == .Some(25)
+    assert refused(try parse_policy("${POLICY}review_gate: { default: sample, note_paths: [ ' ' ] }\nlimits: { max_writers: 0, per_route: { x: 0 } }\n", "p")) == "invalid_policy: invalid policy p:\n  review_gate.sample_rate: required when review_gate.default is sample\n  review_gate.note_paths[0]: must not be empty\n  limits.max_writers: must be a cap of at least 1, got 0\n  limits.per_route['x']: expected provider:model, got 'x'\n  limits.per_route['x']: must be a cap of at least 1, got 0"
+}
+
+test "a missing policy names the command that creates it, and has no prices" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("nf-policy")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let home = child(dir.path(), "home")
+        assert refused(try load_policy(home)) == "no_policy: ${policy_file(home)} not found; run 'nf policy propose --init' to create it from the catalog"
+        assert load_policy_prices(home)?.len() == 0
+        let template = child(dir.path(), "template.yaml")
+        assert refused(try ensure_policy_file(home, template)).starts_with("no_template: ")
+        write_file(template, "${POLICY}prices: { pi/x: { input_per_m: 3, output_per_m: 4 } }\n")?
+        assert ensure_policy_file(home, template)? == EnsuredPolicy { file: policy_file(home), created: true }
+        assert !ensure_policy_file(home, template)?.created
+        assert load_policy_prices(home)?.lookup("pi/x") == .Some(nf.contracts.ManualPrice { input_per_m: 3.0, output_per_m: 4.0 })
+        write_file(policy_file(home), "${POLICY}prices: { pi/x: { input_per_m: 3 } }\n")?
+        assert refused(try load_policy_prices(home)).contains("prices.pi/x.output_per_m: Missing key")
+    }
+}
+
+test "a proposal keeps the user's order and appends the best-ranked new routes" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("nf-propose")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let made = proposal_of(dir.path(), .Some(POLICY), every(), false)?
+        assert lines_of(made, "bounded") == [
+            "keep go/flash-4 > rank 1 · flash · $$0.1/$$0.5 per M (litellm)",
+            "unavailable retired/model-x > model not in local catalog",
+            "add zai/glm > rank 2 · glm · price unknown",
+        ]
+        assert lines_of(made, "review") == [
+            "keep codex/terra > pinned · rank 3 · terra · $$1/$$5 per M (litellm)",
+            "keep openai/sol > rank 2 · sol · $$2/$$10 per M (litellm)",
+            "add zai/glm > rank 1 · glm · price unknown",
+            "add go/flash-4 > rank 4 · flash · $$0.1/$$0.5 per M (litellm)",
+        ]
+        assert lines_of(made, "house") == ["keep openai/sol > no house rank in model traits · $$2/$$10 per M (litellm)"]
+        assert made.profiles[2].action is .Unchanged
+        assert made.disabled_add == ["pi:retired/model-x"]
+        assert made.summary == ProposalSummary { add: 3, unavailable: 1, disabled: 1, changed_profiles: 2 }
+        let ranked = proposal_of(dir.path(), .Some(POLICY), every(), true)?
+        assert lines_of(ranked, "review")[0] == "keep codex/terra > pinned · rank 3 · terra · $$1/$$5 per M (litellm)"
+        assert lines_of(ranked, "review")[2] == "reorder openai/sol > rank 2 · sol · $$2/$$10 per M (litellm) · moved from 2 to 3"
+        assert ranked.summary.reorder == 1
+    }
+}
+
+test "a capped profile refuses dearer models and those without a price" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("nf-caps")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let capped = POLICY.replace("  house:\n    - { provider: pi, model: openai/sol }", "  house:\n    max_output_per_m: 5\n    candidates:\n      - { provider: pi, model: openai/sol }").replace("  review:\n", "  review:\n    max_output_per_m: 5\n    candidates:\n")
+        let made = proposal_of(dir.path(), .Some(capped.clone()), every(), false)?
+        assert lines_of(made, "house") == ["over_cap openai/sol > no house rank in model traits · $$2/$$10 per M (litellm) · over cap > max output $$5/M"]
+        assert made.over_cap == [ProposalOverCap { profile: "review", provider: "pi", model: "zai/glm", price: "price unknown", reason: "price unknown > capped profile needs a models allow-list" }]
+        assert made.summary.over_cap == 3
+        let allowed = proposal_of(dir.path(), .Some(capped.replace("  review:\n", "  review:\n    models: [ zai/glm ]\n")), every(), false)?
+        assert allowed.over_cap == []
+        assert lines_of(allowed, "review").len() == 3
+    }
+}
+
+test "a candidate without its provider is removed, unless it is pinned or the last" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("nf-ghost")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let ghosts = POLICY.replace("provider: pi, model: retired", "provider: ghost, model: retired").replace("provider: pi, model: codex/terra", "provider: ghost, model: codex/terra").replace("  house:\n    - { provider: pi", "  house:\n    - { provider: ghost")
+        let made = proposal_of(dir.path(), .Some(ghosts), every(), false)?
+        assert lines_of(made, "bounded")[1] == "remove retired/model-x > provider 'ghost' not in local catalog"
+        assert lines_of(made, "review")[0] == "keep codex/terra > pinned · unclassified in model traits · $$1/$$5 per M (litellm) · broken: provider 'ghost' not in local catalog"
+        assert lines_of(made, "house") == ["unavailable openai/sol > provider 'ghost' not in local catalog"]
+        assert made.disabled_add == ["ghost:openai/sol"]
+        let done = apply_text(dir.path(), nf.contracts.encode(made))?
+        assert !read_file(done.file)?.contains("retired")
+        assert read_file(done.file)?.contains("  review:\n    - { provider: ghost, model: codex/terra, options: { thinking: high }, pinned: true }\n")
+    }
+}
+
+test "apply edits the lists in place and keeps the rest of the text" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("nf-apply")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let home = dir.path()
+        let made = proposal_of(home, .Some(POLICY), every(), false)?
+        let done = apply_text(home, nf.contracts.encode(made))?
+        assert done.backup == .Some("${policy_file(home)}.bak-20261116T100000Z")
+        assert read_file(done.backup ?? "")? == POLICY
+        assert done.profiles == ["bounded", "review"]
+        let expected = POLICY
+            .replace("    - { provider: pi, model: retired/model-x }\n", "    - { provider: pi, model: retired/model-x }\n    - { provider: pi, model: zai/glm }\n")
+            .replace("{ thinking: medium } }\n", "{ thinking: medium } }\n    - { provider: pi, model: zai/glm }\n    - { provider: pi, model: go/flash-4 }\n")
+            .replace("disabled: []   # nothing yet\n", "disabled:\n  - pi:retired/model-x\n")
+        assert read_file(done.file)? == expected
+        write_file(done.file, POLICY)?
+        assert apply_text(home, nf.contracts.encode(made))?.backup == .Some("${policy_file(home)}.bak-20261116T100000Z-2")
+        assert read_file(done.backup ?? "")? == POLICY
+    }
+}
+
+test "apply refuses a proposal that is broken, foreign, stale or against a pinned candidate" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("nf-refuse")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let home = dir.path()
+        let made = proposal_of(home, .Some(POLICY), every(), false)?
+        assert refused(apply_text(home, "{")) == "invalid_proposal: invalid proposal test proposal:\n  not valid JSON"
+        let foreign = made.clone()
+        foreign.policy_file = child(home, "other.yaml")
+        assert refused(apply_text(home, nf.contracts.encode(foreign))) == "foreign_proposal: proposal test proposal targets ${foreign.policy_file}, not ${policy_file(home)}"
+        let swapped = made.clone()
+        swapped.profiles[1].candidates[0] = made.profiles[1].candidates[1].clone()
+        assert refused(apply_text(home, nf.contracts.encode(swapped))) == "pinned_conflict: proposal would change the pinned candidate review[0] (pi:codex/terra) in ${policy_file(home)}; unpin it or edit the policy by hand"
+        let odd = made.clone()
+        odd.disabled_add = ["x"]
+        assert refused(apply_text(home, nf.contracts.encode(odd))) == "invalid_proposal: invalid proposal test proposal:\n  disabled_add: expected provider:model, got 'x'"
+        assert read_file(policy_file(home))? == POLICY
+        write_file(policy_file(home), "$POLICY# edited\n")?
+        assert refused(apply_text(home, nf.contracts.encode(made))) == "policy_stale: ${policy_file(home)} changed since the proposal was made; run 'nf policy propose' again"
+        std.sys.Fs.remove(policy_file(home))?
+        let fresh = proposal_of(home, .None, every(), false)?
+        assert fresh.policy_hash is .None
+        assert refused(apply_text(home, nf.contracts.encode(fresh))).starts_with("no_template: policy template ")
+    }
+}
+
+test "lists are replaced in every style, with the comments YAML gives to the list" {
+    let one: Vec<nf.contracts.PolicyCandidate> = [nf.contracts.PolicyCandidate { provider: "pi", model: "a: b" }]
+    assert set_candidates("profiles:\n  a: [ {provider: x, model: y} ]  # why\n  b: 1\n", "a", one)? == "profiles:\n  a:\n    - { provider: pi, model: \"a: b\" }\n    # why\n  b: 1\n"
+    assert set_candidates("profiles:\n  a:   # why\n  - provider: x\n    model: y # in\n    # in\n  # after\n", "a", one)? == "profiles:\n  a:   # why\n  - { provider: pi, model: \"a: b\" }\n"
+    assert set_candidates("profiles:\n  a:\n    - {provider: x, model: y}\n    # after\n", "a", one)? == "profiles:\n  a:\n    - { provider: pi, model: \"a: b\" }\n    # after\n"
+    assert set_candidates("{\"profiles\": {\"a\": []}}", "true", one)? == "{\"profiles\": {\"a\": [], \"true\": [ { provider: pi, model: \"a: b\" } ]}}"
+    assert set_candidates("profiles:\r\n  a:\r\n    - 1\r\nz: 1\r\n", "b", one)? == "profiles:\r\n  a:\r\n    - 1\r\n  b:\r\n    - { provider: pi, model: \"a: b\" }\r\nz: 1\r\n"
+    assert set_disabled("disabled:   # why\n- a:b # x\n# margin\nz: 1\n", ["a:b", "c:d"])? == "disabled:\n  - a:b\n  - c:d\n# margin\nz: 1\n"
+    assert (try set_candidates("profiles: *other\n", "a", one)) is .Err(_)
+}
