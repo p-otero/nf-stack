@@ -207,12 +207,17 @@ priv fn choose(mut s: State, key: str, value: str) {
     if key == RADIUS_KEY { for (own, name) in RADII { if name == value { s.corners = own } } }
 }
 
-/// Which screen a call was for: `git:log` belongs to Git.
-priv fn answered(mut s: State, key: str, status: i64, body: str, mut cmds: ui.Cmds<Msg>) {
+@derive(std.Json)
+priv struct Unheard { error: str }
+
+/// Which screen a call was for: `git:log` belongs to Git. Inbox says by itself why nobody answered; the
+/// others read it as an error of the server.
+priv fn answered(mut s: State, key: str, status: i64, said: str, mut cmds: ui.Cmds<Msg>) {
     let split = key.find(":") ?? key.len
     let rest = key[std.num.min(split + 1u64, key.len)..key.len]
+    if key[0u64..split] == "inbox" { inbox.on(mut s, .Answered("$rest", status, "$said"), mut cmds); return }
+    let body = if status == 0 { std.json.encode(Unheard { error: "$said" }) } else { "$said" }
     match key[0u64..split] {
-        "inbox" => inbox.on(mut s, .Answered("$rest", status, "$body"), mut cmds),
         "git" => git.on(mut s, .Answered("$rest", status, "$body"), mut cmds),
         "telemetry" => telemetry.on(mut s, .Answered("$rest", status, "$body"), mut cmds),
         "task" => detail.on(mut s, .Answered("$rest", status, "$body"), mut cmds),

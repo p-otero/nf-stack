@@ -148,7 +148,7 @@ test "a rejection keeps its words until the server has them" {
     let said = "{\"shown\":{\"attempt\":\"ATT-2\",\"commit\":\"bbb\",\"updatedAt\":\"2026-12-21T20:42:29.000Z\"},\"comment\":\"The \\\"pier\\\" is late\\nand short\"}"
     assert d.calls() == "3 POST /api/tasks/TDW-005/reject $said"
     d.answer(3, 0, "The server does not answer.")
-    assert d.s.reject.desk.error is .Some(_)
+    assert d.s.reject.desk.error == .Some("The server does not answer.")
     assert d.s.reject.desk.rejecting
     d.say(.SendBack)
     assert "${d.calls()}".contains(" POST /api/tasks/TDW-005/reject $said")
