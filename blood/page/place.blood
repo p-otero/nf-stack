@@ -201,6 +201,18 @@ pub fn page(mut v: ui.View<nf.page.Msg>, key: str, whole: Place, ends: Ends, bod
     page_with(mut v, key, whole, [], ends, body)
 }
 
+/// What is in an area that has moved, in one node as tall as all of it. It is a list with one row
+/// because the hosts know exactly how far a list has moved; without an area nothing moves.
+pub fn moved(mut v: ui.View<nf.page.Msg>, area: Option<Axis>, h: f32, body: |mut ui.View<nf.page.Msg>| -> ()) {
+    let from = if area is .Some(own) { own.from } else { 0.0 }
+    if area is .Some(own) && own.inner > own.h {
+        let at = ui.ListAt { first: 0u64, end: 1u64, anchor: 0u64, top: 0.0 - from, sticky: .None, count: 1u64 }
+        v.list("down", ui.Box { w: .Fill, h: .Fixed(h) }, at) { mut v => body(mut v) }
+    } else {
+        v.col("down", ui.Box { w: .Fill, h: .Fixed(h) }) { mut v => body(mut v) }
+    }
+}
+
 /// As [[page]] for a screen with several areas side by side: the wheel moves the one under the pointer.
 pub fn page_with(mut v: ui.View<nf.page.Msg>, key: str, whole: Place, areas: Vec<Axis>, ends: Ends, body: |mut ui.View<nf.page.Msg>| -> ()) {
     let .Some(own) = whole.page else { return }
@@ -210,7 +222,7 @@ pub fn page_with(mut v: ui.View<nf.page.Msg>, key: str, whole: Place, areas: Vec
         if moves {
             for (press, back) in [(ui.KeyIn.PageDown, false), (ui.KeyIn.PageUp, true)] { v.key(press, ui.Mods {}, .Piece(.Shift(whole.leaf(back)))) }
         }
-        v.col("down", ui.Box { w: .Fill, h: .Fixed(if moves { own.inner - own.from } else { own.h }), justify: if moves { .End } else { .Start } }) { mut v => body(mut v) }
+        moved(mut v, whole.page, own.h) { mut v => body(mut v) }
     }
     v.on_input { move event =>
         if event.kind is .Focus {

@@ -515,24 +515,24 @@ priv fn way_on(board: model.BoardData, grid: grid.Grid, lane: u64, owner: Option
     if lane + 1u64 < grid.lanes.len() { .Some(grid.enter(lane + 1u64)) } else { .None }
 }
 
+priv fn list_of(mut v: ui.View<Msg>, s: State, board: model.BoardData, lane: Lane, at: u64, t: theme.Theme, sp: theme.Space, sight: Sight, grid: grid.Grid, owner: Option<u64>) {
+    let style = v.style(ui.Style { pad: ui.Insets { left: sp.items + 1.0, right: sp.items + 1.0, top: 0.0, bottom: 0.0 } })
+    v.col("list", ui.Box { w: .Fill, h: .Fixed(lane.inner), gap: sp.items, style }) { mut v =>
+        if lane.column.count == 0u64 {
+            v.col("empty", ui.Box { w: .Fill, h: .Fixed(EMPTY_COLUMN + 2.0 * sp.surface_pad), align: .Center, justify: .Center }) { mut v =>
+                controls.line(mut v, "text", "Nothing here.", 14.0, metrics.REGULAR, t.quiet, 20.0)
+            }
+        }
+        cards(mut v, s, board, lane, at, t, sp, sight, grid, owner)
+    }
+}
+
 /// The cards under a column's head, which move on their own when they do not fit.
 priv fn area(mut v: ui.View<Msg>, s: State, board: model.BoardData, lane: Lane, at: u64, t: theme.Theme, sp: theme.Space, sight: Sight, grid: grid.Grid, owner: Option<u64>) {
     let near = grid.lanes[at].near
     let from = if near is .Some(own) { own.from } else { 0.0 }
     v.stack("cards", ui.Box { w: .Fill, h: .Fixed(lane.room), style: v.style(ui.Style { clip_children: near is .Some(_) }) }) { mut v =>
-        v.col("down", ui.Box { w: .Fill, h: .Fixed(lane.inner - from), justify: .End }) { mut v =>
-            v.col("list", ui.Box {
-                w: .Fill, h: .Fixed(lane.inner), gap: sp.items
-                style: v.style(ui.Style { pad: ui.Insets { left: sp.items + 1.0, right: sp.items + 1.0, top: 0.0, bottom: 0.0 } })
-            }) { mut v =>
-                if lane.column.count == 0u64 {
-                    v.col("empty", ui.Box { w: .Fill, h: .Fixed(EMPTY_COLUMN + 2.0 * sp.surface_pad), align: .Center, justify: .Center }) { mut v =>
-                        controls.line(mut v, "text", "Nothing here.", 14.0, metrics.REGULAR, t.quiet, 20.0)
-                    }
-                }
-                cards(mut v, s, board, lane, at, t, sp, sight, grid, owner)
-            }
-        }
+        place.moved(mut v, near, lane.room) { mut v => list_of(mut v, s, board, lane, at, t, sp, sight, grid, owner) }
         if near is .Some(_) {
             let w = lane.w - 1.0
             let own = scroller.Area { name: lane_name(lane.column.id), label: "", w, h: lane.room, inner_w: w, inner_h: lane.inner }

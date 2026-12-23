@@ -54,7 +54,7 @@ fn Desk.wheeled(mut d: Desk, state: str, count: u64) -> u64 {
     while now != before {
         while next < wanted.len() && d.in_sight(card_of(wanted[next])) { next += 1u64 }
         let .Some(r) = d.w.rect_of(columns().child(state)) else { return wanted.len() }
-        d.act(.Wheel { x: r.x + r.w / 2.0, y: 780.0, dy: 300.0 })
+        d.act(.Wheel { x: r.x + r.w / 2.0, y: 780.0, dy: 450.0 })
         before = now
         now = (d.s.pieces.offset(nf.page.TASKS).y, d.s.pieces.offset(nf.page.lane_name(state)).y)
     }
