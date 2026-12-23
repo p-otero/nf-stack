@@ -166,7 +166,7 @@ s.test("a question in one or two lines", [
   question({ state: "answered", answer_option: "gone", answer_text: "free" }), question({ state: "withdrawn", close_reason: "no longer" }), question({ state: "answered", answer_option: "gone" }),
 ].map((data) => [`question_line(${read(c("Question"), data)})`, questionLine(data)]));
 
-const proposing = (...items) => items.map(([position, evidence], index) => check(index + 1, "not_run", `proposed for item ${position}`, evidence));
+const proposing = (...items) => items.map(([position, evidence], index) => check(index + 1, "not_run", `proposed for acceptance #${position}: item ${position}`, evidence));
 const delivered = [
   { task: task({ status: "review", acceptance: [item(1, "pass")] }), attempt: attempt({ status: "succeeded" }), passed: [1] },
   { task: task({ status: "working", acceptance: [item(1, "fail"), item(2, "unverified"), item(3, "pass", { attempt: "HV-001-A0", stale_since: "HV-001-A1" })] }), attempt: attempt({ status: "succeeded", pr_url: "https://x.test/1" }), passed: [] },
