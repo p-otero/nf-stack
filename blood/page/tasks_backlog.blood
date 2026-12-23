@@ -124,7 +124,8 @@ pub fn ready(s: nf.page.State, board: nf.page.model.BoardData, shown: Vec<u64>, 
     Ready { h, groups: move groups, plans: move plans, names: move names, tops: move tops }
 }
 
-pub fn draw(mut v: ui.View<nf.page.Msg>, s: nf.page.State, board: nf.page.model.BoardData, own: Ready, t: nf.page.theme.Theme, sp: nf.page.theme.Space, room: f32) {
+/// Draws the rows between `top` and `bottom`, from the list's own corner, and the one that has the keyboard.
+pub fn draw(mut v: ui.View<nf.page.Msg>, s: nf.page.State, board: nf.page.model.BoardData, own: Ready, t: nf.page.theme.Theme, sp: nf.page.theme.Space, room: f32, top: f32, bottom: f32) {
     if own.groups.is_empty() {
         v.col("backlog-empty", ui.Box { w: .Fixed(room), h: .Fixed(own.h), align: .Center, justify: .Center }) { mut v =>
             nf.page.controls.line(mut v, "text", "Nothing in the backlog.", nf.page.theme.TEXT.size, REGULAR, t.quiet, LINE)
@@ -146,7 +147,12 @@ pub fn draw(mut v: ui.View<nf.page.Msg>, s: nf.page.State, board: nf.page.model.
             label(mut v, "label$g", own.groups[g], t, sp)
             nf.page.controls.gap_h(mut v, "under$g", sp.inline)
             for plan in own.plans[g] {
-                row(mut v, s, board, plan, i, walk, room - 2.0 - 2.0 * sp.inline, t, base, sp)
+                let id = board.tasks[plan.task].id.clone()
+                if own.tops[i] < bottom && own.tops[i] + plan.h > top || v.scope_id().child(id) == s.pieces.owner {
+                    row(mut v, s, board, plan, i, walk, room - 2.0 - 2.0 * sp.inline, t, base, sp)
+                } else {
+                    nf.page.controls.gap_h(mut v, id, plan.h)
+                }
                 i += 1u64
             }
         }

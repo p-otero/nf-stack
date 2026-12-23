@@ -17,6 +17,7 @@ pub fn open(mut s: nf.page.State, move task: str) {
     s.reject = State { task: move task }
     s.pieces.write(DRAFT, "")
     s.pieces.enter(DRAFT)
+    s.pieces.first = comment_id()
 }
 
 /// Hands the rejection over, or says what is missing. True when the dialog is done.
@@ -48,7 +49,7 @@ pub fn draw(mut v: ui.View<nf.page.Msg>, s: nf.page.State, t: nf.page.theme.Them
             nf.page.dialog.Button { text: "$SEND", look: .Destructive, msg: .SendBack }
         ]
     }
-    nf.page.dialog.draw(mut v, frame, t) { mut v => field(mut v, s, spec, t, kind, room) }
+    nf.page.dialog.draw_in(mut v, s, frame, t) { mut v, t => field(mut v, s, spec, t, kind, room) }
 }
 
 priv fn field(mut v: ui.View<nf.page.Msg>, s: nf.page.State, spec: nf.page.area.Spec, t: nf.page.theme.Theme, kind: nf.page.theme.Type, room: f32) {

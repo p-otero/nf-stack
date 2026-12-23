@@ -1,0 +1,135 @@
+/// The keyboard outside what is in view, and the nodes with no name that it has to pass.
+namespace nf.page.tests
+
+/// The stops with no name that keep the keyboard as the Tab key goes round.
+priv fn Desk.nameless(mut d: Desk, back: bool, stops: u64) -> Vec<ui.Id> {
+    let out: Vec<ui.Id> = []
+    for _ in 0..stops {
+        d.key(.Tab, ui.Mods { shift: back })
+        let at = d.w.focused()
+        if d.name(at) == "" { out.push(at) }
+    }
+    move out
+}
+
+test "Tab stops only at controls with a name, on every view and under every overlay" {
+    for width in [1440.0f32, 390.0f32] {
+        for view in [nf.page.TasksView.Board, nf.page.TasksView.Table, nf.page.TasksView.Backlog] {
+            let d = Desk.open(width, 844.0)
+            d.send(.Tasks(view))
+            for back in [false, true] { assert d.nameless(back, 40u64).is_empty() }
+        }
+        for overlay in [nf.page.Overlay.Projects, nf.page.Overlay.Palette, nf.page.Overlay.Appearance, nf.page.Overlay.Drawer] {
+            if overlay is .Drawer && width > 768.0 { continue }
+            let d = Desk.open(width, 844.0)
+            d.send(.Open(overlay, ui.Id.none(), ui.Id.none()))
+            for back in [false, true] { assert d.nameless(back, 24u64).is_empty() }
+            assert d.s.overlay == overlay
+        }
+        let d = Desk.open(width, 844.0)
+        d.send(.Reject("TDW-005", ui.Id.none()))
+        assert d.nameless(true, 12u64).is_empty()
+        assert d.nameless(false, 12u64).is_empty()
+    }
+}
+
+test "Tab from the bar goes to the page's first control and Shift+Tab back, wherever the page is" {
+    let d = Desk.crowd(1440.0, 900.0, 60u64)
+    d.act(.Wheel { x: 700.0, y: 600.0, dy: 2000.0 })
+    assert d.s.pieces.offset(nf.page.TASKS).y > 500.0
+    let last = bar().child("appearance").child("hit")
+    d.send(.Focus(last))
+    d.key(.Tab, ui.Mods {})
+    let first = view().child("toolbar").child("heading").child("view").child("line").index(0u64).child("Board").child("hit")
+    assert d.w.focused() == first
+    assert d.in_sight(first)
+    d.key(.Tab, ui.Mods { shift: true })
+    assert d.w.focused() == last
+}
+
+test "a press on a card that is half out of view does not move the page under it" {
+    let d = Desk.crowd(1440.0, 900.0, 60u64)
+    let half: Option<(ui.Id, ui.Rect)> = .None
+    for at in 0u64..60u64 {
+        let id = card_of(at)
+        if d.w.rect_of(id) is .Some(r) && r.y < 880.0 && r.y + r.h > 910.0 && r.x < 1200.0 { half = .Some((id, r)) }
+    }
+    let .Some((id, r)) = half else { assert false; return }
+    d.act(.Move { x: r.x + 20.0, y: 890.0 })
+    d.act(.Down { x: r.x + 20.0, y: 890.0 })
+    assert d.w.focused() == id
+    assert d.s.pieces.offset(nf.page.TASKS).y == 0.0
+    d.act(.Up { x: r.x + 20.0, y: 890.0 })
+    assert d.s.take_effects().len() == 1u64
+    d.wait(1000u64)
+    assert d.s.pieces.offset(nf.page.TASKS).y == 0.0
+}
+
+test "a card wheeled out of view keeps the keyboard, and the next arrow brings it back" {
+    let d = Desk.crowd(1440.0, 900.0, 600u64)
+    d.start()
+    d.act(.Wheel { x: 700.0, y: 600.0, dy: 4000.0 })
+    assert !d.in_sight(card_of(1u64))
+    d.key(.Down, ui.Mods {})
+    assert d.w.focused() == card_of(11u64)
+    assert d.in_sight(card_of(11u64))
+}
+
+test "the page keys move the page" {
+    let d = Desk.crowd(1440.0, 900.0, 200u64)
+    d.start()
+    let from = d.s.pieces.offset(nf.page.TASKS).y
+    d.key(.PageDown, ui.Mods {})
+    assert d.s.pieces.offset(nf.page.TASKS).y > from + 600.0
+    d.key(.PageUp, ui.Mods {})
+    assert (d.s.pieces.offset(nf.page.TASKS).y - from).abs() < 1.0
+}
+
+/// A board with `count` projects, for a palette longer than its window.
+priv fn projects(count: u64) -> str {
+    let list = std.text.join(["{\"prefix\":\"P$i\",\"name\":\"Pontoon $i\"}" for i in 0u64..count], ",")
+    board_of([task("TDW-001", "Berth calendar", "done", "")]).replace("{\"prefix\":\"LMN\"", "$list,{\"prefix\":\"LMN\"")
+}
+
+test "the palette's arrows and Tab bring each result into view" {
+    let d = Desk.open(1440.0, 900.0)
+    d.send(.Load(projects(40u64)))
+    d.key(.Char { ch: 'k' }, ui.Mods { cmd: true })
+    let panel = ui.key("nf").child("overlay").child("place").child("line").child("palette").child("results")
+    let count = nf.page.commands(d.s).len()
+    assert count > 40u64
+    for i in 1u64..count + 1u64 {
+        d.key(.Down, ui.Mods {})
+        assert d.s.picked == i % count
+        let .Some(r) = d.w.rect_of(panel.child("down").child("list").child("command${d.s.picked}").child("hit")) else { assert false; return }
+        let .Some(area) = d.w.rect_of(panel) else { assert false; return }
+        assert r.y >= area.y && r.y + r.h <= area.y + area.h
+    }
+    d.key(.Tab, ui.Mods { shift: true })
+    assert d.w.focused() == panel.child("down").child("list").child("command${count - 1u64}").child("hit")
+    assert d.told(d.w.focused())
+    for back in 2u64..count {
+        d.key(.Tab, ui.Mods { shift: true })
+        assert d.w.focused() == panel.child("down").child("list").child("command${count - back}").child("hit")
+    }
+}
+
+test "a dialog longer than the window follows the keyboard" {
+    let d = Desk.open(390.0, 300.0)
+    d.send(.Reject("TDW-005", ui.Id.none()))
+    assert d.w.focused() == nf.page.reject.comment_id()
+    let body = ui.key("nf").child("overlay").child("place").child("line").child("dialog").child("inside").child("body")
+    let .Some(r) = d.w.rect_of(body) else { assert false; return }
+    d.act(.Wheel { x: r.x + 20.0, y: r.y + 10.0, dy: 60.0 })
+    assert d.s.pieces.offset(nf.page.dialog.NAME).y > 0.0
+    d.key(.Escape, ui.Mods {})
+    assert d.s.pieces.offset(nf.page.dialog.NAME).y == 0.0
+}
+
+test "a view that is too long for the window says so and stops" {
+    let small = Desk.crowd(3840.0, 2160.0, 1000u64)
+    assert small.w.node_count() < nf.page.place.MOST / 2u64
+    let d = Desk.crowd(2200.0, 9000.0, 1000u64)
+    assert d.w.node_count() < nf.page.place.MOST + 400u64
+    assert d.w.rect_of(columns().child("done").child("inside").child("cards").child("more")) is .Some(_)
+}

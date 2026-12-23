@@ -102,6 +102,8 @@ pub struct State {
     pub rail: bool = false
     pub overlay: Overlay = .None
     pub opener: ui.Id = ui.Id.none()
+    /// What took the keyboard as the overlay opened.
+    pub landing: ui.Id = ui.Id.none()
     pub scheme: Scheme = .System
     pub system_dark: bool = false
     pub density: Density = .Comfortable
@@ -217,6 +219,8 @@ priv fn toggle(mut list: Vec<str>, value: str) {
 
 priv fn close(mut s: State, mut cmds: ui.Cmds<Msg>) {
     s.overlay = .None
+    s.pieces.scroll(dialog.NAME, scroller.Offset {})
+    s.pieces.first = ui.Id.none()
     s.find = ""
     s.picked = 0u64
     if !s.opener.is_none() { cmds.focus(s.opener) }
@@ -283,6 +287,8 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if s.overlay == overlay { close(mut s, mut cmds); return }
             if s.overlay is .None { s.opener = opener }
             s.overlay = overlay
+            s.landing = landing
+            s.pieces.scroll(PALETTE, scroller.Offset {})
             s.find = ""
             s.picked = 0u64
             if !landing.is_none() { cmds.focus(landing) }
@@ -320,7 +326,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .SendBack => if reject.send(mut s, mut cmds) { close(mut s, mut cmds) },
         .Link(href) => s.effects.push(.OpenLink(move href)),
         .NotifyAgain(id) => s.effects.push(.NotifyAgain(move id)),
-        .Find(text) => { s.find = move text; s.picked = 0u64 }
+        .Find(text) => { s.find = move text; s.picked = 0u64; s.pieces.scroll(PALETTE, scroller.Offset {}) }
         .Pick(by) => {
             let count = commands(s).len().to_i64()
             if count > 0 { s.picked = ((s.picked.to_i64() + by + count) % count).to_u64() }

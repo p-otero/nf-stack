@@ -56,7 +56,7 @@ pub fn answer(w: Walk, at: u64, event: ui.InputEvent, under: bool = false) -> ui
 }
 
 priv fn placed(w: Walk, at: u64, event: ui.InputEvent, under: bool) -> ui.Reply<nf.page.Msg> {
-    let .Some(key) = key_of(event) else { return w.place.answer(event, under) }
+    let .Some(key) = key_of(event) else { return w.place.of(w.scope.child(w.names[at])).answer(event, under) }
     if event.mods.cmd || event.mods.ctrl || event.mods.opt { return .Pass }
     if key is .Left | .Right {
         let moves = w.place.step(key is .Left)

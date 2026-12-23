@@ -11,6 +11,8 @@ pub struct State {
     pub copied: str = ""
     /// The row or card that has the keyboard.
     pub owner: ui.Id = ui.Id.none()
+    /// The control a dialog starts with, which its screen says when it opens it.
+    pub first: ui.Id = ui.Id.none()
     waiting: Vec<nf.page.place.Shift> = []
     looks: u64 = 0u64
     /// A jump has shown its control, and the box that comes with its `Focus` is the one from before.

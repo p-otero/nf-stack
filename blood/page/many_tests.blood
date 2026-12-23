@@ -15,7 +15,7 @@ fn Desk.crowd(width: f32, height: f32, count: u64) -> Desk {
     move d
 }
 
-priv fn card_of(at: u64) -> ui.Id { nf.page.card_id(columns(), STATES[at % 10u64], "TDW-${1000u64 + at}") }
+fn card_of(at: u64) -> ui.Id { nf.page.card_id(columns(), STATES[at % 10u64], "TDW-${1000u64 + at}") }
 
 /// The cards of the `count` in the column of `state`, from the top.
 priv fn column_of(state: str, count: u64) -> Vec<u64> { [i for i in 0u64..count if STATES[i % 10u64] == state] }
@@ -88,7 +88,7 @@ test "the first and the last of five thousand are one key away" {
 }
 
 /// Gives the first card the keyboard, wherever the window has it.
-priv fn Desk.start(mut d: Desk) {
+fn Desk.start(mut d: Desk) {
     let first = card_of(1u64)
     d.send(.Piece(.Shift([nf.page.place.Shift { name: ui.key(nf.page.TASKS), down: true, to: 300.0 }, nf.page.place.Shift { name: ui.key(nf.page.BOARD), down: false, to: 0.0 }])))
     d.send(.Focus(first))

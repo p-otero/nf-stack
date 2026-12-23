@@ -423,6 +423,8 @@ priv fn group_title(mut v: ui.View<Msg>, at: u64, group: model.Group, t: theme.T
     }
 }
 
+priv const TOO_MANY: str = "This window cannot draw the cards from here on. Make it smaller, or filter the board."
+
 /// The items in sight and the card that has the keyboard, each where it would be among all of them.
 priv fn cards(mut v: ui.View<Msg>, s: State, board: model.BoardData, lane: Lane, at: u64, t: theme.Theme, sp: theme.Space, sight: Sight, grid: grid.Grid) {
     let inner = lane.w - 2.0 - 2.0 * sp.items
@@ -435,6 +437,10 @@ priv fn cards(mut v: ui.View<Msg>, s: State, board: model.BoardData, lane: Lane,
         let mine = item.task is .Some(own) && !s.pieces.owner.is_none() && scope.child(board.tasks[own].id) == s.pieces.owner
         if mine || !beside && item.top < sight.bottom && item.top + item.h > sight.top {
             if item.top > end + 0.01 { controls.gap_h(mut v, "skip$i", item.top - end - sp.items) }
+            if place.full(v) {
+                prose.draw(mut v, "more", TOO_MANY, theme.TEXT, metrics.REGULAR, t.tint(.Warning).solid, inner)
+                return
+            }
             match item.task {
                 .Some(own) => card.draw(mut v, s, board, card.plan(s, board, own, inner, sp), inner, t, sp, grid, at, row),
                 .None => group_title(mut v, item.group, lane.column.groups[item.group], t, sp),
@@ -629,7 +635,7 @@ priv fn view(mut v: ui.View<Msg>, s: State, board: model.BoardData, under: Under
     match under {
         .Board(own) => columns(mut v, s, board, own, t, sp, x, y, room, narrow),
         .Table(own) => tasks_table.draw(mut v, s, board, own, t, sp, room),
-        .Backlog(own) => tasks_backlog.draw(mut v, s, board, own, t, sp, room),
+        .Backlog(own) => tasks_backlog.draw(mut v, s, board, own, t, sp, room, 0.0 - y - SPARE, v.height() - y + SPARE),
         .Nothing => nothing(mut v, t, s.filters.active(), room),
     }
 }

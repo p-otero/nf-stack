@@ -146,6 +146,13 @@ pub fn hold(mut v: ui.View<nf.page.Msg>, p: Place, tip: str = "") {
     }
 }
 
+/// The nodes a frame can have before the window leaves some out. The Windows renderer drops, without a
+/// word, what is past 4096 boxes or 32768 letters; the board's cards reach its letters first, at about 10,000 nodes.
+pub const MOST: u64 = 8000u64
+
+/// Whether a list has to stop and say that there is more.
+pub fn full(v: ui.View<nf.page.Msg>) -> bool { v.node_count() > MOST }
+
 /// The controls on both sides of a page's own node and of a backdrop, which have no name and pass on the keyboard.
 @derive(Copy)
 pub struct Ends {
@@ -164,8 +171,13 @@ pub fn Ends.pass(e: Ends, event: ui.InputEvent, moves: Vec<Shift>) -> ui.Reply<n
 /// The place of a screen `inner` tall in the box `at` of the window, for the node `key` of the open
 /// container. `pieces` keeps how far it has moved under `name`.
 pub fn on_page(v: ui.View<nf.page.Msg>, s: nf.page.State, key: str, name: str, at: ui.Rect, inner: f32) -> Place {
-    let own = Axis { name: ui.key(name), down: true, x: at.x, y: at.y, w: at.w, h: at.h, inner, from: 0.0 }
-    Place { page: .Some(Axis { from: own.within(s.pieces.offset(name).y), ..own }), ground: v.scope_id().child(key) }
+    Place.in_box(ui.key(name), at, inner, s.pieces.offset(name).y, v.scope_id().child(key))
+}
+
+/// The place of something `inner` tall that shows in the box `at` and has moved `from`. `ground` is the node with that box.
+pub fn Place.in_box(name: ui.Id, at: ui.Rect, inner: f32, from: f32, ground: ui.Id) -> Place {
+    let own = Axis { name, down: true, x: at.x, y: at.y, w: at.w, h: at.h, inner, from: 0.0 }
+    Place { page: .Some(Axis { from: own.within(from), ..own }), ground }
 }
 
 /// Draws that screen. It moves by the wheel, by the page keys and by what takes the keyboard in it.
