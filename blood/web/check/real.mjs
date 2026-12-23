@@ -17,6 +17,25 @@ const rows = (home, sql) => {
   try { return db.prepare(sql).all() } finally { db.close() }
 }
 
+const LARGE = "Open pull request with a large UI change"
+const task = (home, title) => rows(home, `SELECT id, status FROM tasks WHERE title = '${title}'`)[0]
+const write = async (page, text) => {
+  await page.call("Input.insertText", { text })
+  await page.settle(200)
+}
+/** Opens a task that waits for a person. */
+const review = async (open, id) => {
+  const page = await open({ query: `?project=BX&task=${id}` })
+  await until("the task", () => page.evaluate(`document.querySelector('#access-overlay [aria-label^="Approve"]') !== null`), 9000)
+  return page
+}
+/** Presses a control of the task in view. */
+const decide = async (page, name) => {
+  const [x, y] = await page.evaluate(`(({ left, top, width, height }) => [left + width / 2, top + height / 2])(document.querySelector('#access-overlay [aria-label^=${JSON.stringify(name)}]').getBoundingClientRect())`)
+  await page.click(x, y)
+  await page.settle(250)
+}
+
 const CASES = {
   "is served with its files and its rules, beside the React page": async (open, { url, root }) => {
     const page = await fetch(url)
@@ -31,25 +50,46 @@ const CASES = {
     assert(react.status === 200 && !(await react.text()).includes("surface.wasm"), "the React page")
     same((await fetch(url.slice(0, -1), { redirect: "manual" })).headers.get("location"), "/blood/", "its address without the bar")
   },
-  "sends a task back with a comment": async (open, { home }, shot) => {
-    const page = await open({ query: "?project=BX" })
-    await shows(page, "Reject")
-    await shot(page, "real-board")
-    const task = () => rows(home, "SELECT status FROM tasks WHERE title = 'Open pull request with a large UI change'")[0].status
-    same(task(), "review", "the task before")
-    await press(page, "Reject")
-    await page.call("Input.insertText", { text: "One more screen" })
-    await page.settle(200)
-    await press(page, "Send back to working")
-    await until("the task to go back", () => task() === "working", 8000)
-    assert(JSON.stringify(rows(home, "SELECT * FROM task_events ORDER BY rowid DESC LIMIT 5")).includes("One more screen"), "its comment is recorded")
-    await until("the buttons to go", async () => !(await seen(page, "Reject")), 8000)
+  "approves in the task and tells its coordinator again": async (open, { home, logs }, shot) => {
+    const page = await review(open, "BX-012")
+    await shot(page, "real-detail")
+    await decide(page, "Approve")
+    await until("the task to be done", () => task(home, "UI to accept").status === "done", 8000)
+    await until("the message that did not arrive", () => page.evaluate(`document.querySelector('#access-overlay [aria-label^="Notify again"]') !== null`), 12000)
+    await shot(page, "real-notice")
+    const sends = () => readFileSync(logs.t3, "utf8").split("\n").filter((line) => line.includes("BX-012")).length
+    const before = sends()
+    await decide(page, "Notify again")
+    await until("another try", () => sends() > before, 8000)
   },
-  "approves a task": async (open, { home }) => {
-    const page = await open({ query: "?project=BX" })
-    await shows(page, "Approve")
-    await press(page, "Approve")
-    await until("the task to be done", () => rows(home, "SELECT status FROM tasks WHERE title = 'Open pull request with a large UI change'")[0].status === "done", 8000)
+  "sends a task back with a comment of several lines": async (open, { home }, shot) => {
+    const page = await review(open, "BX-003")
+    await decide(page, "Reject")
+    await write(page, "One more screen")
+    await page.key("Enter", { vk: 13, text: "\r" })
+    await write(page, "and the empty one")
+    await shot(page, "real-reject")
+    await press(page, "Send back to working")
+    await until("the task to go back", () => task(home, LARGE).status === "working", 8000)
+    const { id } = task(home, LARGE)
+    assert(rows(home, `SELECT * FROM task_events WHERE task_id = '${id}'`).some((own) => Object.values(own).join().includes("One more screen\nand the empty one")), "its comment is recorded in two lines", rows(home, `SELECT * FROM task_events WHERE task_id = '${id}'`).at(-1))
+    await until("the decision to leave", () => page.evaluate(`document.querySelector('#access-overlay [aria-label^="Approve"]') === null`), 8000)
+  },
+  "refuses a decision on a task that changed meanwhile": async (open, { home }, shot) => {
+    const late = await review(open, "BX-003"), first = await review(open, "BX-003")
+    await late.evaluate("Object.defineProperty(document, 'hidden', { value: true, configurable: true }); document.dispatchEvent(new Event('visibilitychange'))")
+    await decide(first, "Reject")
+    await write(first, "Not this one")
+    await press(first, "Send back to working")
+    await until("the first decision", () => task(home, LARGE).status === "working", 8000)
+    await decide(late, "Reject")
+    await write(late, "Nor this")
+    await press(late, "Send back to working")
+    await shows(late, "Open BX-003", 6000)
+    assert(await seen(late, "Nor this"), "what was written is still there")
+    await shot(late, "real-changed")
+    const notes = JSON.stringify(rows(home, "SELECT * FROM task_events"))
+    assert(notes.includes("Not this one") && !notes.includes("Nor this"), "only the first decision is recorded")
   },
   "answers a question and tries its message again": async (open, { home, logs }, shot) => {
     const page = await open({ query: "?project=BX&view=inbox", height: 1600 })
