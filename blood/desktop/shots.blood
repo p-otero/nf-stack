@@ -66,8 +66,29 @@ priv fn file_message(word: str) -> Option<nf.page.Msg> needs { std.sys.Fs } {
     .Some(.Answered(key, (try std.num.parse_i64(parts[0])).ok() ?? 0, std.text.from_utf8_lossy(bytes)))
 }
 
+/// The steps of Telemetry: `tele-group:Model`, `tele-cache:Model`, `tele-sort:tasks`, `tele-over:cost,0,300,40`
+/// (chart, place, x and y in it), `tele-key:cost,2` (chart and how many times to the next place).
+priv fn telemetry_message(word: str) -> Option<nf.page.Msg> {
+    if word == "telemetry" { return .Some(.Go(.Telemetry)) }
+    if after(word, "tele-group:") is .Some(by) { return .Some(.Telemetry(.Group(if by == "Model" { .Model } else if by == "Coordinator" { .Coordinator } else { .Strategy }))) }
+    if after(word, "tele-cache:") is .Some(by) { return .Some(.Telemetry(.Cache(if by == "Model" { .Models } else { .Contexts }))) }
+    if after(word, "tele-sort:") is .Some(id) {
+        return .Some(.Piece(.Sort("${nf.page.telemetry_table.NAME}", nf.page.table.Sort { column: "$id", direction: .Ascending })))
+    }
+    if after(word, "tele-over:") is .Some(own) {
+        let parts: Vec<str> = ["$part" for part in own.split(",")]
+        return .Some(.Telemetry(.Chart("telemetry-${parts[0]}", .Over(number(parts[1], 0).to_u64(), number(parts[2], 0), number(parts[3], 0)))))
+    }
+    if after(word, "tele-key:") is .Some(own) {
+        let parts: Vec<str> = ["$part" for part in own.split(",")]
+        return .Some(.Telemetry(.Chart("telemetry-${parts[0]}", .Step { by: number(parts[1], 0).to_i64(), count: 1000u64 })))
+    }
+    .None
+}
+
 priv fn step_message(word: str) -> Option<nf.page.Msg> {
     if inbox_message(word) is .Some(msg) { return .Some(move msg) }
+    if telemetry_message(word) is .Some(msg) { return .Some(move msg) }
     let none = ui.Id.none()
     if after(word, "query:") is .Some(text) { return .Some(.Query("$text")) }
     if after(word, "find:") is .Some(text) { return .Some(.Find("$text")) }

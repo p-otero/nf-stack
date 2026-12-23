@@ -24,11 +24,13 @@ pub fn clipped(mut v: ui.View<nf.page.Msg>, key: str, text: str, size: f32, face
     line(mut v, key, nf.page.metrics.fit(text, size, face, room), size, face, ink, height)
 }
 
+/// Too little to see or to move anything; what takes no room at all is not told to assistive tools.
+pub const SPECK: f32 = 0.01
+
 /// Words a sighted reader gets from a mark: named for assistive tools, painted nowhere.
-/// The width is a sliver because assistive tools are not told about what has none.
 pub fn hidden(mut v: ui.View<nf.page.Msg>, key: str, text: str) {
     let style = v.style(ui.Style { font: ui.Font.sized(1.0, nf.page.metrics.REGULAR), color: .Some(ui.Color.clear()), skip_text_measure: true })
-    v.text_box(key, text, .Fixed(0.01), .Fixed(1.0), style)
+    v.text_box(key, text, .Fixed(SPECK), .Fixed(1.0), style)
 }
 
 pub fn glyph(mut v: ui.View<nf.page.Msg>, key: str, mark: str, size: f32, ink: ui.Color) {
