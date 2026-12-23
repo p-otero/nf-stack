@@ -74,7 +74,7 @@ priv fn panel(mut v: ui.View<nf.page.Msg>, s: nf.page.State, task: nf.contracts.
     let base = t.dialog
     let style = v.style(ui.Style {
         overlay: true, blocks_input: true, bg: .Some(base), border_w: p.edge, border: .Some(t.floating_edge()), radii: .Some(p.radii)
-        shadow_blur: 40.0, shadow_dy: 16.0, shadow_alpha: 0.24
+        ..t.floating()
     })
     v.stack("task", ui.Box { w: .Fixed(p.w), h: .Fixed(p.h), style }) { mut v =>
         v.describe_dialog()

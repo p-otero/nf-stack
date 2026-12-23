@@ -47,6 +47,8 @@ pub struct Theme {
     pub link: ui.Color
     pub ring: ui.Color
     pub scrim: ui.Color
+    /// How a host mixes what is translucent: a browser in sRGB, the window in linear light.
+    pub linear: bool
     pub shape: Shape
     pub space: Space
     /// Where the controls drawn with this theme scroll.
@@ -61,7 +63,7 @@ pub fn over(base: ui.Color, top: ui.Color, alpha: f32) -> ui.Color { ui.Color.ov
 
 priv const WHITE: u32 = 0xFFFFFFu32
 
-priv fn light(shape: Shape, space: Space) -> Theme {
+priv fn light(shape: Shape, space: Space, linear: bool) -> Theme {
     let page = hex(WHITE)
     let muted = hex(0xF5F5F5u32)
     let panel = over(page, muted, 0.6)
@@ -71,11 +73,14 @@ priv fn light(shape: Shape, space: Space) -> Theme {
         field: over(page, hex(0xFAFAFAu32), 0.6)
         primary: hex(0x171717u32), primary_ink: hex(0xFAFAFAu32)
         edge: hex(0xE5E5E5u32), input: hex(0xD7D7D7u32), input_strong: hex(0x808080u32), link: hex(0x0559D2u32), ring: hex(0x737373u32)
-        scrim: ui.Color.srgb(0u8, 0u8, 0u8, 0.5), shape, space
+        scrim: ui.Color.srgb(0u8, 0u8, 0u8, black(0.5, linear)), linear, shape, space
     }
 }
 
-priv fn night(shape: Shape, space: Space) -> Theme {
+/// In linear light no alpha matches 0.7 in sRGB for both near black surfaces and white text.
+priv const NIGHT_LINEAR: f32 = 0.85
+
+priv fn night(shape: Shape, space: Space, linear: bool) -> Theme {
     let page = hex(0x0A0A0Au32)
     let muted = hex(0x262626u32)
     let card = hex(0x171717u32)
@@ -87,15 +92,31 @@ priv fn night(shape: Shape, space: Space) -> Theme {
         field: over(page, white, 0.03)
         primary: hex(0xE5E5E5u32), primary_ink: hex(0x171717u32)
         edge: over(page, white, 0.1), input: over(page, white, 0.15), input_strong: hex(0x717171u32), link: hex(0x5AA7FFu32), ring: hex(0xA1A1A1u32)
-        scrim: ui.Color.srgb(0u8, 0u8, 0u8, 0.7), shape, space
+        scrim: ui.Color.srgb(0u8, 0u8, 0u8, if linear { NIGHT_LINEAR } else { 0.7 }), linear, shape, space
     }
 }
 
 /// The colours of another palette would come in here.
-pub fn Theme.of(dark: bool, space: Space, corners: Corners) -> Theme {
+pub fn Theme.of(dark: bool, space: Space, corners: Corners, linear: bool) -> Theme {
     let shape = Shape.of(corners, space)
-    if dark { night(shape, space) } else { light(shape, space) }
+    if dark { night(shape, space, linear) } else { light(shape, space, linear) }
 }
+
+/// The alpha that makes black darken as much as `alpha` does in sRGB.
+priv fn black(alpha: f32, linear: bool) -> f32 {
+    if linear { 1.0 - ui.Color.srgb(((1.0 - alpha) * 255.0).round().to_u8(), 0u8, 0u8, 1.0).r } else { alpha }
+}
+
+priv fn Theme.shadow(t: Theme, blur: f32, dy: f32, alpha: f32) -> ui.Style {
+    ui.Style { shadow_blur: blur, shadow_dy: dy, shadow_alpha: black(alpha, t.linear) }
+}
+
+/// The shadow of a card that stands on the page. `pkg/ui` has no spread, so these two are the ones
+/// that fall nearest to Eskais UI's.
+pub fn Theme.raised(t: Theme) -> ui.Style { t.shadow(22.0, 9.0, 0.15) }
+
+/// The shadow of what covers the page: a menu, a dialog, a drawer.
+pub fn Theme.floating(t: Theme) -> ui.Style { t.shadow(38.0, 22.0, 0.29) }
 
 /// The border token over `base`: solid in light, a white veil in dark.
 pub fn Theme.edge_on(t: Theme, base: ui.Color) -> ui.Color { if t.dark { over(base, hex(WHITE), 0.1) } else { t.edge } }

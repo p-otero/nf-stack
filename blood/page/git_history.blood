@@ -193,15 +193,12 @@ pub fn draw(
     }
 }
 
-/// The shadow of a surface that stands over the page.
-pub const RAISED: ui.Style = ui.Style { shadow_blur: 36.0, shadow_dy: 12.0, shadow_alpha: 0.4 }
-
 pub fn card(t: nf.page.theme.Theme, tall: f32) -> ui.Style {
     let sp = t.space
     ui.Style {
         bg: .Some(t.card), border_w: 1.0, border: .Some(t.edge_on(t.page)), radius: t.shape.surface_at(tall)
         pad: ui.Insets { left: sp.item_pad_x + 1.0, right: sp.item_pad_x + 1.0, top: sp.item_pad_y + 1.0, bottom: sp.item_pad_y + 1.0 }
-        ..RAISED
+        ..t.raised()
     }
 }
 

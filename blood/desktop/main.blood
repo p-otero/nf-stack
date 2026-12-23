@@ -200,6 +200,7 @@ priv fn show(place: Place, line: Line) needs { Links, Registry, Windows, Zones, 
     choices.give(mut state)
     if option("--scheme") is .Some(name) { state.scheme = scheme_named(name) }
     state.system_dark = windows_dark(theme_key)
+    state.linear = true
     let live = !(place is .Picture(_))
     state.inbox.live = live
     state.telemetry.live = live

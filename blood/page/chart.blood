@@ -366,7 +366,7 @@ priv fn bubble(mut v: ui.View<nf.page.Msg>, h: f32, t: nf.page.theme.Theme) -> u
     let sp = t.space
     v.style(ui.Style {
         bg: .Some(t.popover), border_w: 1.0, border: .Some(t.floating_edge()), radius: t.shape.card_at(h)
-        shadow_blur: 36.0, shadow_dy: 16.0, shadow_alpha: 0.14
         pad: ui.Insets { left: sp.item_pad_x + 1.0, right: sp.item_pad_x + 1.0, top: sp.item_pad_y + 1.0, bottom: sp.item_pad_y + 1.0 }
+        ..t.floating()
     })
 }

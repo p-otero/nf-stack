@@ -108,6 +108,8 @@ pub struct State {
     pub landing: ui.Id = ui.Id.none()
     pub scheme: Scheme = .System
     pub system_dark: bool = false
+    /// The host mixes what is translucent in linear light.
+    pub linear: bool = false
     pub density: Density = .Comfortable
     pub corners: theme.Corners = .Default
     pub tasks_view: TasksView = .Board
@@ -135,7 +137,7 @@ pub fn State.dark(s: State) -> bool {
     }
 }
 
-pub fn State.theme(s: State) -> theme.Theme { theme.Theme.of(s.dark(), theme.Space.of(s.density is .Compact), s.corners) }
+pub fn State.theme(s: State) -> theme.Theme { theme.Theme.of(s.dark(), theme.Space.of(s.density is .Compact), s.corners, s.linear) }
 
 pub fn State.project_name(s: State) -> Option<str> {
     match s.board {

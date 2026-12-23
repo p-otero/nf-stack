@@ -41,7 +41,7 @@ fn Copying.keys(c: Copying, mut v: ui.View<nf.page.Msg>) {
 /// Shows for a moment what was copied.
 fn Copying.draw(c: Copying, mut v: ui.View<nf.page.Msg>, dark: bool) {
     if c.marks.len() == 0u64 { return }
-    let ink = nf.page.theme.Theme.of(dark, nf.page.theme.Space.of(false), .Default).tint(.Info).solid
+    let ink = nf.page.theme.Theme.of(dark, nf.page.theme.Space.of(false), .Default, true).tint(.Info).solid
     v.stack("copied", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: false }) }) { mut v =>
         for i in 0u64..c.marks.len() {
             let r = c.marks[i]

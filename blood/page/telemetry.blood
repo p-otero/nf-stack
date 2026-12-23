@@ -308,7 +308,7 @@ priv fn open_card(mut v: ui.View<nf.page.Msg>, key: str, title: str, about: str,
     let inner = inside(w, t)
     let style = v.style(ui.Style {
         bg: .Some(t.stat), border_w: 1.0, border: .Some(t.edge_on(t.page)), radius: t.shape.surface_at(h), pad: ui.Insets.all(sp.surface_pad + 1.0)
-        shadow_blur: 28.0, shadow_dy: 10.0, shadow_alpha: if t.dark { 0.0 } else { 0.22 }
+        ..t.raised()
     })
     let own = v.open_col(key, ui.Box { w: .Fixed(w), h: .Fixed(h), style })
     nf.page.controls.line(mut v, "title", title, TEXT.size, REGULAR, t.ink, TEXT.line)

@@ -286,7 +286,8 @@ priv fn ready(mut v: ui.View<nf.page.Msg>, s: nf.page.State, own: Bar, g: nf.pag
     let spot = nf.page.inbox_parts.Spot { x: sp.surface_pad + sp.floating_offset, y }
     let style = v.style(ui.Style {
         bg: .Some(t.popover), border_w: 1.0, border: .Some(t.floating_edge()), radius: t.shape.floating_at(own.h), pad: ui.Insets.all(sp.inline + 1.0)
-        shadow_blur: 40.0, shadow_dy: 16.0, shadow_alpha: 0.24, blocks_input: true
+        blocks_input: true
+        ..t.floating()
     })
     nf.page.inbox_parts.place(mut v, "ready", spot) { mut v =>
         panel(mut v, s, own, g, style, t)

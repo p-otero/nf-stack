@@ -109,6 +109,26 @@ const CASES = {
     await shows(page, "Old question", 4000)
     await shot(page, "real-history")
   },
+  "reads the history of a repository, a commit and what a task changes": async (open, { root }, shot) => {
+    const page = await open({ query: "?project=BX&view=git" })
+    await shows(page, "Merge feat/merged")
+    await shows(page, "src/merged.ts", 6000)
+    await shot(page, "real-git")
+    const board = await (await fetch(`${root}api/board`)).json(), found = []
+    for (const { id } of board.tasks.filter((own) => own.id.startsWith("BX-"))) {
+      const answer = await fetch(`${root}api/tasks/${id}/branch`)
+      if (answer.ok && (await answer.json())?.commits?.length) found.push(id)
+    }
+    assert(found.length > 0, "no task has a branch")
+    const detail = await open({ query: `?project=BX&task=${found[0]}`, height: 1400 })
+    await shows(detail, "Branch history")
+    await until("the count of its changes", () => detail.evaluate(`/^Changes.*files/.test(document.querySelector('#access-overlay [aria-label^="Changes"]')?.ariaLabel ?? "")`), 6000)
+    await decide(detail, "Changes")
+    await shows(detail, "All changes", 6000)
+    await shot(detail, "real-changes")
+    await press(detail, "Branch history")
+    await until("the branch in Git", () => detail.evaluate("location.search.includes('view=git') && location.search.includes('branch=')"), 6000)
+  },
   "refreshes telemetry": async (open, _server, shot) => {
     const page = await open({ query: "?project=BX&view=telemetry" })
     await shows(page, "Refresh")

@@ -187,7 +187,7 @@ pub fn stacked(heights: Vec<f32>, gap: f32) -> f32 {
 pub fn panel(mut v: ui.View<nf.page.Msg>, h: f32, raised: bool, t: nf.page.theme.Theme) -> ui.StyleId {
     let round = t.shape.surface_at(h)
     v.style(if raised {
-        ui.Style { bg: .Some(t.stat), border_w: 1.0, border: .Some(t.edge_on(t.stat)), radius: round, pad: ui.Insets.all(t.space.surface_pad + 1.0), shadow_blur: 28.0, shadow_dy: 12.0, shadow_alpha: 0.22 }
+        ui.Style { bg: .Some(t.stat), border_w: 1.0, border: .Some(t.edge_on(t.stat)), radius: round, pad: ui.Insets.all(t.space.surface_pad + 1.0), ..t.raised() }
     } else {
         ui.Style { bg: .Some(t.page), border_w: 1.0, border: .Some(t.edge), radius: round, pad: ui.Insets.all(t.space.surface_pad + 1.0) }
     })

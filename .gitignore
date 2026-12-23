@@ -12,3 +12,4 @@ packages/nf/*.tgz
 
 # Blood compiler store
 .blood/
+target/

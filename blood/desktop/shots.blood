@@ -223,6 +223,7 @@ priv fn shot(line: str, board: str, fonts: str) -> bool needs { ui.WindowHost, s
     let h = number(words[2], 900)
     let state = nf.page.State.open(.Some("TDW"))
     state.scheme = scheme_named(words[3])
+    state.linear = true
     state.inbox.live = !words.contains("snapshot")
     let steps: Vec<nf.page.Msg> = []
     if !line.contains(" loading") { steps.push(board_message(board)) }

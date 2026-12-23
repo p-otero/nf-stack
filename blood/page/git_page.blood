@@ -439,7 +439,7 @@ priv fn about(mut v: ui.View<nf.page.Msg>, s: nf.page.State, own: nf.contracts.G
     let h = 2.0 * sp.surface_pad + 2.0 + title + sp.group + (if body > 0.0 { body + sp.items } else { 0.0 }) + nf.page.git_panes.facts_height(s, own, f, room, sp)
     let style = v.style(ui.Style {
         bg: .Some(t.stat), border_w: 1.0, border: .Some(t.edge_on(t.page)), radius: t.shape.surface_at(h), pad: ui.Insets.all(sp.surface_pad + 1.0)
-        ..nf.page.history.RAISED
+        ..t.raised()
     })
     v.col("about", ui.Box { w: .Fixed(w), h: .Fixed(h), gap: sp.group, style }) { mut v =>
         nf.page.prose.draw(mut v, "title", own.commit.subject, kind, nf.page.metrics.SEMIBOLD, t.ink, room)
