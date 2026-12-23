@@ -9,6 +9,7 @@ import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { cliImport } from "./blood-test.mjs";
+import { covered, heard } from "../../work/fixtures/cover.mjs";
 
 const exe = resolve(process.argv[2] ?? "");
 const share = /^(\d+)\/(\d+)$/.exec(process.argv[3] ?? "");
@@ -155,7 +156,7 @@ const runTs = async ({ args, input = "" }, env = process.env) => {
   const result = { code: 0, out: "", err: "" };
   const latin1 = (text) => Buffer.from(text, "utf8").toString("latin1");
   const io = { out: (text) => (result.out += latin1(text)), err: (text) => (result.err += latin1(text)), readStdin: async () => input };
-  result.code = await main([...args], io, { ...env }, repo);
+  result.code = await covered(() => main([...args], io, { ...env }, repo));
   return result;
 };
 for (const args of [["init", "--prefix", "HV", "--name", "havana"], ["task", "add", "--title", "one", "--goal", "g", "--acceptance", "a"]]) {
@@ -192,6 +193,7 @@ const throughLauncher = each(launched, 3, async ({ one, ts }) => {
 await each(answers, 4, async ({ one, ts }) => {
   const found = settled(await run(exe, one.args, { env: envOf(homes.blood), input: one.input }), homes.blood);
   if (!same(found, ts)) differences.push({ args: one.args, wanted: ts, found });
+  else heard(one.args.join(" ").slice(0, 200), [ts.out, ts.err], []);
 });
 await throughLauncher;
 const timed = Date.now();
@@ -215,6 +217,7 @@ const inHome = async (name, prepare, lines) => {
   }
   stored += 1;
   if (!same(outcome.ts, outcome.blood)) storeDifferences.push({ name, ...outcome });
+  else heard(name, outcome.ts.results.flatMap(({ out, err }) => [out, err]), []);
 };
 let stored = 0;
 const storeDifferences = [];

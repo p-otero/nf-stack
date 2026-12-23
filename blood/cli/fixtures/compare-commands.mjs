@@ -16,6 +16,7 @@ import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { copyHome, dataHome } from "../../board/fixtures/data-home.mjs";
 import { BIN, ROOT } from "../../board/fixtures/servers.mjs";
+import { coverWhole, heard } from "../../work/fixtures/cover.mjs";
 
 const { values: flags, positionals } = parseArgs({ allowPositionals: true, options: { only: { type: "string" }, home: { type: "string" }, show: { type: "boolean" } } });
 const exe = resolve(positionals[0] ?? "");
@@ -66,7 +67,9 @@ const nf = async (at, args, env = {}) => {
   keepOffTheDefaultPort(at, args);
   return new Promise((done) => {
     const [command, ...before] = SIDES[at.side];
-    const child = spawn(command, [...before, ...args], { cwd: at.cwd, env: { ...at.env, ...env }, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+    const words = [...before, ...args];
+    const [given, seen] = at.side === "ts" ? coverWhole(words, { ...at.env, ...env }) : [words, { ...at.env, ...env }];
+    const child = spawn(command, given, { cwd: at.cwd, env: seen, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
     const out = { stdout: "", stderr: "" };
     for (const stream of ["stdout", "stderr"]) child[stream].setEncoding("utf8").on("data", (chunk) => (out[stream] += chunk));
     child.on("exit", (code) => setTimeout(() => done({ code, ...out }), 50));
@@ -115,6 +118,7 @@ async function same(name, twins, args, { code: expected = 0, env = () => ({}), l
   );
   const asked = ts.startsWith(`exit ${expected}\n`);
   results.push({ name: asked ? name : `${name}, which should end with ${expected}`, same: ts === blood && asked, ts, blood });
+  if (ts === blood) heard(name, [ts], []);
 }
 
 const twins = (name) => Promise.all(["ts", "blood"].map((side) => twin(name, side)));
