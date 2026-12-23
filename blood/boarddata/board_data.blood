@@ -54,9 +54,9 @@ priv fn close_boards(move boards: Vec<OpenBoard>) {
     }
 }
 
-priv fn open_board(cache: BoardCache, project: nf.contracts.Project, options: BoardOptions, generation: str) -> OpenBoard needs { BoardReads } fails { nf.contracts.NfError } {
+priv fn open_board(cache: BoardCache, project: nf.contracts.Project, options: BoardOptions, now_ms: i64, generation: str) -> OpenBoard needs { BoardReads } fails { nf.contracts.NfError } {
     let records = cache.project_records(project.id, generation)?
-    let made = records.with(|own: ProjectRecords| -> Result<ProjectBoard, nf.contracts.NfError> { try project_board(project, own, options.home, options.t3_state) })
+    let made = records.with(|own: ProjectRecords| -> Result<ProjectBoard, nf.contracts.NfError> { try project_board(project, own, options.home, options.t3_state, now_ms) })
     match move made {
         .Ok(board) => OpenBoard { records: move records, board: move board },
         .Err(e) => {
@@ -67,11 +67,11 @@ priv fn open_board(cache: BoardCache, project: nf.contracts.Project, options: Bo
 }
 
 /// Every project's records, config and liveness; one that fails closes the rest.
-priv fn open_boards(cache: BoardCache, projects: Vec<nf.contracts.Project>, options: BoardOptions, generation: str) -> Vec<OpenBoard> needs { BoardReads } fails { nf.contracts.NfError } {
+priv fn open_boards(cache: BoardCache, projects: Vec<nf.contracts.Project>, options: BoardOptions, now_ms: i64, generation: str) -> Vec<OpenBoard> needs { BoardReads } fails { nf.contracts.NfError } {
     let out: Vec<OpenBoard> = []
     let failed: Option<nf.contracts.NfError> = .None
     for project in projects {
-        let opened: Result<OpenBoard, nf.contracts.NfError> = try open_board(cache, project, options, generation)
+        let opened: Result<OpenBoard, nf.contracts.NfError> = try open_board(cache, project, options, now_ms, generation)
         match move opened {
             .Ok(open) => out.push(move open),
             .Err(e) => {
@@ -173,7 +173,7 @@ pub fn board_data(cache: BoardCache, options: BoardOptions) -> BoardPage needs {
     let selected: Option<nf.contracts.Project> = if options.project_id is .Some(id) { .Some(nf.store.get_project(id)?) } else { .None }
     let included: Vec<nf.contracts.Project> = if selected is .Some(project) { [project.clone()] } else { projects.clone() }
     let generation = nf.store.generation()?
-    let boards = open_boards(cache, included, options, generation)?
+    let boards = open_boards(cache, included, options, now_ms, generation)?
     let tasks = all_views(boards, now_ms, options.artifact_base)
     let stages = stage_union(boards)
     let no_deep_links: Set<str> = Set.new()

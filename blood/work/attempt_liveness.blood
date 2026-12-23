@@ -12,6 +12,8 @@ pub struct AttemptLivenessOptions {
     pub apply: bool = false,
     /// A missing or unreadable source yields no liveness instead of an error.
     pub best_effort: bool = false,
+    /// The moment it is judged at; none is now.
+    pub now_ms: Option<i64> = .None,
 }
 
 /// What a judgement needs to read T3's state.
@@ -155,7 +157,7 @@ priv fn judge(attempt: nf.contracts.Attempt, read: T3Judgement, options: Attempt
 
 /// Judges `live` from T3's projections, with the thread behind each attempt that recorded none.
 priv fn judge_attempts(live: Vec<nf.contracts.Attempt>, options: AttemptLivenessOptions, held_threads: Vec<str>) -> Judged needs { T3State } fails { nf.contracts.NfError } {
-    let now = now_ms()
+    let now = options.now_ms ?? now_ms()
     let read = try { read_t3_judgement(live, options.t3_state, held_threads)? } catch {
         e => {
             if !options.best_effort { fail e }

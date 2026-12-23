@@ -90,9 +90,9 @@ struct ProjectBoard {
 }
 
 /// Live attempts' liveness from T3's projections by key; an unreadable source leaves it empty.
-priv fn liveness_verdicts(project_id: str, t3_state: str) -> Map<str, nf.contracts.AttemptLivenessView> needs { nf.store.Store, nf.work.T3State } fails { nf.contracts.NfError } {
+priv fn liveness_verdicts(project_id: str, t3_state: str, now_ms: i64) -> Map<str, nf.contracts.AttemptLivenessView> needs { nf.store.Store, nf.work.T3State } fails { nf.contracts.NfError } {
     let out: Map<str, nf.contracts.AttemptLivenessView> = Map.new()
-    let report = nf.work.attempt_liveness(project_id, nf.work.AttemptLivenessOptions { t3_state: t3_state.clone(), best_effort: true })?
+    let report = nf.work.attempt_liveness(project_id, nf.work.AttemptLivenessOptions { t3_state: t3_state.clone(), best_effort: true, now_ms: .Some(now_ms) })?
     for view in report.attempts { out.insert(view.attempt.clone(), view.clone()) }
     out
 }
@@ -106,13 +106,13 @@ priv fn latest_notice_views(project_id: str) -> Map<str, nf.contracts.TaskNotice
     out
 }
 
-fn project_board(project: nf.contracts.Project, records: ProjectRecords, home: str, t3_state: str) -> ProjectBoard needs { nf.store.Store, nf.work.T3State } fails { nf.contracts.NfError } {
+fn project_board(project: nf.contracts.Project, records: ProjectRecords, home: str, t3_state: str, now_ms: i64) -> ProjectBoard needs { nf.store.Store, nf.work.T3State } fails { nf.contracts.NfError } {
     let places: Map<str, u64> = Map.new()
     for at in 0..records.records.tasks.len() { places.insert(records.records.tasks[at].key.clone(), at) }
     ProjectBoard {
         project: project.clone(),
         config: nf.sources.load_project_config(home, project.prefix)?,
-        verdicts: liveness_verdicts(project.id, t3_state)?,
+        verdicts: liveness_verdicts(project.id, t3_state, now_ms)?,
         notices: latest_notice_views(project.id)?,
         places,
     }
