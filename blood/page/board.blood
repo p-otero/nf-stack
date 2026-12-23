@@ -415,7 +415,6 @@ priv fn turn(mut v: ui.View<Msg>, key: str, send: |bool| -> Msg) {
 priv fn leave(s: State, board: model.BoardData, grid: grid.Grid, lane: u64, inner: f32, sp: theme.Space) -> Msg {
     let cards = grid.lanes[lane].cards.len()
     if cards == 0u64 { return grid.enter(lane) }
-    let task = grid.lanes[lane].cards[cards - 1u64].task
     to_end(s, board, grid, lane, cards - 1u64, inner, sp)
 }
 
