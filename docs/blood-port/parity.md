@@ -130,8 +130,8 @@ Hora local del 2026-12-23. La espera se cuenta aparte.
 | 1b. Tipos y reglas | 06:20 | 06:54 | 34 min | Un subagente Opus, a la vez que 1a. Los tests comparan con respuestas grabadas de la TS |
 | 1c. Consultas del store | 07:00 | | | Un subagente Opus |
 | 1d. Git, T3, política y sistema | 06:57 | 08:14 | 77 min | Un subagente Opus. Falta lo que necesita `nf.db`: operaciones de política, bloqueos y sincronización del consumo |
-| 1e. Intentos y coordinación | 08:25 | | | Un subagente Opus |
-| 1f. Consumo, telemetría y operaciones de política | 08:25 | | | Un subagente Opus |
+| 1e. Intentos y coordinación | 08:17 | | | Un subagente Opus |
+| 1f. Consumo, telemetría y operaciones de política | 08:17 | | | Un subagente Opus |
 | 2a. Base de la CLI: argumentos, ayuda y textos | 07:05 | 07:43 | 38 min | Un subagente Opus. Los comandos que necesitan datos se conectan después |
 | 2b. Comandos con datos | | | | |
 | 3a. Servidor HTTP del tablero | 07:06 | 07:59 | 53 min | Un subagente Opus. Los datos del tablero se conectan después |
