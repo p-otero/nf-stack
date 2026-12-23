@@ -7,22 +7,20 @@ pub shareable service Records {
     fn fresh_id() -> str fails { nf.contracts.NfError }
 }
 
-priv fn next_ulid(state: std.sync.Mutex<nf.domain.UlidClock>, ms: i64, random: [u8]) -> str {
-    state.with(|mut clock: nf.domain.UlidClock| -> str { clock.next(ms, random) })
+/// What the operations of the store need.
+pub bundle Store = { sql.Db, nf.sqlite.Info, Records, std.sys.Clock }
+
+priv fn next_ulid(clock: std.sync.Shared<std.sync.Mutex<nf.domain.UlidClock>>) -> str needs { std.sys.Clock, std.sys.Random } fails { nf.contracts.NfError } {
+    let ms = wall_ms()
+    let random = try { std.sys.Random.bytes(10)? } catch { e => fail rejection("store_failed", "$e") }
+    clock.with_mutex(|mut last: nf.domain.UlidClock| -> str { last.next(ms, random) })
 }
 
 pub layer Records.Live(machine_id: str): Records needs { std.sys.Clock, std.sys.Random } {
-    let state: std.sync.Mutex<nf.domain.UlidClock> = std.sync.Mutex.new<nf.domain.UlidClock>(nf.domain.UlidClock.new())
-    let own: str = machine_id.clone()
-    defer drop_ids(move state)
-    fn machine() -> str { own.clone() }
-    fn fresh_id() -> str fails { nf.contracts.NfError } {
-        let random = try { std.sys.Random.bytes(10)? } catch { e => fail rejection("store_failed", "$e") }
-        next_ulid(state, wall_ms(), random)
-    }
+    let clock: std.sync.Shared<std.sync.Mutex<nf.domain.UlidClock>> = std.sync.Shared.new_mutex<nf.domain.UlidClock>(nf.domain.UlidClock.new())
+    fn machine() -> str { machine_id.clone() }
+    fn fresh_id() -> str fails { nf.contracts.NfError } { next_ulid(clock)? }
 }
-
-priv fn drop_ids(move state: std.sync.Mutex<nf.domain.UlidClock>) { let _ = std.sync.Mutex.into_inner(move state) }
 
 priv fn wall_ms() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000 }
 

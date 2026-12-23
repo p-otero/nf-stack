@@ -1,0 +1,22 @@
+namespace nf.store
+
+/// A stored word of one of the contracts' closed lists.
+priv struct Word<T> {
+    priv value: T,
+}
+
+impl<T: nf.contracts.Literal + Copy> sql.FromVal for Word<T> {
+    fn from_val(v: sql.Val) -> Word<T> fails { sql.Error } {
+        let stored: str = sql.FromVal.from_val(v)?
+        let found: Option<T> = nf.contracts.parse(stored)
+        Word { value: found ?? fail sql.Error.Decode }
+    }
+}
+
+priv fn known<T: Copy>(word: Option<Word<T>>) -> Option<T> {
+    if word is .Some(w) { .Some(w.value) } else { .None }
+}
+
+priv fn word_text<T: nf.contracts.Literal + Copy>(value: Option<T>) -> Option<str> {
+    if value is .Some(it) { .Some(nf.contracts.Literal.text(it)) } else { .None }
+}

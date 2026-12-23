@@ -22,16 +22,16 @@ priv fn inner_put() needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfErro
         }
     }?
 }
-priv fn said(broken: bool) -> str needs { sql.Db, nf.sqlite.Info } {
+priv fn outcome(broken: bool) -> str needs { sql.Db, nf.sqlite.Info } {
     try { let n = outer(broken)?; "$n" } catch { e => "${e.code}: ${e.message}" }
 }
 
 test "transactions" {
     provide { nf.sqlite.Sys, nf.sqlite.Open(":memory:", journal_wal: false) } {
         sql.exec_script("CREATE TABLE t (a INTEGER PRIMARY KEY)")?
-        assert said(true) == "x: y"
+        assert outcome(true) == "x: y"
         assert number(sql"SELECT COUNT(*) FROM t")? == 0
-        assert said(false) == "2"
+        assert outcome(false) == "2"
         assert number(sql"SELECT SUM(a) FROM t")? == 4
     }
 }
