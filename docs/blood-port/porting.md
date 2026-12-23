@@ -100,6 +100,12 @@ Comprobado con `blood 0.0.19` en Windows:
 - Un `$` literal se escribe `$$`. Un bloque `sql"""` necesita un salto de línea tras abrirse.
 - `Vec` no tiene `.iter()`: `for x in mut xs`, o un índice.
 - Una lista literal guardada en un `let` y pasada como `Vec<T>` necesita su tipo escrito.
+- Un bloque pasado a una función `@inline` conserva la `Db` del sitio donde se escribe: dale él mismo
+  `sql.InTx(tx)`, o saldrá «database is locked».
+- `sql.list` rechaza una lista vacía.
+- Un trait de un paquete no se puede implementar para un tipo de otro: usa un envoltorio.
+- `scope` es palabra reservada.
+- Mide las consultas en modo WAL, como la base real: sin él, las lecturas salen varias veces más lentas.
 - Los permisos para dependencias de una dependencia van solo en el `workspace.blood` raíz.
 
 ## Front

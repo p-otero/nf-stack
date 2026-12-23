@@ -79,7 +79,7 @@ ejecutarlo aquí.
 | 11 | Desde una ruta de carpeta larga, `blood build` y `blood test` fallan en Windows con `emit: I/O errno 2` | Tests y compilación en carpetas profundas | Trabajar desde una ruta corta. [#142](https://github.com/anomalyco/blood/issues/142) figura como cerrado después de la 0.0.19 | Probado |
 | 12 | Un paquete que solo pasa una capa con FFI de otro debe declarar también `ffi` | `nf.store` lo declara con la lista de símbolos vacía | Ninguna. No enlaza nada | Probado |
 | 13 | Un `Vec` local se libera tras su último uso, aunque C conserve su puntero ([#717](https://github.com/anomalyco/blood/issues/717)) | Ninguno: `nf.sqlite` ya pide a SQLite que copie el texto durante la llamada (`SQLITE_TRANSIENT`) | Mantener esa regla en cualquier FFI nuevo | Comprobado en el código |
-| 14 | `std` no conoce la zona horaria local | Fechas sin zona en `nf route block --reset-at` y en `tasks.json` importados | Leer la fecha aparte y aplicar la diferencia horaria del sistema. Las formas sueltas como `Jan 2 2026` no se leen | Probado |
+| 14 | `std` no convierte fechas a la zona local, aunque sí da su diferencia horaria (`std.sys.Clock.zone_offset`) | Fechas sin zona en `nf route block --reset-at` y en `tasks.json` importados | Leer la fecha aparte y aplicar esa diferencia. Las formas sueltas como `Jan 2 2026` no se aceptan | Leído; por probar en Windows |
 | 15 | `std` no tiene el orden de `Intl.Collator` por idioma | En este PC Node ordena con `es-ES`, que coloca la `ñ` de otra forma | Orden raíz fijo, igual en todas las máquinas | Probado |
 | 16 | No se puede incluir un fichero dentro del programa | Fuentes, `model-traits.yaml` y skills | Guardarlos como constantes generadas en el código | Leído en Vein |
 | 17 | `ld_flags` no deja crear un `.exe` sin consola ([#353](https://github.com/anomalyco/blood/issues/353)) | La ventana de NF abriría una consola | Cambiar el tipo de programa después de compilar, como hace Vein | Leído en Vein |
@@ -94,6 +94,8 @@ ejecutarlo aquí.
 | 26 | `pkg/ui` solo carga fuentes nativas desde un fichero | El ejecutable necesita sus fuentes al lado, o escribirlas en una carpeta al arrancar | Por decidir | Probado |
 | 27 | El efecto de cristal solo existe en macOS | La opción «Liquid» de Appearance no está | Quitarla en Windows y en el navegador | Leído |
 | 28 | `Fs.symlink` no funciona en Windows (`std/os/fd/paths.blood:150`) | `nf skills link` | Crear las uniones con `cmd /c mklink /J` | Probado |
+| 29 | Una función que se llama a sí misma dentro de un bloque pasa `check`, pero puede fallar al compilar (`bad_callback`, `malformed`) | Ninguno | Usar un bucle o sacar la recursión del bloque. Compilar siempre, no solo `check` | Probado el primer error |
+| 30 | `bsqlite` no tiene `data_version`, rechaza uniones grandes y escribe despacio | macOS y Linux: el tablero no notaría cambios de otro proceso y registrar un coordinador tardaría más de 1 s | Por decidir antes de dar soporte a esos sistemas. En Windows no afecta: se usa `winsqlite3` | Probado |
 
 Dos puntos no son huecos de Blood, pero cambian con un binario nativo:
 
@@ -109,6 +111,8 @@ de algún error del sistema. Las casillas de cada lista se marcan línea a líne
 
 | Parte | Programa | Iguales | Secciones que cubre en `integrations.md` |
 |---|---|---|---|
+| Store, base real | Grabación y repetición, fuera del repo | 3.189 lecturas y 12.420 escrituras, todas | `store.md` 1.9 a 1.11 y 3.1 a 3.19 |
+| Store, suites de tests | Igual | 15.867 de 16.114. El resto son carreras o cambios hechos con SQL directo en los propios tests | `store.md` 3 |
 | Git | `blood/sources/fixtures/compare-git.mjs` | 102 de 102 | 5.1 a 5.5 |
 | Sistema | `compare-system.mjs` | 186 de 186 | 6.1, 6.4, 6.5, 6.7 y 6.3 sin `serve` |
 | T3, Pi y precios | `compare-sources.mjs` | 1029 de 1029 | 1.1 a 1.5, 1.10, 2.4 y 2.6 |
@@ -128,7 +132,7 @@ Hora local del 2026-12-23. La espera se cuenta aparte.
 | Parada por el límite de uso de Claude | 03:58 | 06:20 | | No cuenta como trabajo |
 | 1a. Motor del store: abrir, copiar y migrar | 06:20 | 06:38 | 18 min | Un subagente Opus. 26 de 27 casos iguales a la TS; el otro cambia el texto de un error |
 | 1b. Tipos y reglas | 06:20 | 06:54 | 34 min | Un subagente Opus, a la vez que 1a. Los tests comparan con respuestas grabadas de la TS |
-| 1c. Consultas del store | 07:00 | | | Un subagente Opus |
+| 1c. Consultas del store | 06:57 | 08:13 | 76 min | Un subagente Opus. 55 tests |
 | 1d. Git, T3, política y sistema | 06:57 | 08:14 | 77 min | Un subagente Opus. Falta lo que necesita `nf.db`: operaciones de política, bloqueos y sincronización del consumo |
 | 1e. Intentos y coordinación | 08:17 | | | Un subagente Opus |
 | 1f. Consumo, telemetría y operaciones de política | 08:17 | | | Un subagente Opus |
