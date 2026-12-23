@@ -25,6 +25,22 @@ pub fn curve(mut c: ui.canvas.Ctx, from: ui.canvas.Pt, first_y: f32, second_y: f
     c.cubic_bezier(from, at(from.x, first_y), at(to.x, second_y), to, pen.style())
 }
 
+/// The edge of a `w` by `h` box in dashes, one pixel wide and inside it.
+pub fn dashed_frame(mut c: ui.canvas.Ctx, w: f32, h: f32, radius: f32, ink: ui.Color) {
+    let pen = Pen { ink, width: 1.0, dash: 6.0 }
+    let (r, near) = (radius.min(w / 2.0).min(h / 2.0), 0.5f32)
+    let (right, low) = (w - near, h - near)
+    line(mut c, at(r, near), at(w - r, near), pen)
+    line(mut c, at(r, low), at(w - r, low), pen)
+    line(mut c, at(near, r), at(near, h - r), pen)
+    line(mut c, at(right, r), at(right, h - r), pen)
+    let turn = r - near
+    c.arc(at(r, r), turn, std.f32.PI, std.f32.PI * 1.5, pen.style())
+    c.arc(at(w - r, r), turn, std.f32.PI * 1.5, std.f32.TAU, pen.style())
+    c.arc(at(w - r, h - r), turn, 0.0, std.f32.PI / 2.0, pen.style())
+    c.arc(at(r, h - r), turn, std.f32.PI / 2.0, std.f32.PI, pen.style())
+}
+
 pub fn polyline(mut c: ui.canvas.Ctx, points: [ui.canvas.Pt], pen: Pen) {
     if points.len() < 2u64 { return }
     for i in 1u64..points.len() { line(mut c, points[i - 1u64], points[i], pen) }
