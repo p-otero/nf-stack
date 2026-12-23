@@ -1,0 +1,11 @@
+/// Throwaway check of `nf.sqlite` against a database that other processes hold open.
+Package {
+    name: "nf.probe"
+    src: "."
+    entry: "nf.probe.main"
+    caps: [.Env, .Stdio, .Clock]
+    deps: [
+        Dep { name: "sql", source: .Blood, caps: [.Clock] }
+        Dep { name: "nf.sqlite", source: .Path { path: "../sqlite" }, allow_ffi: true, caps: [] }
+    ]
+}

@@ -9,3 +9,6 @@ packages/nf/README.md
 packages/nf/THIRD-PARTY-NOTICES.md
 packages/nf/*.tgz
 .claude/skills/
+
+# Blood compiler store
+.blood/

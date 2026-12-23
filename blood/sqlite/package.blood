@@ -1,0 +1,20 @@
+/// `sql.Db` over the SQLite that ships with Windows (`winsqlite3.dll`).
+/// Blood's own `bsqlite` refuses a WAL database that another process has open on Windows, which is
+/// how the NF store is always used, so this package binds the system library instead.
+Package {
+    name: "nf.sqlite"
+    src: "."
+    caps: []
+    test_caps: [.Env, .Fs, .Clock]
+    deps: [
+        Dep { name: "sql", source: .Blood, caps: [.Clock] }
+    ]
+    ffi: Ffi {
+        symbols: ["sqlite3_*", "RtlMoveMemory"]
+        windows: Link { libs: ["winsqlite3", "kernel32"] }
+    }
+    batches: [
+        Batch { name: "nf.sqlite", include: ["blood/sqlite/*.blood"], exclude: ["blood/sqlite/*_tests.blood"] }
+        Batch { name: "tests", marks: [.Test, .Leaf], include: ["blood/sqlite/*_tests.blood"] }
+    ]
+}

@@ -1,0 +1,142 @@
+namespace nf.sqlite
+
+priv fn map_code(db: u64, code: i32) -> sql.Error needs { Sys } {
+    if code == 2067 || code == 1555 || code == 2579 { return .UniqueViolation }
+    if code == 787 { return .ForeignKeyViolation }
+    match code & 255 {
+        1 => {
+            let at = Sys.error_offset(db)
+            if at < 0 { .Internal } else { .Syntax { at: at.to_u64() } }
+        }
+        5 | 6 => .Busy,
+        8 => .Usage,
+        10 | 14 | 26 => .Connection,
+        19 => .Constraint,
+        20 => .Decode,
+        21 | 25 => .Usage,
+        _ => .Internal,
+    }
+}
+
+priv fn nul_terminated(s: str) -> std.bytes.Bytes fails { sql.Error } {
+    let raw: [u8] = s
+    if std.bytes.find_byte(raw, 0, raw.len, 0) < raw.len { fail sql.Error.Usage }
+    let out = std.bytes.Bytes.with_capacity(raw.len + 1)
+    out.push_bytes(raw)
+    out.push_byte(0)
+    out
+}
+
+priv fn length(n: u64) -> i32 fails { sql.Error } {
+    if n > 2_147_483_647 { fail sql.Error.Usage }
+    n.to_i32()
+}
+
+/// A null pointer would bind NULL, so an empty value points at one byte and has length zero.
+priv fn bind_bytes(stmt: u64, at: i32, v: [u8], is_text: bool) -> i32 needs { Sys } fails { sql.Error } {
+    let len = length(v.len)?
+    let empty: [u8; 1] = [0u8; 1]
+    if v.len == 0 {
+        if is_text { Sys.bind_text(stmt, at, empty, 0, TRANSIENT) } else { Sys.bind_blob(stmt, at, empty, 0, TRANSIENT) }
+    } else if is_text {
+        Sys.bind_text(stmt, at, v, len, TRANSIENT)
+    } else {
+        Sys.bind_blob(stmt, at, v, len, TRANSIENT)
+    }
+}
+
+priv fn bind(db: u64, stmt: u64, params: [sql.Val]) needs { Sys } fails { sql.Error } {
+    if Sys.bind_count(stmt).to_u64() != params.len { fail sql.Error.Usage }
+    for i in 0u64..params.len {
+        let at = (i + 1).to_i32()
+        let code = match params[i] {
+            sql.Val.Null => Sys.bind_null(stmt, at),
+            sql.Val.Bool(b) => Sys.bind_int(stmt, at, if b { 1i64 } else { 0i64 }),
+            sql.Val.Int(n) => Sys.bind_int(stmt, at, n),
+            sql.Val.Real(x) => Sys.bind_real(stmt, at, x),
+            sql.Val.Text(s) => bind_bytes(stmt, at, s, true)?,
+            sql.Val.Bytes(b) => bind_bytes(stmt, at, b.view_of(), false)?,
+            sql.Val.Ext { .. } => fail sql.Error.Usage,
+        }
+        if code != SQLITE_OK { fail map_code(db, code) }
+    }
+}
+
+priv fn copy_bytes(from: u64, len: u64) -> std.bytes.Bytes needs { Sys } {
+    let out = std.bytes.Bytes.zeroed(len)
+    if len > 0 && from != 0 { Sys.copy(mut out.slice_mut(0, len), from, std.ffi.CSize.from_u64(len)) }
+    out
+}
+
+/// The pointer is read before the length: `sqlite3_column_text` may convert the value in place.
+priv fn column(stmt: u64, at: i32) -> sql.Val needs { Sys } {
+    match Sys.column_type(stmt, at) {
+        1 => .Int(Sys.column_int(stmt, at)),
+        2 => .Real(Sys.column_real(stmt, at)),
+        3 => {
+            let from = Sys.column_text(stmt, at)
+            let bytes = copy_bytes(from, Sys.column_bytes(stmt, at).to_u64())
+            .Text(std.bytes.Bytes.into_str_lossy(move bytes))
+        }
+        4 => {
+            let from = Sys.column_blob(stmt, at)
+            let bytes = copy_bytes(from, Sys.column_bytes(stmt, at).to_u64())
+            .Bytes(std.bytes.Bytes.into_vec(move bytes))
+        }
+        _ => .Null,
+    }
+}
+
+priv fn column_names(stmt: u64, n: i32) -> Vec<str> needs { Sys } fails { sql.Error } {
+    let out: Vec<str> = []
+    for i in 0i32..n {
+        let name = Sys.column_name(stmt, i) ?? fail sql.Error.Internal
+        out.push(try { name.to_str()? } catch { std.Malformed { .. } => fail sql.Error.Decode })
+    }
+    out
+}
+
+priv fn drain(db: u64, stmt: u64, params: [sql.Val], kind: sql.BatchKind) -> sql.BatchOut needs { Sys } fails { sql.Error } {
+    bind(db, stmt, params)?
+    let items: Vec<sql.Record> = []
+    let columns: Vec<str> = []
+    let described = false
+    loop {
+        let code = Sys.step(stmt)
+        if !described && (code == SQLITE_ROW || code == SQLITE_DONE) {
+            columns = column_names(stmt, Sys.column_count(stmt))?
+            described = true
+        }
+        if code == SQLITE_DONE { break }
+        if code != SQLITE_ROW { fail map_code(db, code) }
+        if kind is .Exec { continue }
+        let vals: Vec<sql.Val> = []
+        for i in 0i32..Sys.column_count(stmt) { vals.push(column(stmt, i)) }
+        items.push(sql.Record { vals })
+    }
+    match kind {
+        .Exec => .Exec { changes: Sys.changes(db) },
+        .Query | .Returning => .Rows { rows: sql.Rows { columns, items } },
+    }
+}
+
+priv fn run_statement(db: u64, kind: sql.BatchKind, s: str, params: [sql.Val]) -> sql.BatchOut needs { Sys } fails { sql.Error } {
+    let raw: [u8] = s
+    let slot: [u64; 1] = [0u64; 1]
+    let code = Sys.prepare(db, raw, length(raw.len)?, mut slot, 0)
+    if code != SQLITE_OK { fail map_code(db, code) }
+    let stmt = slot[0]
+    if stmt == 0 { fail sql.Error.Usage }
+    let out = try drain(db, stmt, params, kind)
+    let _ = Sys.finalize(stmt)
+    match move out {
+        .Ok(v) => move v,
+        .Err(e) => fail e,
+    }
+}
+
+priv fn run_script(db: u64, script: str) needs { Sys } fails { sql.Error } {
+    let text = nul_terminated(script)?
+    let code = Sys.exec(db, text.view_of(), 0, 0, 0)
+    if code != SQLITE_OK { fail map_code(db, code) }
+}

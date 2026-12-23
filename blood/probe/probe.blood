@@ -1,0 +1,52 @@
+namespace nf.probe
+
+priv fn number(s: str, fallback: u64) -> u64 {
+    match (try std.u64.parse(s)) { .Ok(n) => n, .Err(_) => fallback }
+}
+
+priv fn write_rows(worker: str, n: u64) -> u64 needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let worst = 0u64
+    for i in 0u64..n {
+        let from = std.sys.Clock.now()
+        let tx = sql.Db.begin(.Immediate)?
+        let ran = try sql.Db.run(.In(tx), .Exec, "INSERT INTO probe (worker, n) VALUES (?, ?)", [sql.text(worker), sql.int(i.to_i64())], 0)
+        if ran is .Err(e) {
+            sql.Db.rollback(tx)?
+            fail e
+        }
+        sql.Db.commit(tx)?
+        let took = std.sys.Clock.now() - from
+        if took > worst { worst = took }
+    }
+    worst
+}
+
+priv fn work(mode: str, worker: str, n: u64) needs { sql.Db, nf.sqlite.Info, std.sys.Clock, std.sys.Stdio } fails { sql.Error, std.sys.IoError } {
+    if mode == "init" {
+        sql.exec_script("CREATE TABLE IF NOT EXISTS probe (id INTEGER PRIMARY KEY, worker TEXT NOT NULL, n INTEGER NOT NULL)")?
+        std.sys.Stdio.println("sqlite ${nf.sqlite.Info.library_version()}")?
+    } else if mode == "write" {
+        let worst = write_rows(worker, n)?
+        std.sys.Stdio.println("$worker wrote $n worst_ms ${worst / 1_000_000}")?
+    } else {
+        let rows: i64 = sql.scalar("SELECT COUNT(*) FROM $worker", [])?
+        std.sys.Stdio.println("$worker rows $rows")?
+    }
+}
+
+/// `probe init|write|count DB [WORKER|TABLE] [N]`
+pub fn main() -> u8 needs { std.sys.Host } {
+    let mode = std.sys.Env.arg(1) ?? "count"
+    let path = std.sys.Env.arg(2) ?? "probe.db"
+    let worker = std.sys.Env.arg(3) ?? "probe"
+    let n = number(std.sys.Env.arg(4) ?? "1", 1)
+    try {
+        provide { nf.sqlite.Sys, nf.sqlite.Open(path, read_only: mode == "count") } {
+            work(mode, worker, n)?
+        }
+        0
+    } catch {
+        sql.Error e => { let _ = try std.sys.Stdio.eprintln("probe failed: ${e}"); 1 }
+        std.sys.IoError { .. } => 1
+    }
+}

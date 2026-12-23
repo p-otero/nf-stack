@@ -1,0 +1,169 @@
+namespace nf.sqlite
+
+/// `journal_wal: false` leaves the file's journal mode alone, for databases NF does not own.
+@derive(Eq, Show)
+pub struct Options {
+    pub read_only: bool = false,
+    pub journal_wal: bool = true,
+    pub busy_ms: u32 = 5_000,
+}
+
+/// What `sql.Error` cannot carry.
+pub service Info {
+    fn library_version() -> str
+    /// SQLite's own text for the last failed call on this connection.
+    fn last_message() -> str
+}
+
+/// One serialized connection. `free` holds the handle while no transaction is open, so a
+/// transaction owns the connection and every other caller waits for it.
+priv struct Conn {
+    priv db: u64,
+    priv busy_ns: u64,
+    priv free: std.sync.Channel<u64>,
+    priv tx: std.sync.Atomic<u64>,
+    priv next: std.sync.Atomic<u64>,
+}
+
+priv fn open_handle(path: str, options: Options) -> u64 needs { Sys } fails { sql.Error } {
+    let name = nul_terminated(path)?
+    let mode = if options.read_only { OPEN_READONLY } else { OPEN_READWRITE | OPEN_CREATE }
+    let slot: [u64; 1] = [0u64; 1]
+    let code = Sys.open(name.view_of(), mut slot, mode | OPEN_FULLMUTEX | OPEN_EXRESCODE, 0)
+    let db = slot[0]
+    if code != SQLITE_OK {
+        let _ = Sys.close(db)
+        fail sql.Error.Connection
+    }
+    db
+}
+
+priv fn conn_open(path: str, options: Options) -> Conn needs { Sys } fails { sql.Error } {
+    let db = open_handle(path, options)?
+    let _ = Sys.busy_timeout(db, options.busy_ms.to_i32())
+    if options.journal_wal && !options.read_only {
+        let set = try run_script(db, "PRAGMA journal_mode = WAL")
+        if set is .Err(e) {
+            let _ = Sys.close(db)
+            fail e
+        }
+    }
+    let free = std.sync.Channel.new<u64>(1)
+    let _ = std.sync.Channel.try_send<u64>(free, db)
+    Conn {
+        db,
+        busy_ns: options.busy_ms.to_u64() * 1_000_000,
+        free: move free,
+        tx: std.sync.Atomic.new<u64>(0),
+        next: std.sync.Atomic.new<u64>(1),
+    }
+}
+
+priv fn conn_close(move c: Conn) needs { Sys } {
+    let Conn { db, free, .. } = move c
+    let _ = std.sync.Channel.into_vec<u64>(move free)
+    let _ = Sys.close(db)
+}
+
+priv fn take(c: Conn) -> u64 fails { sql.Error } {
+    match std.sync.Channel.recv_timeout<u64>(c.free, c.busy_ns) {
+        .Ok(db) => db,
+        .Err(e) => match e {
+            std.sync.RecvTimeoutError.Timeout => fail sql.Error.Busy,
+            std.sync.RecvTimeoutError.Closed => fail sql.Error.Connection,
+        },
+    }
+}
+
+priv fn give(c: Conn) {
+    let _ = std.sync.Channel.try_send<u64>(c.free, c.db)
+}
+
+priv fn require_tx(c: Conn, tx_id: u64) fails { sql.Error } {
+    if tx_id == 0 || std.sync.Atomic.load(c.tx, std.sync.Ordering.Acquire) != tx_id { fail sql.Error.Transaction }
+}
+
+priv fn conn_run(c: Conn, tx: sql.TxScope, kind: sql.BatchKind, s: str, params: [sql.Val]) -> sql.BatchOut needs { Sys } fails { sql.Error } {
+    match tx {
+        .Auto => {
+            let db = take(c)?
+            let out = try run_statement(db, kind, s, params)
+            give(c)
+            match move out { .Ok(v) => move v, .Err(e) => fail e }
+        }
+        .In(tx_id) => {
+            require_tx(c, tx_id)?
+            run_statement(c.db, kind, s, params)?
+        }
+    }
+}
+
+priv fn conn_script(c: Conn, script: str) needs { Sys } fails { sql.Error } {
+    let db = take(c)?
+    let out = try run_script(db, script)
+    give(c)
+    out?
+}
+
+priv fn begin_sql(mode: sql.TxMode) -> str {
+    match mode {
+        .Immediate => "BEGIN IMMEDIATE",
+        .Exclusive => "BEGIN EXCLUSIVE",
+        .Deferred | .ReadOnly => "BEGIN DEFERRED",
+    }
+}
+
+priv fn conn_begin(c: Conn, mode: sql.TxMode) -> u64 needs { Sys } fails { sql.Error } {
+    let db = take(c)?
+    let began = try run_script(db, begin_sql(mode))
+    if began is .Err(e) {
+        give(c)
+        fail e
+    }
+    let id = std.sync.Atomic.fetch_add(c.next, 1, std.sync.Ordering.Relaxed)
+    std.sync.Atomic.store(c.tx, id, std.sync.Ordering.Release)
+    id
+}
+
+priv fn end_tx(c: Conn) {
+    std.sync.Atomic.store(c.tx, 0, std.sync.Ordering.Release)
+    give(c)
+}
+
+priv fn conn_commit(c: Conn, tx_id: u64) needs { Sys } fails { sql.Error } {
+    require_tx(c, tx_id)?
+    run_script(c.db, "COMMIT")?
+    end_tx(c)
+}
+
+/// SQLite rolls back by itself on some errors, so an ended transaction is not a failure here.
+priv fn conn_rollback(c: Conn, tx_id: u64) needs { Sys } fails { sql.Error } {
+    require_tx(c, tx_id)?
+    let out = if Sys.autocommit(c.db) == 0 { try run_script(c.db, "ROLLBACK") } else { .Ok(()) }
+    end_tx(c)
+    out?
+}
+
+priv fn conn_message(c: Conn) -> str needs { Sys } {
+    let Option.Some(text) = Sys.error_message(c.db) else { return "" }
+    match (try text.to_str()) { .Ok(s) => s, .Err(_) => "" }
+}
+
+pub fn library_version() -> str needs { Sys } {
+    let Option.Some(text) = Sys.libversion() else { return "" }
+    match (try text.to_str()) { .Ok(s) => s, .Err(_) => "" }
+}
+
+pub layer Open(path: str, options: Options): sql.Db, Info needs { Sys } fails { sql.Error } {
+    let conn: Conn = conn_open(path, options)?
+    defer conn_close(move conn)
+
+    fn dialect() -> sql.Dialect { .Sqlite }
+    fn run(tx: sql.TxScope, kind: sql.BatchKind, s: str, params: [sql.Val], _stmt_id: u64) -> sql.BatchOut fails { sql.Error } { conn_run(conn, tx, kind, s, params)? }
+    fn exec_script(s: str) fails { sql.Error } { conn_script(conn, s)? }
+    fn begin(mode: sql.TxMode) -> u64 fails { sql.Error } { conn_begin(conn, mode)? }
+    fn commit(tx_id: u64) fails { sql.Error } { conn_commit(conn, tx_id)? }
+    fn rollback(tx_id: u64) fails { sql.Error } { conn_rollback(conn, tx_id)? }
+    fn library_version() -> str { library_version() }
+    fn last_message() -> str { conn_message(conn) }
+}

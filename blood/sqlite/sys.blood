@@ -1,0 +1,46 @@
+namespace nf.sqlite
+
+priv const SQLITE_OK: i32 = 0
+priv const SQLITE_ROW: i32 = 100
+priv const SQLITE_DONE: i32 = 101
+
+priv const OPEN_READONLY: i32 = 1
+priv const OPEN_READWRITE: i32 = 2
+priv const OPEN_CREATE: i32 = 4
+priv const OPEN_FULLMUTEX: i32 = 65536
+priv const OPEN_EXRESCODE: i32 = 33554432
+
+/// `SQLITE_TRANSIENT`: SQLite copies the bound bytes before the call returns.
+priv const TRANSIENT: u64 = 18446744073709551615
+
+/// Connection and statement handles cross as integers: Blood never dereferences them.
+/// Shareable because connections are opened with `SQLITE_OPEN_FULLMUTEX`.
+pub shareable extern service Sys {
+    priv fn libversion() -> Option<std.ffi.CStr> = "sqlite3_libversion";
+    priv fn open(@ptr path: [u8], @ptr mut db: [u64], flags: i32, vfs: u64) -> i32 = "sqlite3_open_v2";
+    priv fn close(db: u64) -> i32 = "sqlite3_close_v2";
+    priv fn busy_timeout(db: u64, ms: i32) -> i32 = "sqlite3_busy_timeout";
+    priv fn exec(db: u64, @ptr script: [u8], callback: u64, arg: u64, message: u64) -> i32 = "sqlite3_exec";
+    priv fn prepare(db: u64, @ptr s: [u8], len: i32, @ptr mut stmt: [u64], tail: u64) -> i32 = "sqlite3_prepare_v2";
+    priv fn step(stmt: u64) -> i32 = "sqlite3_step";
+    priv fn finalize(stmt: u64) -> i32 = "sqlite3_finalize";
+    priv fn bind_count(stmt: u64) -> i32 = "sqlite3_bind_parameter_count";
+    priv fn bind_null(stmt: u64, at: i32) -> i32 = "sqlite3_bind_null";
+    priv fn bind_int(stmt: u64, at: i32, v: i64) -> i32 = "sqlite3_bind_int64";
+    priv fn bind_real(stmt: u64, at: i32, v: f64) -> i32 = "sqlite3_bind_double";
+    priv fn bind_text(stmt: u64, at: i32, @ptr v: [u8], len: i32, destructor: u64) -> i32 = "sqlite3_bind_text";
+    priv fn bind_blob(stmt: u64, at: i32, @ptr v: [u8], len: i32, destructor: u64) -> i32 = "sqlite3_bind_blob";
+    priv fn column_count(stmt: u64) -> i32 = "sqlite3_column_count";
+    priv fn column_name(stmt: u64, at: i32) -> Option<std.ffi.CStr> = "sqlite3_column_name";
+    priv fn column_type(stmt: u64, at: i32) -> i32 = "sqlite3_column_type";
+    priv fn column_int(stmt: u64, at: i32) -> i64 = "sqlite3_column_int64";
+    priv fn column_real(stmt: u64, at: i32) -> f64 = "sqlite3_column_double";
+    priv fn column_text(stmt: u64, at: i32) -> u64 = "sqlite3_column_text";
+    priv fn column_blob(stmt: u64, at: i32) -> u64 = "sqlite3_column_blob";
+    priv fn column_bytes(stmt: u64, at: i32) -> i32 = "sqlite3_column_bytes";
+    priv fn changes(db: u64) -> i64 = "sqlite3_changes64";
+    priv fn autocommit(db: u64) -> i32 = "sqlite3_get_autocommit";
+    priv fn error_offset(db: u64) -> i32 = "sqlite3_error_offset";
+    priv fn error_message(db: u64) -> Option<std.ffi.CStr> = "sqlite3_errmsg";
+    priv fn copy(@ptr mut to: [u8], from: u64, len: std.ffi.CSize) = "RtlMoveMemory";
+}

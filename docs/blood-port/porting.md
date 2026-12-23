@@ -1,0 +1,62 @@
+# Cómo se porta NF a Blood
+
+Para quien porte una pieza. El qué está en [parity.md](parity.md); esto es el cómo.
+
+## Paquetes
+
+El código TS se queda en `packages/` como referencia hasta que haya paridad. El de Blood va en `blood/`.
+
+| Paquete | Carpeta | Contiene | Depende de |
+|---|---|---|---|
+| `nf.sqlite` | `blood/sqlite` | Capa `sql.Db` sobre `winsqlite3`. Único paquete con FFI de SQLite | `sql` |
+| `nf.contracts` | `blood/contracts` | Tipos, valores permitidos y JSON compartidos por CLI, servidor y página | `std` |
+| `nf.domain` | `blood/domain` | Reglas puras, sin disco ni base ni procesos | `nf.contracts` |
+| `nf.store` | `blood/store` | Migraciones, copias y todo el SQL de `nf.db` | `nf.domain`, `sql` |
+| `nf.sources` | `blood/sources` | T3, Pi, precios, git, GitHub, configuración y consumo | `nf.store` |
+| `nf.board` | `blood/board` | Datos del tablero, servidor HTTP y acceso privado | `nf.sources`, `http` |
+| `nf.page` | `blood/page` | Vistas y estado de la página, compilado a WebAssembly | `nf.contracts` |
+| `nf` | `blood/cli` | Comandos, ayuda y `main` | todos |
+
+Las dependencias van solo en ese sentido. `nf.page` no puede depender de nada que toque el sistema.
+
+## Reglas
+
+- **La TS manda.** Lee el fichero que portas y sus tests antes de escribir. La lista de paridad ayuda a no
+  olvidar nada, pero ante la duda vale el código.
+- **Salida idéntica.** Textos, orden de claves JSON, claves que se omiten y códigos de salida. Un número
+  desconocido es `null`, nunca `0`.
+- **No tapes un hueco.** Si Blood no puede hacer algo, anótalo en la tabla de [parity.md](parity.md) y dilo.
+- **Sin comentarios** salvo los imprescindibles. El nombre y la estructura explican el código.
+- **Datos inventados** en los fixtures: ni nombres, rutas ni textos reales.
+- **Nada fuera de sitio.** Los tests usan un `NF_HOME` temporal y otro puerto que no sea el 4646. T3 y Pi
+  son de solo lectura.
+
+## Convenciones
+
+- **Errores:** una operación rechazada falla con `nf.contracts.NfError { code, message }`. `sql.Error` se
+  traduce en `nf.store` y no sale de ahí.
+- **SQL:** solo en `nf.store`, con parámetros enlazados. Dentro de lo que admite `bsqlite`: sin
+  subconsultas correlacionadas, para que el mismo código sirva en los tres sistemas.
+- **Transacciones:** `sql.tx_write`. Lo que se llame dentro va en `provide { sql.InTx(tx.id()) }`.
+- **Servicios:** pide el más pequeño (`std.sys.Fs`, `std.sys.Clock`, `std.sys.Process`), no `std.sys.Host`.
+  Solo `main` y los tests hacen `provide`.
+- **Reloj y azar:** siempre por `std.sys.Clock` y `std.sys.Random`, para poder fijarlos en los tests.
+- **Texto:** Blood indexa bytes UTF-8 y JavaScript unidades UTF-16. Donde la TS mide o recorta, usa las
+  funciones de `nf.domain` que cuentan en UTF-16.
+- **Semántica de JavaScript** (`toFixed`, `Date.parse`, `localeCompare`, `JSON.stringify`): vive una sola vez
+  en `nf.domain` y se compara con resultados grabados de Node.
+
+## Página
+
+- Una vista es una función de datos a un árbol de nodos. Ese árbol se convierte en HTML o en cambios del DOM.
+- Los nodos llevan clave: el refresco cada 5 s no puede perder foco, scroll, borradores ni diálogos.
+- Se emiten las mismas etiquetas, clases y atributos `data-*` y `aria-*` que hoy, porque el CSS es el mismo.
+- El CSS compilado está congelado. Una clase que no exista ahí no pinta nada.
+- El cargador JavaScript solo traduce: DOM, eventos, `fetch`, `Intl`, almacenamiento y portapapeles.
+
+## Comprobar
+
+1. `blood test` del fichero que tocas, mientras trabajas.
+2. `blood check` y `blood lint` al terminar.
+3. Comparación con la 0.7.1: la misma orden contra dos copias de la misma base.
+4. Marca en la lista de paridad solo lo que hayas comprobado.
