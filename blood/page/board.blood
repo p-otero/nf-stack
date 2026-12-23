@@ -357,8 +357,10 @@ priv fn draw_lane(mut v: ui.View<Msg>, s: State, board: model.BoardData, lane: L
         v.col("inside", ui.Box { w: .Fill, h: .Fill, gap: sp.inline }) { mut v =>
             controls.gap_h(mut v, "edge", 2.0)
             lane_head(mut v, lane, t, sp, touch)
-            let side = v.style(ui.Style { pad: ui.Insets { left: sp.items + 1.0, right: sp.items + 1.0, top: 0.0, bottom: 0.0 } })
-            v.col("cards", ui.Box { w: .Fill, h: .Fill, gap: sp.items, style: side }) { mut v =>
+            v.col("cards", ui.Box {
+                w: .Fill, h: .Fill, gap: sp.items
+                style: v.style(ui.Style { pad: ui.Insets { left: sp.items + 1.0, right: sp.items + 1.0, top: 0.0, bottom: 0.0 } })
+            }) { mut v =>
                 if lane.column.count == 0u64 {
                     v.col("empty", ui.Box { w: .Fill, h: .Fixed(EMPTY_COLUMN + 2.0 * sp.surface_pad), align: .Center, justify: .Center }) { mut v =>
                         controls.line(mut v, "text", "Nothing here.", 14.0, metrics.REGULAR, t.quiet, 20.0)

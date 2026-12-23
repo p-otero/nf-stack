@@ -139,13 +139,10 @@ pub fn State.take_effects(mut s: State) -> Vec<Effect> {
 }
 
 priv fn toggle(mut list: Vec<str>, value: str) {
-    for i in 0..list.len() {
-        if list[i] == value {
-            let _ = try list.remove(i)
-            return
-        }
-    }
-    list.push("$value")
+    let kept: Vec<str> = []
+    for own in list { if own != value { kept.push("$own") } }
+    if kept.len() == list.len() { kept.push("$value") }
+    list = move kept
 }
 
 priv fn close(mut s: State, mut cmds: ui.Cmds<Msg>) {

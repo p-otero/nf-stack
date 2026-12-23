@@ -231,14 +231,12 @@ priv fn drawer(mut v: ui.View<Msg>, s: State, t: theme.Theme, h: f32) {
 /// A select's menu hangs from its trigger inside the page; this only catches the press outside it.
 pub fn select_backdrop(mut v: ui.View<Msg>, s: State) {
     if !(s.overlay is .Profile || s.overlay is .Model) { return }
-    let layer = v.style(ui.Style { overlay: true, blocks_input: false })
-    v.stack("outside", ui.Box { w: .Fill, h: .Fill, style: layer }) { mut v => backdrop(mut v, ui.Color.clear()) }
+    v.stack("outside", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: false }) }) { mut v => backdrop(mut v, ui.Color.clear()) }
 }
 
 priv fn overlays(mut v: ui.View<Msg>, s: State, t: theme.Theme, w: f32, wide: bool) {
     if s.overlay is .None || s.overlay is .Profile || s.overlay is .Model { return }
-    let layer = v.style(ui.Style { overlay: true, blocks_input: true })
-    v.stack("overlay", ui.Box { w: .Fill, h: .Fill, style: layer }) { mut v =>
+    v.stack("overlay", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: true }) }) { mut v =>
         v.key(.Escape, ui.Mods {}, .Close)
         let dims = s.overlay is .Palette || s.overlay is .Drawer
         backdrop(mut v, if dims { t.scrim } else { ui.Color.clear() })

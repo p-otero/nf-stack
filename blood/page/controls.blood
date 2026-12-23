@@ -95,8 +95,7 @@ pub fn menu_row(
     flags: u8, menu: Option<Row>, face: |mut ui.View<nf.page.Msg>| -> (),
 ) {
     v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
-        let style = v.style(skin.style())
-        v.button_box("hit", label, .Fill, .Fill, style, move msg)
+        v.button_box("hit", label, .Fill, .Fill, v.style(skin.style()), move msg)
         if flags != 0u8 { v.describe(flags, "") }
         if menu is .Some(row) { nf.page.menu_keys(mut v, row.menu, row.at, row.count) }
         v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>

@@ -177,8 +177,7 @@ priv fn bottom_item(mut v: ui.View<Msg>, s: State, t: theme.Theme, screen: Scree
     let name = if waiting > 0u64 { "$label, ${waiting_words(waiting)}" } else { "$label" }
     let flags = ui.SELECTABLE | (if current { ui.SELECTED } else { 0u8 })
     v.stack(label, ui.Box { w: .Fixed(w), h: .Fixed(56.0) }) { mut v =>
-        let style = v.style(controls.Skin { fill: t.page, hover: t.page, radius: 12.0 }.style())
-        v.button_box("hit", name, .Fill, .Fill, style, .Go(screen))
+        v.button_box("hit", name, .Fill, .Fill, v.style(controls.Skin { fill: t.page, hover: t.page, radius: 12.0 }.style()), .Go(screen))
         v.describe(flags, "")
         v.col("face", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
             v.decorative()
@@ -227,8 +226,7 @@ priv fn skeleton(mut v: ui.View<Msg>, t: theme.Theme, key: str, w: ui.Sizing, h:
 }
 
 priv fn loading(mut v: ui.View<Msg>, t: theme.Theme, w: f32) {
-    let pad = v.style(ui.Style { pad: ui.Insets.all(24.0) })
-    v.col("loading", ui.Box { w: .Fill, h: .Hug, gap: 24.0, style: pad }) { mut v =>
+    v.col("loading", ui.Box { w: .Fill, h: .Hug, gap: 24.0, style: v.style(ui.Style { pad: ui.Insets.all(24.0) }) }) { mut v =>
         v.stack("top", ui.Box { w: .Fixed(208.0), h: .Fixed(32.0) }) { mut v =>
             v.text_box("busy", "Loading the board", .Fixed(1.0), .Fixed(1.0), v.style(ui.Style { color: .Some(ui.Color.clear()), skip_text_measure: true }))
             skeleton(mut v, t, "title", .Fixed(208.0), 32.0, 16.0)
@@ -268,8 +266,7 @@ priv fn failed(mut v: ui.View<Msg>, t: theme.Theme, why: str, w: f32) {
 }
 
 priv fn unported(mut v: ui.View<Msg>, t: theme.Theme, label: str) {
-    let pad = v.style(ui.Style { pad: ui.Insets.all(24.0) })
-    v.col("unported", ui.Box { w: .Fill, h: .Hug, gap: 16.0, style: pad }) { mut v =>
+    v.col("unported", ui.Box { w: .Fill, h: .Hug, gap: 16.0, style: v.style(ui.Style { pad: ui.Insets.all(24.0) }) }) { mut v =>
         controls.gap_h(mut v, "lift", 4.0)
         heading(mut v, t, label)
         controls.line(mut v, "words", "This screen is not in Blood yet.", 14.0, REGULAR, t.quiet, 20.0)

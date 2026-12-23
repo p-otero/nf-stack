@@ -565,8 +565,7 @@ pub fn draw(mut v: ui.View<nf.page.Msg>, s: nf.page.State, task: nf.contracts.Ta
         })
         v.button_box("open", "Open ${task.id} ${task.title}", .Fill, .Fill, surface, .Task("${task.id}"))
         keys(mut v, task.id, reach)
-        let inset = v.style(ui.Style { pad: ui.Insets { left: sp.card_pad_x + 1.0, right: sp.card_pad_x + 1.0, top: sp.card_pad_y + 1.0, bottom: sp.card_pad_y + 1.0 } })
-        v.col("face", ui.Box { w: .Fill, h: .Fill, gap: sp.inline, style: inset }) { mut v =>
+        v.col("face", ui.Box { w: .Fill, h: .Fill, gap: sp.inline, style: v.style(ui.Style { pad: ui.Insets { left: sp.card_pad_x + 1.0, right: sp.card_pad_x + 1.0, top: sp.card_pad_y + 1.0, bottom: sp.card_pad_y + 1.0 } }) }) { mut v =>
             v.row("top", ui.Box { w: .Fill, h: .Fixed(20.0), align: .Center, gap: sp.inline }) { mut v =>
                 nf.page.controls.line(mut v, "id", task.id, CAPTION, nf.page.metrics.MONO, t.quiet, 16.0)
                 v.spacer("rest", .Fill, .Fixed(1.0))
