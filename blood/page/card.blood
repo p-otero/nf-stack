@@ -214,7 +214,10 @@ priv fn note_of(task: nf.contracts.TaskView, sp: nf.page.theme.Space, room: f32)
 
 /// Measures the task at `at` for a card `w` wide.
 pub fn plan(s: nf.page.State, board: nf.page.model.BoardData, at: u64, w: f32, sp: nf.page.theme.Space) -> Plan {
-    let task = board.tasks[at].clone()
+    measured(s, board, board.tasks[at], at, w, sp)
+}
+
+priv fn measured(s: nf.page.State, board: nf.page.model.BoardData, task: nf.contracts.TaskView, at: u64, w: f32, sp: nf.page.theme.Space) -> Plan {
     let room = w - 2.0 * sp.item_pad_x - 2.0
     let title = nf.page.metrics.wrap(task.title, 14.0, MEDIUM, room - 14.0 - sp.inline, 2u64)
     let chips = chip_lines(chips_of(s, task, board.stages, sp, room), sp, room)
@@ -345,29 +348,6 @@ priv fn draw_chip(mut v: ui.View<nf.page.Msg>, at: u64, p: Placed, task: nf.cont
     }
 }
 
-/// How far the arrow keys reach from a card; the ids are where `draw` put the lanes.
-@derive(Copy)
-pub struct Reach {
-    pub board: ui.Id
-    pub room: f32
-    pub column: f32
-    pub gap: f32
-}
-
-priv fn step(task: str, way: nf.page.Way, r: Reach) -> nf.page.Msg {
-    .Move(nf.page.Step { task: "$task", way, board: r.board, room: r.room, column: r.column, gap: r.gap })
-}
-
-priv const WAYS: [(ui.KeyIn, bool, nf.page.Way); 10] = [
-    (.Up, false, .Up), (.Down, false, .Down), (.Left, false, .Left), (.Right, false, .Right)
-    (.Char { ch: 'k' }, false, .Up), (.Char { ch: 'j' }, false, .Down)
-    (.Home, false, .First), (.End, false, .Last), (.Home, true, .BoardFirst), (.End, true, .BoardLast)
-]
-
-priv fn keys(mut v: ui.View<nf.page.Msg>, task: str, r: Reach) {
-    for (key, ctrl, way) in WAYS { v.on_key(key, ui.Mods { cmd: ctrl }, step(task, way, r)) }
-}
-
 priv fn actions(mut v: ui.View<nf.page.Msg>, task: str, t: nf.page.theme.Theme, base: ui.Color, sp: nf.page.theme.Space) {
     let h = sp.control_small
     v.row("actions", ui.Box { w: .Fill, h: .Fixed(h), gap: sp.inline }) { mut v =>
@@ -398,7 +378,28 @@ priv fn pull_request(task: nf.contracts.TaskView) -> Option<nf.contracts.TaskLin
     .None
 }
 
-pub fn draw(mut v: ui.View<nf.page.Msg>, s: nf.page.State, task: nf.contracts.TaskView, p: Plan, w: f32, t: nf.page.theme.Theme, sp: nf.page.theme.Space, reach: Reach) {
+/// The last control of the card in the node `card`, in the order of the Tab key.
+pub fn last_stop(card: ui.Id, task: nf.contracts.TaskView, p: Plan) -> ui.Id {
+    let face = card.child("face")
+    if p.note is .Some(own) && own.again { return face.child("again").child("hit") }
+    if nf.page.model.awaits_approval(task) { return face.child("actions").child("reject").child("hit") }
+    let last: Option<(u64, u64)> = .None
+    for i in 0..p.chips.len() {
+        for j in 0..p.chips[i].chips.len() {
+            match p.chips[i].chips[j].chip {
+                .Dependency { .. } => last = .Some((i, j)),
+                .Stage { href, .. } => if href is .Some(_) { last = .Some((i, j)) },
+                _ => {},
+            }
+        }
+    }
+    if last is .Some((line, at)) { return face.child("chips").child("line").index(line).child("chip$at").child("hit") }
+    if pull_request(task) is .Some(_) { return face.child("top").child("pull").child("hit") }
+    card.child("open")
+}
+
+pub fn draw(mut v: ui.View<nf.page.Msg>, s: nf.page.State, board: nf.page.model.BoardData, p: Plan, w: f32, t: nf.page.theme.Theme, sp: nf.page.theme.Space, grid: nf.page.grid.Grid, lane: u64, row: u64) {
+    let task = board.tasks[p.task].clone()
     let base = t.card_on(t.column)
     v.stack(task.id, ui.Box { w: .Fixed(w), h: .Fixed(p.h) }) { mut v =>
         let surface = v.style(ui.Style {
@@ -406,7 +407,9 @@ pub fn draw(mut v: ui.View<nf.page.Msg>, s: nf.page.State, task: nf.contracts.Ta
             hover_border: .Some(t.ring), radius: t.shape.card_at(p.h), color: .Some(ui.Color.clear()), skip_text_measure: true
         })
         v.button_box("open", "Open ${task.id} ${task.title}", .Fill, .Fill, surface, .Task("${task.id}"))
-        keys(mut v, task.id, reach)
+        let under = v.is_hovered(v.last_id())
+        v.on_input { move event => grid.answer(board, lane, row, event, under) }
+        let t = t.scrolling(grid.place.of(v.scope_id()))
         v.col("face", ui.Box { w: .Fill, h: .Fill, gap: sp.inline, style: v.style(ui.Style { pad: ui.Insets { left: sp.item_pad_x + 1.0, right: sp.item_pad_x + 1.0, top: sp.item_pad_y + 1.0, bottom: sp.item_pad_y + 1.0 } }) }) { mut v =>
             v.row("top", ui.Box { w: .Fill, h: .Fixed(20.0), align: .Center, gap: sp.inline }) { mut v =>
                 nf.page.controls.line(mut v, "id", task.id, CAPTION, nf.page.metrics.MONO, t.quiet, 16.0)

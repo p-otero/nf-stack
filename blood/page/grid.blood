@@ -1,0 +1,100 @@
+/// The board's cards as the keyboard walks them: by column, each with its box in the window whether
+/// it is drawn or not.
+namespace nf.page.grid
+
+/// A task of the board. `top` is under the board's own top.
+@derive(Copy)
+pub struct Card {
+    pub task: u64
+    pub top: f32
+    pub h: f32
+}
+
+pub struct Lane {
+    pub id: str
+    pub left: f32
+    pub w: f32
+    pub cards: Vec<Card>
+}
+
+/// `scope` holds the columns; `x` and `y` are where they start in the window, with `head` over the cards.
+pub struct Grid {
+    pub scope: ui.Id
+    pub x: f32
+    pub y: f32
+    pub head: f32
+    pub side: f32
+    pub lanes: Vec<Lane>
+    pub place: nf.page.place.Place
+}
+
+@derive(Copy, Eq, Show)
+pub enum Way { Up, Down, Left, Right, First, Last, BoardFirst, BoardLast }
+
+priv fn way_of(key: ui.KeyIn, ctrl: bool) -> Option<Way> {
+    match key {
+        .Home => .Some(if ctrl { .BoardFirst } else { .First }),
+        .End => .Some(if ctrl { .BoardLast } else { .Last }),
+        .Up | .Char { ch: 'k' } => if ctrl { .None } else { .Some(.Up) },
+        .Down | .Char { ch: 'j' } => if ctrl { .None } else { .Some(.Down) },
+        .Left => if ctrl { .None } else { .Some(.Left) },
+        .Right => if ctrl { .None } else { .Some(.Right) },
+        _ => .None,
+    }
+}
+
+/// The nearest column with cards from `lane` on, `lane` included, or before it when going `back`.
+priv fn Grid.filled(g: Grid, lane: i64, back: bool) -> Option<u64> {
+    let at = lane
+    while at >= 0 && at < g.lanes.len().to_i64() {
+        if !g.lanes[at.to_u64()].cards.is_empty() { return .Some(at.to_u64()) }
+        at += if back { -1 } else { 1 }
+    }
+    .None
+}
+
+priv fn Grid.beside(g: Grid, row: u64, lane: Option<u64>) -> Option<(u64, u64)> {
+    match lane { .Some(at) => .Some((at, std.num.min(row, g.lanes[at].cards.len() - 1u64))), .None => .None }
+}
+
+/// Where a key goes from a card: the column and the place in it.
+pub fn Grid.landing(g: Grid, lane: u64, row: u64, way: Way) -> Option<(u64, u64)> {
+    let last = g.lanes[lane].cards.len() - 1u64
+    match way {
+        .Up => if row > 0u64 { .Some((lane, row - 1u64)) } else { .None },
+        .Down => if row < last { .Some((lane, row + 1u64)) } else { .None },
+        .First => .Some((lane, 0u64)),
+        .Last => .Some((lane, last)),
+        .Left => g.beside(row, g.filled(lane.to_i64() - 1, true)),
+        .Right => g.beside(row, g.filled(lane.to_i64() + 1, false)),
+        .BoardFirst => match g.filled(0, false) { .Some(at) => .Some((at, 0u64)), .None => .None },
+        .BoardLast => match g.filled(g.lanes.len().to_i64() - 1, true) { .Some(at) => .Some((at, g.lanes[at].cards.len() - 1u64)), .None => .None },
+    }
+}
+
+/// The box of a card in the window.
+pub fn Grid.rect(g: Grid, lane: u64, row: u64) -> ui.Rect {
+    let own = g.lanes[lane].cards[row]
+    ui.Rect { x: g.x + g.lanes[lane].left + g.side, y: g.y + own.top, w: g.lanes[lane].w - 2.0 * g.side, h: own.h }
+}
+
+/// The node that holds a card.
+pub fn Grid.card(g: Grid, lane: u64, task: str) -> ui.Id { g.scope.child(g.lanes[lane].id).child("inside").child("cards").child(task) }
+
+/// What a card does with an event.
+pub fn Grid.answer(g: Grid, board: nf.page.model.BoardData, lane: u64, row: u64, event: ui.InputEvent, under: bool) -> ui.Reply<nf.page.Msg> {
+    let .Some(key) = nf.page.rows.key_of(event) else { return g.place.of(g.card(lane, board.tasks[g.lanes[lane].cards[row].task].id)).answer(event, under) }
+    if event.mods.opt || event.mods.shift { return .Pass }
+    let .Some(way) = way_of(key, event.mods.cmd || event.mods.ctrl) else { return .Pass }
+    let .Some((to, at)) = g.landing(lane, row, way) else { return .Pass }
+    .Send(.Piece(.Jump(g.place.reveal(g.rect(to, at)), g.card(to, board.tasks[g.lanes[to].cards[at].task].id).child("open"))))
+}
+
+/// The button that folds a column.
+pub fn Grid.fold(g: Grid, lane: u64) -> ui.Id { g.scope.child(g.lanes[lane].id).child("inside").child("head").child("fold").child("hit") }
+
+/// Goes to the top of a column.
+pub fn Grid.enter(g: Grid, lane: u64) -> nf.page.Msg {
+    let head = ui.Rect { x: g.x + g.lanes[lane].left, y: g.y, w: g.lanes[lane].w, h: g.head }
+    .Piece(.Jump(g.place.looking(nf.page.place.FAR, nf.page.place.AHEAD).reveal(head), g.fold(lane)))
+}

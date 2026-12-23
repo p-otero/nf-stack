@@ -153,15 +153,20 @@ test "an empty backlog and a table with no match say so" {
     assert d.w.rect_of(view().child("empty")) is .Some(_)
 }
 
-test "a row out of the window is not walked to, so the keyboard is never lost" {
+test "a row out of the window comes into view when the keyboard goes to it" {
     let d = Desk.open(1440.0, 500.0)
     d.send(.Tasks(.Table))
     d.send(.Load(long_board(40u64)))
     d.send(.Focus(table_row("TDW-1000")))
-    for _ in 0..20 { d.key(.Down, ui.Mods {}) }
-    let .Some(last) = d.w.rect_of(d.w.focused()) else { assert false; return }
-    assert last.y < 500.0
-    assert last.y + last.h > 480.0
+    for i in 1u64..40u64 {
+        d.key(.Down, ui.Mods {})
+        assert d.w.focused() == table_row("TDW-${1000u64 + i}")
+        assert d.in_sight(d.w.focused())
+    }
+    d.key(.Home, ui.Mods {})
+    assert d.w.focused() == table_row("TDW-1000")
+    assert d.in_sight(d.w.focused())
     d.key(.End, ui.Mods {})
-    assert !d.w.focused().is_none()
+    assert d.w.focused() == table_row("TDW-1039")
+    assert d.in_sight(d.w.focused())
 }

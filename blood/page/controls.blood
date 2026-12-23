@@ -59,23 +59,24 @@ pub struct Skin {
     pub hover: ui.Color
     pub edge: Option<ui.Color> = .None
     pub radius: f32 = 0.0
+    pub place: nf.page.place.Place = nf.page.place.Place {}
 }
 
 pub fn Skin.ghost(t: nf.page.theme.Theme, base: ui.Color, radius: f32) -> Skin {
-    Skin { fill: base, hover: t.hover(base), radius }
+    Skin { fill: base, hover: t.hover(base), radius, place: t.place }
 }
 
 pub fn Skin.outline(t: nf.page.theme.Theme, base: ui.Color, radius: f32) -> Skin {
-    Skin { fill: base, hover: t.hover(base), edge: .Some(t.input_on(base)), radius }
+    Skin { fill: base, hover: t.hover(base), edge: .Some(t.input_on(base)), radius, place: t.place }
 }
 
 pub fn Skin.primary(t: nf.page.theme.Theme, radius: f32) -> Skin {
-    Skin { fill: t.primary, hover: nf.page.theme.over(t.page, t.primary, 0.9), radius }
+    Skin { fill: t.primary, hover: nf.page.theme.over(t.page, t.primary, 0.9), radius, place: t.place }
 }
 
 pub fn Skin.destructive(t: nf.page.theme.Theme, radius: f32) -> Skin {
     let red = t.tint(.Destructive).solid
-    Skin { fill: red, hover: nf.page.theme.over(t.page, red, 0.9), radius }
+    Skin { fill: red, hover: nf.page.theme.over(t.page, red, 0.9), radius, place: t.place }
 }
 
 pub fn Skin.style(k: Skin) -> ui.Style {
@@ -123,7 +124,7 @@ priv fn target(
         v.button_box("hit", label, .Fill, .Fill, v.style(skin.style()), move msg)
         if flags != 0u8 { v.describe(flags, "") }
         if menu is .Some(row) { nf.page.menu_keys(mut v, row) }
-        if tip != "" { nf.page.tips.attach(mut v, tip) }
+        nf.page.place.hold(mut v, skin.place, tip)
         v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
             v.decorative()
             face(mut v)
@@ -282,7 +283,7 @@ pub fn trigger(
     mut v: ui.View<nf.page.Msg>, key: str, name: str, value: str, w: f32, h: f32, pad: f32, size: f32,
     t: nf.page.theme.Theme, open: bool, overlay: nf.page.Overlay, landing: ui.Id,
 ) {
-    let skin = Skin { fill: t.field, hover: t.hover(t.field), edge: .Some(t.input), radius: t.shape.control_at(h) }
+    let skin = Skin { fill: t.field, hover: t.hover(t.field), edge: .Some(t.input), radius: t.shape.control_at(h), place: t.place }
     let hit = v.scope_id().child(key).child("hit")
     pressable(mut v, key, "$name: $value", w, h, skin, .Open(overlay, hit, landing), if open { ui.EXPANDED } else { 0u8 }) { mut v =>
         gap_w(mut v, "lead", pad + 1.0)

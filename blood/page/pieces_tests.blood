@@ -13,7 +13,7 @@ priv fn Desk.rejecting() -> Desk {
 
 priv fn dialog_button(text: str) -> ui.Id { nf.page.dialog.button_id(text) }
 
-priv fn rejecting_from() -> ui.Id { content().child("main").child("tasks").child("toolbar") }
+priv fn rejecting_from() -> ui.Id { view().child("toolbar") }
 
 test "the reject dialog opens on its comment and Escape gives the keyboard back" {
     let d = Desk.open(1440.0, 900.0)

@@ -91,14 +91,17 @@ priv fn plan(s: nf.page.State, board: nf.page.model.BoardData, at: u64, room: f3
     Plan { task: at, h, top: first, title: move title, main, text, stage_beside: beside, chips: move chips, chip_lines, trail, command: move command, below }
 }
 
-pub fn draw(mut v: ui.View<nf.page.Msg>, s: nf.page.State, board: nf.page.model.BoardData, shown: Vec<u64>, t: nf.page.theme.Theme, sp: nf.page.theme.Space, room: f32) {
+/// The list measured. `tops` is where each row starts, and where the last one ends.
+pub struct Ready {
+    pub h: f32
+    groups: Vec<Group>
+    plans: Vec<Vec<Plan>>
+    names: Vec<str>
+    tops: Vec<f32>
+}
+
+pub fn ready(s: nf.page.State, board: nf.page.model.BoardData, shown: Vec<u64>, sp: nf.page.theme.Space, room: f32) -> Ready {
     let groups = groups(board, shown)
-    if groups.is_empty() {
-        v.col("backlog-empty", ui.Box { w: .Fixed(room), h: .Fixed(LINE + 2.0 * sp.surface_pad), align: .Center, justify: .Center }) { mut v =>
-            nf.page.controls.line(mut v, "text", "Nothing in the backlog.", nf.page.theme.TEXT.size, REGULAR, t.quiet, LINE)
-        }
-        return
-    }
     let inner = room - 2.0 - 2.0 * sp.inline
     let plans: Vec<Vec<Plan>> = []
     let names: Vec<str> = []
@@ -117,19 +120,33 @@ pub fn draw(mut v: ui.View<nf.page.Msg>, s: nf.page.State, board: nf.page.model.
         plans.push(move own)
     }
     tops.push(h)
+    if groups.is_empty() { h = LINE + 2.0 * sp.surface_pad }
+    Ready { h, groups: move groups, plans: move plans, names: move names, tops: move tops }
+}
+
+pub fn draw(mut v: ui.View<nf.page.Msg>, s: nf.page.State, board: nf.page.model.BoardData, own: Ready, t: nf.page.theme.Theme, sp: nf.page.theme.Space, room: f32) {
+    if own.groups.is_empty() {
+        v.col("backlog-empty", ui.Box { w: .Fixed(room), h: .Fixed(own.h), align: .Center, justify: .Center }) { mut v =>
+            nf.page.controls.line(mut v, "text", "Nothing in the backlog.", nf.page.theme.TEXT.size, REGULAR, t.quiet, LINE)
+        }
+        return
+    }
     let base = t.card_on(t.page)
-    let style = v.style(ui.Style { bg: .Some(base), border_w: 1.0, border: .Some(t.edge_on(t.page)), radius: t.shape.surface_at(h), pad: ui.Insets.all(sp.inline + 1.0) })
-    v.col("backlog", ui.Box { w: .Fixed(room), h: .Fixed(h), style }) { mut v =>
+    let style = v.style(ui.Style { bg: .Some(base), border_w: 1.0, border: .Some(t.edge_on(t.page)), radius: t.shape.surface_at(own.h), pad: ui.Insets.all(sp.inline + 1.0) })
+    v.col("backlog", ui.Box { w: .Fixed(room), h: .Fixed(own.h), style }) { mut v =>
         v.describe(0u8, "Backlog")
-        let page = nf.page.rows.page(v.height(), plans[0][0].h)
-        let walk = nf.page.rows.Walk { scope: v.scope_id(), names: names.clone(), area: .None, rows: nf.page.scroller.Rows { tops: move tops }, from: nf.page.scroller.Offset {}, page, band: nf.page.band(mut v, sp) }
+        let page = nf.page.rows.page(v.height(), own.plans[0][0].h)
+        let walk = nf.page.rows.Walk {
+            scope: v.scope_id(), names: own.names.clone(), area: .None, rows: nf.page.scroller.Rows { tops: own.tops.clone() }, from: nf.page.scroller.Offset {}
+            page, band: nf.page.band(mut v, sp), place: t.place
+        }
         let i: u64 = 0u64
-        for g in 0..groups.len() {
+        for g in 0..own.groups.len() {
             if g > 0u64 { nf.page.controls.gap_h(mut v, "apart$g", sp.inline + sp.group) }
-            label(mut v, "label$g", groups[g], t, sp)
+            label(mut v, "label$g", own.groups[g], t, sp)
             nf.page.controls.gap_h(mut v, "under$g", sp.inline)
-            for own in plans[g] {
-                row(mut v, s, board, own, i, walk, inner, t, base, sp)
+            for plan in own.plans[g] {
+                row(mut v, s, board, plan, i, walk, room - 2.0 - 2.0 * sp.inline, t, base, sp)
                 i += 1u64
             }
         }
@@ -157,7 +174,8 @@ priv fn row(
     v.stack(task.id, ui.Box { w: .Fixed(w), h: .Fixed(p.h) }) { mut v =>
         let skin = nf.page.controls.Skin { fill: base, hover: nf.page.theme.over(base, t.muted, 0.6), radius: t.shape.control_at(p.h) }
         v.button_box("hit", "Open ${task.id} ${task.title}", .Fill, .Fill, v.style(skin.style()), .Task("${task.id}"))
-        v.on_input { move event => nf.page.rows.answer(walk, at, event) }
+        let under = v.is_hovered(v.last_id())
+        v.on_input { move event => nf.page.rows.answer(walk, at, event, under) }
         let pad = v.style(ui.Style { pad: ui.Insets { left: sp.item_pad_x, right: sp.item_pad_x, top: sp.item_pad_y, bottom: sp.item_pad_y } })
         v.col("face", ui.Box { w: .Fill, h: .Fill, gap: sp.items, style: pad }) { mut v =>
             v.row("first", ui.Box { w: .Fill, h: .Fixed(p.top), gap: sp.items }) { mut v =>

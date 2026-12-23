@@ -1,0 +1,190 @@
+/// Where a control scrolls. A screen puts its place in the theme it draws with; from there every control
+/// comes into view when it takes the keyboard, and hands the wheel to the areas it is in.
+namespace nf.page.place
+
+/// One way an area moves: its box in the window, how long its content is and how far that has moved.
+@derive(Copy, Eq, Show)
+pub struct Axis {
+    pub name: ui.Id
+    pub down: bool
+    pub x: f32
+    pub y: f32
+    pub w: f32
+    pub h: f32
+    pub inner: f32
+    pub from: f32
+}
+
+/// Moves one way of an area.
+@derive(Copy, Eq, Show)
+pub struct Shift {
+    pub name: ui.Id
+    pub down: bool
+    pub to: f32
+}
+
+/// What is left in view past a control, so that the next one can be reached.
+pub const AHEAD: f32 = 56.0
+/// For the ends of a section: as much as fits.
+pub const FAR: f32 = 4000.0
+priv const PEEK: f32 = 40.0
+priv const PAGE: f32 = 0.875
+
+@derive(Copy, Eq, Show)
+pub struct Place {
+    pub across: Option<Axis> = .None
+    /// An area inside the page, as the rows of a long table.
+    pub near: Option<Axis> = .None
+    pub page: Option<Axis> = .None
+    pub before: f32 = AHEAD
+    pub after: f32 = AHEAD
+    /// The row or card the control is part of, which stays drawn while it has the keyboard.
+    pub owner: ui.Id = ui.Id.none()
+    /// The page's own node, which the pointer is over where there is no control.
+    pub ground: ui.Id = ui.Id.none()
+}
+
+pub fn Place.is_empty(p: Place) -> bool { p.across is .None && p.near is .None && p.page is .None }
+
+pub fn Place.looking(p: Place, before: f32, after: f32) -> Place { Place { before, after, ..p } }
+
+pub fn Place.of(p: Place, owner: ui.Id) -> Place { Place { owner, ..p } }
+
+priv fn Axis.room(a: Axis) -> f32 { if a.down { a.h } else { a.w } }
+
+priv fn Axis.within(a: Axis, to: f32) -> f32 { to.min(a.inner - a.room()).max(0.0) }
+
+priv fn Axis.holds(a: Axis, x: f32, y: f32) -> bool { x >= a.x && x < a.x + a.w && y >= a.y && y < a.y + a.h }
+
+/// Where the area has to be to show `rect` and what is asked for around it, with the least movement.
+priv fn Axis.showing(a: Axis, rect: ui.Rect, before: f32, after: f32) -> f32 {
+    let start = a.from + (if a.down { rect.y - a.y } else { rect.x - a.x })
+    let size = if a.down { rect.h } else { rect.w }
+    let room = a.room()
+    if size >= room {
+        let covers = start <= a.from + 0.5 && start + size >= a.from + room - 0.5
+        return a.within(if covers { a.from } else { start })
+    }
+    let below = after.min(room - size)
+    let above = before.min(room - size - below)
+    let low = start - above
+    let high = start + size + below
+    a.within(if low < a.from { low } else if high > a.from + room { high - room } else { a.from })
+}
+
+/// The moves that bring `rect`, a box in the window, into view through every area around it.
+pub fn Place.reveal(p: Place, rect: ui.Rect) -> Vec<Shift> {
+    let out: Vec<Shift> = []
+    let x = rect.x
+    let y = rect.y
+    for (axis, before, after) in [(p.across, PEEK, PEEK), (p.near, p.before, p.after), (p.page, p.before, p.after)] {
+        let .Some(a) = axis else { continue }
+        let to = a.showing(ui.Rect { x, y, w: rect.w, h: rect.h }, before, after)
+        if (to - a.from).abs() < 0.01 { continue }
+        if a.down { y -= to - a.from } else { x -= to - a.from }
+        out.push(Shift { name: a.name, down: a.down, to })
+    }
+    move out
+}
+
+/// What a wheel at a point of the window moves: the mostly sideways part, or with Shift, what goes
+/// sideways; the rest the nearest area that can still move.
+pub fn Place.wheel(p: Place, x: f32, y: f32, dx: f32, dy: f32, shift: bool) -> Vec<Shift> {
+    let turned = shift && dx == 0.0
+    let sideways = turned || dx.abs() > dy.abs()
+    let by = if sideways && !turned { dx } else { dy }
+    for axis in (if sideways { [p.across, .None] } else { [p.near, p.page] }) {
+        let .Some(a) = axis else { continue }
+        let to = a.within(a.from + by)
+        if a.holds(x, y) && to != a.from { return [Shift { name: a.name, down: a.down, to }] }
+    }
+    []
+}
+
+/// An arrow key sideways.
+pub fn Place.step(p: Place, back: bool) -> Vec<Shift> {
+    let .Some(a) = p.across else { return [] }
+    let to = a.within(a.from + (if back { -nf.page.scroller.STEP } else { nf.page.scroller.STEP }))
+    if to == a.from { return [] }
+    [Shift { name: a.name, down: false, to }]
+}
+
+/// A page key.
+pub fn Place.leaf(p: Place, back: bool) -> Vec<Shift> {
+    let .Some(a) = p.page else { return [] }
+    [Shift { name: a.name, down: true, to: a.within(a.from + (if back { -PAGE } else { PAGE }) * a.h) }]
+}
+
+/// What a control in this place does with an event. The press of a mouse gives a control the keyboard
+/// too, and the page must not move under it: over the pointer (`under`) the look waits.
+pub fn Place.answer(p: Place, event: ui.InputEvent, under: bool) -> ui.Reply<nf.page.Msg> {
+    match event.kind {
+        .Wheel { dx, dy, .. } => {
+            let moves = p.wheel(event.rect.x + event.x, event.rect.y + event.y, dx, dy, event.mods.shift)
+            if moves.is_empty() { .Pass } else { .Send(.Piece(.Shift(move moves))) }
+        }
+        .Focus => .Send(.Piece(.Look { owner: p.owner, moves: p.reveal(event.rect), late: under })),
+        _ => .Pass,
+    }
+}
+
+/// Puts the press target just declared in its place, with a tooltip if `tip` says something.
+pub fn hold(mut v: ui.View<nf.page.Msg>, p: Place, tip: str = "") {
+    if p.is_empty() {
+        if tip != "" { nf.page.tips.attach(mut v, tip) }
+        return
+    }
+    let under = v.is_hovered(v.last_id())
+    v.on_input { move event =>
+        let shown: Option<nf.page.tips.Act> = if tip == "" { .None } else { nf.page.tips.heard(tip, event) }
+        match (p.answer(event, under), shown) {
+            (.Send(own), .Some(over)) => .Send(.All([own, .Piece(.Tip(over))])),
+            (.Send(own), .None) => .Send(own),
+            (_, .Some(over)) => .Send(.Piece(.Tip(over))),
+            _ => .Pass,
+        }
+    }
+}
+
+/// The controls on both sides of a page's own node and of a backdrop, which have no name and pass on the keyboard.
+@derive(Copy)
+pub struct Ends {
+    pub before: ui.Id = ui.Id.none()
+    pub first: ui.Id = ui.Id.none()
+}
+
+/// A nameless node that got the keyboard hands it to the control on that side.
+pub fn Ends.pass(e: Ends, event: ui.InputEvent, moves: Vec<Shift>) -> ui.Reply<nf.page.Msg> {
+    if !(event.kind is .Focus) { return .Pass }
+    let to = if event.mods.shift { e.before } else { e.first }
+    if to.is_none() { return .Pass }
+    .Send(.Piece(.Jump(moves.clone(), to)))
+}
+
+/// The place of a screen `inner` tall in the box `at` of the window, for the node `key` of the open
+/// container. `pieces` keeps how far it has moved under `name`.
+pub fn on_page(v: ui.View<nf.page.Msg>, s: nf.page.State, key: str, name: str, at: ui.Rect, inner: f32) -> Place {
+    let own = Axis { name: ui.key(name), down: true, x: at.x, y: at.y, w: at.w, h: at.h, inner, from: 0.0 }
+    Place { page: .Some(Axis { from: own.within(s.pieces.offset(name).y), ..own }), ground: v.scope_id().child(key) }
+}
+
+/// Draws that screen. It moves by the wheel, by the page keys and by what takes the keyboard in it.
+/// `whole` is its place with the areas in it, and `body` draws with a theme that has a place.
+pub fn page(mut v: ui.View<nf.page.Msg>, key: str, whole: Place, ends: Ends, body: |mut ui.View<nf.page.Msg>| -> ()) {
+    let .Some(own) = whole.page else { return }
+    let moves = own.inner > own.h
+    let clip = v.style(ui.Style { clip_children: true })
+    v.stack(key, ui.Box { w: .Fixed(own.w), h: .Fixed(own.h), style: clip }) { mut v =>
+        if moves {
+            for (press, back) in [(ui.KeyIn.PageDown, false), (ui.KeyIn.PageUp, true)] { v.key(press, ui.Mods {}, .Piece(.Shift(whole.leaf(back)))) }
+        }
+        v.col("down", ui.Box { w: .Fill, h: .Fixed(if moves { own.inner - own.from } else { own.h }), justify: if moves { .End } else { .Start } }) { mut v => body(mut v) }
+    }
+    v.on_input { move event =>
+        if event.kind is .Focus {
+            ends.pass(event, [Shift { name: own.name, down: true, to: if event.mods.shift { own.from } else { 0.0 } }])
+        } else {
+            whole.answer(event, false)
+        }
+    }
+}

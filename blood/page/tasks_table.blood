@@ -79,8 +79,14 @@ priv fn cell_width(task: nf.contracts.TaskView, field: Field, now_ms: i64, sp: n
 /// A status pill is the tallest thing in a row, with a point of air on each side.
 priv const CONTENT: f32 = nf.page.marks.PILL + 1.0
 
-/// `tall` is the height left for the table in the window.
-pub fn draw(mut v: ui.View<nf.page.Msg>, s: nf.page.State, board: nf.page.model.BoardData, shown: Vec<u64>, t: nf.page.theme.Theme, sp: nf.page.theme.Space, room: f32, tall: f32) {
+/// The table measured, with the tasks in the order of its rows.
+pub struct Ready {
+    pub table: nf.page.table.Table
+    order: Vec<u64>
+}
+
+/// `x` is where the table starts in the window and `tall` the height left for it.
+pub fn ready(s: nf.page.State, board: nf.page.model.BoardData, shown: Vec<u64>, sp: nf.page.theme.Space, x: f32, tall: f32) -> Ready {
     let order = ordered(s, board, shown)
     let columns: Vec<nf.page.table.Column> = []
     for (field, id, title, sorts, end, most) in COLUMNS {
@@ -93,11 +99,17 @@ pub fn draw(mut v: ui.View<nf.page.Msg>, s: nf.page.State, board: nf.page.model.
         let id = board.tasks[at].id.clone()
         rows.push(nf.page.table.Row { name: "Open $id ${board.tasks[at].title}", msg: .Task("$id"), id })
     }
-    let own = nf.page.table.Table {
-        name: "$NAME", label: "Tasks", columns: move columns, rows: move rows, row: nf.page.table.row_height(sp, CONTENT)
-        empty: "No tasks match these filters.", sort: first_sort()
+    Ready {
+        table: nf.page.table.Table {
+            name: "$NAME", label: "Tasks", columns: move columns, rows: move rows, row: nf.page.table.row_height(sp, CONTENT)
+            empty: "No tasks match these filters.", sort: first_sort(), x, tall
+        }
+        order: move order
     }
-    nf.page.table.draw(mut v, s, own, t, sp, room, tall) { mut v, i, j, w => cell(mut v, board.tasks[order[i]], COLUMNS[j].0, s.now_ms, t, sp, w) }
+}
+
+pub fn draw(mut v: ui.View<nf.page.Msg>, s: nf.page.State, board: nf.page.model.BoardData, own: Ready, t: nf.page.theme.Theme, sp: nf.page.theme.Space, room: f32) {
+    nf.page.table.draw(mut v, s, own.table, t, sp, room, own.table.tall) { mut v, i, j, w => cell(mut v, board.tasks[own.order[i]], COLUMNS[j].0, s.now_ms, t, sp, w) }
 }
 
 priv fn cell(mut v: ui.View<nf.page.Msg>, task: nf.contracts.TaskView, field: Field, now_ms: i64, t: nf.page.theme.Theme, sp: nf.page.theme.Space, room: f32) {

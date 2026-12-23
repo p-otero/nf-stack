@@ -5,10 +5,16 @@ namespace nf.page.pieces
 pub struct State {
     pub drafts: Vec<(str, nf.page.area.Draft)> = []
     pub sorts: Vec<(str, nf.page.table.Sort)> = []
-    pub offsets: Vec<(str, nf.page.scroller.Offset)> = []
+    pub offsets: Vec<(ui.Id, nf.page.scroller.Offset)> = []
     pub held: Option<nf.page.scroller.Hold> = .None
     pub tip: nf.page.tips.State = nf.page.tips.State {}
     pub copied: str = ""
+    /// The row or card that has the keyboard.
+    pub owner: ui.Id = ui.Id.none()
+    waiting: Vec<nf.page.place.Shift> = []
+    looks: u64 = 0u64
+    /// A jump has shown its control, and the box that comes with its `Focus` is the one from before.
+    jumped: bool = false
     copies: u64 = 0u64
 }
 
@@ -20,6 +26,12 @@ pub enum Act {
     Hold(Option<nf.page.scroller.Hold>)
     /// Brings a row into view and gives it the keyboard.
     Land(str, nf.page.scroller.Offset, ui.Id)
+    Shift(Vec<nf.page.place.Shift>)
+    /// Moves what has to move and then gives a control the keyboard.
+    Jump(Vec<nf.page.place.Shift>, ui.Id)
+    /// A control took the keyboard and `moves` bring it into view, after a moment if it is `late`.
+    Look { owner: ui.Id, moves: Vec<nf.page.place.Shift>, late: bool }
+    Looked(u64)
     Tip(nf.page.tips.Act)
     Copy(str)
     CopyShown(u64)
@@ -27,9 +39,12 @@ pub enum Act {
 
 /// How long a copy button says that it copied.
 priv const COPIED_MS: i64 = 1600
+/// Longer than a click takes.
+priv const LOOK_MS: i64 = 600
 
 pub fn State.offset(s: State, name: str) -> nf.page.scroller.Offset {
-    for (own, at) in s.offsets { if own == name { return at } }
+    let id = ui.key(name)
+    for (own, at) in s.offsets { if own == id { return at } }
     nf.page.scroller.Offset {}
 }
 
@@ -62,8 +77,30 @@ priv fn State.draft_at(mut s: State, name: str) -> u64 {
 }
 
 pub fn State.scroll(mut s: State, name: str, to: nf.page.scroller.Offset) {
-    for i in 0..s.offsets.len() { if s.offsets[i].0 == name { s.offsets[i].1 = to; return } }
-    s.offsets.push(("$name", to))
+    let at = s.offset_at(ui.key(name))
+    s.offsets[at].1 = to
+    s.settle()
+}
+
+priv fn State.offset_at(mut s: State, name: ui.Id) -> u64 {
+    for i in 0..s.offsets.len() { if s.offsets[i].0 == name { return i } }
+    s.offsets.push((name, nf.page.scroller.Offset {}))
+    s.offsets.len() - 1u64
+}
+
+pub fn State.shift(mut s: State, moves: Vec<nf.page.place.Shift>) {
+    for own in moves {
+        let at = s.offset_at(own.name)
+        if own.down { s.offsets[at].1.y = own.to } else { s.offsets[at].1.x = own.to }
+    }
+    s.settle()
+}
+
+/// Forgets a look that still waits: something else moved, or the click did its work.
+pub fn State.settle(mut s: State) {
+    s.jumped = false
+    s.waiting = []
+    s.looks += 1u64
 }
 
 pub fn on(mut s: nf.page.State, move act: Act, mut cmds: ui.Cmds<nf.page.Msg>) {
@@ -84,6 +121,25 @@ pub fn on(mut s: nf.page.State, move act: Act, mut cmds: ui.Cmds<nf.page.Msg>) {
             if name != "" { s.pieces.scroll(name, to) }
             cmds.focus(row)
         }
+        .Shift(moves) => s.pieces.shift(moves),
+        .Jump(moves, to) => {
+            s.pieces.shift(moves)
+            s.pieces.jumped = true
+            cmds.focus(to)
+        }
+        .Look { owner, moves, late } => {
+            s.pieces.owner = owner
+            let shown = s.pieces.jumped
+            s.pieces.settle()
+            if shown { return }
+            if !late { s.pieces.shift(moves); return }
+            s.pieces.waiting = move moves
+            if !s.pieces.waiting.is_empty() { cmds.after(std.time.millis(LOOK_MS), .Piece(.Looked(s.pieces.looks))) }
+        }
+        .Looked(look) => if look == s.pieces.looks {
+            let moves = s.pieces.waiting.clone()
+            s.pieces.shift(moves)
+        },
         .Tip(change) => s.pieces.tip.on(move change, mut cmds),
         .Copy(text) => {
             s.pieces.copied = "$text"

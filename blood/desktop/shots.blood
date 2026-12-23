@@ -9,7 +9,7 @@ priv fn after(word: str, prefix: str) -> Option<str> {
 priv fn number(text: str, otherwise: i64) -> f32 { ((try std.num.parse_i64(text)).ok() ?? otherwise).to_f32() }
 
 priv fn first_choice(name: str) -> ui.Id {
-    let filters = ui.key("nf").child("shell").child("column").child("content").child("main").child("tasks").child("toolbar").child("filters")
+    let filters = nf.page.tasks_id().child("toolbar").child("filters")
     nf.page.item_id(filters.child(name).child("select").child("drop").child("menu"), 0u64)
 }
 

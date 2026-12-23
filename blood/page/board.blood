@@ -4,13 +4,6 @@ namespace nf.page
 priv const NARROW_COLUMN: f32 = 220.8
 priv const FOLDED_TITLE: f32 = 14.0
 
-/// How far the board's track can move, for the wheel that `on_input` answers.
-@derive(Copy)
-priv struct Track {
-    width: f32
-    room: f32
-}
-
 priv const LABEL: f32 = 20.0
 
 priv fn label(mut v: ui.View<Msg>, key: str, text: str, t: theme.Theme) {
@@ -249,10 +242,20 @@ priv fn summary(mut v: ui.View<Msg>, sum: model.Summary, t: theme.Theme, sp: the
     }
 }
 
-/// A column ready to paint: its cards measured, its own height known.
+/// A group's title or a card of a column, and where it is under the column's top.
+@derive(Copy)
+priv struct Item {
+    group: u64
+    task: Option<u64>
+    top: f32
+    h: f32
+}
+
+/// A column with its cards measured, so its own height is known before anything is drawn.
 priv struct Lane {
     column: model.Column
-    plans: Vec<Vec<card.Plan>>
+    items: Vec<Item>
+    left: f32
     w: f32
     h: f32
     folded: bool
@@ -264,29 +267,34 @@ priv fn folded_height(column: model.Column, sp: theme.Space) -> f32 {
     2.0 + sp.inline + sp.control + sp.inline + 8.0 + sp.inline + metrics.width(column.title, FOLDED_TITLE, metrics.SEMIBOLD) + sp.inline + 22.0 + sp.items + 1.0
 }
 
+/// What a column has over its cards.
+priv fn head_height(sp: theme.Space) -> f32 { 2.0 + sp.inline + sp.control + sp.inline }
+
 priv fn lanes_of(s: State, board: model.BoardData, columns: Vec<model.Column>, sp: theme.Space, w: f32) -> Vec<Lane> {
     let out: Vec<Lane> = []
+    let left: f32 = 0.0
     for column in columns {
         if s.is_folded(column.id) {
-            out.push(Lane { column: column.clone(), plans: [], w: FOLDED_WIDTH, h: folded_height(column, sp), folded: true })
+            out.push(Lane { column: column.clone(), items: [], left, w: FOLDED_WIDTH, h: folded_height(column, sp), folded: true })
+            left += FOLDED_WIDTH + sp.section
             continue
         }
-        let plans: Vec<Vec<card.Plan>> = []
-        let h = 2.0 + sp.inline + sp.control + sp.inline + 1.0
-        let items: u64 = 0u64
-        for group in column.groups {
-            let own: Vec<card.Plan> = []
-            if group.title != "" { h += sp.inline + 22.0 + sp.items }
-            for at in group.tasks {
-                let plan = card.plan(s, board, at, w - 2.0 - 2.0 * sp.items, sp)
-                h += plan.h + sp.items
-                items += 1u64
-                own.push(move plan)
+        let items: Vec<Item> = []
+        let top = head_height(sp)
+        for i in 0..column.groups.len() {
+            if column.groups[i].title != "" {
+                items.push(Item { group: i, task: .None, top, h: sp.inline + 22.0 })
+                top += sp.inline + 22.0 + sp.items
             }
-            plans.push(move own)
+            for at in column.groups[i].tasks {
+                let h = card.plan(s, board, at, w - 2.0 - 2.0 * sp.items, sp).h
+                items.push(Item { group: i, task: .Some(at), top, h })
+                top += h + sp.items
+            }
         }
-        if items == 0u64 { h += EMPTY_COLUMN + 2.0 * sp.surface_pad + sp.items }
-        out.push(Lane { column: column.clone(), plans: move plans, w, h, folded: false })
+        if column.count == 0u64 { top += EMPTY_COLUMN + 2.0 * sp.surface_pad + sp.items }
+        out.push(Lane { column: column.clone(), items: move items, left, w, h: top + 1.0, folded: false })
+        left += w + sp.section
     }
     move out
 }
@@ -373,84 +381,147 @@ priv fn lane_head(mut v: ui.View<Msg>, lane: Lane, t: theme.Theme, sp: theme.Spa
     }
 }
 
-priv fn draw_lane(mut v: ui.View<Msg>, s: State, board: model.BoardData, lane: Lane, t: theme.Theme, sp: theme.Space, touch: bool, reach: card.Reach) {
+/// How much of the board is drawn past each edge of the window.
+priv const SPARE: f32 = 240.0
+
+/// The part of the board that is drawn, from its own corner.
+@derive(Copy)
+priv struct Sight {
+    left: f32
+    right: f32
+    top: f32
+    bottom: f32
+}
+
+/// The keyboard's way out of one column and into the next, which may be far from what is in view. It
+/// has no name and never keeps the keyboard.
+priv fn turn(mut v: ui.View<Msg>, key: str, send: |bool| -> Msg) {
+    v.rect(key, ui.Box { w: .Fixed(1.0), h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) })
+    v.decorative()
+    v.on_input { move event => if event.kind is .Focus { .Send(send(event.mods.shift)) } else { .Pass } }
+}
+
+/// Goes back to the last control of a column.
+priv fn leave(s: State, board: model.BoardData, grid: grid.Grid, lane: u64, inner: f32, sp: theme.Space) -> Msg {
+    let cards = grid.lanes[lane].cards.len()
+    if cards == 0u64 { return grid.enter(lane) }
+    let task = grid.lanes[lane].cards[cards - 1u64].task
+    let own = card.last_stop(grid.card(lane, board.tasks[task].id), board.tasks[task], card.plan(s, board, task, inner, sp))
+    .Piece(.Jump(grid.place.reveal(grid.rect(lane, cards - 1u64)), own))
+}
+
+priv fn group_title(mut v: ui.View<Msg>, at: u64, group: model.Group, t: theme.Theme, sp: theme.Space) {
+    v.col_at("group", at, ui.Box { w: .Fill, h: .Fixed(sp.inline + 22.0) }) { mut v =>
+        controls.gap_h(mut v, "lift", sp.inline)
+        v.row("line", ui.Box { w: .Fill, h: .Fixed(22.0), align: .Center }) { mut v =>
+            controls.gap_w(mut v, "lead", sp.inline)
+            controls.line(mut v, "title", group.title, 12.0, metrics.MEDIUM, t.quiet, 16.0)
+            v.spacer("rest", .Fill, .Fixed(1.0))
+            controls.badge(mut v, "count", t, group.tasks.len(), sp.chip_pad)
+            controls.gap_w(mut v, "trail", sp.inline)
+        }
+    }
+}
+
+/// The items in sight and the card that has the keyboard, each where it would be among all of them.
+priv fn cards(mut v: ui.View<Msg>, s: State, board: model.BoardData, lane: Lane, at: u64, t: theme.Theme, sp: theme.Space, sight: Sight, grid: grid.Grid) {
+    let inner = lane.w - 2.0 - 2.0 * sp.items
+    let beside = lane.left > sight.right || lane.left + lane.w < sight.left
+    let scope = v.scope_id()
+    let end = head_height(sp)
+    let row: u64 = 0u64
+    for i in 0..lane.items.len() {
+        let item = lane.items[i]
+        let mine = item.task is .Some(own) && !s.pieces.owner.is_none() && scope.child(board.tasks[own].id) == s.pieces.owner
+        if mine || !beside && item.top < sight.bottom && item.top + item.h > sight.top {
+            if item.top > end + 0.01 { controls.gap_h(mut v, "skip$i", item.top - end - sp.items) }
+            match item.task {
+                .Some(own) => card.draw(mut v, s, board, card.plan(s, board, own, inner, sp), inner, t, sp, grid, at, row),
+                .None => group_title(mut v, item.group, lane.column.groups[item.group], t, sp),
+            }
+            end = item.top + item.h + sp.items
+        }
+        if item.task is .Some(_) { row += 1u64 }
+    }
+}
+
+priv fn draw_lane(mut v: ui.View<Msg>, s: State, board: model.BoardData, lane: Lane, at: u64, t: theme.Theme, sp: theme.Space, touch: bool, sight: Sight, grid: grid.Grid) {
     v.stack(lane.column.id, ui.Box { w: .Fixed(lane.w), h: .Fixed(lane.h) }) { mut v =>
         lane_surface(mut v, lane, t, sp)
-        if lane.folded { folded_lane(mut v, lane, t, sp); return }
         let inner = lane.w - 2.0 - 2.0 * sp.items
-        v.col("inside", ui.Box { w: .Fill, h: .Fill, gap: sp.inline }) { mut v =>
-            controls.gap_h(mut v, "edge", 2.0)
-            lane_head(mut v, lane, t, sp, touch)
-            v.col("cards", ui.Box {
-                w: .Fill, h: .Fill, gap: sp.items
-                style: v.style(ui.Style { pad: ui.Insets { left: sp.items + 1.0, right: sp.items + 1.0, top: 0.0, bottom: 0.0 } })
-            }) { mut v =>
-                if lane.column.count == 0u64 {
-                    v.col("empty", ui.Box { w: .Fill, h: .Fixed(EMPTY_COLUMN + 2.0 * sp.surface_pad), align: .Center, justify: .Center }) { mut v =>
-                        controls.line(mut v, "text", "Nothing here.", 14.0, metrics.REGULAR, t.quiet, 20.0)
-                    }
-                }
-                for at in 0..lane.column.groups.len() {
-                    let group = lane.column.groups[at].clone()
-                    if group.title != "" {
-                        v.col_at("group", at, ui.Box { w: .Fill, h: .Fixed(sp.inline + 22.0) }) { mut v =>
-                            controls.gap_h(mut v, "lift", sp.inline)
-                            v.row("line", ui.Box { w: .Fill, h: .Fixed(22.0), align: .Center }) { mut v =>
-                                controls.gap_w(mut v, "lead", sp.inline)
-                                controls.line(mut v, "title", group.title, 12.0, metrics.MEDIUM, t.quiet, 16.0)
-                                v.spacer("rest", .Fill, .Fixed(1.0))
-                                controls.badge(mut v, "count", t, group.tasks.len(), sp.chip_pad)
-                                controls.gap_w(mut v, "trail", sp.inline)
-                            }
+        if at > 0u64 { turn(mut v, "back") { back => if back { leave(s, board, grid, at - 1u64, inner, sp) } else { grid.enter(at) } } }
+        let ends = t.scrolling(grid.place.looking(nf.page.place.FAR, nf.page.place.AHEAD))
+        if lane.folded {
+            folded_lane(mut v, lane, ends, sp)
+        } else {
+            v.col("inside", ui.Box { w: .Fill, h: .Fill, gap: sp.inline }) { mut v =>
+                controls.gap_h(mut v, "edge", 2.0)
+                lane_head(mut v, lane, ends, sp, touch)
+                v.col("cards", ui.Box {
+                    w: .Fill, h: .Fill, gap: sp.items
+                    style: v.style(ui.Style { pad: ui.Insets { left: sp.items + 1.0, right: sp.items + 1.0, top: 0.0, bottom: 0.0 } })
+                }) { mut v =>
+                    if lane.column.count == 0u64 {
+                        v.col("empty", ui.Box { w: .Fill, h: .Fixed(EMPTY_COLUMN + 2.0 * sp.surface_pad), align: .Center, justify: .Center }) { mut v =>
+                            controls.line(mut v, "text", "Nothing here.", 14.0, metrics.REGULAR, t.quiet, 20.0)
                         }
                     }
-                    for i in 0..group.tasks.len() {
-                        card.draw(mut v, s, board.tasks[group.tasks[i]], lane.plans[at][i], inner, t, sp, reach)
-                    }
+                    cards(mut v, s, board, lane, at, t, sp, sight, grid)
                 }
+            }
+        }
+        if at + 1u64 < grid.lanes.len() {
+            v.col("way-on", ui.Box { w: .Fixed(1.0), h: .Fill, justify: .End }) { mut v =>
+                turn(mut v, "on") { back => if back { leave(s, board, grid, at, inner, sp) } else { grid.enter(at + 1u64) } }
             }
         }
     }
 }
 
-/// A sideways wheel, or a wheel with Shift, moves the board; the rest moves the page. An input
-/// handler is a stop of the Tab key, so there the arrows move it too.
-priv fn slide(track: Track, pan: f32, event: ui.InputEvent) -> ui.Reply<Msg> {
-    match event.kind {
-        .Wheel { dx, dy, .. } => {
-            let last = (track.width - track.room).max(0.0)
-            let by = if event.mods.shift && dx == 0.0 { dy } else { dx }
-            if by == 0.0 || last == 0.0 { return .Pass }
-            .Send(.Pan((pan + by).max(0.0).min(last)))
-        }
-        .Key { key: .Left, .. } => .Send(.Pan((pan - scroller.STEP).max(0.0))),
-        .Key { key: .Right, .. } => .Send(.Pan((pan + scroller.STEP).min((track.width - track.room).max(0.0)))),
-        _ => .Pass,
-    }
+/// The columns measured, and what they need as a whole.
+priv struct Track {
+    lanes: Vec<Lane>
+    column: f32
+    width: f32
+    h: f32
 }
 
-priv fn columns(mut v: ui.View<Msg>, s: State, board: model.BoardData, shown: Vec<u64>, t: theme.Theme, sp: theme.Space, room: f32, narrow: bool) {
-    let w = if narrow { NARROW_COLUMN } else { sp.column }
-    let lanes = lanes_of(s, board, model.columns(board, shown), sp, w)
-    let width = sp.section * (lanes.len() - 1u64).to_f32()
-    let tall: f32 = 0.0
-    for lane in lanes {
-        width += lane.w
-        tall = tall.max(lane.h)
-    }
-    let track = Track { width, room }
-    let pan = s.pan.min((width - room).max(0.0))
+priv fn track_of(s: State, board: model.BoardData, shown: Vec<u64>, sp: theme.Space, narrow: bool) -> Track {
+    let column = if narrow { NARROW_COLUMN } else { sp.column }
+    let lanes = lanes_of(s, board, model.columns(board, shown), sp, column)
+    let h: f32 = 0.0
+    for lane in lanes { h = h.max(lane.h) }
+    let last = lanes.len() - 1u64
+    Track { column, width: lanes[last].left + lanes[last].w, h, lanes: move lanes }
+}
+
+/// The place of what is in the board, whose corner is at `x`, `y` of the window.
+priv fn track_place(s: State, track: Track, x: f32, y: f32, room: f32, page: nf.page.place.Place) -> nf.page.place.Place {
+    if track.width <= room { return page }
+    let pan = s.pan().min(track.width - room)
+    nf.page.place.Place { across: .Some(nf.page.place.Axis { name: ui.key(BOARD), down: false, x, y, w: room, h: track.h, inner: track.width, from: pan }), ..page }
+}
+
+priv fn columns(mut v: ui.View<Msg>, s: State, board: model.BoardData, track: Track, t: theme.Theme, sp: theme.Space, x: f32, y: f32, room: f32, narrow: bool) {
+    let width = track.width
+    let pan = s.pan().min((width - room).max(0.0))
     let clip = v.style(ui.Style { clip_children: true })
-    v.stack("board", ui.Box { w: .Fixed(room), h: .Fixed(tall), style: clip }) { mut v =>
+    v.stack("board", ui.Box { w: .Fixed(room), h: .Fixed(track.h), style: clip }) { mut v =>
         v.describe(0u8, "Board")
         v.row("track", ui.Box { w: .Fixed(if width > room { width - pan } else { room }), h: .Fill, justify: if width > room { .End } else { .Start } }) { mut v =>
             v.row("columns", ui.Box { w: .Fixed(width), h: .Fill, gap: sp.section }) { mut v =>
-                let reach = card.Reach { board: v.scope_id(), room, column: w, gap: sp.section }
-                for lane in lanes { draw_lane(mut v, s, board, lane, t, sp, narrow, reach) }
+                let lanes: Vec<grid.Lane> = []
+                for lane in track.lanes {
+                    let cards: Vec<grid.Card> = []
+                    for item in lane.items { if item.task is .Some(task) { cards.push(grid.Card { task, top: item.top, h: item.h }) } }
+                    lanes.push(grid.Lane { id: lane.column.id.clone(), left: lane.left, w: lane.w, cards: move cards })
+                }
+                let grid = grid.Grid { scope: v.scope_id(), x: x - pan, y, head: head_height(sp), side: sp.items + 1.0, lanes: move lanes, place: t.place }
+                let sight = Sight { left: pan - SPARE, right: pan + room + SPARE, top: 0.0 - y - SPARE, bottom: v.height() - y + SPARE }
+                for i in 0..track.lanes.len() { draw_lane(mut v, s, board, track.lanes[i], i, t, sp, narrow, sight, grid) }
             }
         }
     }
-    if width > room { v.on_input { move event => slide(track, pan, event) } }
 }
 
 priv fn nothing(mut v: ui.View<Msg>, t: theme.Theme, filtered: bool, room: f32) {
@@ -462,6 +533,8 @@ priv fn nothing(mut v: ui.View<Msg>, t: theme.Theme, filtered: bool, room: f32) 
         }
     }
 }
+
+priv fn nothing_height(sp: theme.Space, filtered: bool) -> f32 { 2.0 * sp.surface_pad + 20.0 + (if filtered { sp.group + sp.control } else { 0.0 }) }
 
 /// How far under the page's top a view of Tasks starts.
 priv fn above(s: State, board: model.BoardData, stages: Vec<model.StageChoice>, inset: f32, sp: theme.Space, room: f32) -> f32 {
@@ -477,30 +550,86 @@ priv fn above(s: State, board: model.BoardData, stages: Vec<model.StageChoice>, 
         + sp.section + figures * (stat_height(sp) + sp.section)
 }
 
-pub fn tasks_page(mut v: ui.View<Msg>, s: State, board: model.BoardData, t: theme.Theme, w: f32, h: f32) {
+/// The node that holds the page of Tasks.
+pub fn tasks_id() -> ui.Id { ui.key("nf").child("shell").child("column").child("content").child("main").child("down").child("tasks") }
+
+/// What is under the summary, measured.
+priv enum Under {
+    Board(Track)
+    Table(tasks_table.Ready)
+    Backlog(tasks_backlog.Ready)
+    Nothing
+}
+
+/// Draws the screen in the box `at` of the window.
+pub fn tasks_page(mut v: ui.View<Msg>, s: State, board: model.BoardData, t: theme.Theme, at: ui.Rect) {
     let inset = t.space.section
-    let room = w - 2.0 * inset
+    let room = at.w - 2.0 * inset
     let sp = t.space.in_board(room)
     let narrow = v.width() < WIDE
     let project = model.name_of(board, s.project)
     let shown = model.shown(board, project, s.filters)
     let stages = model.stage_choices(board, project, s.filters)
-    let pad = v.style(ui.Style { pad: ui.Insets.all(inset) })
-    v.col("tasks", ui.Box { w: .Fixed(w), h: .Hug, gap: sp.section, style: pad }) { mut v =>
+    let start = above(s, board, stages, inset, sp, room)
+    let filtered = s.filters.active()
+    let (under, h): (Under, f32) = if s.tasks_view is .Backlog {
+        let own = tasks_backlog.ready(s, board, shown, sp, room)
+        let h = own.h
+        (.Backlog(move own), h)
+    } else if shown.is_empty() {
+        (.Nothing, nothing_height(sp, filtered))
+    } else if s.tasks_view is .Table {
+        let own = tasks_table.ready(s, board, shown, sp, at.x + inset, at.h - start - inset)
+        let h = own.table.height(sp, room)
+        (.Table(move own), h)
+    } else {
+        let own = track_of(s, board, shown, sp, narrow)
+        let h = own.h
+        (.Board(move own), h)
+    }
+    let shell = ui.key("nf").child("shell").child("column")
+    let ends = place.Ends {
+        before: shell.child("topbar").child("bar").child("appearance").child("hit")
+        first: tasks_id().child("toolbar").child("heading").child("view").child("line").index(0u64).child("Board").child("hit")
+    }
+    let whole = place.on_page(v, s, "main", TASKS, at, start + h + inset)
+    let y = at.y + start - (match whole.page { .Some(own) => own.from, .None => 0.0 })
+    let inside = match under {
+        .Board(own) => track_place(s, own, at.x + inset, y, room, whole),
+        .Table(own) => own.table.place(s, whole, sp, room, y),
+        .Backlog(_) | .Nothing => whole,
+    }
+    place.page(mut v, "main", inside, ends) { mut v => tasks(mut v, s, board, shown, stages, under, t, sp, at, y, whole, inside) }
+}
+
+priv fn tasks(
+    mut v: ui.View<Msg>, s: State, board: model.BoardData, shown: Vec<u64>, stages: Vec<model.StageChoice>, under: Under
+    t: theme.Theme, sp: theme.Space, at: ui.Rect, y: f32, whole: place.Place, inside: place.Place,
+) {
+    let inset = t.space.section
+    let room = at.w - 2.0 * inset
+    let narrow = v.width() < WIDE
+    v.col("tasks", ui.Box { w: .Fixed(at.w), h: .Hug, gap: sp.section, style: v.style(ui.Style { pad: ui.Insets.all(inset) }) }) { mut v =>
         v.col("toolbar", ui.Box { w: .Fill, h: .Hug, gap: sp.items }) { mut v =>
-            title_row(mut v, s, t, sp)
-            filters_row(mut v, s, board, t, sp, room, if narrow { 16.0 } else { 14.0 })
-            stages_row(mut v, s, stages, t, sp, room)
+            toolbar(mut v, s, board, stages, t.scrolling(whole.looking(place.FAR, place.AHEAD)), t.scrolling(whole.looking(place.AHEAD, place.FAR)), sp, room, if narrow { 16.0 } else { 14.0 })
         }
         summary(mut v, model.summarize(board, shown), t, sp, room)
-        if s.tasks_view is .Backlog {
-            tasks_backlog.draw(mut v, s, board, shown, t, sp, room)
-        } else if shown.is_empty() {
-            nothing(mut v, t, s.filters.active(), room)
-        } else if s.tasks_view is .Table {
-            tasks_table.draw(mut v, s, board, shown, t, sp, room, h - above(s, board, stages, inset, sp, room) - inset)
-        } else {
-            columns(mut v, s, board, shown, t, sp, room, narrow)
-        }
+        view(mut v, s, board, under, t.scrolling(inside), sp, at.x + inset, y, room, narrow)
+    }
+}
+
+/// `first` is for the controls at the page's top and `last` for the ones just over the view.
+priv fn toolbar(mut v: ui.View<Msg>, s: State, board: model.BoardData, stages: Vec<model.StageChoice>, first: theme.Theme, last: theme.Theme, sp: theme.Space, room: f32, size: f32) {
+    title_row(mut v, s, first, sp)
+    filters_row(mut v, s, board, if stages.is_empty() { last } else { first }, sp, room, size)
+    stages_row(mut v, s, stages, last, sp, room)
+}
+
+priv fn view(mut v: ui.View<Msg>, s: State, board: model.BoardData, under: Under, t: theme.Theme, sp: theme.Space, x: f32, y: f32, room: f32, narrow: bool) {
+    match under {
+        .Board(own) => columns(mut v, s, board, own, t, sp, x, y, room, narrow),
+        .Table(own) => tasks_table.draw(mut v, s, board, own, t, sp, room),
+        .Backlog(own) => tasks_backlog.draw(mut v, s, board, own, t, sp, room),
+        .Nothing => nothing(mut v, t, s.filters.active(), room),
     }
 }

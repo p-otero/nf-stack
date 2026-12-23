@@ -46,7 +46,11 @@ pub struct Theme {
     pub scrim: ui.Color
     pub shape: Shape
     pub space: Space
+    /// Where the controls drawn with this theme scroll.
+    pub place: nf.page.place.Place = nf.page.place.Place {}
 }
+
+pub fn Theme.scrolling(t: Theme, place: nf.page.place.Place) -> Theme { Theme { place, ..t } }
 
 priv fn hex(value: u32) -> ui.Color { ui.Color.from_rgb(value, 1.0) }
 

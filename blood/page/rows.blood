@@ -11,6 +11,17 @@ pub struct Walk {
     pub from: nf.page.scroller.Offset
     pub page: u64
     pub band: Band
+    /// Where the rows scroll, which then takes the place of `area` and `band`.
+    pub place: nf.page.place.Place = nf.page.place.Place {}
+}
+
+/// The key of an event: a letter may come as text.
+pub fn key_of(event: ui.InputEvent) -> Option<ui.KeyIn> {
+    match event.kind {
+        .Key { key, .. } => .Some(key),
+        .Text { text } => if text == "j" { .Some(.Char { ch: 'j' }) } else if text == "k" { .Some(.Char { ch: 'k' }) } else { .None },
+        _ => .None,
+    }
 }
 
 priv fn target(w: Walk, at: u64, key: ui.KeyIn) -> Option<u64> {
@@ -27,9 +38,10 @@ priv fn target(w: Walk, at: u64, key: ui.KeyIn) -> Option<u64> {
 }
 
 /// A wheel goes only to the nearest input handler, so a row hands it to its area.
-pub fn answer(w: Walk, at: u64, event: ui.InputEvent) -> ui.Reply<nf.page.Msg> {
+pub fn answer(w: Walk, at: u64, event: ui.InputEvent, under: bool = false) -> ui.Reply<nf.page.Msg> {
+    if !w.place.is_empty() { return placed(w, at, event, under) }
     if event.kind is .Wheel { .. } && w.area is .Some(area) { return nf.page.scroller.wheel(area, w.from, event) }
-    let .Key { key, .. } = event.kind else { return .Pass }
+    let .Some(key) = key_of(event) else { return .Pass }
     if event.mods.cmd || event.mods.ctrl || event.mods.opt { return .Pass }
     if w.area is .Some(area) {
         let by: f32 = if key is .Left { 0.0 - nf.page.scroller.STEP } else if key is .Right { nf.page.scroller.STEP } else { 0.0 }
@@ -41,6 +53,19 @@ pub fn answer(w: Walk, at: u64, event: ui.InputEvent) -> ui.Reply<nf.page.Msg> {
     if to == at { return .Pass }
     let name = match w.area { .Some(area) => area.name.clone(), .None => "" }
     .Send(.Piece(.Land(name, w.landing(to), w.scope.child(w.names[to]).child("hit"))))
+}
+
+priv fn placed(w: Walk, at: u64, event: ui.InputEvent, under: bool) -> ui.Reply<nf.page.Msg> {
+    let .Some(key) = key_of(event) else { return w.place.answer(event, under) }
+    if event.mods.cmd || event.mods.ctrl || event.mods.opt { return .Pass }
+    if key is .Left | .Right {
+        let moves = w.place.step(key is .Left)
+        return if moves.is_empty() { .Pass } else { .Send(.Piece(.Shift(move moves))) }
+    }
+    let .Some(to) = target(w, at, key) else { return .Pass }
+    if to == at { return .Pass }
+    let there = ui.Rect { x: event.rect.x, y: event.rect.y + w.rows.tops[to] - w.rows.tops[at], w: event.rect.w, h: w.rows.tops[to + 1u64] - w.rows.tops[to] }
+    .Send(.Piece(.Jump(w.place.reveal(there), w.scope.child(w.names[to]).child("hit"))))
 }
 
 priv fn Walk.landing(w: Walk, to: u64) -> nf.page.scroller.Offset {
