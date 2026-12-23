@@ -1,0 +1,269 @@
+/// What a task changes in git, by itself: the line of its branch and the section with the diffs.
+namespace nf.page.tests
+
+priv const ROOM: f32 = 1000.0
+
+priv fn section_area(s: nf.page.State, w: f32, h: f32) -> nf.page.scroller.Area {
+    let sp = s.theme().space
+    let tall = nf.page.changes_line.height(s, w, sp) + sp.items + nf.page.changes_view.height(s, spot(w, .None, 0.0), sp)
+    nf.page.scroller.Area { name: "own-detail", label: "Task", w, h, inner_w: w, inner_h: tall }
+}
+
+priv fn spot(w: f32, area: Option<nf.page.scroller.Area>, y: f32) -> nf.page.changes_view.Place {
+    nf.page.changes_view.Place { w, narrow: w < 760.0, within: nf.page.changes_list.Within { area: area.clone(), y } }
+}
+
+priv fn own_detail(s: nf.page.State, mut v: ui.View<nf.page.Msg>) {
+    let t = s.theme()
+    let (w, h) = (v.width(), v.height())
+    let area = section_area(s, w, h)
+    let line = nf.page.changes_line.height(s, w, t.space)
+    nf.page.scroller.draw(mut v, s, area, t) { mut v => own_parts(mut v, s, area, line + t.space.items, t) }
+}
+
+priv fn own_parts(mut v: ui.View<nf.page.Msg>, s: nf.page.State, area: nf.page.scroller.Area, y: f32, t: nf.page.theme.Theme) {
+    v.col("own", ui.Box { w: .Fixed(area.w), h: .Fixed(area.inner_h), gap: t.space.items }) { mut v =>
+        nf.page.changes_line.draw(mut v, s, t, t.page, area.w)
+        nf.page.changes_view.draw(mut v, s, spot(area.w, .Some(area.clone()), y), t, t.page)
+    }
+}
+
+priv fn work_json(base: str, worktree: str, commits: str) -> str {
+    "{\"task\":\"TDW-006\",\"attempt\":\"TDW-006-A1\",\"repo\":\"web\",\"repoPath\":\"C:/work/web\",\"name\":\"feat/late\",\"head\":\"$TOP\",\"base\":$base,\"upstream\":null,\"ahead\":2,\"behind\":1,\"unpushed\":1,\"worktree\":$worktree,\"uncommitted\":1,\"commits\":[$commits],\"commitsTruncated\":true,\"pullRequest\":{\"url\":\"https://git.example.com/pull/42\",\"number\":42,\"state\":\"open\"}}"
+}
+
+priv fn pushed(json: str, own: bool) -> str { "${json[0u64..json.len - 1u64]},\"pushed\":$own}" }
+
+priv fn two_commits() -> str { "${pushed(commit_json(TOP, "\"$SIDE\"", "Move the hold", ""), false)},${pushed(commit_json(SIDE, "\"$BASE\"", "Read the tides", ""), true)}" }
+
+priv fn compare_json() -> str {
+    let patch = TWO.replace("\n", "\\n")
+    "{\"base\":\"main\",\"head\":\"$TOP\",\"mergeBase\":\"$BASE\",\"ahead\":2,\"behind\":1,\"commits\":[],\"commitsTruncated\":false,\"files\":[{\"path\":\"src/a.ts\",\"status\":\"modified\",\"from\":null,\"additions\":12,\"deletions\":3}],\"patch\":\"$patch\",\"truncated\":false}"
+}
+
+struct Slip {
+    w: ui.Scene<nf.page.Msg>
+    s: nf.page.State
+    sh: ui.FakeShell
+    branch: str
+    broken: Vec<str> = []
+    held: Vec<str> = []
+    asked: Vec<str> = []
+}
+
+fn Slip.look(mut b: Slip) { let _ = b.w.step_with(b.s, mut b.sh, ui.OutlineText {}, own_detail) }
+
+fn Slip.send(mut b: Slip, move msg: nf.page.Msg) {
+    ui.dispatch_with(mut b.w, mut b.s, move msg, own_detail, on)
+    b.look()
+}
+
+fn Slip.act(mut b: Slip, ev: ui.Input) {
+    b.w.input_with(mut b.s, ev, own_detail, on)
+    b.look()
+}
+
+fn Slip.serve(mut b: Slip) {
+    b.asked = []
+    let more = true
+    while more {
+        more = false
+        for ask in b.s.take_asks() {
+            let .Call { key, path, .. } = ask else { continue }
+            b.asked.push("$path")
+            more = true
+            if any_in(b.held, path) { continue }
+            let (status, body): (i64, str) = if any_in(b.broken, path) { (500, "{\"error\":\"git is locked\"}") }
+                else if path.ends_with("/branch") { (200, b.branch.clone()) }
+                else if path.contains("/compare?") { (200, compare_json()) }
+                else if path.contains("/worktree?") { (200, tree_json("$TREES/late", "docs/new.md")) }
+                else { (200, detail_json(if path.contains(TOP) { TOP } else { SIDE })) }
+            b.send(.Answered("$key", status, move body))
+        }
+    }
+}
+
+priv fn begin(mut s: nf.page.State) {
+    let cmds = ui.Cmds.new<nf.page.Msg>()
+    nf.page.changes.show(mut s, "TDW-006", true, mut cmds)
+}
+
+fn Slip.open(width: f32, height: f32, move branch: str, broken: Vec<str>, held: Vec<str>) -> Slip {
+    let b = Slip { w: ui.Scene.open<nf.page.Msg>(4096u64, width, height), s: nf.page.State.open(.Some("TDW")), sh: ui.FakeShell {}, branch: move branch, broken: broken.clone(), held: held.clone() }
+    b.w.prefer(.Instant)
+    b.s.overlay = .TaskDetail
+    begin(mut b.s)
+    b.look()
+    b.serve()
+    move b
+}
+
+fn Slip.whole() -> Slip { Slip.open(ROOM, 900.0, work_json("\"main\"", "\"$TREES/late\"", two_commits()), [], []) }
+
+fn Slip.reads(b: Slip, words: str) -> bool { std.text.from_utf8_lossy(b.w.a11y.curr.bytes[0u64..b.w.a11y.curr.bytes.len()]).contains(words) }
+
+fn Slip.flags(b: Slip, id: ui.Id) -> u8 {
+    let .Some(at) = b.w.a11y.curr.find(id) else { return 0u8 }
+    b.w.a11y.curr.nodes[at].flags
+}
+
+fn Slip.click(mut b: Slip, id: ui.Id) -> bool {
+    let .Some(r) = b.w.rect_of(id) else { return false }
+    let (x, y) = (r.x + r.w / 2.0, r.y + r.h.min(60.0) / 2.0)
+    b.act(.Move { x, y })
+    b.act(.Down { x, y })
+    b.act(.Up { x, y })
+    b.serve()
+    true
+}
+
+priv fn own_at() -> ui.Id { ui.key("own-detail").child("down").child("across").child("content").child("own") }
+
+priv fn line_at(i: u64, key: str) -> ui.Id { own_at().child("task-git").child("line").index(i).child(key) }
+
+priv fn fold_at() -> ui.Id { own_at().child("task-changes").child("fold").child("hit") }
+
+priv fn change_at(id: str) -> ui.Id { own_at().child("task-changes").child("body").child("parts").child("list").child(id).child("hit") }
+
+test "the line says how the branch stands and what of it is only here" {
+    let b = Slip.whole()
+    assert b.asked[0] == "/api/tasks/TDW-006/branch"
+    assert b.asks("/api/git/compare?project=TDW&repo=web&base=main&head=$TOP")
+    assert b.asks("/api/git/worktree?task=TDW-006")
+    for words in ["feat/late", "2 ahead · 1 behind", "Local only", "1 files", "+12", "1 not pushed", "1 uncommitted", "Pull request #42", "Branch history"] { assert b.reads(words) }
+    assert !b.asks("/commit?")
+}
+
+fn Slip.asks(b: Slip, part: str) -> bool { holds(b.asked, part) }
+
+test "the section starts closed, opens on everything and goes to each part" {
+    let b = Slip.whole()
+    assert b.flags(fold_at()) & ui.EXPANDED == 0u8
+    assert !b.reads("All changes vs main")
+    assert b.click(fold_at())
+    assert b.flags(fold_at()) & ui.EXPANDED != 0u8
+    assert b.reads("All changes vs main")
+    assert b.reads(nf.view.COMMITS_CUT_TEXT)
+    assert b.flags(change_at(nf.view.ALL_CHANGES)) & ui.SELECTED != 0u8
+    assert b.reads("Show changes in src/a.ts")
+    assert b.click(change_at(nf.view.WORKTREE_CHANGES))
+    assert b.asked.is_empty()
+    assert b.reads("Uncommitted changes")
+    assert b.click(change_at(TOP))
+    assert b.asked == ["/api/git/commit?project=TDW&repo=web&sha=$TOP"]
+    assert b.flags(change_at(TOP)) & ui.SELECTED != 0u8
+    assert b.reads("Commit c1aaaaa")
+    assert b.click(change_at(nf.view.ALL_CHANGES))
+    assert b.click(change_at(TOP))
+    assert b.asked.is_empty()
+}
+
+test "the arrow keys walk the list and Enter chooses" {
+    let b = Slip.whole()
+    assert b.click(fold_at())
+    b.send(.Focus(change_at(nf.view.ALL_CHANGES)))
+    b.act(.Key { key: .Down, mods: ui.Mods {} })
+    assert b.w.focused() == change_at(nf.view.WORKTREE_CHANGES)
+    b.act(.Key { key: .End, mods: ui.Mods {} })
+    assert b.w.focused() == change_at(SIDE)
+    assert b.flags(change_at(nf.view.ALL_CHANGES)) & ui.SELECTED != 0u8
+    b.act(.Key { key: .Enter, mods: ui.Mods {} })
+    b.serve()
+    assert b.flags(change_at(SIDE)) & ui.SELECTED != 0u8
+}
+
+test "a row that is gone gives its place back to everything" {
+    let b = Slip.whole()
+    assert b.click(fold_at())
+    assert b.click(change_at(SIDE))
+    b.branch = work_json("\"main\"", "null", pushed(commit_json(TOP, "", "Move the hold", ""), true))
+    b.send(.Git(.Task(.Poll(1u64))))
+    b.serve()
+    assert b.asks("/api/tasks/TDW-006/branch")
+    b.send(.Git(.Task(.Poll(1u64))))
+    b.serve()
+    assert !b.asks("/worktree?")
+    assert b.w.rect_of(change_at(SIDE)) is .None
+    assert b.w.rect_of(change_at(nf.view.WORKTREE_CHANGES)) is .None
+    assert b.flags(change_at(nf.view.ALL_CHANGES)) & ui.SELECTED != 0u8
+}
+
+test "it reads again while the detail is open and stops when it closes" {
+    let b = Slip.whole()
+    b.send(.Git(.Task(.Poll(1u64))))
+    b.serve()
+    assert b.asked.len() == 3u64
+    b.send(.Git(.Task(.Poll(7u64))))
+    b.serve()
+    assert b.asked.is_empty()
+    b.s.overlay = .None
+    b.send(.Git(.Task(.Poll(1u64))))
+    b.serve()
+    assert b.asked.is_empty()
+    assert b.s.git.task.task == ""
+}
+
+test "a branch that cannot be read says why and can be read again" {
+    let b = Slip.open(ROOM, 900.0, "null", ["/branch"], [])
+    assert b.reads("Couldn't read git: git is locked")
+    assert b.flags(line_at(0u64, "bit1").child("history").child("hit")) & ui.DISABLED != 0u8
+    b.broken = []
+    assert b.click(line_at(0u64, "bit1").child("retry").child("hit"))
+    assert b.reads("No branch: this task's attempts haven't created one")
+    assert b.click(fold_at())
+    assert b.reads(nf.view.NO_CHANGES_TITLE)
+}
+
+test "each part of the changes fails by itself" {
+    let b = Slip.open(ROOM, 900.0, work_json("\"main\"", "\"$TREES/late\"", two_commits()), ["/compare?", "/worktree?", "/commit?"], [])
+    assert b.reads("Couldn't read uncommitted work")
+    assert b.reads("Retry uncommitted")
+    assert b.click(fold_at())
+    assert b.reads("Couldn't read the diff: git is locked")
+    let retry = own_at().child("task-changes").child("body").child("parts").child("failed").child("retry").child("hit")
+    b.broken = ["/worktree?", "/commit?"]
+    assert b.click(retry)
+    assert b.asked == ["/api/git/compare?project=TDW&repo=web&base=main&head=$TOP"]
+    assert b.reads("Show changes in src/a.ts")
+    assert b.click(change_at(TOP))
+    assert b.reads("Couldn't read the commit: git is locked")
+    b.broken = []
+    assert b.click(retry)
+    assert b.reads("Commit c1aaaaa")
+}
+
+test "a branch without a base has nothing to compare with" {
+    let b = Slip.open(ROOM, 900.0, work_json("null", "null", two_commits()), [], [])
+    assert b.asked == ["/api/tasks/TDW-006/branch"]
+    assert b.click(fold_at())
+    assert b.reads("All changes vs feat/late")
+    assert b.reads("No diff against the base.")
+}
+
+test "a snapshot has no branch data and asks for nothing" {
+    let b = Slip.open(ROOM, 900.0, "null", [], [])
+    let cmds = ui.Cmds.new<nf.page.Msg>()
+    nf.page.changes.show(mut b.s, "TDW-007", false, mut cmds)
+    b.send(.All([]))
+    b.serve()
+    assert b.asked.is_empty()
+    assert b.reads("No branch data: this board is a snapshot")
+}
+
+test "the branch and a commit lead to their place in the Git screen" {
+    let b = Slip.whole()
+    b.send(.Git(.Task(.History)))
+    assert b.s.screen is .Git
+    assert b.s.overlay is .None
+    assert b.s.git.location == nf.view.GitLocation { repo: .Some("web"), branch: .Some("feat/late"), commit: .None, worktree: .None }
+    let c = Slip.whole()
+    c.send(.Git(.Task(.Full("$TOP"))))
+    assert c.s.git.location == nf.view.GitLocation { repo: .Some("web"), branch: .Some("feat/late"), commit: .Some("$TOP"), worktree: .Some("$TREES/late") }
+}
+
+test "on a narrow page the list is over the diff, and nothing goes past the edge" {
+    let b = Slip.open(340.0, 844.0, work_json("\"main\"", "\"$TREES/late\"", two_commits()), [], [])
+    assert b.click(fold_at())
+    let .Some(list) = b.w.rect_of(change_at(SIDE)) else { assert false; return }
+    assert list.w > 300.0 && list.x + list.w <= 340.0
+}

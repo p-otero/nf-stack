@@ -1,0 +1,376 @@
+/// The Git screen on invented repositories: what it asks, its history, its choices and its errors.
+namespace nf.page.tests
+
+priv const TOP: str = "c1aaaaaaaaaaaaaa"
+priv const JOIN: str = "d2bbbbbbbbbbbbbb"
+priv const SIDE: str = "e3cccccccccccccc"
+priv const BASE: str = "f4dddddddddddddd"
+priv const TREES: str = "C:/work/trees"
+
+fn commit_json(sha: str, parents: str, subject: str, body: str) -> str {
+    "{\"sha\":\"$sha\",\"parents\":[$parents],\"author\":\"Ines Ferro\",\"email\":\"ines@example.com\",\"date\":\"2026-12-22T18:42:29.000Z\",\"subject\":\"$subject\",\"body\":\"$body\",\"refs\":[],\"filesChanged\":1,\"insertions\":2,\"deletions\":1}"
+}
+
+fn detail_json(sha: str) -> str {
+    let own = commit_json(sha, "\"$BASE\"", "Move the hold", "")
+    let patch = TWO.replace("\n", "\\n")
+    "{\"commit\":$own,\"parent\":\"$BASE\",\"files\":[{\"path\":\"src/a.ts\",\"status\":\"modified\",\"from\":null,\"additions\":3,\"deletions\":2},{\"path\":\"docs/new.md\",\"status\":\"renamed\",\"from\":\"docs/old.md\",\"additions\":1,\"deletions\":1}],\"patch\":\"$patch\",\"truncated\":false,\"tree\":[\"docs/new.md\",\"src/a.ts\",\"src/same.ts\"],\"treeTruncated\":false}"
+}
+
+fn set_json(path: str) -> str {
+    if path == "" { return "{\"files\":[],\"patch\":\"\",\"truncated\":false}" }
+    "{\"files\":[{\"path\":\"$path\",\"status\":\"modified\",\"from\":null,\"additions\":1,\"deletions\":1}],\"patch\":\"diff --git a/$path b/$path\\n--- a/$path\\n+++ b/$path\\n@@ -1 +1 @@\\n-old\\n+new\\n\",\"truncated\":false}"
+}
+
+fn tree_json(path: str, staged: str) -> str {
+    "{\"repo\":\".\",\"path\":\"$path\",\"branch\":\"main\",\"head\":\"$TOP\",\"staged\":${set_json(staged)},\"unstaged\":${set_json("")},\"untracked\":${set_json("")},\"untrackedTruncated\":false}"
+}
+
+priv fn repo_json(id: str, dirty: bool) -> str {
+    "{\"id\":\"$id\",\"path\":\"C:/work/$id\",\"branch\":\"main\",\"head\":\"$TOP\",\"dirty\":$dirty,\"uncommitted\":${if dirty { "1" } else { "0" }},\"ahead\":0,\"behind\":0,\"upstream\":null,\"remote\":null,\"commits\":4}"
+}
+
+priv fn entry_json(path: str, branch: str, main: bool, prunable: bool) -> str {
+    "{\"path\":\"$path\",\"branch\":\"$branch\",\"head\":\"$TOP\",\"main\":$main,\"locked\":false,\"prunable\":$prunable}"
+}
+
+priv fn branch_json(name: str) -> str {
+    "{\"name\":\"$name\",\"head\":\"$TOP\",\"current\":false,\"upstream\":null,\"ahead\":null,\"behind\":null,\"unpushed\":null,\"base\":null,\"updatedAt\":null,\"author\":null}"
+}
+
+priv fn first_page() -> str {
+    let list = std.text.join([
+        commit_json(TOP, "\"$JOIN\"", "Move the hold", "The hold had no home.\\n"), commit_json(JOIN, "\"$BASE\",\"$SIDE\"", "Merge branch 'tides'", "")
+        commit_json(SIDE, "\"$BASE\"", "Read the tides", ""), commit_json(BASE, "", "Start", "")
+    ], ",")
+    "{\"commits\":[$list],\"total\":5,\"next\":\"p2\"}"
+}
+
+/// What the invented server answers.
+priv fn told(path: str, dirty: bool) -> str {
+    let last = path.contains("cursor=p2")
+    if path.contains("/repos?") { return "[${repo_json("web", dirty)},${repo_json("tides", false)}]" }
+    if path.contains("/worktrees?") { return "[${entry_json("C:/work/web", "main", true, false)},${entry_json("$TREES/gone", "old", false, true)},${entry_json("$TREES/late", "feat/late", false, false)}]" }
+    if path.contains("/branches?") { return "[${branch_json("main")},${branch_json("feat/late")}]" }
+    if path.contains("/worktree?") { return tree_json("C:/work/web", if dirty { "src/a.ts" } else { "" }) }
+    if path.contains("/commit?") { return detail_json(if path.contains(TOP) { TOP } else if path.contains(JOIN) { JOIN } else if path.contains(SIDE) { SIDE } else { BASE }) }
+    if last { return "{\"commits\":[${commit_json("a5eeeeeeeeeeeeee", "", "The first", "")}],\"total\":5,\"next\":null}" }
+    first_page()
+}
+
+struct Yard {
+    d: Desk
+    dirty: bool = false
+    /// Addresses that hold one of these fail, and those that hold one of the others stay unanswered.
+    broken: Vec<str> = []
+    held: Vec<str> = []
+    asked: Vec<str> = []
+}
+
+priv fn any_in(list: Vec<str>, path: str) -> bool {
+    for own in list { if path.contains(own) { return true } }
+    false
+}
+
+priv fn holds(list: Vec<str>, part: str) -> bool {
+    for own in list { if own.contains(part) { return true } }
+    false
+}
+
+/// Answers all that the page asks, and what it asks after that.
+fn Yard.serve(mut y: Yard) {
+    y.asked = []
+    let more = true
+    while more {
+        more = false
+        for ask in y.d.s.take_asks() {
+            let .Call { key, path, .. } = ask else { continue }
+            y.asked.push("$path")
+            more = true
+            if any_in(y.held, path) { continue }
+            let (status, body): (i64, str) = if any_in(y.broken, path) { (500, "{\"error\":\"git is locked\"}") } else { (200, told(path, y.dirty)) }
+            y.d.send(.Answered("$key", status, move body))
+        }
+    }
+}
+
+fn Yard.open(width: f32, height: f32, dirty: bool, broken: Vec<str>, held: Vec<str>) -> Yard {
+    let y = Yard { d: Desk.open(width, height), dirty, broken: broken.clone(), held: held.clone() }
+    y.d.send(.Go(.Git))
+    y.serve()
+    move y
+}
+
+fn Yard.wide() -> Yard { Yard.open(1440.0, 900.0, false, [], []) }
+
+/// Whether some words are on the page, for a reader and so for the eye.
+fn Yard.reads(y: Yard, words: str) -> bool { std.text.from_utf8_lossy(y.d.w.a11y.curr.bytes[0u64..y.d.w.a11y.curr.bytes.len()]).contains(words) }
+
+fn Yard.flags(y: Yard, id: ui.Id) -> u8 {
+    let .Some(at) = y.d.w.a11y.curr.find(id) else { return 0u8 }
+    y.d.w.a11y.curr.nodes[at].flags
+}
+
+fn Yard.asks_for(y: Yard, part: str) -> bool { holds(y.asked, part) }
+
+fn Yard.click(mut y: Yard, id: ui.Id) -> bool {
+    let done = y.d.click(id)
+    y.serve()
+    done
+}
+
+fn Yard.key(mut y: Yard, key: ui.KeyIn) {
+    y.d.key(key, ui.Mods {})
+    y.serve()
+}
+
+priv fn git_at() -> ui.Id { content().child("main").child("git") }
+
+priv fn history_at(wide: bool) -> ui.Id { if wide { git_at().child("columns").child("history") } else { git_at().child("history") } }
+
+priv fn commit_at(wide: bool, id: str) -> ui.Id { history_at(wide).child(nf.page.git.HISTORY).child("across").child("rows").child(id).child("hit") }
+
+priv fn pickers_at() -> ui.Id { history_at(true).child("head").child("scope").child("pick").child("pickers") }
+
+priv fn trigger_at(name: str) -> ui.Id { pickers_at().child("line").child(name).child("hit") }
+
+priv fn choice_of(i: u64) -> ui.Id { pickers_at().child("drop").child("hang").child("menu").child("git-options").child("across").child("rows").child("item$i").child("hit") }
+
+test "the screen asks for the repositories and then for what they lead to" {
+    let y = Yard.wide()
+    assert y.asked[0] == "/api/git/repos?project=TDW"
+    assert y.asks_for("/api/git/worktrees?project=TDW&repo=web")
+    assert y.asks_for("/api/git/branches?project=TDW&repo=web")
+    assert y.asks_for("/api/git/log?project=TDW&repo=web&branch=main")
+    assert !y.asks_for("/api/git/worktree?")
+    assert y.asks_for("/api/git/commit?project=TDW&repo=web&sha=$TOP")
+    assert y.flags(commit_at(true, TOP)) & ui.SELECTED != 0u8
+    assert y.reads("5 commits")
+    assert y.reads("Changes in c1aaaaa")
+}
+
+test "uncommitted work is on top of the history and selected" {
+    let y = Yard.open(1440.0, 900.0, true, [], [])
+    assert y.asks_for("/api/git/worktree?project=TDW&repo=web")
+    assert y.flags(commit_at(true, nf.page.history.CHANGES)) & ui.SELECTED != 0u8
+    assert y.reads("Uncommitted changes")
+    assert y.reads("Show changes in src/a.ts")
+    assert y.click(commit_at(true, TOP))
+    assert y.flags(commit_at(true, nf.page.history.CHANGES)) & ui.SELECTED == 0u8
+    assert y.reads("Parent ")
+}
+
+test "a commit shows beside the history, and a second press opens what it says" {
+    let y = Yard.wide()
+    assert y.click(commit_at(true, JOIN))
+    assert y.asks_for("sha=$JOIN")
+    assert !y.d.s.git.history.merges.contains(JOIN)
+    assert y.click(commit_at(true, TOP))
+    assert !y.reads("The hold had no home.")
+    assert y.click(commit_at(true, TOP))
+    assert y.reads("The hold had no home.")
+    assert y.flags(commit_at(true, TOP)) & ui.EXPANDED != 0u8
+    assert y.click(commit_at(true, TOP))
+    assert !y.reads("The hold had no home.")
+}
+
+test "the arrow keys walk the history, open a merge and close it" {
+    let y = Yard.wide()
+    assert y.d.w.rect_of(commit_at(true, SIDE)) is .None
+    y.d.send(.Focus(commit_at(true, TOP)))
+    y.key(.Down)
+    assert y.d.w.focused() == commit_at(true, JOIN)
+    assert y.flags(commit_at(true, TOP)) & ui.SELECTED != 0u8
+    y.key(.Right)
+    assert y.d.w.rect_of(commit_at(true, SIDE)) is .Some(_)
+    assert y.d.w.focused() == commit_at(true, JOIN)
+    y.key(.Right)
+    assert y.d.w.focused() == commit_at(true, SIDE)
+    y.key(.Left)
+    assert y.d.w.focused() == commit_at(true, JOIN)
+    y.key(.Left)
+    assert y.d.w.rect_of(commit_at(true, SIDE)) is .None
+    y.key(.End)
+    assert y.d.w.focused() == commit_at(true, "a5eeeeeeeeeeeeee") || y.d.w.focused() == commit_at(true, BASE)
+    y.key(.Home)
+    assert y.d.w.focused() == commit_at(true, TOP)
+    y.key(.Enter)
+    assert y.flags(commit_at(true, TOP)) & ui.EXPANDED != 0u8
+}
+
+test "a press on the arrow of a merge opens it and selects nothing" {
+    let y = Yard.wide()
+    let .Some(row) = y.d.w.rect_of(commit_at(true, JOIN)) else { assert false; return }
+    let .Some(mark) = y.d.w.rect_of(history_at(true).child(nf.page.git.HISTORY).child("across").child("rows").child(JOIN).child("face").child("chevron")) else { assert false; return }
+    y.d.press((mark.x + mark.w / 2.0, row.y + row.h / 2.0))
+    y.serve()
+    assert y.d.s.git.history.merges.contains(JOIN)
+    assert y.flags(commit_at(true, JOIN)) & ui.SELECTED == 0u8
+    assert y.flags(commit_at(true, TOP)) & ui.SELECTED != 0u8
+}
+
+test "older commits come with the button, and reading again keeps every page" {
+    let y = Yard.wide()
+    assert y.d.w.rect_of(commit_at(true, "a5eeeeeeeeeeeeee")) is .None
+    assert y.click(history_at(true).child("older").child("more").child("hit"))
+    assert y.asked == ["/api/git/log?project=TDW&repo=web&branch=main&cursor=p2"]
+    assert y.d.w.rect_of(commit_at(true, "a5eeeeeeeeeeeeee")) is .Some(_)
+    assert y.d.w.rect_of(history_at(true).child("older")) is .None
+    assert y.click(history_at(true).child("head").child("counts").child("refresh").child("hit"))
+    assert y.asks_for("/repos?") && y.asks_for("&cursor=p2")
+    assert y.d.w.rect_of(commit_at(true, "a5eeeeeeeeeeeeee")) is .Some(_)
+}
+
+test "an older page is asked for once while it is on its way" {
+    let y = Yard.open(1440.0, 900.0, false, [], ["cursor="])
+    y.d.send(.Git(.More))
+    y.d.send(.Git(.More))
+    y.serve()
+    assert y.asked.len() == 1u64
+    assert y.reads("Loading…")
+}
+
+test "each part that fails says so and reads itself again" {
+    for (part, title, scope) in [("/repos?", "The Git tab could not read the repositories", ""), ("/log?", "The Git tab could not read the history", "columns/history"), ("/commit?", "The Git tab could not read the commit", "columns"), ("/branches?", "The Git tab could not read the branches", "")] {
+        let y = Yard.open(1440.0, 900.0, false, [part.clone()], [])
+        assert y.reads(title)
+        assert y.reads("git is locked")
+        y.broken = []
+        let at = git_at()
+        for own in scope.split("/") { if own != "" { at = at.child(own) } }
+        let key = if part == "/commit?" { "pane" } else if part == "/branches?" { "failure0" } else { "failed" }
+        assert y.click(at.child(key).child("action").child("retry").child("hit"))
+        assert y.asked[0].contains(part)
+        assert !y.reads(title)
+        assert y.reads("5 commits")
+    }
+}
+
+test "what is being read says so" {
+    let first = Yard.open(1440.0, 900.0, false, [], ["/repos?"])
+    assert first.reads("Reading the repositories…")
+    let second = Yard.open(1440.0, 900.0, false, [], ["/log?"])
+    assert second.reads("Reading the history…")
+    let third = Yard.open(1440.0, 900.0, false, [], ["/commit?"])
+    assert third.reads("Reading the commit…")
+    let fourth = Yard.open(1440.0, 900.0, false, [], ["/worktrees?"])
+    assert fourth.reads("Reading the worktrees…")
+}
+
+test "without a project or without repositories there is a panel that says it" {
+    let y = Yard.wide()
+    y.d.send(.Project(.None))
+    y.serve()
+    assert y.asked.is_empty()
+    assert y.reads("Pick a project")
+    y.d.send(.Project(.Some("LMN")))
+    for ask in y.d.s.take_asks() { if ask is .Call { key, .. } { y.d.send(.Answered("$key", 200, "[]")) } }
+    assert y.reads(nf.view.NO_REPOSITORIES)
+}
+
+test "another project starts again from its own repositories" {
+    let y = Yard.wide()
+    assert y.click(trigger_at("Repository"))
+    assert y.click(choice_of(1u64))
+    assert y.d.s.git.location.repo is .Some("tides")
+    y.d.send(.Project(.Some("LMN")))
+    y.serve()
+    assert y.asked[0] == "/api/git/repos?project=LMN"
+    assert y.d.s.git.location.repo is .None
+}
+
+test "a list of choices takes the keyboard, passes over what cannot be picked and gives it back" {
+    let y = Yard.wide()
+    assert y.click(trigger_at("Worktree"))
+    assert y.d.s.overlay is .Menu
+    assert y.flags(trigger_at("Worktree")) & ui.EXPANDED != 0u8
+    assert y.d.w.focused() == choice_of(0u64)
+    assert y.flags(choice_of(0u64)) & ui.SELECTED != 0u8
+    assert y.flags(choice_of(1u64)) & ui.DISABLED != 0u8
+    y.key(.Down)
+    assert y.d.w.focused() == choice_of(2u64)
+    y.key(.Escape)
+    assert y.d.s.overlay is .None
+    assert y.d.w.focused() == trigger_at("Worktree")
+    assert y.asked.is_empty()
+    y.key(.Enter)
+    y.key(.Down)
+    y.key(.Enter)
+    assert y.d.s.overlay is .None
+    assert y.d.w.focused() == trigger_at("Worktree")
+    assert y.d.s.git.location.worktree is .Some("C:/work/trees/late")
+    assert y.asks_for("&branch=feat%2Flate")
+}
+
+test "another branch brings its own history and starts from the uncommitted work of the checkout" {
+    let y = Yard.open(1440.0, 900.0, true, [], [])
+    assert y.click(commit_at(true, TOP))
+    assert y.click(trigger_at("Branch"))
+    assert y.click(choice_of(1u64))
+    assert y.asks_for("/log?project=TDW&repo=web&branch=feat%2Flate")
+    assert y.flags(commit_at(true, nf.page.history.CHANGES)) & ui.SELECTED != 0u8
+    assert y.flags(commit_at(true, TOP)) & ui.SELECTED == 0u8
+}
+
+test "on a narrow page a commit takes the whole screen, and Back returns to the history" {
+    let y = Yard.open(390.0, 844.0, false, [], [])
+    assert y.d.w.rect_of(git_at().child("changes")) is .None
+    assert y.click(commit_at(false, BASE))
+    assert y.d.s.git.location.commit is .Some(_)
+    assert y.d.w.rect_of(history_at(false)) is .None
+    assert y.reads("Files at f4ddddd")
+    assert y.click(git_at().child("way").child("back").child("hit"))
+    assert y.d.s.git.location.commit is .None
+    assert y.d.w.rect_of(commit_at(false, TOP)) is .Some(_)
+}
+
+test "a commit's page lists every file, and says which one it leaves as it was" {
+    let y = Yard.wide()
+    assert y.click(git_at().child("columns").child("commit").child("head").child("first").child("full").child("hit"))
+    let list = git_at().child("body").child("files")
+    let leaf = list.child("git-files").child("across").child("rows")
+    assert y.d.w.rect_of(leaf.child("src/a.ts")) is .Some(_)
+    assert y.click(leaf.child("src/same.ts").child("hit"))
+    assert y.reads("src/same.ts is unchanged in") || y.reads("is unchanged in c1aaaaa.")
+    assert y.click(leaf.child("docs/new.md").child("hit"))
+    assert !y.reads("is unchanged in")
+    assert y.d.s.pieces.offset(nf.page.git.FULL).y > 0.0
+    assert y.click(list.child("all").child("hit"))
+    assert y.d.s.pieces.offset(nf.page.git.FULL).y == 0.0
+    y.d.send(.Focus(leaf.child("src").child("hit")))
+    y.key(.Left)
+    assert y.d.w.rect_of(leaf.child("src/a.ts")) is .None
+    y.key(.Right)
+    y.key(.Right)
+    assert y.d.w.focused() == leaf.child("src/a.ts").child("hit")
+}
+
+test "every control of the screen has a name" {
+    for (width, height, dirty) in [(1440.0f32, 900.0f32, true), (1440.0f32, 900.0f32, false), (390.0f32, 844.0f32, true)] {
+        let y = Yard.open(width, height, dirty, [], [])
+        let (all, nameless) = controls_in(y.d.s, width, height)
+        assert all > 10u64
+        assert nameless == 0u64
+    }
+}
+
+test "a history of thousands of commits draws only what is in sight, and asks for more near its end" {
+    let y = Yard.wide()
+    let list: Vec<str> = []
+    for i in 0..3000u64 { list.push(commit_json("${1000000u64 + i}aaaaaaa", if i == 2999u64 { "" } else { "\"${1000001u64 + i}aaaaaaa\"" }, "Commit $i", "")) }
+    y.d.send(.Git(.Refresh))
+    for ask in y.d.s.take_asks() {
+        let .Call { key, path, .. } = ask else { continue }
+        let body = if path.contains("/log?") { "{\"commits\":[${std.text.join(list, ",")}],\"total\":9000,\"next\":\"p9\"}" } else { told(path, false) }
+        y.d.send(.Answered("$key", 200, move body))
+    }
+    let _ = y.d.s.take_asks()
+    assert y.reads("9,000 commits")
+    assert y.d.w.a11y.curr.nodes.len() < 1500u64
+    y.d.send(.Focus(commit_at(true, "1000000aaaaaaa")))
+    y.d.key(.End, ui.Mods {})
+    assert y.d.w.focused() == commit_at(true, "1002999aaaaaaa")
+    let asks = y.d.s.take_asks()
+    assert asks.len() == 1u64
+    assert asks[0] is .Call { path, .. } && path.contains("cursor=p9")
+}
