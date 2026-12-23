@@ -45,6 +45,7 @@ pub fn timeline(mut out: nf.page.detail_sheet.Sheet, s: nf.page.State, task: nf.
 }
 
 priv fn marker(mut out: nf.page.detail_sheet.Sheet, attempt: nf.contracts.AttemptView, at: nf.page.detail_sheet.Slot, t: nf.page.theme.Theme, base: ui.Color) {
+    if attempt.status == .Unknown { out.add("${attempt.id}-dot", at.x, at.y + 4.0, DOT, DOT, .Dashes(t.quiet)); return }
     let info = t.tint(.Info).solid
     let (fill, edge): (ui.Color, ui.Color) = match attempt.status {
         .Dispatching => (base, info),
@@ -332,7 +333,7 @@ priv fn table(mut out: nf.page.detail_sheet.Sheet, key: str, usage: nf.contracts
     for i in 0..rows.len() {
         let y = at.y + head + i.to_f32() * row
         let _ = out.line("$key-row$i", left, y + (row - 1.0 - SMALL.line) / 2.0, rows[i].label, SMALL, REGULAR, t.quiet)
-        nf.page.detail_body.amount(mut out, "$key-row$i-value", right, y + (row - 1.0 - SMALL.line) / 2.0, rows[i].value, SMALL, REGULAR, t.ink)
+        nf.page.detail_body.amount(mut out, "$key-row$i-value", right, y + (row - 1.0 - SMALL.line) / 2.0, rows[i].value, SMALL, REGULAR, t)
         if i + 1u64 < rows.len() { out.rule("$key-row$i-edge", at.x, y + row - 1.0, at.w, 1.0, edge) }
     }
     head + rows.len().to_f32() * row

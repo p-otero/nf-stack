@@ -53,6 +53,8 @@ pub struct Theme {
     pub space: Space
     /// Where the controls drawn with this theme scroll.
     pub place: nf.page.place.Place = nf.page.place.Place {}
+    /// Whoever looks at it asks for less motion.
+    pub calm: bool = false
 }
 
 pub fn Theme.scrolling(t: Theme, place: nf.page.place.Place) -> Theme { Theme { place, ..t } }
@@ -248,6 +250,7 @@ pub struct Space {
     pub chip_pad: f32
     pub item_pad_x: f32
     pub item_pad_y: f32
+    pub column_least: f32
     pub column: f32
     pub wash: f32
     pub sidebar: f32
@@ -259,6 +262,8 @@ pub struct Space {
     pub title_small: Type
     pub title: Type
     pub display: Type
+    /// The least height of a row a finger presses; nothing where there is a mouse.
+    pub touch: f32 = 0.0
 }
 
 priv const ROOMY: Space = Space {
@@ -266,7 +271,7 @@ priv const ROOMY: Space = Space {
     inline: 6.0, items: 8.0, group: 16.0, section: 24.0
     control: 36.0, control_small: 32.0, control_large: 40.0, control_pad: 14.0
     surface_pad: 24.0, chip_pad: 8.0, item_pad_x: 10.0, item_pad_y: 8.0
-    column: 352.0, wash: 40.0, sidebar: 256.0, floating_offset: 16.0
+    column_least: 256.0, column: 352.0, wash: 40.0, sidebar: 256.0, floating_offset: 16.0
     caption: Type { size: 12.0, line: 16.0 }, body: Type { size: 14.0, line: 20.0 }
     body_small: Type { size: 13.0, line: 18.0 }, title_small: Type { size: 15.0, line: 20.0 }
     title: Type { size: 18.0, line: 24.0 }, display: Type { size: 24.0, line: 28.0 }
@@ -277,7 +282,7 @@ priv const COMPACT: Space = Space {
     inline: 4.0, items: 6.0, group: 12.0, section: 16.0
     control: 32.0, control_small: 28.0, control_large: 36.0, control_pad: 10.0
     surface_pad: 16.0, chip_pad: 6.0, item_pad_x: 8.0, item_pad_y: 6.0
-    column: 288.0, wash: 34.0, sidebar: 224.0, floating_offset: 12.0
+    column_least: 224.0, column: 288.0, wash: 34.0, sidebar: 224.0, floating_offset: 12.0
     caption: Type { size: 11.5, line: 15.0 }, body: Type { size: 13.0, line: 18.0 }
     body_small: Type { size: 12.0, line: 16.0 }, title_small: Type { size: 14.0, line: 18.0 }
     title: Type { size: 16.0, line: 22.0 }, display: Type { size: 20.0, line: 24.0 }
@@ -288,15 +293,22 @@ pub const TEXT: Type = Type { size: 14.0, line: 20.0 }
 pub const SMALL: Type = Type { size: 12.0, line: 16.0 }
 pub const META: Type = Type { size: 11.0, line: 14.0 }
 
-/// Text a person types: larger on a narrow window, where phones zoom into smaller fields.
-pub fn entry(narrow: bool) -> Type { if narrow { Type { size: 16.0, line: 24.0 } } else { TEXT } }
+/// Text a person types: larger for a finger, as phones zoom into smaller fields.
+pub fn Space.entry(s: Space) -> Type { if s.touch > 0.0 { Type { size: 16.0, line: 24.0 } } else { TEXT } }
 
 pub fn Space.of(compact: bool) -> Space { if compact { COMPACT } else { ROOMY } }
+
+pub const TOUCH: f32 = 44.0
+
+pub fn Space.touched(s: Space, touch: bool) -> Space { Space { touch: if touch { TOUCH } else { 0.0 }, ..s } }
+
+/// The height of a row that is `h` high for a mouse.
+pub fn Space.pressed(s: Space, h: f32) -> f32 { h.max(s.touch) }
 
 /// A board narrower than 75rem takes the compact spacing with the page's own type.
 pub fn Space.in_board(s: Space, room: f32) -> Space {
     if room > 1200.0 { return s }
-    Space { column: 240.0, caption: s.caption, body: s.body, body_small: s.body_small, title_small: s.title_small, title: s.title, display: s.display, sidebar: s.sidebar, ..COMPACT }
+    Space { column_least: 208.0, column: 240.0, caption: s.caption, body: s.body, body_small: s.body_small, title_small: s.title_small, title: s.title, display: s.display, sidebar: s.sidebar, touch: s.touch, ..COMPACT }
 }
 
 pub fn Space.rail(s: Space) -> f32 { s.control + 16.0 }

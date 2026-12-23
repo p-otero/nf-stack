@@ -153,7 +153,7 @@ priv fn Card.answer(c: Card, card: ui.Id) -> ui.Id {
 pub fn draw(mut v: ui.View<nf.page.Msg>, s: nf.page.State, c: Card, g: nf.page.inbox_parts.Sight, top: f32, move next: nf.page.Msg, t: nf.page.theme.Theme, kind: nf.page.theme.Type) {
     let sp = t.space
     let p = c.plan
-    let style = nf.page.inbox_parts.panel(mut v, p.h, true, t)
+    let style = nf.page.inbox_parts.panel(mut v, p.h, t)
     v.col(c.question.id, ui.Box { w: .Fixed(p.room + 2.0 * (sp.surface_pad + 1.0)), h: .Fixed(p.h), gap: sp.group, style }) { mut v =>
         let card = v.scope_id()
         nf.page.prose.draw(mut v, "title", c.question.title, title_type(sp), nf.page.metrics.SEMIBOLD, t.ink, p.room)

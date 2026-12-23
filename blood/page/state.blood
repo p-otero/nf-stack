@@ -81,6 +81,11 @@ pub enum Msg {
     Pick(i64)
     Run(u64)
     Pan(f32)
+    /// The letters typed so far in an open list, and that no more came.
+    Typed(str)
+    Untyped(u64)
+    /// Whether the page is in view.
+    Seen(bool)
     Piece(pieces.Act)
     All(Vec<Msg>)
     /// A choice kept on an earlier visit, by the names `Ask.Keep` used.
@@ -94,6 +99,14 @@ pub enum Msg {
 }
 
 pub struct State {
+    /// The system asks for less motion.
+    pub calm: bool = false
+    /// The browser finds words in the page, those of the cards out of view too.
+    pub findable: bool = false
+    /// Whoever looks at it presses with a finger.
+    pub touch: bool = false
+    /// Whether there is a server behind the board. The picture of a board writes nothing and stays in its project.
+    pub live: bool = true
     pub load: Load = .Waiting
     pub board: Option<model.BoardData> = .None
     pub now_ms: i64 = 0
@@ -119,6 +132,10 @@ pub struct State {
     pub picked: u64 = 0u64
     pub effects: Vec<Effect> = []
     pub asks: Vec<Ask> = []
+    pub typed: str = ""
+    typing: u64 = 0u64
+    /// Nobody sees the page: what repeats by itself waits.
+    pub hidden: bool = false
     pub pieces: pieces.State = pieces.State {}
     pub reject: reject.State = reject.State {}
     pub inbox: inbox.State = inbox.State {}
@@ -129,6 +146,19 @@ pub struct State {
 
 pub fn State.open(project: Option<str>) -> State { State { project: project.clone() } }
 
+/// Shows the picture of a board, as `nf board` saves it.
+pub fn State.freeze(mut s: State) {
+    s.live = false
+    s.inbox.live = false
+    s.telemetry.live = false
+    s.detail.channel = .None
+    s.project = .None
+    if s.screen is .Git { s.screen = .Tasks }
+}
+
+/// Whether a screen can be shown: Git asks a server.
+pub fn State.offers(s: State, screen: Screen) -> bool { s.live || !(screen is .Git) }
+
 pub fn State.dark(s: State) -> bool {
     match s.scheme {
         .System => s.system_dark,
@@ -137,7 +167,13 @@ pub fn State.dark(s: State) -> bool {
     }
 }
 
-pub fn State.theme(s: State) -> theme.Theme { theme.Theme.of(s.dark(), theme.Space.of(s.density is .Compact), s.corners, s.linear) }
+/// With more tasks than these the words of the cards out of view would slow every frame.
+pub const MOST_FOUND: u64 = 1000u64
+
+/// Whether the cards out of view leave their words for the browser to find.
+pub fn State.finds(s: State, board: model.BoardData) -> bool { s.findable && board.tasks.len() <= MOST_FOUND }
+
+pub fn State.theme(s: State) -> theme.Theme { theme.Theme { calm: s.calm, ..theme.Theme.of(s.dark(), theme.Space.of(s.density is .Compact).touched(s.touch), s.corners, s.linear) } }
 
 pub fn State.project_name(s: State) -> Option<str> {
     match s.board {
@@ -148,7 +184,7 @@ pub fn State.project_name(s: State) -> Option<str> {
 
 pub fn State.waiting(s: State) -> u64 {
     match s.board {
-        .Some(board) => model.waiting_questions(board, s.project),
+        .Some(board) => std.num.max<i64>(nf.view.waiting_count(board.inbox, s.project), 0).to_u64(),
         .None => 0u64,
     }
 }
@@ -303,7 +339,7 @@ priv fn by_hand(msg: Msg) -> bool {
         for own in list { if by_hand(own) { return true } }
         return false
     }
-    !(msg is .Piece(_) || msg is .Load(_) || msg is .Fail(_) || msg is .SystemDark(_) || msg is .Clock(_) || msg is .Zone(_) || msg is .Answered(_, _, _) || msg is .Choose(_, _))
+    !(msg is .Piece(_) || msg is .Load(_) || msg is .Fail(_) || msg is .SystemDark(_) || msg is .Clock(_) || msg is .Zone(_) || msg is .Seen(_) || msg is .Untyped(_) || msg is .Answered(_, _, _) || msg is .Choose(_, _))
 }
 
 pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
@@ -327,6 +363,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.effects.push(.Reload)
         }
         .Go(screen) => {
+            if !s.offers(screen) { return }
             let came = s.screen != screen
             s.screen = screen
             s.pieces.scroll(TASKS, scroller.Offset {})
@@ -341,6 +378,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             }
         }
         .Project(project) => {
+            if !s.live { return }
             s.project = move project
             s.rewind()
             if !(s.overlay is .None) { close(mut s, mut cmds) }
@@ -348,6 +386,16 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if s.screen is .Git { git.on(mut s, .Opened, mut cmds) }
         }
         .Rail => s.rail = !s.rail,
+        .Typed(text) => {
+            s.typed = move text
+            s.typing += 1u64
+            cmds.after(std.time.millis(typing.PAUSE_MS), .Untyped(s.typing))
+        }
+        .Untyped(at) => if at == s.typing { s.typed = "" },
+        .Seen(seen) => {
+            s.hidden = !seen
+            if seen { changes.seen(mut s) }
+        }
         .Open(overlay, opener, landing) => {
             if s.overlay == overlay { close(mut s, mut cmds); return }
             if s.overlay is .None { s.opener = opener }
@@ -452,11 +500,12 @@ pub fn commands(s: State) -> Vec<Command> {
     let wanted = nf.domain.js_lower(nf.domain.js_trim(s.find))
     let out: Vec<Command> = []
     for (screen, label, mark, words) in VIEWS {
-        if fits(wanted, label, words) {
+        if s.offers(screen) && fits(wanted, label, words) {
             out.push(Command { group: "Go to", label: "$label", icon: "$mark", msg: .Go(screen), current: s.screen == screen })
         }
     }
     let .Some(board) = s.board else { return move out }
+    if !s.live { return move out }
     if fits(wanted, "All projects", "project") {
         out.push(Command {
             group: "Switch project", label: "All projects", icon: icon.FOLDER, msg: .Project(.None), current: s.project is .None

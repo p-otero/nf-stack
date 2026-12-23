@@ -79,7 +79,7 @@ pub fn CodeLanguage.of(name: str) -> CodeLanguage {
     }
 }
 
-/// The lexer that colours a language. CSS, HTML and Markdown have none and stay plain.
+/// The lexer that colours a language; those of CSS, HTML and Markdown are the ones of this package.
 priv fn CodeLanguage.lexer_name(language: CodeLanguage) -> Option<str> {
     match language {
         .Ts => .Some("ts"),
@@ -116,6 +116,7 @@ priv fn push_span(mut spans: Vec<CodeSpan>, from: u64, to: u64, tone: Option<Cod
 
 /// The colours of each line of a text. A line over 2,000 characters is left plain.
 pub fn code_colours(lines: Vec<str>, language: CodeLanguage) -> Vec<Vec<CodeSpan>> {
+    if language == .Css || language == .Html || language == .Markdown { return page_colours(lines, language) }
     let .Some(name) = language.lexer_name() else { return [[] for _ in 0..lines.len()] }
     let lexer = syntax.start(name)
     let script = ScriptContext { tags: language == .Tsx || language == .Jsx, types: language == .Ts || language == .Tsx }
@@ -125,7 +126,7 @@ pub fn code_colours(lines: Vec<str>, language: CodeLanguage) -> Vec<Vec<CodeSpan
         found.clear()
         syntax.lex_line(mut lexer, line, mut found)
         let spans: Vec<CodeSpan> = []
-        if line.len() <= 2000 || nf.domain.utf16_len(line) <= 2000 {
+        if !is_long(line) {
             if language == .Json {
                 for span in found { push_span(mut spans, span.start, span.end, if span.tone == .Constant { .Some(.Keyword) } else { tone_of(span.tone) }) }
             } else { colour_script(mut script, line, found, mut spans) }
@@ -133,6 +134,23 @@ pub fn code_colours(lines: Vec<str>, language: CodeLanguage) -> Vec<Vec<CodeSpan
         out.push(spans)
     }
     out
+}
+
+priv fn is_long(line: str) -> bool { line.len() > 2000 && nf.domain.utf16_len(line) > 2000 }
+
+priv fn page_colours(lines: Vec<str>, language: CodeLanguage) -> Vec<Vec<CodeSpan>> {
+    let out: Vec<Vec<CodeSpan>> = []
+    if language == .Markdown { out = prose_colours(lines) } else {
+        let style = StyleContext {}
+        let markup = MarkupContext {}
+        for line in lines {
+            let spans: Vec<CodeSpan> = []
+            if language == .Css { colour_style(mut style, line, 0, mut spans) } else { colour_markup(mut markup, line, mut spans) }
+            out.push(spans)
+        }
+    }
+    for i in 0..lines.len() { if is_long(lines[i]) { out[i].clear() } }
+    move out
 }
 
 /// The colours of one side of a file, by line number: of the whole text when it is known, or of the

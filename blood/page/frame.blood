@@ -2,7 +2,6 @@
 namespace nf.page
 
 pub const WIDE: f32 = 768.0
-priv const TOUCH: f32 = 44.0
 priv const BOTTOM_BAR: f32 = 57.0
 
 pub fn band(mut v: ui.View<Msg>, sp: theme.Space) -> rows.Band {
@@ -41,19 +40,24 @@ pub fn brand(mut v: ui.View<Msg>, s: State, t: theme.Theme, base: ui.Color, w: f
     let name = s.project_name() ?? s.project.clone() ?? "All projects"
     let hit = v.scope_id().child("brand").child("hit")
     let flags = if s.overlay == overlay { ui.EXPANDED } else { 0u8 }
-    let sp = t.space
     let round = t.shape.control_at(h.min(w))
-    let skin = if s.overlay == overlay { controls.Skin { fill: t.hover(base), hover: t.hover(base), radius: round } } else { controls.Skin.ghost(t, base, round) }
-    controls.pressable(mut v, "brand", "Project: $name", w, h, skin, .Open(overlay, hit, projects_landing(s)), flags) { mut v =>
-        controls.gap_w(mut v, "lead", if small { (w - sp.control_small) / 2.0 } else { sp.inline })
-        brand_mark(mut v, t)
-        if !small {
-            controls.gap_w(mut v, "gap", sp.items)
-            brand_words(mut v, name, t, w - sp.control_small - 16.0 - 2.0 * (sp.inline + sp.items))
-            controls.glyph(mut v, "arrows", icon.CHEVRONS_UP_DOWN, 16.0, t.quiet)
-            controls.gap_w(mut v, "trail", sp.inline)
-        }
+    if !s.live {
+        v.row("brand", ui.Box { w: .Fixed(w), h: .Fixed(h), align: .Center }) { mut v => brand_face(mut v, name, t, w, small, false) }
+        return
     }
+    let skin = if s.overlay == overlay { controls.Skin { fill: t.hover(base), hover: t.hover(base), radius: round } } else { controls.Skin.ghost(t, base, round) }
+    controls.pressable(mut v, "brand", "Project: $name", w, h, skin, .Open(overlay, hit, projects_landing(s)), flags) { mut v => brand_face(mut v, name, t, w, small, true) }
+}
+
+priv fn brand_face(mut v: ui.View<Msg>, name: str, t: theme.Theme, w: f32, small: bool, opens: bool) {
+    let sp = t.space
+    controls.gap_w(mut v, "lead", if small { (w - sp.control_small) / 2.0 } else { sp.inline })
+    brand_mark(mut v, t)
+    if small { return }
+    controls.gap_w(mut v, "gap", sp.items)
+    brand_words(mut v, name, t, w - sp.control_small - 2.0 * sp.inline - sp.items - (if opens { 16.0 + sp.items } else { 0.0 }))
+    if opens { controls.glyph(mut v, "arrows", icon.CHEVRONS_UP_DOWN, 16.0, t.quiet) }
+    controls.gap_w(mut v, "trail", sp.inline)
 }
 
 priv fn nav_item(mut v: ui.View<Msg>, s: State, t: theme.Theme, base: ui.Color, screen: Screen, w: f32, h: f32, words: bool) {
@@ -86,6 +90,7 @@ pub fn navigation(mut v: ui.View<Msg>, s: State, t: theme.Theme, base: ui.Color,
     let sp = t.space
     v.col("nav", ui.Box { w: .Fixed(w), h: .Hug, gap: sp.group }) { mut v =>
         for (title, screens, count) in GROUPS {
+            if !s.offers(screens[0]) { continue }
             v.col(title, ui.Box { w: .Fill, h: .Hug, gap: sp.inline }) { mut v =>
                 if words {
                     v.row("title", ui.Box { w: .Fill, h: .Fixed(sp.caption.line) }) { mut v =>
@@ -111,7 +116,7 @@ priv fn sidebar(mut v: ui.View<Msg>, s: State, t: theme.Theme) {
             let inner = w - 1.0 - 2.0 * sp.items
             brand(mut v, s, t, t.sidebar, inner, sp.control_large, s.rail, .Projects)
             v.scroll("screens", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-                navigation(mut v, s, t, t.sidebar, inner, sp.control, !s.rail)
+                navigation(mut v, s, t, t.sidebar, inner, sp.pressed(sp.control), !s.rail)
             }
         }
         v.rect("edge", ui.Box { w: .Fixed(1.0), h: .Fill, style: v.style(ui.Style { bg: .Some(t.edge_on(t.sidebar)) }) })
@@ -222,8 +227,9 @@ priv fn bottom_bar(mut v: ui.View<Msg>, s: State, t: theme.Theme, w: f32) {
         v.rect("edge", ui.Box { w: .Fill, h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(t.edge) }) })
         v.decorative()
         v.row("items", ui.Box { w: .Fill, h: .Fill, justify: .Center }) { mut v =>
+            let share = (w - 12.0) / (if s.live { 4.0 } else { 3.0 })
             for screen in [Screen.Tasks, Screen.Inbox, Screen.Git, Screen.Telemetry] {
-                bottom_item(mut v, s, t, screen, (w - 12.0) / 4.0)
+                if s.offers(screen) { bottom_item(mut v, s, t, screen, share) }
             }
         }
     }
@@ -293,11 +299,12 @@ priv fn content(mut v: ui.View<Msg>, s: State, t: theme.Theme, w: f32) {
             let .Some(board) = s.board else { return }
             let own = band(mut v, t.space)
             let h = own.bottom - own.top
+            let at = ui.Rect { x: v.width() - w, y: own.top, w, h }
             match s.screen {
-                .Tasks => tasks_page(mut v, s, board, t, ui.Rect { x: v.width() - w, y: own.top, w, h }),
-                .Inbox => inbox.draw(mut v, s, board, t, w, h),
+                .Tasks => tasks_page(mut v, s, board, t, at),
+                .Inbox => inbox.draw(mut v, s, board, t, at),
                 .Git => git.draw(mut v, s, board, t, w, h),
-                .Telemetry => telemetry.draw(mut v, s, board, t, w, h),
+                .Telemetry => telemetry.draw(mut v, s, board, t, at),
             }
         }
     }
@@ -331,5 +338,41 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         }
         overlays(mut v, s, t, w, wide)
         tips.draw(mut v, s.pieces.tip, t, w)
+    }
+}
+
+/// The ring of the control with the keyboard, which the host names once the page is drawn: `pkg/ui` gives one only to
+/// what asks for it, and no control of the page does. It gives one to every field, but the field of the palette, always
+/// with the keyboard, goes without. `pkg/ui` also paints what has the keyboard as if it were pressed; here only the
+/// pointer does that.
+pub fn ring(mut v: ui.View<Msg>, focus: ui.Id) {
+    if focus.is_none() { return }
+    if focus == palette_field() {
+        for i in 0u64..v.decl.style.len() {
+            let own = v.decl.styles[v.decl.style[i].to_u64()]
+            if own.focus_for == focus { v.decl.style[i] = v.decl.intern_style(i.to_u32(), ui.Style { focus_for: ui.Id.none(), ..own }) }
+        }
+        return
+    }
+    let .Some(node) = v.decl.find(focus) else { return }
+    let i = node.to_u64()
+    let own = v.decl.styles[v.decl.style[i].to_u64()]
+    if !(v.decl.kind[i] is .Button) && own.hover_bg.is_none() { return }
+    let calm = if v.is_hovered(focus) { own.pressed_bg } else { own.bg }
+    let around = if own.focus_for.is_none() { focus } else { own.focus_for }
+    v.decl.style[i] = v.decl.intern_style(node, ui.Style { focus_for: around, pressed_bg: calm, ..own })
+    unveil(mut v, i)
+}
+
+/// Brings into sight what the control at `hit` keeps for whoever comes to it with the keyboard.
+priv fn unveil(mut v: ui.View<Msg>, hit: u64) {
+    let around = v.decl.parent[hit]
+    if around == ui.NO_NODE { return }
+    for i in hit + 1u64..v.decl.style.len() {
+        if v.decl.parent[i] < around { return }
+        let own = v.decl.styles[v.decl.style[i].to_u64()]
+        if own.color == .Some(ui.Color.clear()) && own.hover_color is .Some(ink) {
+            v.decl.style[i] = v.decl.intern_style(i.to_u32(), ui.Style { color: .Some(ink), ..own })
+        }
     }
 }

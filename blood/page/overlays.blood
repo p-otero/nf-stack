@@ -47,7 +47,7 @@ priv fn overlay_ends(s: State) -> place.Ends {
             before: placed("appearance").child("Corners").child("choices").child("line").index(1u64).child("Full").child("hit")
         },
         .Drawer => place.Ends {
-            first: ui.key("nf").child("overlay").child("drawer").child("head").child("brand").child("hit")
+            first: ui.key("nf").child("overlay").child("drawer").child("head").child(if s.live { "brand" } else { "close" }).child("hit")
             before: ui.key("nf").child("overlay").child("drawer").child("nav").child("Insights").child("items").child("Telemetry").child("hit")
         },
         .Reject | .TaskDetail | .Screen => place.Ends { first: if s.pieces.first.is_none() { dialog.close_id() } else { s.pieces.first }, before: dialog.close_id() },
@@ -82,6 +82,13 @@ pub fn menu_keys(mut v: ui.View<Msg>, row: controls.Row) {
     for (key, to) in [(on, next), (back, before), (ui.KeyIn.Home, 0u64), (ui.KeyIn.End, row.count - 1u64)] {
         v.on_key(key, ui.Mods {}, .Focus(item_id(row.menu, to)))
     }
+    if row.names.is_empty() { return }
+    let (menu, at, typed) = (row.menu, row.at, "${row.typed}")
+    let names = [own.clone() for own in row.names]
+    v.on_input { move event =>
+        let .Some(now) = typing.heard(typed, event) else { return .Pass }
+        .Send(match typing.target(names, at, now) { .Some(to) => .All([.Typed(now), .Focus(item_id(menu, to))]), .None => .Typed(now) })
+    }
 }
 
 pub fn item_id(menu: ui.Id, at: u64) -> ui.Id { menu.child("item$at").child("hit") }
@@ -104,10 +111,10 @@ priv fn spaced(mut v: ui.View<Msg>, code: str, t: theme.Theme) {
     }
 }
 
-priv fn project_row(mut v: ui.View<Msg>, menu: ui.Id, at: u64, count: u64, name: str, prefix: Option<str>, picked: bool, w: f32, t: theme.Theme) {
+priv fn project_row(mut v: ui.View<Msg>, move row: controls.Row, name: str, prefix: Option<str>, picked: bool, w: f32, t: theme.Theme) {
     let flags = ui.SELECTABLE | (if picked { ui.SELECTED } else { 0u8 })
     let sp = t.space
-    controls.menu_row(mut v, "item$at", name, w, sp.control_small, controls.Skin.ghost(t, t.popover, t.shape.control_at(sp.control_small)), .Project(prefix.clone()), flags, .Some(controls.Row { menu, at, count })) { mut v =>
+    controls.menu_row(mut v, "item${row.at}", name, w, sp.control_small, controls.Skin.ghost(t, t.popover, t.shape.control_at(sp.control_small)), .Project(prefix.clone()), flags, .Some(move row)) { mut v =>
         controls.gap_w(mut v, "lead", sp.item_pad_x)
         if picked { controls.glyph(mut v, "check", icon.CHECK, 16.0, t.ink) } else { controls.gap_w(mut v, "check", 16.0) }
         controls.gap_w(mut v, "gap", sp.inline)
@@ -128,12 +135,14 @@ priv fn projects(mut v: ui.View<Msg>, s: State, t: theme.Theme, wide: bool) {
         floating(mut v, "projects", t, w, 18.0 + 4.0 * sp.inline + sp.control_small * count.to_f32(), sp.inline, 0.0) { mut v =>
             v.describe(ui.EXPANDED, "Projects")
             let menu = v.scope_id()
+            let names: Vec<str> = ["All projects"]
+            for own in board.projects { names.push("${own.name}") }
             section_label(mut v, "label", "Projects", t)
-            project_row(mut v, menu, 0u64, count, "All projects", .None, s.project is .None, inner, t)
+            project_row(mut v, controls.Row.of(menu, 0u64, names, s.typed), "All projects", .None, s.project is .None, inner, t)
             for i in 0..board.projects.len() {
                 let own = board.projects[i].clone()
                 let picked = s.project is .Some(prefix) && prefix == own.prefix
-                project_row(mut v, menu, i + 1u64, count, own.name, .Some("${own.prefix}"), picked, inner, t)
+                project_row(mut v, controls.Row.of(menu, i + 1u64, names, s.typed), own.name, .Some("${own.prefix}"), picked, inner, t)
             }
         }
     }
@@ -231,7 +240,7 @@ priv fn palette(mut v: ui.View<Msg>, s: State, t: theme.Theme, w: f32, h: f32, w
     })
     let y = if wide { ((h - tall) / 2.0).round().max(8.0) } else { (h - tall + 1.0).max(0.0) }
     let x = (w - panel_w) / 2.0
-    at(mut v, x, y) { mut v => palette_panel(mut v, s, t, x, y, panel_w, style, if wide { 14.0 } else { 16.0 }) }
+    at(mut v, x, y) { mut v => palette_panel(mut v, s, t, x, y, panel_w, style, t.space.entry().size) }
 }
 
 priv fn palette_panel(mut v: ui.View<Msg>, s: State, t: theme.Theme, x: f32, y: f32, w: f32, style: ui.StyleId, size: f32) {
@@ -319,7 +328,7 @@ priv fn drawer(mut v: ui.View<Msg>, s: State, t: theme.Theme, h: f32) {
             brand(mut v, s, t, t.dialog, inner - sp.control - sp.inline, sp.control_large, false, .Projects)
             controls.icon_button(mut v, "close", "Close navigation", icon.X, sp.control, t.ink, controls.Skin.ghost(t, t.dialog, t.shape.control_at(sp.control)), .Close)
         }
-        navigation(mut v, s, t, t.dialog, inner, TOUCH, true)
+        navigation(mut v, s, t, t.dialog, inner, sp.pressed(sp.control), true)
     }
 }
 

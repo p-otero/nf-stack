@@ -25,8 +25,26 @@ pub fn curve(mut c: ui.canvas.Ctx, from: ui.canvas.Pt, first_y: f32, second_y: f
     c.cubic_bezier(from, at(from.x, first_y), at(to.x, second_y), to, pen.style())
 }
 
+/// A dashed edge on a `w` by `h` box, which neither the pointer nor assistive tools meet.
+pub fn frame(mut v: ui.View<nf.page.Msg>, w: f32, h: f32, radius: f32, ink: ui.Color) {
+    v.canvas("edge", ui.Size { w, h }) { mut c, _ => dashed_frame(mut c, w, h, radius, ink) }
+    v.decorative()
+}
+
+/// A small ring in dashes `width` wide, whole around it.
+pub fn dashed_ring(mut v: ui.View<nf.page.Msg>, size: f32, width: f32, ink: ui.Color) {
+    v.canvas("ring", ui.Size { w: size, h: size }) { mut c, _ =>
+        let middle = size / 2.0
+        let turn = middle - width / 2.0
+        c.arc(at(middle, middle), turn, 0.0, std.f32.TAU, Pen { ink, width, dash: std.f32.TAU * turn / RING_DASHES }.style())
+    }
+    v.decorative()
+}
+
+priv const RING_DASHES: f32 = 5.0
+
 /// The edge of a `w` by `h` box in dashes, one pixel wide and inside it.
-pub fn dashed_frame(mut c: ui.canvas.Ctx, w: f32, h: f32, radius: f32, ink: ui.Color) {
+priv fn dashed_frame(mut c: ui.canvas.Ctx, w: f32, h: f32, radius: f32, ink: ui.Color) {
     let pen = Pen { ink, width: 1.0, dash: 6.0 }
     let (r, near) = (radius.min(w / 2.0).min(h / 2.0), 0.5f32)
     let (right, low) = (w - near, h - near)

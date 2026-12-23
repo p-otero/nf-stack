@@ -7,7 +7,9 @@ priv const MONO: u8 = nf.page.metrics.MONO
 priv const REGULAR: u8 = nf.page.metrics.REGULAR
 priv const MEDIUM: u8 = nf.page.metrics.MEDIUM
 /// The height of a commit's line and the width of a lane, the same in both densities.
-pub const LINE: f32 = 30.0
+priv const LINE: f32 = 30.0
+
+pub fn line_height(sp: nf.page.theme.Space) -> f32 { sp.pressed(LINE) }
 pub const LANE: f32 = 14.0
 priv const NODE: f32 = 14.0
 priv const DOT: f32 = 6.0
@@ -127,7 +129,7 @@ priv fn State.rows(h: State, w: f32, sp: nf.page.theme.Space) -> nf.page.scrolle
     let y: f32 = 0.0
     let tops: Vec<f32> = [0.0f32]
     for row in 0..h.count() {
-        y += LINE
+        y += line_height(sp)
         if h.commit(row) is .Some(at) && h.has_details(at) { y += details_height(h.graph.commits[at], details_room(h, row, w, sp), sp) }
         tops.push(y)
     }
@@ -184,7 +186,7 @@ pub fn draw(
         let own = Walked {
             walk: nf.page.rows.Walk {
                 scope: v.scope_id().child(look.name).child("across").child("rows"), names: [h.name(row) for row in 0..h.count()]
-                area: .Some(area.clone()), rows: h.rows(room, sp), from: area.at(s), page: nf.page.rows.page(list, LINE), band: nf.page.band(mut v, sp)
+                area: .Some(area.clone()), rows: h.rows(room, sp), from: area.at(s), page: nf.page.rows.page(list, line_height(sp)), band: nf.page.band(mut v, sp)
             }
             w: room
         }
@@ -228,7 +230,7 @@ priv fn row(mut v: ui.View<nf.page.Msg>, s: nf.page.State, h: State, look: Look,
 }
 
 priv fn skin(picked: bool, open: bool, t: nf.page.theme.Theme) -> nf.page.controls.Skin {
-    let round = t.shape.control_at(LINE)
+    let round = t.shape.control_at(line_height(t.space))
     if picked { return nf.page.controls.Skin { fill: t.current(t.card), hover: t.current(t.card), edge: .Some(t.current_edge(t.card)), radius: round } }
     nf.page.controls.Skin { fill: if open { t.muted } else { t.card }, hover: t.muted, radius: round }
 }
@@ -240,7 +242,7 @@ priv fn ink_of(h: State, picked: bool, open: bool, nested: bool, t: nf.page.them
 
 priv fn changes_row(mut v: ui.View<nf.page.Msg>, own: nf.view.WorkingTreeRow, h: State, all: Walked, i: u64, picked: bool, t: nf.page.theme.Theme) {
     let sp = t.space
-    v.stack(CHANGES, ui.Box { w: .Fixed(all.w), h: .Fixed(LINE) }) { mut v =>
+    v.stack(CHANGES, ui.Box { w: .Fixed(all.w), h: .Fixed(line_height(sp)) }) { mut v =>
         v.button_box("hit", own.name, .Fill, .Fill, v.style(skin(picked, false, t).style()), .Git(.Pick("$CHANGES", true)))
         v.describe(ui.SELECTABLE | (if picked { ui.SELECTED } else { 0u8 }), "")
         v.on_input { move event => nf.page.rows.answer(all.walk, i, event) }
@@ -267,7 +269,7 @@ priv fn commit_row(
     let own = nf.view.CommitRow.of(h.graph, at, lanes, h.upstream, look.now_ms, look.zone, look.viewer)
     let open = h.has_details(at)
     v.stack(own.id, ui.Box { w: .Fixed(all.w), h: .Fixed(tall) }) { mut v =>
-        v.button_box("hit", own.name, .Fill, .Fixed(LINE), v.style(skin(picked, open, t).style()), .Git(.Pick("${own.id}", look.beside)))
+        v.button_box("hit", own.name, .Fill, .Fixed(line_height(sp)), v.style(skin(picked, open, t).style()), .Git(.Pick("${own.id}", look.beside)))
         let expanded = open || own.merge && h.merges.contains(own.id)
         v.describe(ui.SELECTABLE | (if picked { ui.SELECTED } else { 0u8 }) | (if expanded { ui.EXPANDED } else { 0u8 }), "")
         let chevron = message_room(own, all.w, sp)
@@ -298,7 +300,7 @@ priv fn message_ink(ink: ui.Color, picked: bool, t: nf.page.theme.Theme) -> nf.p
 
 priv fn line(mut v: ui.View<nf.page.Msg>, h: State, own: nf.view.CommitRow, w: f32, picked: bool, open: bool, t: nf.page.theme.Theme) {
     let sp = t.space
-    v.row("face", ui.Box { w: .Fill, h: .Fixed(LINE), align: .Center }) { mut v =>
+    v.row("face", ui.Box { w: .Fill, h: .Fixed(line_height(sp)), align: .Center }) { mut v =>
         v.decorative()
         nf.page.controls.gap_w(mut v, "lead", text_x(own, sp))
         let ink = message_ink(ink_of(h, picked, open, own.nested, t), picked, t)
@@ -307,7 +309,7 @@ priv fn line(mut v: ui.View<nf.page.Msg>, h: State, own: nf.view.CommitRow, w: f
             nf.page.controls.gap_w(mut v, "gap", sp.inline)
             nf.page.controls.glyph(mut v, "chevron", if h.merges.contains(own.id) { nf.page.icon.CHEVRON_DOWN } else { nf.page.icon.CHEVRON_RIGHT }, MARK, t.quiet)
         }
-        v.row("tail", ui.Box { w: .Fill, h: .Fixed(LINE), align: .Center, justify: .End, gap: sp.items }) { mut v =>
+        v.row("tail", ui.Box { w: .Fill, h: .Fixed(line_height(sp)), align: .Center, justify: .End, gap: sp.items }) { mut v =>
             for i in 0..own.tags.len() {
                 let tag = own.tags[i]
                 nf.page.git_marks.low(mut v, "tag$i", tag, nf.page.git_marks.low_width(tag, sp), t.badge(.Secondary, t.card), false, t)
@@ -356,21 +358,22 @@ priv fn center(lane: u64) -> f32 { (lane.to_f32() + 0.5) * LANE }
 /// curves of a merge take a canvas.
 priv fn graph(mut v: ui.View<nf.page.Msg>, own: nf.view.CommitRow, lanes: nf.view.LaneRow, tall: f32, t: nf.page.theme.Theme) {
     let w = nf.view.graph_columns(lanes).to_f32() * LANE
+    let high = line_height(t.space)
     v.stack("graph", ui.Box { w: .Fixed(w), h: .Fixed(tall) }) { mut v =>
         for run in nf.view.lane_runs(lanes) {
-            let from = spot(run.from, tall)
-            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(center(run.lane) - STROKE / 2.0, from, STROKE, spot(run.to, tall) - from), fill: lane_ink(run.tag, t) })
+            let from = spot(run.from, high, tall)
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(center(run.lane) - STROKE / 2.0, from, STROKE, spot(run.to, high, tall) - from), fill: lane_ink(run.tag, t) })
         }
-        let curves = nf.view.lane_curves(lanes, LANE.to_f64(), LINE.to_f64())
+        let curves = nf.view.lane_curves(lanes, LANE.to_f64(), high.to_f64())
         if !curves.is_empty() {
-            v.canvas("curves", ui.Size { w, h: LINE }) { mut c, _ =>
+            v.canvas("curves", ui.Size { w, h: high }) { mut c, _ =>
                 for one in curves {
                     let (from, to) = (nf.page.drawing.at(one.from_x.to_f32(), one.from_y.to_f32()), nf.page.drawing.at(one.to_x.to_f32(), one.to_y.to_f32()))
                     nf.page.drawing.curve(mut c, from, one.first_y.to_f32(), one.second_y.to_f32(), to, nf.page.drawing.Pen { ink: lane_ink(one.tag, t), width: STROKE })
                 }
             }
         }
-        v.stack("node", ui.Box { w: .Fixed(w), h: .Fixed(LINE) }) { mut v =>
+        v.stack("node", ui.Box { w: .Fixed(w), h: .Fixed(high) }) { mut v =>
             if lanes.hidden > 0u64 || lanes.node_hidden { more_lanes(mut v, lanes, w, t) }
             node(mut v, own, lanes, t)
             v.spacer("fill", .Fill, .Fill)
@@ -379,11 +382,11 @@ priv fn graph(mut v: ui.View<nf.page.Msg>, own: nf.view.CommitRow, lanes: nf.vie
     v.decorative()
 }
 
-priv fn spot(at: nf.view.LaneSpot, tall: f32) -> f32 {
+priv fn spot(at: nf.view.LaneSpot, high: f32, tall: f32) -> f32 {
     match at {
         .Top => 0.0,
-        .Middle => LINE / 2.0,
-        .Line => LINE,
+        .Middle => high / 2.0,
+        .Line => high,
         .Bottom => tall,
     }
 }
@@ -392,11 +395,11 @@ priv fn more_lanes(mut v: ui.View<nf.page.Msg>, lanes: nf.view.LaneRow, w: f32, 
     let kind = t.space.caption
     let text = "+${lanes.hidden}"
     let wide = nf.page.metrics.width(text, kind.size, MONO)
-    let _ = v.paint_text(text, ui.PaintText { at: ui.Rect.new(w - wide, (LINE - kind.line) / 2.0, wide + 1.0, kind.line), color: t.quiet, font: ui.Font.sized(kind.size, MONO) })
+    let _ = v.paint_text(text, ui.PaintText { at: ui.Rect.new(w - wide, (line_height(t.space) - kind.line) / 2.0, wide + 1.0, kind.line), color: t.quiet, font: ui.Font.sized(kind.size, MONO) })
 }
 
-priv fn circle(mut v: ui.View<nf.page.Msg>, x: f32, size: f32, fill: ui.Color, edge: Option<ui.Color>) {
-    let at = ui.Rect.new(x - size / 2.0, (LINE - size) / 2.0, size, size)
+priv fn circle(mut v: ui.View<nf.page.Msg>, x: f32, high: f32, size: f32, fill: ui.Color, edge: Option<ui.Color>) {
+    let at = ui.Rect.new(x - size / 2.0, (high - size) / 2.0, size, size)
     let _ = match edge {
         .Some(own) => v.paint_rect(ui.PaintRect { at, fill, radius: nf.page.theme.circle(size), border_w: STROKE, border_color: own }),
         .None => v.paint_rect(ui.PaintRect { at, fill, radius: nf.page.theme.circle(size) }),
@@ -406,17 +409,18 @@ priv fn circle(mut v: ui.View<nf.page.Msg>, x: f32, size: f32, fill: ui.Color, e
 priv fn node(mut v: ui.View<nf.page.Msg>, own: nf.view.CommitRow, lanes: nf.view.LaneRow, t: nf.page.theme.Theme) {
     let x = center(if lanes.node_hidden { lanes.width } else { lanes.lane })
     let ink = lane_ink(lanes.tag, t)
+    let high = line_height(t.space)
     match own.node {
         .Commit => {
-            circle(mut v, x, NODE + 2.0 * AROUND, t.card, .None)
-            circle(mut v, x, NODE, t.tint(.Info).soft, .None)
-            let _ = v.paint_text(nf.page.icon.CHECK, ui.PaintText { at: ui.Rect.new(x - TICK / 2.0, (LINE - TICK) / 2.0, TICK, TICK), color: ink, font: ui.Font.sized(TICK, nf.page.metrics.ICONS) })
+            circle(mut v, x, high, NODE + 2.0 * AROUND, t.card, .None)
+            circle(mut v, x, high, NODE, t.tint(.Info).soft, .None)
+            let _ = v.paint_text(nf.page.icon.CHECK, ui.PaintText { at: ui.Rect.new(x - TICK / 2.0, (high - TICK) / 2.0, TICK, TICK), color: ink, font: ui.Font.sized(TICK, nf.page.metrics.ICONS) })
         }
         .Branch => {
-            circle(mut v, x, DOT + 2.0 * AROUND, t.card, .None)
-            circle(mut v, x, DOT, ink, .None)
+            circle(mut v, x, high, DOT + 2.0 * AROUND, t.card, .None)
+            circle(mut v, x, high, DOT, ink, .None)
         }
-        .Pending => circle(mut v, x, PENDING, t.card, .Some(ink)),
+        .Pending => circle(mut v, x, high, PENDING, t.card, .Some(ink)),
     }
 }
 
@@ -429,7 +433,7 @@ priv fn details(mut v: ui.View<nf.page.Msg>, s: nf.page.State, h: State, look: L
     v.row("under", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         nf.page.controls.gap_w(mut v, "lead", w - room - sp.item_pad_x)
         v.col("details", ui.Box { w: .Fixed(room), h: .Fixed(tall), gap: sp.inline }) { mut v =>
-            nf.page.controls.gap_h(mut v, "line", LINE - sp.inline)
+            nf.page.controls.gap_h(mut v, "line", line_height(sp) - sp.inline)
             v.row("who", ui.Box { w: .Fixed(room), h: .Fixed(small.line), gap: sp.inline }) { mut v =>
                 let when = nf.page.metrics.width(own.instant, small.size, REGULAR)
                 if own.author is .Some(author) {

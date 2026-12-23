@@ -1,0 +1,45 @@
+/// Commands to run in a terminal, one under the other, each with a button that copies it.
+namespace nf.page.command
+
+priv const KIND: nf.page.theme.Type = nf.page.theme.META
+priv const MONO: u8 = nf.page.metrics.MONO
+priv const MARK: f32 = 14.0
+
+priv fn words_room(room: f32, sp: nf.page.theme.Space) -> f32 { room - sp.control_small - sp.inline - 2.0 * sp.chip_pad - 2.0 }
+
+priv fn box_height(text: str, room: f32, sp: nf.page.theme.Space) -> f32 {
+    nf.page.prose.height(text, KIND, MONO, words_room(room, sp)) + nf.page.marks.CODE - KIND.line
+}
+
+priv fn line_height(text: str, room: f32, sp: nf.page.theme.Space) -> f32 { box_height(text, room, sp).max(sp.control_small) }
+
+pub fn height(list: Vec<str>, room: f32, sp: nf.page.theme.Space) -> f32 {
+    let h = 0.0 - sp.inline
+    for text in list { h += sp.inline + line_height(text, room, sp) }
+    h.max(0.0)
+}
+
+/// The button of the last one, in the node that holds them.
+pub fn last_id(scope: ui.Id, count: u64) -> ui.Id { scope.child("line").index(count - 1u64).child("copy").child("hit") }
+
+pub fn draw(mut v: ui.View<nf.page.Msg>, s: nf.page.State, key: str, list: Vec<str>, room: f32, t: nf.page.theme.Theme, base: ui.Color, sp: nf.page.theme.Space) {
+    v.col(key, ui.Box { w: .Fixed(room), h: .Hug, gap: sp.inline }) { mut v =>
+        for i in 0..list.len() {
+            v.row_at("line", i, ui.Box { w: .Fill, h: .Fixed(line_height(list[i], room, sp)), align: .Center, gap: sp.inline }) { mut v => one(mut v, s, list[i], room, t, base, sp) }
+        }
+    }
+}
+
+priv fn one(mut v: ui.View<nf.page.Msg>, s: nf.page.State, text: str, room: f32, t: nf.page.theme.Theme, base: ui.Color, sp: nf.page.theme.Space) {
+    let h = box_height(text, room, sp)
+    let side = sp.control_small
+    let above = (nf.page.marks.CODE - KIND.line) / 2.0
+    let pad = ui.Insets { left: sp.chip_pad + 1.0, right: sp.chip_pad + 1.0, top: above, bottom: above }
+    let style = v.style(ui.Style { bg: .Some(nf.page.theme.over(base, t.muted, 0.6)), border_w: 1.0, border: .Some(t.edge_on(base)), radius: t.shape.choice_at(h), pad })
+    v.col("code", ui.Box { w: .Fixed(room - side - sp.inline), h: .Fixed(h), style }) { mut v =>
+        nf.page.prose.draw(mut v, "text", text, KIND, MONO, t.quiet, words_room(room, sp))
+    }
+    let done = s.pieces.copied == text
+    let (name, mark, ink) = if done { ("Copied $text", nf.page.icon.CHECK, t.tint(.Success).solid) } else { ("Copy $text", nf.page.icon.COPY, t.ink) }
+    nf.page.controls.icon_button(mut v, "copy", name, mark, side, ink, nf.page.controls.Skin.outline(t, base, t.shape.control_at(side)), .Piece(.Copy("$text")), 0u8, MARK)
+}

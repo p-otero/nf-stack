@@ -220,6 +220,33 @@ priv fn note_of(s: nf.page.State, task: nf.contracts.TaskView, sp: nf.page.theme
     })
 }
 
+/// What the browser finds of a card that is not drawn.
+pub fn away(mut v: ui.View<nf.page.Msg>, key: str, task: nf.contracts.TaskView, w: f32, h: f32, t: nf.page.theme.Theme) {
+    let sp = t.space
+    let lines: Vec<str> = ["${task.id}"]
+    for line in nf.page.metrics.wrap(task.title, 14.0, MEDIUM, title_room(w, sp), 2u64) { lines.push("$line") }
+    nf.page.controls.away(mut v, key, w, h, nf.page.drawing.at(sp.item_pad_x + 1.0, sp.item_pad_y + 1.0), lines, 20.0, t)
+}
+
+/// How wide the title of a card `w` wide can be.
+priv fn title_room(w: f32, sp: nf.page.theme.Space) -> f32 { w - 2.0 * sp.item_pad_x - 2.0 - 14.0 - sp.inline }
+
+/// How wide the card of a task is with its title and its chips in one line each.
+pub fn natural(s: nf.page.State, board: nf.page.model.BoardData, at: u64, sp: nf.page.theme.Space) -> f32 {
+    let task = board.tasks[at]
+    let title = nf.page.metrics.width(task.title, 14.0, MEDIUM) + 14.0 + sp.inline
+    let chips: f32 = 0.0
+    for chip in chips_of(s, task, board.stages, sp, sp.column) {
+        let (w, _) = chip_size(chip, sp)
+        chips += w + sp.items
+    }
+    title.max(chips - sp.items) + 2.0 * sp.item_pad_x + 2.0
+}
+
+priv const PULL: f32 = 24.0
+
+priv fn top_height(task: nf.contracts.TaskView) -> f32 { if pull_request(task) is .Some(_) { PULL } else { 20.0 } }
+
 /// Measures the task at `at` for a card `w` wide.
 pub fn plan(s: nf.page.State, board: nf.page.model.BoardData, at: u64, w: f32, sp: nf.page.theme.Space) -> Plan {
     measured(s, board, board.tasks[at], at, w, sp)
@@ -227,15 +254,15 @@ pub fn plan(s: nf.page.State, board: nf.page.model.BoardData, at: u64, w: f32, s
 
 priv fn measured(s: nf.page.State, board: nf.page.model.BoardData, task: nf.contracts.TaskView, at: u64, w: f32, sp: nf.page.theme.Space) -> Plan {
     let room = w - 2.0 * sp.item_pad_x - 2.0
-    let title = nf.page.metrics.wrap(task.title, 14.0, MEDIUM, room - 14.0 - sp.inline, 2u64)
+    let title = nf.page.metrics.wrap(task.title, 14.0, MEDIUM, title_room(w, sp), 2u64)
     let chips = chip_lines(chips_of(s, task, board.stages, sp, room), sp, room)
-    let h = 2.0 + 2.0 * sp.item_pad_y + 20.0 + sp.inline + (TITLE_LINE * title.len().to_f32()).max(20.0) + sp.inline + 16.0
+    let h = 2.0 + 2.0 * sp.item_pad_y + top_height(task) + sp.inline + (TITLE_LINE * title.len().to_f32()).max(20.0) + sp.inline + 16.0
     if !chips.is_empty() {
         h += sp.inline + sp.items * (chips.len() - 1u64).to_f32()
         for line in chips { h += line.h }
     }
     let approval = s.detail.approval_of(task.id)
-    if nf.page.model.awaits_approval(task) { h += sp.inline + sp.control_small + wrong_height(approval.error, sp, room) }
+    if nf.page.model.awaits_approval(task) { h += sp.inline + verdict_height(s, task.id, approval.error, sp, room) }
     let note = note_of(s, task, sp, room)
     if note is .Some(own) {
         h += sp.inline + 16.0 * own.lines.len().to_f32() + 6.0
@@ -243,6 +270,11 @@ priv fn measured(s: nf.page.State, board: nf.page.model.BoardData, task: nf.cont
         h += wrong_height(own.wrong, sp, room)
     }
     Plan { task: at, h, title: move title, chips: move chips, note: move note, approval: move approval }
+}
+
+/// Approve and Reject, or on a board that cannot write the commands that do the same.
+priv fn verdict_height(s: nf.page.State, task: str, error: str, sp: nf.page.theme.Space, room: f32) -> f32 {
+    if s.live { sp.control_small + wrong_height(error, sp, room) } else { nf.page.command.height(nf.view.review_commands(task), room, sp) }
 }
 
 priv fn wrong_height(text: str, sp: nf.page.theme.Space, room: f32) -> f32 {
@@ -374,12 +406,21 @@ priv fn actions(mut v: ui.View<nf.page.Msg>, task: str, waits: bool, t: nf.page.
             let w = nf.page.controls.text_button_width("Approve", sp.control_pad)
             nf.page.controls.pressable(mut v, "approve", "Approve $task", w, h, skin, .Approve("$task"), 0u8) { mut v =>
                 nf.page.controls.gap_w(mut v, "lead", (w - 16.0) / 2.0)
-                nf.page.controls.glyph(mut v, "wait", nf.page.icon.LOADER, 16.0, t.primary_ink)
+                nf.page.marks.spinner(mut v, "wait", 16.0, t.primary_ink, t.primary, t)
             }
         } else {
             nf.page.controls.text_button(mut v, "approve", "Approve $task", "Approve", h, sp.control_pad, t.primary_ink, skin, .Approve("$task"))
         }
         nf.page.controls.text_button(mut v, "reject", "Reject $task", "Reject", h, sp.control_pad + 1.0, t.ink, nf.page.controls.Skin.outline(t, base, t.shape.control_at(h)), .Reject("$task", v.scope_id().child("reject").child("hit")))
+    }
+}
+
+priv fn verdict(mut v: ui.View<nf.page.Msg>, s: nf.page.State, task: str, approval: nf.page.detail.Approval, room: f32, t: nf.page.theme.Theme, base: ui.Color, sp: nf.page.theme.Space) {
+    if s.live {
+        actions(mut v, task, approval.sending, t, base, sp)
+        wrong(mut v, "approve-wrong", approval.error, room, t)
+    } else {
+        nf.page.command.draw(mut v, s, "commands", nf.view.review_commands(task), room, t, base, sp)
     }
 }
 
@@ -406,7 +447,7 @@ priv fn note(mut v: ui.View<nf.page.Msg>, own: Note, t: nf.page.theme.Theme, bas
     let dim = nf.page.theme.over(base, t.ink, 0.5)
     nf.page.controls.pressable(mut v, "again", name, nf.page.controls.text_button_width("Notify again", sp.control_pad + 1.0) + 16.0 + sp.inline, h, skin, .NotifyAgain("${own.id}"), ui.DISABLED) { mut v =>
         nf.page.controls.gap_w(mut v, "lead", sp.control_pad + 1.0)
-        nf.page.controls.glyph(mut v, "wait", nf.page.icon.LOADER, 16.0, dim)
+        nf.page.marks.spinner(mut v, "wait", 16.0, dim, base, t)
         nf.page.controls.gap_w(mut v, "gap", sp.inline)
         nf.page.controls.line(mut v, "text", "Notify again", 14.0, MEDIUM, dim, 20.0)
     }
@@ -418,10 +459,12 @@ priv fn pull_request(task: nf.contracts.TaskView) -> Option<nf.contracts.TaskLin
 }
 
 /// The last control of the card in the node `card`, in the order of the Tab key.
-pub fn last_stop(card: ui.Id, task: nf.contracts.TaskView, p: Plan) -> ui.Id {
+pub fn last_stop(s: nf.page.State, card: ui.Id, task: nf.contracts.TaskView, p: Plan) -> ui.Id {
     let face = card.child("face")
     if p.note is .Some(own) && own.again { return face.child("again").child("hit") }
-    if nf.page.model.awaits_approval(task) { return face.child("actions").child("reject").child("hit") }
+    if nf.page.model.awaits_approval(task) {
+        return if s.live { face.child("actions").child("reject").child("hit") } else { nf.page.command.last_id(face.child("commands"), nf.view.review_commands(task.id).len()) }
+    }
     let last: Option<(u64, u64)> = .None
     for i in 0..p.chips.len() {
         for j in 0..p.chips[i].chips.len() {
@@ -450,12 +493,11 @@ pub fn draw(mut v: ui.View<nf.page.Msg>, s: nf.page.State, board: nf.page.model.
         v.on_input { move event => grid.answer(board, lane, row, event, under) }
         let t = t.scrolling(grid.around(lane).of(v.scope_id()))
         v.col("face", ui.Box { w: .Fill, h: .Fill, gap: sp.inline, style: v.style(ui.Style { pad: ui.Insets { left: sp.item_pad_x + 1.0, right: sp.item_pad_x + 1.0, top: sp.item_pad_y + 1.0, bottom: sp.item_pad_y + 1.0 } }) }) { mut v =>
-            v.row("top", ui.Box { w: .Fill, h: .Fixed(20.0), align: .Center, gap: sp.inline }) { mut v =>
+            v.row("top", ui.Box { w: .Fill, h: .Fixed(top_height(task)), align: .Center, gap: sp.inline }) { mut v =>
                 nf.page.controls.line(mut v, "id", task.id, CAPTION, nf.page.metrics.MONO, t.quiet, 16.0)
                 v.spacer("rest", .Fill, .Fixed(1.0))
                 if pull_request(task) is .Some(link) {
-                    let ink = if link.state is .Some(.Merged) { t.tint(.Success).solid } else { t.quiet }
-                    nf.page.controls.icon_button(mut v, "pull", "Open pull request ${link.label}", nf.page.icon.PULL_REQUEST, 20.0, ink, nf.page.controls.Skin.ghost(t, base, t.shape.control_at(20.0)), .Link("${link.href}"))
+                    nf.page.controls.icon_button(mut v, "pull", "Open pull request ${link.label}", nf.page.icon.PULL_REQUEST, PULL, t.quiet, nf.page.controls.Skin.ghost(t, base, t.shape.control_at(PULL)), .Link("${link.href}"), 0u8, 14.0)
                 }
                 nf.page.agent.avatar(mut v, t, base, match nf.page.model.active_attempt(task) { .Some(at) => .Some(task.attempts[at].clone()), .None => .None })
             }
@@ -485,10 +527,7 @@ pub fn draw(mut v: ui.View<nf.page.Msg>, s: nf.page.State, board: nf.page.model.
                 let count = nf.page.model.attempt_count(task)
                 if count > 0 { nf.page.controls.line(mut v, "attempts", if count == 1 { "1 attempt" } else { "$count attempts" }, CAPTION, REGULAR, t.quiet, 16.0) }
             }
-            if nf.page.model.awaits_approval(task) {
-                actions(mut v, task.id, p.approval.sending, t, base, sp)
-                wrong(mut v, "approve-wrong", p.approval.error, w - 2.0 * sp.item_pad_x - 2.0, t)
-            }
+            if nf.page.model.awaits_approval(task) { verdict(mut v, s, task.id, p.approval, w - 2.0 * sp.item_pad_x - 2.0, t, base, sp) }
             if p.note is .Some(own) {
                 note(mut v, own, t, base, sp)
                 wrong(mut v, "note-wrong", own.wrong, w - 2.0 * sp.item_pad_x - 2.0, t)

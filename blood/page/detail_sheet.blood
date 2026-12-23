@@ -26,8 +26,12 @@ pub enum What {
     Spaced { text: str, kind: nf.page.theme.Type, face: u8, ink: ui.Color, apart: f32 }
     Hidden(str)
     Glyph { mark: str, ink: ui.Color }
+    /// Something on its way, over `base`.
+    Wait { ink: ui.Color, base: ui.Color }
     Avatar(nf.contracts.AttemptView)
     Box { fill: ui.Color, edge: Option<ui.Color>, wide: f32, radius: f32 }
+    /// A ring in dashes.
+    Dashes(ui.Color)
     Bar(Vec<(i64, ui.Color)>)
     Pill { text: str, tint: nf.page.theme.Tint }
     Press(Press)
@@ -204,14 +208,15 @@ pub fn Sheet.button(mut s: Sheet, key: str, x: f32, y: f32, b: Button, t: nf.pag
     let flags = if b.off { ui.DISABLED } else { 0u8 }
     s.add(key, x, y, w, h, .Press(Press { name: "${b.name}", skin, msg: b.msg.clone(), flags, tip: "${b.tip}" }))
     if b.look is .Primary && b.waits {
-        s.glyph("$key-wait", x + (w - MARK) / 2.0, y + (h - MARK) / 2.0, nf.page.icon.LOADER, MARK, ink)
+        s.add("$key-wait", x + (w - MARK) / 2.0, y + (h - MARK) / 2.0, MARK, MARK, .Wait { ink, base: skin.fill })
         return w
     }
     let at = x + b.pad(sp)
-    let mark = if b.waits { nf.page.icon.LOADER } else { "${b.mark}" }
-    if mark == T3 { s.t3("$key-mark", at, y + (h - MARK) / 2.0, t) }
+    let mark = "${b.mark}"
+    if b.waits { s.add("$key-mark", at, y + (h - MARK) / 2.0, MARK, MARK, .Wait { ink, base }) }
+    else if mark == T3 { s.t3("$key-mark", at, y + (h - MARK) / 2.0, t) }
     else if mark != "" { s.glyph("$key-mark", at, y + (h - MARK) / 2.0, mark, MARK, ink) }
-    let lead = if mark == "" { 0.0 } else { MARK + sp.inline }
+    let lead = if mark == "" && !b.waits { 0.0 } else { MARK + sp.inline }
     s.line("$key-text", at + lead, y + (h - TEXT.line) / 2.0, b.text, TEXT, MEDIUM, ink)
     w
 }
@@ -415,11 +420,13 @@ priv fn face(mut v: ui.View<nf.page.Msg>, s: nf.page.State, p: Piece, t: nf.page
         }
         .Hidden(text) => nf.page.controls.hidden(mut v, "text", text),
         .Glyph { mark, ink } => nf.page.controls.glyph(mut v, "mark", mark, p.w, ink),
+        .Wait { ink, base } => nf.page.marks.spinner(mut v, "mark", p.w, ink, base, t),
         .Avatar(attempt) => nf.page.agent.avatar(mut v, t, base, .Some(attempt.clone())),
         .Box { fill, edge, wide, radius } => {
             v.rect("box", ui.Box { w: .Fixed(p.w), h: .Fixed(p.h), style: v.style(ui.Style { bg: .Some(fill), border_w: wide, border: edge, radius }) })
             v.decorative()
         }
+        .Dashes(ink) => nf.page.drawing.dashed_ring(mut v, p.w, 2.0, ink),
         .Bar(parts) => bar(mut v, parts, p.w, p.h, t),
         .Branch => nf.page.changes_line.draw(mut v, s, t, base, p.w),
         .Changes { narrow } => {

@@ -1,13 +1,31 @@
 /// What the window draws: the page, and what a browser would do around it.
 namespace nf.desktop
 
-struct Frame { pictures: Pictures, copying: Copying }
+struct Frame {
+    pictures: Pictures
+    copying: Copying
+    /// The control with the keyboard at the last frame.
+    focus: ui.Id = ui.Id.none()
+}
 
 fn Frame.open() -> Frame { Frame { pictures: Pictures {}, copying: Copying.empty() } }
 
 fn Frame.draw(mut f: Frame, s: nf.page.State, mut v: ui.View<nf.page.Msg>) {
     nf.page.draw(s, mut v)
+    nf.page.ring(mut v, f.focus)
     f.copying.keys(mut v)
     f.copying.draw(mut v, s.dark())
     f.pictures.resolve(mut v)
+}
+
+/// Draws again when the keyboard has gone to another control, for its ring.
+priv fn follow_focus(mut r: ui.app.Runner<Win, nf.page.Msg>, mut f: Frame) needs { ui.WindowHost } {
+    let .Some(at) = r.find_slot(Win {}) else { return }
+    let slot = r.take_slot(at)
+    let .Some(own) = move slot else { return }
+    let focus = own.session.scene.focused()
+    r.restore_slot(at, move own)
+    if focus == f.focus { return }
+    f.focus = focus
+    r.invalidate(Win {})
 }

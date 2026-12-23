@@ -244,8 +244,7 @@ priv fn nothing(mut v: ui.View<nf.page.Msg>, t: nf.page.theme.Theme, base: ui.Co
     let sp = t.space
     let h = none_height(w, sp)
     v.stack("none", ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
-        v.canvas("edge", ui.Size { w, h }) { mut c, _ => nf.page.drawing.dashed_frame(mut c, w, h, t.shape.surface_at(h), t.edge_on(base)) }
-        v.decorative()
+        nf.page.drawing.frame(mut v, w, h, t.shape.surface_at(h), t.edge_on(base))
         v.col("words", ui.Box { w: .Fill, h: .Fill, gap: sp.items, align: .Center, justify: .Center }) { mut v =>
             nf.page.controls.glyph(mut v, "picture", nf.page.icon.GIT_BRANCH, PICTURE, t.quiet)
             nf.page.controls.line(mut v, "title", nf.view.NO_CHANGES_TITLE, TEXT.size, MEDIUM, t.ink, TEXT.line)

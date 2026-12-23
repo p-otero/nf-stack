@@ -216,7 +216,7 @@ priv fn drop(mut v: ui.View<nf.page.Msg>, s: nf.page.State, own: Picker, x: f32,
                 v.describe(ui.EXPANDED, own.name)
                 v.key(.Escape, ui.Mods {}, .Close)
                 let walk = own.walk(v.scope_id(), area.clone(), area.at(s), nf.page.band(mut v, sp), sp)
-                nf.page.scroller.list(mut v, s, area, t, rows) { mut v, i => option(mut v, own, walk, i, w - around, t) }
+                nf.page.scroller.list(mut v, s, area, t, rows) { mut v, i => option(mut v, own, walk, s.typed, i, w - around, t) }
             }
         }
     }
@@ -241,7 +241,14 @@ priv fn Picker.walk(own: Picker, menu: ui.Id, move area: nf.page.scroller.Area, 
     }
 }
 
-priv fn option(mut v: ui.View<nf.page.Msg>, own: Picker, walk: nf.page.rows.Walk, i: u64, w: f32, t: nf.page.theme.Theme) {
+/// Letters go to the option that begins with them; the other keys walk the list.
+priv fn answer(walk: nf.page.rows.Walk, names: Vec<str>, typed: str, at: u64, event: ui.InputEvent) -> ui.Reply<nf.page.Msg> {
+    let .Some(now) = nf.page.typing.heard(typed, event) else { return nf.page.rows.answer(walk, at, event) }
+    let .Some(to) = nf.page.typing.target(names, at, now) else { return .Send(.Typed(move now)) }
+    match walk.land(to) { .Send(own) => .Send(.All([.Typed(move now), own])), _ => .Send(.Typed(move now)) }
+}
+
+priv fn option(mut v: ui.View<nf.page.Msg>, own: Picker, walk: nf.page.rows.Walk, typed: str, i: u64, w: f32, t: nf.page.theme.Theme) {
     let sp = t.space
     let row = own.options[i]
     let h = row.height(sp)
@@ -250,11 +257,12 @@ priv fn option(mut v: ui.View<nf.page.Msg>, own: Picker, walk: nf.page.rows.Walk
     let skin = if row.disabled { nf.page.controls.Skin { fill: t.popover, hover: t.popover, radius: round } } else if picked { nf.page.controls.Skin { fill: t.current(t.popover), hover: t.current(t.popover), edge: .Some(t.current_edge(t.popover)), radius: round } } else { nf.page.controls.Skin.ghost(t, t.popover, round) }
     let at: Option<u64> = .None
     for n in 0..walk.names.len() { if walk.names[n] == "item$i" { at = .Some(n) } }
+    let names = [one.name.clone() for one in own.options if !one.disabled]
     v.stack("item$i", ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
         let name = row.spoken()
         v.button_box("hit", name, .Fill, .Fill, v.style(skin.style()), if row.disabled { .All([]) } else { .Git(row.msg.clone()) })
         v.describe(ui.SELECTABLE | (if picked { ui.SELECTED } else { 0u8 }) | (if row.disabled { ui.DISABLED } else { 0u8 }), "")
-        if at is .Some(n) { v.on_input { move event => nf.page.rows.answer(walk, n, event) } }
+        if at is .Some(n) { v.on_input { move event => answer(walk, names, typed, n, event) } }
         v.row("face", ui.Box { w: .Fill, h: .Fill, align: if row.simple() { .Center } else { .Start } }) { mut v =>
             v.decorative()
             nf.page.controls.gap_w(mut v, "lead", sp.item_pad_x)

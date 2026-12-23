@@ -200,11 +200,10 @@ priv fn show(place: Place, line: Line) needs { Links, Registry, Windows, Zones, 
     choices.give(mut state)
     if option("--scheme") is .Some(name) { state.scheme = scheme_named(name) }
     state.system_dark = windows_dark(theme_key)
+    state.calm = windows_calm()
     state.linear = true
     let live = !(place is .Picture(_))
-    state.inbox.live = live
-    state.telemetry.live = live
-    if !live { state.detail.channel = .None }
+    if !live { state.freeze() }
     state.zone = machine_zone(wall_ms())
     let feed = nf.words.feed.Feed.open(live)
     let look_at: u64 = 0u64
@@ -225,6 +224,8 @@ priv fn show(place: Place, line: Line) needs { Links, Registry, Windows, Zones, 
             look_at = r.now_ns() + THEME_WAIT_MS * 1_000_000u64
             let dark = windows_dark(theme_key)
             if dark != state.system_dark { let _ = r.send(mut state, Win {}, .SystemDark(dark), nf.page.on) }
+            let calm = windows_calm()
+            if calm != state.calm { state.calm = calm; r.invalidate(Win {}) }
             if own_handle == 0u64 { own_handle = own_window(process) }
             feed.see(!minimized(own_handle))
         }
@@ -234,6 +235,7 @@ priv fn show(place: Place, line: Line) needs { Links, Registry, Windows, Zones, 
             pictures_out += 1u64
         }
         f.pictures.wanted.clear()
+        follow_focus(mut r, mut f)
         follow_copying(mut r, state, mut f.copying)
         let now_ms = wall_ms()
         while line.told.try_recv() is .Ok(own) {

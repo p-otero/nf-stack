@@ -84,21 +84,60 @@ priv const SPINNER: f32 = 12.0
 /// Between a card's title and what it says under it.
 priv const NEAR: f32 = 4.0
 
-/// Draws the screen in the `w` by `h` that the bars leave.
-pub fn draw(mut v: ui.View<nf.page.Msg>, s: nf.page.State, board: nf.page.model.BoardData, t: nf.page.theme.Theme, w: f32, h: f32) {
+/// The scroll area of the screen.
+pub const PAGE: str = "telemetry-page"
+
+pub fn body_id(screen: ui.Id) -> ui.Id { screen.child("main").child("down").child("telemetry").child("body") }
+
+/// What the numbers are grouped by now, if there is any.
+priv fn seen(s: nf.page.State, board: nf.page.model.BoardData) -> Option<nf.contracts.TelemetryView> {
+    let .Some(all) = board.telemetry else { return .None }
+    let view = view_of(all, s.telemetry.group)
+    if view.rows.is_empty() { .None } else { .Some(move view) }
+}
+
+/// How far under the start of the page its table is.
+priv fn above_table(s: nf.page.State, view: nf.contracts.TelemetryView, t: nf.page.theme.Theme, room: f32, paired: bool) -> f32 {
+    let sp = t.space
+    let figures = figures_height(nf.view.telemetry_stats(view).len(), sp, room)
+    let tasks = TaskCards.of(s, view, t, room, paired).height(sp)
+    let cache = CacheCard.of(s, view, t, room, paired).h
+    start(sp) + sync_height(s, sp, room) + figures + tasks + cache + days_height(s, view, t, room) + 5.0 * sp.surface_pad
+}
+
+priv fn start(sp: nf.page.theme.Space) -> f32 { sp.surface_pad + sp.control + sp.group }
+
+/// Draws the screen in the box `at` of the window.
+pub fn draw(mut v: ui.View<nf.page.Msg>, s: nf.page.State, board: nf.page.model.BoardData, t: nf.page.theme.Theme, at: ui.Rect) {
+    let sp = t.space
+    let room = at.w - 2.0 * sp.surface_pad
+    let view = seen(s, board)
+    let first = body_id(v.scope_id()).child("sync").child("bar").child("refresh").child("hit")
+    let ends = nf.page.place.Ends { before: nf.page.last_of_bar(), first: if s.telemetry.live { first } else { ui.Id.none() } }
+    let .Some(own) = view else {
+        let whole = nf.page.place.on_page(v, s, "main", PAGE, at, start(sp) + sync_height(s, sp, room) + sp.surface_pad + nothing_height(s, sp, room) + sp.surface_pad)
+        nf.page.place.page(mut v, "main", whole, ends) { mut v => page(mut v, s, t.scrolling(whole), at.w) { mut v, t => nothing(mut v, s, t, room) } }
+        return
+    }
+    let above = above_table(s, own, t, room, v.width() >= PAIRED)
+    let table = nf.page.telemetry_table.ready(s, own, sp, at.x + sp.surface_pad, at.h - 2.0 * sp.surface_pad)
+    let whole = nf.page.place.on_page(v, s, "main", PAGE, at, above + table.table.height(sp, room) + sp.surface_pad)
+    let y = at.y + above - (match whole.page { .Some(axis) => axis.from, .None => 0.0 })
+    let inside = table.table.place(s, whole, sp, room, y)
+    nf.page.place.page(mut v, "main", inside, ends) { mut v =>
+        page(mut v, s, t.scrolling(whole), at.w) { mut v, t => figures_of(mut v, s, own, table, t, t.scrolling(inside), room) }
+    }
+}
+
+priv fn page(mut v: ui.View<nf.page.Msg>, s: nf.page.State, t: nf.page.theme.Theme, w: f32, body: |mut ui.View<nf.page.Msg>, nf.page.theme.Theme| -> ()) {
     let sp = t.space
     let room = w - 2.0 * sp.surface_pad
-    v.scroll("main", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-        let pad = v.style(ui.Style { pad: ui.Insets.all(sp.surface_pad) })
-        v.col("telemetry", ui.Box { w: .Fixed(w), h: .Hug, gap: sp.group, style: pad }) { mut v =>
-            v.row("title", ui.Box { w: .Fill, h: .Fixed(sp.control), align: .Center }) { mut v => nf.page.controls.heading(mut v, "text", nf.page.screen_label(.Telemetry), t) }
-            v.col("body", ui.Box { w: .Fixed(room), h: .Hug, gap: sp.surface_pad }) { mut v =>
-                sync(mut v, s, t, room)
-                match board.telemetry {
-                    .Some(all) => figures_of(mut v, s, all, t, room, h),
-                    .None => nothing(mut v, s, t, room),
-                }
-            }
+    let pad = v.style(ui.Style { pad: ui.Insets.all(sp.surface_pad) })
+    v.col("telemetry", ui.Box { w: .Fixed(w), h: .Hug, gap: sp.group, style: pad }) { mut v =>
+        v.row("title", ui.Box { w: .Fill, h: .Fixed(sp.control), align: .Center }) { mut v => nf.page.controls.heading(mut v, "text", nf.page.screen_label(.Telemetry), t) }
+        v.col("body", ui.Box { w: .Fixed(room), h: .Hug, gap: sp.surface_pad }) { mut v =>
+            sync(mut v, s, t.scrolling(t.place.looking(nf.page.place.FAR, nf.page.place.AHEAD)), room)
+            body(mut v, t)
         }
     }
 }
@@ -123,18 +162,28 @@ priv fn balanced(text: str, room: f32) -> f32 {
     most
 }
 
-priv fn nothing(mut v: ui.View<nf.page.Msg>, s: nf.page.State, t: nf.page.theme.Theme, room: f32) {
-    let sp = t.space
+priv struct Empty { title: nf.page.theme.Type, inner: f32, lines: Vec<nf.page.metrics.Span>, h: f32 }
+
+priv fn Empty.of(s: nf.page.State, sp: nf.page.theme.Space, room: f32) -> Empty {
     let title = if s.density is .Compact { EMPTY_TITLE_COMPACT } else { EMPTY_TITLE }
     let inner = (room - 2.0 * sp.surface_pad - 2.0).min(EMPTY_WIDE)
     let lines = nf.page.metrics.lines(EMPTY, TEXT.size, REGULAR, balanced(EMPTY, inner))
     let h = title.line + sp.items + lines.len().to_f32() * TEXT.line + 2.0 * sp.surface_pad + 2.0
+    Empty { title, inner, lines, h }
+}
+
+priv fn nothing_height(s: nf.page.State, sp: nf.page.theme.Space, room: f32) -> f32 { Empty.of(s, sp, room).h }
+
+priv fn nothing(mut v: ui.View<nf.page.Msg>, s: nf.page.State, t: nf.page.theme.Theme, room: f32) {
+    let sp = t.space
+    let own = Empty.of(s, sp, room)
+    let (title, h) = (own.title, own.h)
     v.stack("empty", ui.Box { w: .Fixed(room), h: .Fixed(h) }) { mut v =>
-        nf.page.telemetry_marks.dashed(mut v, "edge", ui.Size { w: room, h }, t.shape.surface_at(h), t.edge)
+        nf.page.drawing.frame(mut v, room, h, t.shape.surface_at(h), t.edge)
         v.col("words", ui.Box { w: .Fill, h: .Fill, gap: sp.items, align: .Center, justify: .Center }) { mut v =>
             nf.page.controls.line(mut v, "title", "No telemetry yet", title.size, SEMIBOLD, t.ink, title.line)
-            v.col("lines", ui.Box { w: .Fixed(inner), h: .Hug, align: .Center }) { mut v =>
-                for i in 0..lines.len() { nf.page.controls.line(mut v, "line$i", EMPTY[lines[i].from..lines[i].to], TEXT.size, REGULAR, t.quiet, TEXT.line) }
+            v.col("lines", ui.Box { w: .Fixed(own.inner), h: .Hug, align: .Center }) { mut v =>
+                for i in 0..own.lines.len() { nf.page.controls.line(mut v, "line$i", EMPTY[own.lines[i].from..own.lines[i].to], TEXT.size, REGULAR, t.quiet, TEXT.line) }
             }
         }
     }
@@ -143,15 +192,30 @@ priv fn nothing(mut v: ui.View<nf.page.Msg>, s: nf.page.State, t: nf.page.theme.
 priv const FAILED: str = "The telemetry sync failed"
 priv const LAST: str = "Last synced "
 
-/// When the telemetry last synced, why it did not, and the button that does it.
-priv fn sync(mut v: ui.View<nf.page.Msg>, s: nf.page.State, t: nf.page.theme.Theme, room: f32) {
-    let sp = t.space
+/// What the page says of the sync, measured: `broken` puts the button under the words, which are `words` by `tall`.
+priv struct Sync { own: nf.view.SyncText, broken: bool, words: f32, tall: f32 }
+
+priv fn Sync.of(s: nf.page.State, sp: nf.page.theme.Space, room: f32) -> Sync {
     let own = nf.view.sync_text(sync_of(s), s.telemetry.pending, s.telemetry.failure, s.now_ms)
     let button = if s.telemetry.live { refresh_width(sp) } else { 0.0 }
     let first = nf.page.metrics.width(own.text, TEXT.size, REGULAR) + (if own.busy { SPINNER + sp.inline } else { 0.0 })
     let broken = s.telemetry.live && first + sp.inline + button > room
     let words = if broken { room } else { room - button - sp.inline }
     let tall = nf.page.prose.height(own.text, TEXT, REGULAR, words)
+    Sync { own, broken, words, tall }
+}
+
+priv fn sync_height(s: nf.page.State, sp: nf.page.theme.Space, room: f32) -> f32 {
+    let all = Sync.of(s, sp, room)
+    let bar = if !s.telemetry.live { all.tall } else if all.broken { all.tall + sp.inline + sp.control_small } else { sp.control_small.max(all.tall) }
+    bar + (if all.own.error is .Some(why) { sp.group + failed_height(why, sp, room) } else { 0.0 })
+}
+
+/// When the telemetry last synced, why it did not, and the button that does it.
+priv fn sync(mut v: ui.View<nf.page.Msg>, s: nf.page.State, t: nf.page.theme.Theme, room: f32) {
+    let sp = t.space
+    let all = Sync.of(s, sp, room)
+    let (own, broken, words, tall) = (all.own.clone(), all.broken, all.words, all.tall)
     v.col("sync", ui.Box { w: .Fixed(room), h: .Hug, gap: sp.group }) { mut v =>
         if broken {
             v.col("bar", ui.Box { w: .Fill, h: .Hug, gap: sp.inline }) { mut v =>
@@ -171,7 +235,7 @@ priv fn sync(mut v: ui.View<nf.page.Msg>, s: nf.page.State, t: nf.page.theme.The
 priv fn state(mut v: ui.View<nf.page.Msg>, own: nf.view.SyncText, t: nf.page.theme.Theme, w: f32, tall: f32) {
     v.row("state", ui.Box { w: .Hug, h: .Fixed(tall), align: .Center }) { mut v =>
         if own.busy {
-            nf.page.telemetry_marks.spinner(mut v, "spinner", SPINNER, t.quiet, t.page)
+            nf.page.marks.spinner(mut v, "spinner", SPINNER, t.quiet, t.page, t)
             nf.page.controls.hidden(mut v, "spinning", "Syncing telemetry")
             nf.page.controls.gap_w(mut v, "gap", t.space.inline)
         }
@@ -198,16 +262,20 @@ priv fn refresh_button(mut v: ui.View<nf.page.Msg>, busy: bool, t: nf.page.theme
     let skin = nf.page.controls.Skin.outline(t, t.page, t.shape.control_at(sp.control_small))
     nf.page.controls.pressable(mut v, "refresh", "Refresh telemetry", refresh_width(sp), sp.control_small, skin, .Telemetry(.Refresh), 0u8) { mut v =>
         nf.page.controls.gap_w(mut v, "lead", small_pad(sp) + 1.0)
-        if busy { nf.page.telemetry_marks.spinner(mut v, "icon", ICON, t.quiet, t.page) } else { nf.page.controls.glyph(mut v, "icon", nf.page.icon.REFRESH, ICON, t.quiet) }
+        if busy { nf.page.marks.spinner(mut v, "icon", ICON, t.quiet, t.page, t) } else { nf.page.controls.glyph(mut v, "icon", nf.page.icon.REFRESH, ICON, t.quiet) }
         nf.page.controls.gap_w(mut v, "gap", sp.inline)
         nf.page.controls.line(mut v, "text", REFRESH, TEXT.size, MEDIUM, t.quiet, TEXT.line)
     }
 }
 
+priv fn failed_height(why: str, sp: nf.page.theme.Space, room: f32) -> f32 {
+    TEXT.line + sp.inline + nf.page.prose.height(why, TEXT, REGULAR, room - 2.0 * sp.surface_pad - 2.0) + 2.0 * sp.surface_pad + 2.0
+}
+
 priv fn failed(mut v: ui.View<nf.page.Msg>, why: str, t: nf.page.theme.Theme, room: f32) {
     let sp = t.space
     let inner = room - 2.0 * sp.surface_pad - 2.0
-    let h = TEXT.line + sp.inline + nf.page.prose.height(why, TEXT, REGULAR, inner) + 2.0 * sp.surface_pad + 2.0
+    let h = failed_height(why, sp, room)
     let tint = t.tint(.Destructive)
     let style = v.style(ui.Style {
         bg: .Some(t.page), border_w: 1.0, border: .Some(tint.edge), radius: t.shape.surface_at(h), pad: ui.Insets.all(sp.surface_pad + 1.0)
@@ -234,18 +302,20 @@ priv fn entity_of(group: Grouping) -> str {
     }
 }
 
-priv fn figures_of(mut v: ui.View<nf.page.Msg>, s: nf.page.State, all: nf.view.BoardTelemetry, t: nf.page.theme.Theme, room: f32, h: f32) {
-    let view = view_of(all, s.telemetry.group)
-    if view.rows.is_empty() { nothing(mut v, s, t, room); return }
+priv fn days_height(s: nf.page.State, view: nf.contracts.TelemetryView, t: nf.page.theme.Theme, room: f32) -> f32 {
+    card_height(DAYS, 0.0, nf.page.telemetry_charts.days_height(s, view, inside(room, t), t.space), room, t)
+}
+
+/// `last` is the theme of the table, which is in an area of its own when it is long or wide.
+priv fn figures_of(mut v: ui.View<nf.page.Msg>, s: nf.page.State, view: nf.contracts.TelemetryView, table: nf.page.telemetry_table.Ready, t: nf.page.theme.Theme, last: nf.page.theme.Theme, room: f32) {
     figures(mut v, nf.view.telemetry_stats(view), t, room)
     task_charts(mut v, s, view, t, room)
     cache_card(mut v, s, view, t, room)
-    let days_h = nf.page.telemetry_charts.days_height(s, view, inside(room, t), t.space)
-    let days = open_card(mut v, "days", "Cost per day", DAYS, room, card_height(DAYS, 0.0, days_h, room, t), t)
+    let days = open_card(mut v, "days", "Cost per day", DAYS, room, days_height(s, view, t, room), t)
     nf.page.controls.gap_h(mut v, "apart", t.space.group)
     nf.page.telemetry_charts.days(mut v, s, view, chart_room(room, t), t)
     v.end(move days)
-    nf.page.telemetry_table.draw(mut v, s, view, t, room, h - 2.0 * t.space.surface_pad)
+    nf.page.telemetry_table.draw(mut v, s, table, last, room)
 }
 
 /// A figure's value: a number is large, words are not.
@@ -255,10 +325,18 @@ priv fn figure_height(sp: nf.page.theme.Space) -> f32 {
     TEXT.line + sp.display.size.max(sp.title.line) + SMALL.line + 2.0 * sp.inline + 2.0 * sp.surface_pad + 2.0
 }
 
+priv fn figures_across(count: u64, sp: nf.page.theme.Space, room: f32) -> u64 {
+    std.num.max(std.num.min(((room + sp.section) / (FIGURE + sp.section)).floor().to_u64(), count), 1u64)
+}
+
+priv fn figures_height(count: u64, sp: nf.page.theme.Space, room: f32) -> f32 {
+    let across = figures_across(count, sp, room)
+    ((count + across - 1u64) / across).to_f32() * (figure_height(sp) + sp.section) - sp.section
+}
+
 priv fn figures(mut v: ui.View<nf.page.Msg>, all: Vec<nf.view.StatCard>, t: nf.page.theme.Theme, room: f32) {
     let sp = t.space
-    let across = ((room + sp.section) / (FIGURE + sp.section)).floor().to_u64()
-    across = std.num.max(std.num.min(across, all.len()), 1u64)
+    let across = figures_across(all.len(), sp, room)
     v.col("figures", ui.Box { w: .Fixed(room), h: .Hug, gap: sp.section }) { mut v =>
         for line in 0..(all.len() + across - 1u64) / across {
             let from = line * across
@@ -337,9 +415,11 @@ priv fn group_switch(mut v: ui.View<nf.page.Msg>, group: Grouping, t: nf.page.th
     switch_of(mut v, "Group by ${entity_of(group)}", options, t)
 }
 
-priv fn task_charts(mut v: ui.View<nf.page.Msg>, s: nf.page.State, view: nf.contracts.TelemetryView, t: nf.page.theme.Theme, room: f32) {
+/// The two cards of the tasks measured, side by side when the window is wide.
+priv struct TaskCards { paired: bool, w: f32, about: str, versus: str, first: f32, second: f32 }
+
+priv fn TaskCards.of(s: nf.page.State, view: nf.contracts.TelemetryView, t: nf.page.theme.Theme, room: f32, paired: bool) -> TaskCards {
     let sp = t.space
-    let paired = v.width() >= PAIRED
     let w = if paired { (room - sp.surface_pad) / 2.0 } else { room }
     let entity = entity_of(s.telemetry.group)
     let inner = inside(w, t)
@@ -348,15 +428,25 @@ priv fn task_charts(mut v: ui.View<nf.page.Msg>, s: nf.page.State, view: nf.cont
     let versus = "Known cost per accepted task against the first-pass rate per $entity; a point is sized by its task count."
     let first = card_height(about, 0.0, switch_h + nf.page.telemetry_charts.cost_height(view, inner), w, t)
     let second = card_height(versus, 0.0, switch_h + nf.page.telemetry_charts.points_height(view, inner, sp), w, t)
+    TaskCards { paired, w, about, versus, first, second }
+}
+
+priv fn TaskCards.height(c: TaskCards, sp: nf.page.theme.Space) -> f32 { if c.paired { c.first.max(c.second) } else { c.first + sp.surface_pad + c.second } }
+
+priv fn task_charts(mut v: ui.View<nf.page.Msg>, s: nf.page.State, view: nf.contracts.TelemetryView, t: nf.page.theme.Theme, room: f32) {
+    let sp = t.space
+    let all = TaskCards.of(s, view, t, room, v.width() >= PAIRED)
+    let (paired, w, first, second) = (all.paired, all.w, all.first, all.second)
+    let entity = entity_of(s.telemetry.group)
     let own = chart_room(w, t)
     let box = ui.Box { w: .Fixed(room), h: .Hug, gap: sp.surface_pad }
     let both = if paired { v.open_row("tasks", box) } else { v.open_col("tasks", box) }
-    let cost = open_card(mut v, "cost", "Cost to acceptance", about, w, if paired { first.max(second) } else { first }, t)
+    let cost = open_card(mut v, "cost", "Cost to acceptance", all.about, w, if paired { first.max(second) } else { first }, t)
     nf.page.controls.gap_h(mut v, "apart", sp.group)
     group_switch(mut v, s.telemetry.group, t)
     nf.page.telemetry_charts.cost(mut v, s, view, entity, own, t)
     v.end(move cost)
-    let points = open_card(mut v, "points", "Cost vs first pass", versus, w, if paired { first.max(second) } else { second }, t)
+    let points = open_card(mut v, "points", "Cost vs first pass", all.versus, w, if paired { first.max(second) } else { second }, t)
     nf.page.controls.gap_h(mut v, "apart", sp.group)
     group_switch(mut v, s.telemetry.group, t)
     nf.page.telemetry_charts.points(mut v, s, view, entity, own, t)
@@ -384,17 +474,27 @@ priv fn saved_row(mut v: ui.View<nf.page.Msg>, saved: str, note: Option<str>, br
     v.end(move own)
 }
 
-priv fn cache_card(mut v: ui.View<nf.page.Msg>, s: nf.page.State, view: nf.contracts.TelemetryView, t: nf.page.theme.Theme, room: f32) {
+/// The card of the cache measured: its halves are `w` wide and what was saved takes `extra`.
+priv struct CacheCard { w: f32, extra: f32, h: f32 }
+
+priv fn CacheCard.of(s: nf.page.State, view: nf.contracts.TelemetryView, t: nf.page.theme.Theme, room: f32, paired: bool) -> CacheCard {
     let sp = t.space
-    let paired = v.width() >= PAIRED
     let inner = inside(room, t)
     let w = if paired { (inner - sp.group) / 2.0 } else { inner }
     let (saved, note) = nf.view.cache_savings(view)
     let extra = saved_height(saved, note, inner, sp)
     let left = sp.control + sp.items + nf.page.telemetry_charts.cache_height(view, s.telemetry.cache, w)
     let right = nf.page.telemetry_charts.contexts_height(view, w, sp)
-    let h = card_height(CACHED, extra, if paired { left.max(right) } else { left + sp.group + right }, room, t)
-    let own = open_card(mut v, "cache", "Cache and thread reuse", CACHED, room, h, t)
+    CacheCard { w, extra, h: card_height(CACHED, extra, if paired { left.max(right) } else { left + sp.group + right }, room, t) }
+}
+
+priv fn cache_card(mut v: ui.View<nf.page.Msg>, s: nf.page.State, view: nf.contracts.TelemetryView, t: nf.page.theme.Theme, room: f32) {
+    let sp = t.space
+    let paired = v.width() >= PAIRED
+    let (saved, note) = nf.view.cache_savings(view)
+    let all = CacheCard.of(s, view, t, room, paired)
+    let (w, extra) = (all.w, all.extra)
+    let own = open_card(mut v, "cache", "Cache and thread reuse", CACHED, room, all.h, t)
     nf.page.controls.gap_h(mut v, "before", sp.inline)
     saved_row(mut v, saved, note, extra > nf.page.telemetry_marks.TAG, t)
     nf.page.controls.gap_h(mut v, "apart", sp.group)

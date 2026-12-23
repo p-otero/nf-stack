@@ -224,11 +224,12 @@ pub fn page_with(mut v: ui.View<nf.page.Msg>, key: str, whole: Place, areas: Vec
         }
         moved(mut v, whole.page, own.h) { mut v => body(mut v) }
     }
-    v.on_input { move event =>
-        if event.kind is .Focus {
-            ends.pass(event, [Shift { name: own.name, down: true, to: if event.mods.shift { own.from } else { 0.0 } }])
-        } else {
-            whole.beside(pointed(areas, whole.near, event)).answer(event, false)
-        }
-    }
+    v.on_input { move event => whole.beside(pointed(areas, whole.near, event)).bare(ends, event) }
+}
+
+/// What the page's own node does with an event: it is what the pointer is over where there is no control.
+pub fn Place.bare(p: Place, ends: Ends, event: ui.InputEvent) -> ui.Reply<nf.page.Msg> {
+    if !(event.kind is .Focus) { return p.answer(event, false) }
+    let .Some(own) = p.page else { return .Pass }
+    ends.pass(event, [Shift { name: own.name, down: true, to: if event.mods.shift { own.from } else { 0.0 } }])
 }

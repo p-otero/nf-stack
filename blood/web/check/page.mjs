@@ -1,4 +1,5 @@
 // node blood/web/check/page.mjs FOLDER [--browser chrome|edge] [--only WORD] [--shots FOLDER] : tries the built page as a person would.
+import { boardServer } from "./board-server.mjs"
 import { serve, sleep } from "./browser.mjs"
 import { assert, box, option, press, runCases, same, seen } from "./person.mjs"
 
@@ -30,11 +31,12 @@ const CASES = {
   "select over cards and copy": async (open, shot) => {
     const page = await open()
     await select(page, "TDW-010", "bounded")
-    const text = "TDW-010\nMessage templates in three languages\nimplementation 0/2\nUpdated yesterday\nTDW-011\nExport bookings as CSV\nbounded"
-    same(await copy(page), text, "copied text")
+    const text = "TDW-010\nMessage templates in three languages\nimplementation 0/2\nUpdated some time ago\nTDW-011\nExport bookings as CSV\nbounded"
+    const copied = async () => (await copy(page)).replace(/Updated .*/, "Updated some time ago")
+    same(await copied(), text, "copied text")
     await shot(page, "selected-cards")
     await page.settle(300)
-    same(await copy(page), text, "the selection stays")
+    same(await copied(), text, "the selection stays")
     const at = await box(page, "Export bookings")
     await page.mouse("mousePressed", at.x, at.y, { button: "right" })
     assert(await page.evaluate("getSelection().toString().length > 0"), "a right click keeps the selection")
@@ -66,6 +68,35 @@ const CASES = {
     assert(at.top > 0 && at.bottom < 600 && at.right <= 1440, "the page scrolls to it", at)
     assert((await top(page)) > 0 && (await page.evaluate("[...document.querySelectorAll('.area')].some(a => a.scrollLeft > 64)")), "the app scrolled both ways")
     await shot(page, "scrolled-to")
+  },
+  "find a card that is not drawn": async (open) => {
+    const page = await open({ height: 480 })
+    const [ids, away] = await page.evaluate(`(() => {
+      const ids = wordsOf().map(node => node.textContent).filter(text => /^[A-Z]+-\\d+$/.test(text))
+      return [ids, ids.filter(id => !document.querySelector('[aria-label^="Open ' + id + ' "]'))]
+    })()`)
+    same(new Set(ids).size, ids.length, "each card is found once")
+    assert(away.length > 0, "some cards are not drawn", ids)
+    const wanted = away.at(-1)
+    await page.evaluate(`wordsOf().find(node => node.textContent === '${wanted}').scrollIntoView({ block: 'center', inline: 'center' })`)
+    await page.settle(400)
+    const card = await page.evaluate(`document.querySelector('[aria-label^="Open ${wanted} "]')?.getBoundingClientRect().toJSON()`)
+    assert(card && card.top < 480 && card.bottom > 0 && card.left < 1440, "it is drawn where the browser goes", { wanted, card })
+  },
+  "an empty field says the same on paper": async (open) => {
+    const page = await open()
+    await page.evaluate(`window.paperOf = () => {
+      const field = document.querySelector('#access input:placeholder-shown'), paper = document.getElementById('labels')
+      const box = field.getBoundingClientRect(), scale = paper.width / paper.getBoundingClientRect().width
+      return paper.getContext('2d').getImageData(box.left * scale, box.top * scale, box.width * scale, box.height * scale).data
+    }; window.blank = paperOf()`)
+    const changed = () => page.evaluate("(() => { const now = paperOf(); return blank.filter((own, i) => Math.abs(own - now[i]) > 40).length })()")
+    await page.evaluate("dispatchEvent(new Event('beforeprint'))")
+    const inked = await changed()
+    assert(inked > 100, "the words of the field are on the canvas", inked)
+    await page.evaluate("dispatchEvent(new Event('afterprint'))")
+    await page.settle(300)
+    same(await changed(), 0, "and leave it afterwards")
   },
   "press, drag and scroll the app": async (open) => {
     const page = await open()
@@ -221,6 +252,37 @@ const CASES = {
     assert((await page.evaluate("visualViewport.scale")) > 1.5, "a pinch zooms")
     await shot(page, "pinch")
   },
+  "the picture of a board only shows and copies": async (open, shot) => {
+    const files = await serve(process.argv[2])
+    const page = await open({ at: files.url, query: "" })
+    assert(await seen(page, "Snapshot"), "it says when it was made")
+    const names = await page.evaluate("[...document.querySelectorAll('#access button')].map(own => own.ariaLabel)")
+    same(names.filter((name) => /^(Git|Project|Approve|Reject)/.test(name)), [], "what needs a server")
+    assert(names.some((name) => name.startsWith("Copy nf task accept TDW-005")), "the commands to copy", names)
+    await shot(page, "picture")
+    files.close()
+  },
+  "a finger beside a small control presses it": async (open) => {
+    const page = await open({ width: 390, height: 844, scale: 2, touch: true })
+    const tap = async (x, y) => {
+      await page.touch("touchStart", [[x, y]])
+      await page.touch("touchEnd", [])
+      await page.settle(300)
+    }
+    const control = (name) => page.evaluate(`(() => { const own = document.querySelector('[aria-label=${JSON.stringify(name)}]')?.getBoundingClientRect(); return own && { left: own.left, top: own.top, right: own.right, bottom: own.bottom, x: (own.left + own.right) / 2, y: (own.top + own.bottom) / 2 } })()`)
+    const menu = await control("Appearance")
+    assert(menu.bottom - menu.top < 44, "the button is small for a finger", menu)
+    await tap(menu.x, menu.bottom + 3)
+    assert(await seen(page, "Dark"), "a tap under the button opens its menu")
+    await page.key("Escape", { vk: 27 })
+    await page.settle(300)
+    await tap(menu.x, menu.bottom + 30)
+    assert(!(await seen(page, "Dark")), "and one far from it does not")
+    const drawer = await control("Open navigation")
+    await tap(drawer.x, drawer.y)
+    const [row] = await page.evaluate("[...document.querySelectorAll('#access-overlay [aria-label^=Tasks]')].map(own => own.getBoundingClientRect().height)")
+    same(row, 44, "the height of a row of the drawer")
+  },
   "nothing stops a long press": async (open) => {
     const page = await open({ width: 390, height: 844, scale: 2, touch: true })
     await page.evaluate("window.stopped = []; for (const type of ['pointerdown', 'touchstart', 'selectstart', 'contextmenu']) window.addEventListener(type, e => { if (e.defaultPrevented) stopped.push(type) })")
@@ -297,5 +359,7 @@ const CASES = {
   },
 }
 
-const server = await serve(process.argv[2])
-await runCases(CASES, () => ({ url: server.url }))
+await runCases(CASES, async () => {
+  const server = await boardServer(process.argv[2])
+  return { url: server.url, close: () => server.stop() }
+})

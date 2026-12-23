@@ -75,8 +75,14 @@ priv fn ordered(s: nf.page.State, view: nf.contracts.TelemetryView) -> Vec<nf.vi
 /// The widest a cell asks for, as in the React board.
 priv const MOST: f32 = 320.0
 
-pub fn draw(mut v: ui.View<nf.page.Msg>, s: nf.page.State, view: nf.contracts.TelemetryView, t: nf.page.theme.Theme, room: f32, tall: f32) {
-    let sp = t.space
+/// The table measured, with what its rows say.
+pub struct Ready {
+    pub table: nf.page.table.Table
+    rows: Vec<nf.view.TelemetryTableRow>
+}
+
+/// `x` is where the table starts in the window and `tall` the most it can take.
+pub fn ready(s: nf.page.State, view: nf.contracts.TelemetryView, sp: nf.page.theme.Space, x: f32, tall: f32) -> Ready {
     let rows = ordered(s, view)
     let columns: Vec<nf.page.table.Column> = []
     for (column, id) in COLUMNS {
@@ -85,11 +91,15 @@ pub fn draw(mut v: ui.View<nf.page.Msg>, s: nf.page.State, view: nf.contracts.Te
         columns.push(nf.page.table.Column { id: "$id", title: column.title(), natural: (natural + 0.5).min(MOST - 2.0 * sp.item_pad_x), end: !(column is .Entity), sorts: true })
     }
     let own = nf.page.table.Table {
-        name: NAME, label: "Telemetry per entity", columns, rows: [nf.page.table.Row { id: row.key.clone(), name: row.label.clone(), msg: .All([]) } for row in rows]
+        name: NAME, label: "Telemetry per entity", columns, rows: [nf.page.table.Row { id: row.key.clone(), name: row.label.clone() } for row in rows]
         row: nf.page.table.row_height(sp, nf.page.telemetry_marks.TAG), empty: "", sort: first_sort()
-        loud: true, tips: [[hint(row, column) for (column, _) in COLUMNS] for row in rows]
+        loud: true, tips: [[hint(row, column) for (column, _) in COLUMNS] for row in rows], x, tall
     }
-    nf.page.table.draw(mut v, s, own, t, sp, room, tall) { mut v, i, j, w => cell(mut v, rows[i], COLUMNS[j].0, t, w) }
+    Ready { table: move own, rows }
+}
+
+pub fn draw(mut v: ui.View<nf.page.Msg>, s: nf.page.State, own: Ready, t: nf.page.theme.Theme, room: f32) {
+    nf.page.table.draw(mut v, s, own.table, t, t.space, room, own.table.tall) { mut v, i, j, w => cell(mut v, own.rows[i], COLUMNS[j].0, t, w) }
 }
 
 priv fn text(mut v: ui.View<nf.page.Msg>, own: str, ink: ui.Color) { nf.page.controls.line(mut v, "text", own, TEXT.size, REGULAR, ink, TEXT.line) }

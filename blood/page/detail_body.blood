@@ -90,7 +90,7 @@ priv fn notice(mut out: nf.page.detail_sheet.Sheet, s: nf.page.State, task: str,
     if wrong != "" { sizes.push((nf.page.metrics.width(wrong, TEXT.size, REGULAR).min(at.w), nf.page.prose.height(wrong, TEXT, REGULAR, at.w))) }
     let places = nf.page.detail_sheet.flow(sizes, at.w, sp.inline, sp.inline, true)
     let (x, y) = places.at[0]
-    if lead > 0.0 { out.glyph("notice-wait", at.x + x, at.y + y + 2.0, nf.page.icon.LOADER, MARK, ink) }
+    if lead > 0.0 { out.add("notice-wait", at.x + x, at.y + y + 2.0, MARK, MARK, .Wait { ink, base }) }
     let _ = out.text("notice", nf.page.detail_sheet.Slot { x: at.x + x + lead, y: at.y + y, w: room }, text, TEXT, REGULAR, ink)
     if offered { let _ = out.button("again", at.x + places.at[1].0, at.y + places.at[1].1, again, t, base) }
     if wrong != "" {
@@ -188,7 +188,7 @@ priv fn usage(mut out: nf.page.detail_sheet.Sheet, task: nf.contracts.TaskView, 
         let x = at.x + (i % 2u64).to_f32() * (w + sp.group)
         let y = at.y + (i / 2u64).to_f32() * (h + sp.inline)
         let _ = out.line("usage$i", x, y + (h - SMALL.line) / 2.0, rows[i].label, SMALL, REGULAR, t.quiet)
-        amount(mut out, "usage$i-value", x + w, y + sp.inline, rows[i].value, TEXT, MEDIUM, t.ink)
+        amount(mut out, "usage$i-value", x + w, y + sp.inline, rows[i].value, TEXT, MEDIUM, t)
         out.rule("usage$i-edge", x, y + h - 1.0, w, 1.0, nf.page.theme.over(base, t.edge_on(base), 0.6))
     }
     let lines = (rows.len() + 1u64) / 2u64
@@ -196,7 +196,8 @@ priv fn usage(mut out: nf.page.detail_sheet.Sheet, task: nf.contracts.TaskView, 
 }
 
 /// An amount that ends at `right`.
-pub fn amount(mut out: nf.page.detail_sheet.Sheet, key: str, right: f32, y: f32, own: nf.view.QuantityText, kind: nf.page.theme.Type, face: u8, ink: ui.Color) {
+pub fn amount(mut out: nf.page.detail_sheet.Sheet, key: str, right: f32, y: f32, own: nf.view.QuantityText, kind: nf.page.theme.Type, face: u8, t: nf.page.theme.Theme) {
+    let ink = if own.quality is .Unknown { t.quiet } else { t.ink }
     let _ = out.line(key, right - nf.page.metrics.width(own.text, kind.size, face), y, own.text, kind, face, ink)
     if own.spoken != own.text { out.hidden("$key-spoken", right, y, own.spoken) }
 }

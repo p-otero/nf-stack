@@ -97,7 +97,7 @@ pub fn ready(s: nf.page.State, board: nf.page.model.BoardData, shown: Vec<u64>, 
     let rows: Vec<nf.page.table.Row> = []
     for at in order {
         let id = board.tasks[at].id.clone()
-        rows.push(nf.page.table.Row { name: "Open $id ${board.tasks[at].title}", msg: .Task("$id"), id })
+        rows.push(nf.page.table.Row { name: "Open $id ${board.tasks[at].title}", msg: .Some(.Task("$id")), id })
     }
     Ready {
         table: nf.page.table.Table {
