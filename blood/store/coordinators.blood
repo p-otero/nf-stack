@@ -103,8 +103,9 @@ pub fn select_coordinator_repairs(scope: Scope) -> Vec<CoordinatorRepairRow> nee
 pub fn select_coordinator_worker_costs(scope: Scope) -> Vec<CoordinatorWorkerCostRow> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
     rows<CoordinatorWorkerCostRow>(sql"SELECT a.coordinator_model AS coordinator, t.profile AS profile,
             e.cost_usd AS cost_usd, e.cost_quality AS cost_quality, e.price_source AS price_source
-        FROM usage_events e
-        JOIN attempts a ON a.id = COALESCE(e.attempt_id, e.parent_attempt_id)
+        FROM (SELECT COALESCE(attempt_id, parent_attempt_id) AS owner, cost_usd, cost_quality, price_source
+            FROM usage_events WHERE COALESCE(attempt_id, parent_attempt_id) IS NOT NULL) e
+        JOIN attempts a ON a.id = e.owner
         JOIN tasks t ON t.id = a.task_id ${scoped(scope, [sql"t.status = 'done'"])}")?
 }
 
