@@ -115,6 +115,10 @@ Comprobado con `blood 0.0.19` en Windows:
 - Un servicio `shareable` no puede necesitar otro que no lo sea.
 - Un fallo no sale de un `with_mutex`: devuelve un `Result` y falla fuera.
 - Un `Option<Option<T>>` con JSON derivado lee `null` como ausente.
+- `std.path.join_in` pierde la primera carpeta si la segunda parte empieza por barra.
+- No hay patrones de lista en un `let`: usa una tupla.
+- `http.DnsLookup` solo se puede dar en `main` o en un test.
+- Dos `blood test` a la vez en la misma carpeta se cancelan entre sí: pasa todo en una sola ejecución.
 - Compilar encima de un `.exe` que está en marcha falla con `errno 13`.
 - Un trait de un paquete no se puede implementar para un tipo de otro: usa un envoltorio.
 - `scope` es palabra reservada.

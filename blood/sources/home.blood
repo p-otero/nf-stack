@@ -1,6 +1,7 @@
 namespace nf.sources
 
-priv fn child(dir: str, name: str) -> str { std.path.join_in(std.path.host_flavor(), dir, name) }
+/// `path.join(dir, name)` of Node.
+priv fn child(dir: str, name: str) -> str { std.path.normalize_in(std.path.host_flavor(), std.path.join_in(std.path.host_flavor(), dir, name)) }
 
 priv fn set_or(name: str, fallback: Vec<str>) -> str needs { std.sys.Env } {
     let given = std.sys.Env.var(name) ?? ""
