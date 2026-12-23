@@ -1,0 +1,374 @@
+namespace nf.usage
+
+/// An `orchestrator_capabilities` payload, and the environment it describes.
+@derive(Eq, Show)
+pub struct CatalogPayload {
+    pub environment: str,
+    /// Where the text comes from, for the errors that name it.
+    pub source: str,
+    pub text: str,
+}
+
+/// Fold one payload into the environment's cached catalog.
+priv fn merge_payload(payload: CatalogPayload) -> nf.contracts.Catalog needs { nf.store.Store } fails { nf.contracts.NfError } {
+    let incoming = nf.sources.decode_capabilities(payload.text, payload.source)?
+    let previous = nf.store.load_catalog(payload.environment)?
+    let checked_at = now_iso()
+    let catalog = nf.domain.merge_catalog(previous, payload.environment, incoming, checked_at)
+    nf.store.save_catalog(catalog, checked_at)?
+    catalog
+}
+
+@derive(std.Json, Eq, Show)
+pub struct PolicyCheck {
+    pub environment: str,
+    pub checked_at: str,
+    pub providers: i64,
+    pub models: i64,
+    pub environments: Vec<str>,
+    pub drift: nf.domain.PolicyDrift,
+}
+
+/// Merge one `orchestrator_capabilities` result into the environment's cached catalog, then
+/// compare the machine policy against every cached environment.
+pub fn check_policy(home: str, payload: CatalogPayload) -> PolicyCheck needs { nf.store.Store, std.sys.Fs } fails { nf.contracts.NfError } {
+    let policy = nf.sources.load_policy(home)?
+    let catalog = merge_payload(payload)?
+    let models: i64 = 0
+    for provider in catalog.providers { models += provider.models.len().to_i64() }
+    let catalogs = nf.store.load_catalogs()?
+    PolicyCheck {
+        environment: payload.environment.clone(),
+        checked_at: catalog.checked_at.clone(),
+        providers: catalog.providers.len().to_i64(),
+        models,
+        environments: [it.environment_id.clone() for it in catalogs],
+        drift: nf.domain.policy_drift(policy, catalogs, nf.contracts.LOCAL_ENVIRONMENT),
+    }
+}
+
+@derive(std.Json, Eq, Copy, Show)
+pub enum CatalogState {
+    @std.Json(rename: "ok") Ok,
+    @std.Json(rename: "stale") Stale,
+    @std.Json(rename: "never") Never,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct PolicyStatus {
+    pub state: CatalogState,
+    pub environment: str,
+    pub checked_at: Option<str>,
+    pub age_ms: Option<i64>,
+    pub stale_after_ms: i64,
+    pub environments: Vec<str>,
+    pub drift: nf.domain.PolicyDrift,
+}
+
+/// Whether the local catalog is fresh, and the policy routes it lacks.
+pub fn policy_status(home: str) -> PolicyStatus needs { sql.Db, nf.sqlite.Info, std.sys.Fs, std.sys.Clock } fails { nf.contracts.NfError } {
+    let policy = nf.sources.load_policy(home)?
+    let catalogs = nf.store.load_catalogs()?
+    let now_ms = wall_ms()
+    let status = PolicyStatus {
+        state: .Never,
+        environment: nf.contracts.LOCAL_ENVIRONMENT,
+        checked_at: .None,
+        age_ms: .None,
+        stale_after_ms: nf.domain.STALE_AFTER_MS,
+        environments: [it.environment_id.clone() for it in catalogs],
+        drift: nf.domain.policy_drift(policy, catalogs, nf.contracts.LOCAL_ENVIRONMENT),
+    }
+    for catalog in catalogs {
+        if catalog.environment_id != nf.contracts.LOCAL_ENVIRONMENT { continue }
+        status.state = if nf.domain.is_stale(catalog.checked_at, now_ms) { .Stale } else { .Ok }
+        status.checked_at = .Some(catalog.checked_at.clone())
+        status.age_ms = nf.domain.age_of(catalog.checked_at, now_ms)
+    }
+    status
+}
+
+@derive(std.Json, Eq, Show)
+pub struct DelegateOption {
+    pub id: str,
+    pub value: nf.contracts.OptionScalar,
+}
+
+/// The `target` object a coordinator passes to T3 `delegate_task`.
+@derive(std.Json, Eq, Show)
+pub struct DelegateTarget {
+    pub providerInstanceId: str,
+    pub model: str,
+    pub options: Vec<DelegateOption>,
+    @std.Json(omit_empty: true) pub environmentId: Option<str> = .None,
+}
+
+/// `delegate_task` target for a policy candidate; linked environments travel as `environmentId`.
+pub fn delegate_target(candidate: nf.contracts.PolicyCandidate, environment: str) -> DelegateTarget {
+    let options: Vec<DelegateOption> = []
+    if candidate.options is .Some(given) {
+        for (id, value) in given.entries() { options.push(DelegateOption { id: id.clone(), value: value.clone() }) }
+    }
+    DelegateTarget {
+        providerInstanceId: candidate.provider.clone(),
+        model: candidate.model.clone(),
+        options,
+        environmentId: if environment == nf.contracts.LOCAL_ENVIRONMENT { .None } else { .Some(environment.clone()) },
+    }
+}
+
+@derive(std.Json, Eq, Show)
+pub struct PolicyResolution {
+    pub profile: str,
+    pub environment: str,
+    pub eligible: Option<nf.contracts.PolicyCandidate>,
+    /// The eligible candidate's price with the layer it came from; none when unpriced.
+    pub price: Option<str>,
+    pub verdicts: Vec<nf.domain.CandidateVerdict>,
+    pub target: Option<DelegateTarget>,
+}
+
+pub struct ResolveInput {
+    pub profile: str,
+    pub environment: str,
+    /// Routes to leave out, as `provider:model`.
+    pub exclude: Vec<str> = [],
+    pub prices: nf.sources.PriceBook,
+    pub approved: bool = false,
+}
+
+priv fn refusal(code: str, message: str) -> nf.contracts.NfError {
+    nf.contracts.NfError { code: code.clone(), message: message.clone() }
+}
+
+priv fn excluded_routes(refs: Vec<str>) -> Set<str> fails { nf.contracts.NfError } {
+    let excluded: Set<str> = Set.new()
+    for ref_text in refs {
+        let .Some(route) = nf.contracts.parse_route_ref(ref_text) else { fail refusal("invalid_value", "--exclude takes provider:model, got '$ref_text'") }
+        excluded.insert(nf.contracts.route_key(route.provider, route.model))
+    }
+    excluded
+}
+
+/// Pick the first eligible candidate of a profile in the cached catalog of an environment. A
+/// profile with `requires_approval` refuses until the caller passes the user's approval; a
+/// candidate above the profile's price cap is skipped with its price. Without an eligible
+/// candidate the verdicts carry the reason for each one.
+priv fn resolve_in_policy(policy: nf.contracts.Policy, input: ResolveInput) -> PolicyResolution needs { sql.Db, nf.sqlite.Info, std.sys.Clock } fails { nf.contracts.NfError } {
+    let profile = input.profile
+    let environment = input.environment
+    let .Some(rules) = policy.profiles.lookup(profile) else {
+        fail refusal("unknown_profile", "profile '$profile' is not in the policy (${std.text.join(policy.profiles.keys(), "|")})")
+    }
+    if rules.requires_approval == .Some(true) && !input.approved {
+        fail refusal("approval_required", "profile '$profile' needs the user's approval: ask the user, then rerun 'nf policy resolve $profile --approved'")
+    }
+    let .Some(catalog) = nf.store.load_catalog(environment)? else {
+        fail refusal("no_catalog", "no cached catalog for '$environment'; run orchestrator_capabilities and pipe it to 'nf policy check --env $environment'")
+    }
+    let excluded = excluded_routes(input.exclude)?
+    let now_ms = wall_ms()
+    let context = nf.domain.CandidateContext {
+        environment_id: environment.clone(),
+        catalog,
+        blocks: unexpired(nf.store.list_route_blocks()?, now_ms),
+        disabled: nf.domain.disabled_routes(policy),
+        excluded,
+        now_ms,
+    }
+    let verdicts = nf.domain.resolve_profile(rules.candidates, context) { candidate =>
+        let price = nf.sources.price_details(input.prices, candidate.model)
+        if nf.sources.over_cap_reason(rules, price.rates) is .Some(cap) { .Some("$cap · ${price.text}") } else { .None }
+    }
+    let eligible = nf.domain.eligible_candidate(verdicts)
+    let price: Option<str> = .None
+    let target: Option<DelegateTarget> = .None
+    if eligible is .Some(candidate) {
+        let details = nf.sources.price_details(input.prices, candidate.model)
+        if details.rates is .Some(_) { price = .Some(details.text.clone()) }
+        target = .Some(delegate_target(candidate, environment))
+    }
+    PolicyResolution { profile: profile.clone(), environment: environment.clone(), eligible, price, verdicts, target }
+}
+
+/// `nf policy resolve`: the shared profile resolution against the policy of this machine.
+pub fn resolve_candidate(home: str, input: ResolveInput) -> PolicyResolution needs { sql.Db, nf.sqlite.Info, std.sys.Fs, std.sys.Clock } fails { nf.contracts.NfError } {
+    let policy = nf.sources.load_policy(home)?
+    resolve_in_policy(policy, input)?
+}
+
+@derive(std.Json, Eq, Show)
+pub struct AttemptRoute {
+    pub provider: str,
+    pub model: str,
+    pub options: Option<Map<str, nf.contracts.OptionScalar>>,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct AttemptRouteResolution {
+    pub route: Option<AttemptRoute>,
+    /// Why no route resolved; none when `route` did.
+    pub reason: Option<str>,
+    /// The profile the route came from; none when no route resolved.
+    pub profile: Option<str>,
+}
+
+pub struct AttemptRouteInput {
+    /// The policy of this machine, or none when it has none.
+    pub policy: Option<nf.contracts.Policy>,
+    /// `--profile`, which wins over every other source.
+    pub explicit_profile: Option<str>,
+    /// The task's profile: a start resolves it before the kind's profile, except for a review.
+    pub task_profile: Option<str>,
+    pub kind: str,
+    pub environment: str,
+    pub prices: nf.sources.PriceBook,
+}
+
+/// The profile an attempt resolves its route for, by precedence.
+priv fn attempt_profile(policy: nf.contracts.Policy, input: AttemptRouteInput) -> Option<str> {
+    if input.explicit_profile is .Some(_) { return input.explicit_profile.clone() }
+    let kind_profile: Option<str> = if policy.profiles.contains(input.kind) { .Some(input.kind.clone()) } else { .None }
+    // A review verifies other work: the policy profile named after its kind outranks the task's.
+    let review = input.kind == nf.contracts.AttemptKind.Review.text()
+    if (review && kind_profile is .Some(_)) || input.task_profile is .None { kind_profile } else { input.task_profile.clone() }
+}
+
+priv fn unresolved(reason: str) -> AttemptRouteResolution {
+    AttemptRouteResolution { route: .None, reason: .Some(reason.clone()), profile: .None }
+}
+
+/// Why the shared resolution refused, as a start reports it rather than as `policy resolve` does.
+priv fn attempt_reason(e: nf.contracts.NfError, profile: str, environment: str) -> str {
+    match e.code {
+        "unknown_profile" => "profile '$profile' is not in the policy",
+        "approval_required" => "profile '$profile' needs the user's approval",
+        "no_catalog" => "no cached catalog for '$environment'",
+        _ => e.message.clone(),
+    }
+}
+
+/// The route an attempt runs on when its caller names no `--provider`/`--model`: exactly what
+/// `nf policy resolve` gives for the attempt's profile, environment and prices. Without a profile
+/// the attempt kind resolves when the policy names a profile after it, and a profile that needs the
+/// user's approval never resolves here.
+pub fn resolve_attempt_route(input: AttemptRouteInput) -> AttemptRouteResolution needs { sql.Db, nf.sqlite.Info, std.sys.Clock } fails { nf.contracts.NfError } {
+    let .Some(policy) = input.policy else { return unresolved("this machine has no policy") }
+    let .Some(profile) = attempt_profile(policy, input) else { return unresolved("no --profile and the task has none") }
+    let tried: Result<PolicyResolution, nf.contracts.NfError> = try resolve_in_policy(policy, ResolveInput {
+        profile: profile.clone(),
+        environment: input.environment.clone(),
+        prices: input.prices.clone(),
+    })
+    match tried {
+        .Ok(resolution) => {
+            let .Some(eligible) = resolution.eligible else {
+                return unresolved("every route of profile '$profile' is blocked, disabled, over its price cap or absent from the catalog")
+            }
+            let route = AttemptRoute { provider: eligible.provider.clone(), model: eligible.model.clone(), options: eligible.options.clone() }
+            AttemptRouteResolution { route: .Some(route), reason: .None, profile: .Some(profile.clone()) }
+        }
+        .Err(e) => {
+            if e.code.starts_with("store_") { fail e.clone() }
+            unresolved(attempt_reason(e, profile, input.environment))
+        }
+    }
+}
+
+pub struct ProposeInput {
+    pub home: str,
+    pub payload: CatalogPayload,
+    pub prices: nf.sources.PriceBook,
+    pub traits_file: str,
+    /// Rank the existing candidates too, instead of keeping the user's order.
+    pub reorder: bool = false,
+}
+
+@derive(Eq, Show)
+pub struct ProposeResult {
+    /// Where the proposal JSON was written, for `nf policy apply`.
+    pub file: str,
+    pub proposal: nf.sources.PolicyProposal,
+}
+
+priv fn stored_policy(file: str) -> Option<str> needs { std.sys.Fs } fails { nf.contracts.NfError } {
+    if !nf.sources.path_exists(file) { return .None }
+    let bytes = try { std.sys.Fs.read(file)? } catch { e => fail refusal("policy_unreadable", "$file cannot be read: $e") }
+    .Some(std.text.from_utf8_lossy(bytes))
+}
+
+/// Merge the `orchestrator_capabilities` payload into the cached catalog and propose the policy
+/// changes it implies. Nothing under `$NF_HOME` except the proposal file is written.
+pub fn propose_policy(input: ProposeInput) -> ProposeResult needs { nf.store.Store, std.sys.Fs } fails { nf.contracts.NfError } {
+    let file = nf.sources.policy_file(input.home)
+    let policy: Option<nf.contracts.Policy> = .None
+    let hash: Option<str> = .None
+    if stored_policy(file)? is .Some(text) {
+        policy = .Some(nf.sources.parse_policy(text, file)?)
+        hash = .Some(nf.sources.content_hash(text))
+    }
+    let catalog = merge_payload(input.payload)?
+    let now_ms = wall_ms()
+    let proposal = nf.sources.build_proposal(nf.sources.ProposalInput {
+        policy,
+        environment: input.payload.environment.clone(),
+        policy_file: file,
+        policy_hash: hash,
+        catalog,
+        traits: nf.sources.load_model_traits(input.traits_file)?,
+        blocks: unexpired(nf.store.list_route_blocks()?, now_ms),
+        prices: input.prices.clone(),
+        now_ms,
+        reorder: input.reorder,
+    })
+    let target = nf.sources.proposal_file(input.home)
+    try {
+        std.sys.Fs.make_dir_all(input.home)?
+        std.sys.Fs.write(target, std.bytes.of_str("${nf.contracts.encode_pretty(proposal)}\n"))?
+    } catch { e => fail refusal("proposal_write_failed", "$target cannot be written: $e") }
+    ProposeResult { file: target, proposal }
+}
+
+pub struct InitInput {
+    pub home: str,
+    pub payload: CatalogPayload,
+    /// The policy the new one starts from.
+    pub template: str,
+    pub prices: nf.sources.PriceBook,
+    pub traits_file: str,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct InitResult {
+    pub file: str,
+    pub policy: nf.contracts.Policy,
+}
+
+/// `nf policy propose --init` on a machine without a policy: plan from the catalog against the
+/// template's rules and write the file in one step. A policy that exists is never overwritten.
+pub fn init_policy(input: InitInput) -> InitResult needs { nf.store.Store, std.sys.Fs } fails { nf.contracts.NfError } {
+    let file = nf.sources.policy_file(input.home)
+    if nf.sources.path_exists(file) { fail refusal("policy_exists", "$file already exists; run 'nf policy propose' to review the diff instead") }
+    let base = nf.sources.parse_policy(nf.sources.read_policy_template(input.template)?, input.template)?
+    let catalog = merge_payload(input.payload)?
+    let now_ms = wall_ms()
+    let proposal = nf.sources.build_proposal(nf.sources.ProposalInput {
+        policy: .Some(base),
+        environment: input.payload.environment.clone(),
+        policy_file: file,
+        policy_hash: .None,
+        catalog,
+        traits: nf.sources.load_model_traits(input.traits_file)?,
+        blocks: unexpired(nf.store.list_route_blocks()?, now_ms),
+        prices: input.prices.clone(),
+        now_ms,
+    })
+    let applied = nf.sources.apply_policy(nf.sources.ApplyInput {
+        home: input.home.clone(),
+        template: input.template.clone(),
+        text: nf.contracts.encode(proposal),
+        source: "init",
+        now: std.sys.Clock.wall(),
+    })?
+    InitResult { file: applied.file.clone(), policy: applied.policy.clone() }
+}
