@@ -10,43 +10,133 @@ priv fn context_text(a: Args) -> Option<str> needs { std.sys.Stdio } fails { Usa
     .Some(input)
 }
 
-priv fn question_ask(argv: Vec<str>) needs { std.sys.Env, std.sys.Stdio } fails { UsageError, nf.contracts.NfError } {
-    let a = parse(argv, "question ask", 0)?
-    project_here()
-    let thread = a.text("thread") ?? std.sys.Env.var("T3CODE_THREAD_ID") ?? ""
+/// `--option "Label"` or `--option "Label :: what choosing it means"`.
+priv fn ask_option(value: str) -> nf.work.AskOption {
+    let parts = value.split(" :: ")
+    let label: str = parts[0].clone()
+    if parts.len() == 1 { return nf.work.AskOption { label } }
+    let detail: str = value[label.len() + 4..].clone()
+    nf.work.AskOption { label, detail: .Some(detail) }
+}
+
+/// Task references, each option holding one or several with commas.
+priv fn listed(values: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for value in values {
+        for part in value.split(",") {
+            let word = nf.domain.js_trim(part)
+            if !word.is_empty() { out.push(word) }
+        }
+    }
+    out
+}
+
+/// The type itself writes `blocks` where it is declared.
+@derive(std.Json)
+priv struct QuestionView {
+    id: str,
+    key: str,
+    project_id: str,
+    seq: i64,
+    machine_id: str,
+    environment_id: Option<str>,
+    thread_id: str,
+    thread_title: Option<str>,
+    title: str,
+    context: Option<str>,
+    options: Vec<nf.contracts.QuestionOption>,
+    recommended: Option<str>,
+    recommendation_reason: Option<str>,
+    state: nf.contracts.QuestionState,
+    answer_option: Option<str>,
+    answer_text: Option<str>,
+    closed_by: Option<nf.contracts.ActorRole>,
+    close_reason: Option<str>,
+    message_id: Option<str>,
+    asked_at: str,
+    closed_at: Option<str>,
+    updated_at: str,
+    blocks: Vec<str>,
+}
+
+priv fn question_view(question: nf.contracts.Question) -> QuestionView {
+    let nf.contracts.Question { id, key, project_id, seq, machine_id, environment_id, thread_id, thread_title, title, context, options, recommended, recommendation_reason, blocks, state, answer_option, answer_text, closed_by, close_reason, message_id, asked_at, closed_at, updated_at } = question.clone()
+    QuestionView { id, key, project_id, seq, machine_id, environment_id, thread_id, thread_title, title, context, options, recommended, recommendation_reason, state, answer_option, answer_text, closed_by, close_reason, message_id, asked_at, closed_at, updated_at, blocks }
+}
+
+priv fn own_thread() -> Option<str> needs { std.sys.Env } { std.sys.Env.var("T3CODE_THREAD_ID") }
+
+priv fn question_ask(cli: Cli, a: Args) needs { Work } fails { UsageError, nf.contracts.NfError } {
+    let project = current_project(cli)?
+    let thread = a.text("thread") ?? own_thread() ?? ""
     if thread.is_empty() {
         fail UsageError {
             message: "nf question ask needs --thread <id> (the asking T3 thread; $$T3CODE_THREAD_ID is unset)",
         }
     }
-    let _ = a.need("title")?
-    let _ = context_text(a)?
-    fail not_ported("question ask")
+    let question = nf.work.ask_question(nf.work.AskQuestionInput {
+        project_id: project.id.clone(),
+        thread_id: thread,
+        environment_id: a.text("environment-id"),
+        title: a.need("title")?,
+        context: context_text(a)?,
+        options: [ask_option(value) for value in a.texts("option")],
+        recommended: a.text("recommend"),
+        why: a.text("why"),
+        blocks: listed(a.texts("blocks")),
+        t3_state: .Some(nf.sources.t3_state_path()),
+    })?
+    emit(cli, question_view(question), "asked ${question.key} for ${question.thread_id}")
 }
 
-priv fn question_list(argv: Vec<str>) fails { UsageError, nf.contracts.NfError } {
-    let a = parse(argv, "question list", 0)?
-    if !a.flag("all-projects") { project_here() }
-    if a.text("state") is .Some(state) {
-        if a.flag("all") { fail UsageError { message: "--all lists every state; drop --state or --all" } }
-        let _: nf.contracts.QuestionState = nf.domain.one_of("state", .Some(state))?
+/// The states `--state` or `--all` asks for; without them, the questions that wait.
+priv fn asked_states(a: Args) -> Option<Vec<nf.contracts.QuestionState>> fails { UsageError, nf.contracts.NfError } {
+    let state = a.text("state")
+    if a.flag("all") {
+        if state is .Some(_) { fail UsageError { message: "--all lists every state; drop --state or --all" } }
+        return .None
     }
-    fail not_ported("question list")
+    if state is .None { return .Some([.Waiting]) }
+    .Some([nf.domain.one_of<nf.contracts.QuestionState>("state", state)?])
 }
 
-priv fn question_withdraw(argv: Vec<str>) fails { UsageError, nf.contracts.NfError } {
-    let a = parse(argv, "question withdraw", 1)?
-    project_here()
-    let _ = a.pos(0, "question")?
-    let _ = a.need("reason")?
-    let _ = a.actor(.Coordinator)?
-    fail not_ported("question withdraw")
+/// With a project, the project is resolved before the states are read.
+priv fn question_list_input(argv: Vec<str>) -> Input fails { UsageError, nf.contracts.NfError } {
+    let args = parse(argv, "question list", 0)?
+    if args.flag("all-projects") { let _ = asked_states(args)? }
+    Input { args }
 }
 
-priv fn question_answered(argv: Vec<str>) fails { UsageError, nf.contracts.NfError } {
-    let a = parse(argv, "question answered", 1)?
-    project_here()
-    let _ = a.pos(0, "question")?
-    let _ = a.actor(.Coordinator)?
-    fail not_ported("question answered")
+priv fn question_list(cli: Cli, a: Args) needs { Work } fails { UsageError, nf.contracts.NfError } {
+    let project_id = scope_project(cli, a)?
+    let query = nf.store.QuestionQuery { project_id, states: asked_states(a)?, search: a.text("search") }
+    let thread = a.text("thread")
+    let rows: Vec<QuestionView> = []
+    let lines: Vec<str> = []
+    for question in nf.store.list_questions(query)? {
+        if thread is .Some(wanted) && question.thread_id != wanted { continue }
+        rows.push(question_view(question))
+        lines.push(question_line(question))
+    }
+    emit(cli, rows, if lines.len() == 0 { "no questions" } else { std.text.join(lines, "\n") })
+}
+
+priv fn closer_of(a: Args) -> nf.work.Closer needs { std.sys.Env } fails { UsageError } {
+    nf.work.Closer { actor: a.actor(.Coordinator)?, thread: own_thread(), force: a.text("force") }
+}
+
+priv fn question_withdraw(cli: Cli, a: Args) needs { Work } fails { UsageError, nf.contracts.NfError } {
+    let project = current_project(cli)?
+    let key = a.pos(0, "question")?
+    let reason = a.need("reason")?
+    let question = nf.work.withdraw_question(project.id, key, reason, closer_of(a)?)?
+    emit(cli, question_view(question), "withdrew ${question.key}")
+}
+
+priv fn question_answered(cli: Cli, a: Args) needs { Work } fails { UsageError, nf.contracts.NfError } {
+    let project = current_project(cli)?
+    let key = a.pos(0, "question")?
+    let answer = nf.work.ChatAnswer { text: a.text("text"), option: a.text("option") }
+    let question = nf.work.record_chat_answer(project.id, key, answer, closer_of(a)?)?
+    emit(cli, question_view(question), "recorded ${question.key} as answered in chat")
 }

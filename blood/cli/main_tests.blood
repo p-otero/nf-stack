@@ -7,7 +7,7 @@ priv struct Ran {
     err: str,
 }
 
-priv fn ran(argv: Vec<str>, home: str, input: str) -> Ran needs { std.sys.Fs, std.sys.Clock, nf.sqlite.Sys } fails { std.Malformed } {
+priv fn ran(argv: Vec<str>, home: str, input: str) -> Ran needs { Online, std.sys.Fs, nf.sqlite.Sys } fails { std.Malformed } {
     provide { std.sys.Env.Test, std.sys.Process.Test, std.sys.Stdio.Capture } {
         std.sys.Env.Test.set("NF_HOME", home)
         std.sys.Stdio.Capture.feed_text(input)
@@ -17,7 +17,7 @@ priv fn ran(argv: Vec<str>, home: str, input: str) -> Ran needs { std.sys.Fs, st
 }
 
 test "the exit code tells a usage error from a rejected operation" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, nf.sqlite.Sys } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.TlsRoots.Live, std.sys.Dns.Live, http.DnsLookup, nf.sqlite.Sys } {
         let dir = std.r#test.TempDir.with_prefix("nf-main")?
         defer std.r#test.TempDir.close_quiet(move dir)
         let home = dir.path()
@@ -25,28 +25,29 @@ test "the exit code tells a usage error from a rejected operation" {
         assert none.code == 2 && none.out == "${help_index()}\n" && none.err == ""
         let version = ran(["version"], home, "")?
         assert version.code == 0 && version.out == "nf $VERSION\n"
-        let usage = ran(["task", "add"], home, "")?
+        let usage = ran(["task", "check"], home, "")?
         assert usage.code == 2 && usage.out == ""
-        assert usage.err == "nf: missing --title (see 'nf help')\n"
+        assert usage.err == "nf: missing --item (see 'nf help')\n"
         let rejected = ran(["policy", "check", "--file", "nope"], home, "")?
         assert rejected.code == 1 && rejected.err == "nf: nope cannot be read\n"
-        let waiting = ran(["route", "list"], home, "")?
+        let waiting = ran(["serve", "status"], home, "")?
         assert waiting.code == 1 && waiting.out == ""
-        assert waiting.err == "nf: 'nf route list' does not work in this build yet: it waits for the store queries\n"
+        assert std.sys.Fs.list(home)?.len() == 0
+        assert waiting.err == "nf: 'nf serve status' does not work in this build yet: it waits for the board server\n"
     }
 }
 
 test "a dash where an option stands asks for help, and as a value does not" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, nf.sqlite.Sys } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.TlsRoots.Live, std.sys.Dns.Live, http.DnsLookup, nf.sqlite.Sys } {
         let page = ran(["task", "intervene", "NF-001", "--note", "-h", "-h"], ".", "")?
         assert page.code == 0 && page.out.starts_with("nf task intervene - ")
-        let value = ran(["task", "intervene", "--note", "-h"], ".", "")?
-        assert value.code == 2 && value.err == "nf: missing <task> (see 'nf help')\n"
+        let value = ran(["attempt", "report", "NF-001-A1", "--kind", "-h", "--file", "nope"], ".", "")?
+        assert value.code == 2 && value.err == "nf: cannot read --file nope (see 'nf help')\n"
     }
 }
 
 test "a backup prints its file and lands in the home" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, nf.sqlite.Sys } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.TlsRoots.Live, std.sys.Dns.Live, http.DnsLookup, nf.sqlite.Sys } {
         let dir = std.r#test.TempDir.with_prefix("nf-main")?
         defer std.r#test.TempDir.close_quiet(move dir)
         let home = dir.path()
@@ -59,7 +60,7 @@ test "a backup prints its file and lands in the home" {
 }
 
 test "the lint of a brief reads both files and ends with 4 when something was added" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, nf.sqlite.Sys } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.TlsRoots.Live, std.sys.Dns.Live, http.DnsLookup, nf.sqlite.Sys } {
         let dir = std.r#test.TempDir.with_prefix("nf-main")?
         defer std.r#test.TempDir.close_quiet(move dir)
         let source = child_path(dir.path(), "source.md")
@@ -73,5 +74,58 @@ test "the lint of a brief reads both files and ends with 4 when something was ad
         let added = ran(["brief", "lint", worker.clone(), "--source", source.clone()], ".", "")?
         assert added.code == 4
         assert added.out == "$worker: 1 added constraint not in $source:\n  line 2: Never wait.\n"
+    }
+}
+
+/// Registers an invented project straight in the store, as `nf init` does in a checkout.
+priv fn register(home: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, nf.sqlite.Sys } fails { nf.contracts.NfError, sql.Error } {
+    let options = nf.store.Options { home: home.clone() }
+    let database = nf.store.database(options)?
+    provide { nf.store.Notice.Silent } {
+        provide { nf.sqlite.Open(database, nf.store.connection()), nf.store.Records.Live(nf.store.machine_id(home)?) } {
+            provide { nf.store.Migrated(options) } {
+                let _ = nf.store.register_project(nf.store.RegisterProjectInput { name: .Some("havana"), prefix: .Some("HV"), root_path: "$home/repo" })?
+            }
+        }
+    }
+}
+
+test "a task goes from the command line to the store and back" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.TlsRoots.Live, std.sys.Dns.Live, http.DnsLookup, nf.sqlite.Sys } {
+        let dir = std.r#test.TempDir.with_prefix("nf-main")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let home = dir.path()
+        register(home)?
+        let outside = ran(["task", "list"], home, "")?
+        assert outside.code == 1
+        assert outside.err == "nf: not inside a registered Git project; run 'nf init' in the repo or pass --project\n"
+        let added = ran(["task", "add", "--project", "havana", "--title", "Paint", "--goal", "g", "--acceptance", "Pablo approves it"], home, "")?
+        assert added.code == 0 && added.out == "HV-001  todo      Paint\n"
+        let empty = ran(["task", "set", "HV-001", "--project", "havana"], home, "")?
+        assert empty.code == 2
+        assert empty.err == "nf: nothing to set (use --status, --blocker, --evidence, ...) (see 'nf help')\n"
+        let blocked = ran(["task", "set", "HV-001", "--project", "havana", "--blocker", "\"waits\"", "--evidence", ""], home, "")?
+        assert blocked.code == 0
+        let listed = ran(["task", "list", "--project", "havana", "--json"], home, "")?
+        assert listed.out.contains("\"blocker\":\"waits\"")
+        let cleared = ran(["task", "set", "HV-001", "--project", "havana", "--blocker", ""], home, "")?
+        assert cleared.code == 0
+        assert ran(["task", "list", "--project", "havana", "--json"], home, "")?.out.contains("\"blocker\":null")
+        let missing = ran(["task", "show", "HV-009", "--project", "havana"], home, "")?
+        assert missing.code == 1 && missing.err == "nf: task HV-009 not found\n"
+    }
+}
+
+test "a failed change of a task leaves nothing half done" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.TlsRoots.Live, std.sys.Dns.Live, http.DnsLookup, nf.sqlite.Sys } {
+        let dir = std.r#test.TempDir.with_prefix("nf-main")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let home = dir.path()
+        register(home)?
+        let added = ran(["task", "add", "--project", "havana", "--title", "Paint", "--goal", "g", "--acceptance", "a"], home, "")?
+        assert added.code == 0
+        let refused = ran(["task", "set", "HV-001", "--project", "havana", "--title", "Other", "--status", "nope"], home, "")?
+        assert refused.code == 1
+        assert ran(["task", "list", "--project", "havana"], home, "")?.out == "HV-001  todo      Paint\n"
     }
 }

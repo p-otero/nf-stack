@@ -9,15 +9,64 @@ priv fn check_task_stats(a: Args) fails { UsageError } {
     if a.flag("all-projects") { fail UsageError { message: "nf stats task needs a single project" } }
 }
 
-priv fn stats(argv: Vec<str>) fails { UsageError, nf.contracts.NfError } {
-    let a = parse(without_bare_project(argv), "stats", 2)?
-    let by = a.text("by") ?? "task"
-    if a.positionals.len() > 0 {
-        check_task_stats(a)?
-    } else if a.flag("profile-breakdown") && by != "coordinator" {
+priv fn stats_input(argv: Vec<str>) -> Input fails { UsageError } {
+    let args = parse(without_bare_project(argv), "stats", 2)?
+    let by = args.text("by") ?? "task"
+    if args.positionals.len() > 0 {
+        check_task_stats(args)?
+    } else if args.flag("profile-breakdown") && by != "coordinator" {
         fail UsageError { message: "--profile-breakdown needs --by coordinator" }
     } else if !nf.contracts.stats_groups().contains(by) {
         fail UsageError { message: "invalid --by '$by' (${std.text.join(nf.contracts.stats_groups(), "|")})" }
     }
-    fail not_ported("stats")
+    Input { args }
+}
+
+/// The figures as the TypeScript CLI prints them, which is not the order the contract declares.
+@derive(std.Json)
+priv struct UsageStatsView {
+    by: nf.contracts.UsageGroup,
+    all_projects: bool,
+    project: Option<nf.contracts.ProjectRef>,
+    rows: Vec<nf.contracts.UsageRow>,
+    totals: nf.contracts.UsageTotals,
+    price_sources: Vec<str>,
+    spawns: i64,
+}
+
+priv fn usage_stats_view(found: nf.contracts.UsageStats) -> UsageStatsView {
+    let nf.contracts.UsageStats { by, all_projects, project, rows, totals, spawns, price_sources } = found.clone()
+    UsageStatsView { by, all_projects, project, rows, totals, price_sources, spawns }
+}
+
+priv fn stats(cli: Cli, a: Args) needs { Work } fails { UsageError, nf.contracts.NfError } {
+    let options = nf.usage.StatsOptions { project_id: scope_project(cli, a)?, all_projects: a.flag("all-projects") }
+    if a.positionals.len() > 0 {
+        let usage = nf.usage.task_usage(options.project_id.clone() ?? "", a.pos(1, "task")?)?
+        emit(cli, usage, task_usage_text(usage))
+        return
+    }
+    let by = a.text("by") ?? "task"
+    match by {
+        "strategy" => {
+            let found = nf.usage.strategy_stats(options)?
+            emit(cli, found, strategy_stats_text(found))
+        },
+        "context" => {
+            let found = nf.usage.context_stats(options)?
+            emit(cli, found, context_stats_text(found))
+        },
+        "coordinator" => {
+            let found = nf.usage.coordinator_stats(options, a.flag("profile-breakdown"))?
+            emit(cli, found, coordinator_stats_text(found))
+        },
+        "review" => {
+            let found = nf.usage.review_stats(options)?
+            emit(cli, found, review_stats_text(found))
+        },
+        _ => {
+            let found = nf.usage.usage_stats(by, options)?
+            emit(cli, usage_stats_view(found), list_text(found))
+        },
+    }
 }

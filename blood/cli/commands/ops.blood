@@ -3,39 +3,65 @@ namespace nf
 @derive(std.Json)
 priv struct BackupOutput { file: str }
 
-priv fn backup(cli: Cli, argv: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, nf.sqlite.Sys } fails { UsageError, nf.contracts.NfError } {
-    let _ = parse(argv, "backup", 0)?
-    let keep = backup_keep()
-    let program: Result<str, std.sys.IoError> = try std.sys.Process.self_path()
-    let home = normal_path(cli.home)
-    let options = nf.store.Options { home: home.clone(), keep, program: program.ok() ?? "" }
-    let database = nf.store.database(options)?
-    let file: str = try {
-        provide { nf.store.Notice.Stderr } {
-            provide { nf.sqlite.Open(database, nf.store.connection()), nf.store.Migrated(options) } {
-                nf.store.backup_store(home, keep, std.sys.Clock.wall())?
-            }
-        }
-    } catch {
-        nf.contracts.NfError { code, message } => fail nf.contracts.NfError { code, message },
-        e => fail nf.store.sql_error(e),
-    }
+priv fn backup(cli: Cli) needs { Work } fails { nf.contracts.NfError } {
+    let file = nf.store.backup_store(normal_path(cli.home), nf.sources.backup_keep(), std.sys.Clock.wall())?
     emit(cli, BackupOutput { file: file.clone() }, file)
 }
 
-priv fn import_tasks(argv: Vec<str>) fails { UsageError, nf.contracts.NfError } {
-    let _ = parse(argv, "import", 1)?
-    fail not_ported("import")
+@derive(std.Json)
+priv struct ImportView {
+    file: str,
+    @std.Json(flatten: true) result: nf.contracts.ImportResult,
 }
 
-priv fn sync(argv: Vec<str>) fails { UsageError, nf.contracts.NfError } {
-    let a = parse(argv, "sync", 0)?
-    let source = a.text("source") ?? "all"
+priv fn bad_import(file: str, problem: str) -> nf.contracts.NfError {
+    nf.contracts.NfError { code: "bad_import", message: "$file $problem" }
+}
+
+priv fn import_tasks(cli: Cli, a: Args) needs { Work } fails { nf.contracts.NfError } {
+    let project = current_project(cli)?
+    let named: str = if a.positionals.len() > 0 { a.positionals[0].clone() } else { "" }
+    let file = if named.is_empty() { child_path(child_path(project.root_path, ".nf"), "tasks.json") } else { nf.sources.resolve_path(named) }
+    let .Some(text) = read_file(file) else { fail bad_import(file, "cannot be read") }
+    let .Some(document) = nf.contracts.parse_json(text) else { fail bad_import(file, "not valid JSON") }
+    let result = nf.store.import_tasks_json(project.id, document)?
+    let lines: Vec<str> = [
+        "imported $file (schema v${result.schema_version})",
+        "tasks: ${result.tasks_created} created, ${result.tasks_skipped} skipped",
+        "attempts: ${result.attempts_created} created, ${result.attempts_skipped} skipped",
+    ]
+    for warning in result.warnings { lines.push("warning: $warning") }
+    emit(cli, ImportView { file, result }, std.text.join(lines, "\n"))
+}
+
+priv fn sync_input(cli: Cli, argv: Vec<str>) -> Input needs { System } fails { UsageError, nf.contracts.NfError } {
+    let args = parse(argv, "sync", 0)?
+    let source = args.text("source") ?? "all"
     let known: Option<nf.contracts.UsageSource> = nf.contracts.parse(source)
     if source != "all" && known is .None {
         fail UsageError { message: "invalid --source '$source' (${sync_sources()})" }
     }
-    fail not_ported("sync")
+    Input { args, prices: .Some(current_prices(cli.home)?) }
+}
+
+/// `$NF_PI_SESSIONS`, default `~/.pi/agent/sessions`; an empty value counts.
+priv fn pi_sessions() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("NF_PI_SESSIONS") is .Some(given) { return given }
+    child_path(child_path(child_path(user_home(), ".pi"), "agent"), "sessions")
+}
+
+priv fn sync(cli: Cli, input: Input) needs { Work } fails { nf.contracts.NfError } {
+    let a = input.args
+    let .Some(prices) = input.prices else { return }
+    let result = nf.usage.sync_usage(nf.usage.SyncOptions {
+        t3_state: nf.sources.t3_state_path(),
+        pi_sessions: pi_sessions(),
+        prices: prices.clone(),
+        source: nf.contracts.parse(a.text("source") ?? "all"),
+        dry_run: a.flag("dry-run"),
+        coordinator_threads: a.texts("coordinator-thread"),
+    })?
+    emit(cli, result, sync_text(result))
 }
 
 priv fn board(argv: Vec<str>) fails { UsageError, nf.contracts.NfError } {
@@ -43,33 +69,41 @@ priv fn board(argv: Vec<str>) fails { UsageError, nf.contracts.NfError } {
     fail not_ported("board")
 }
 
-priv fn t3_init(argv: Vec<str>) fails { UsageError, nf.contracts.NfError } {
-    let a = parse(argv, "t3 init", 0)?
-    let _ = port_value(a.text("port"), DEFAULT_BOARD_PORT, 1)?
-    fail not_ported("t3 init")
+priv fn script_port(a: Args) -> i64 fails { UsageError } { port_value(a.text("port"), DEFAULT_BOARD_PORT, 1)? }
+
+priv fn t3_init_input(argv: Vec<str>) -> Input fails { UsageError } {
+    let args = parse(argv, "t3 init", 0)?
+    let _ = script_port(args)?
+    Input { args }
 }
 
-priv fn skills_link(argv: Vec<str>) fails { UsageError, nf.contracts.NfError } {
-    let _ = parse(argv, "skills link", 0)?
-    fail not_ported("skills link")
+priv const IMPORT_HINT: str = "Import it in T3 Code: project Actions settings -> Import scripts -> Import from t3.json (a thread's scripts menu lists it under From t3.json)"
+
+priv fn t3_init(cli: Cli, a: Args) needs { Work } fails { UsageError, nf.contracts.NfError } {
+    let port = script_port(a)?
+    let project = current_project(cli)?
+    let result = nf.sources.init_board_script(nf.sources.BoardScriptOptions {
+        root: project.root_path,
+        prefix: project.prefix,
+        port: port.to_u16(),
+        command: if port == DEFAULT_BOARD_PORT { "nf serve" } else { "nf serve --port $port" },
+    })?
+    let outcome = if result.created { "created" } else if result.changed { "updated" } else { "unchanged" }
+    let script = result.script.clone()
+    emit(cli, result, "nf t3 init: $outcome ${result.file}\n  ${nf.sources.BOARD_SCRIPT_NAME}: ${script.command} (preview ${script.previewUrl})\n$IMPORT_HINT")
 }
 
-priv fn setup(argv: Vec<str>) fails { UsageError, nf.contracts.NfError } {
-    let _ = parse(argv, "setup", 0)?
-    fail not_ported("setup")
-}
-
-/// `--older-than`, `--keep-backups` or `--keep-boards`.
-priv fn at_least(a: Args, name: str, fallback: i64, least: i64) -> i64 fails { UsageError } {
-    let value = a.int(name)? ?? return fallback
-    if value < least { fail UsageError { message: "--$name must be at least $least" } }
-    value
-}
-
-priv fn clean(argv: Vec<str>) fails { UsageError, nf.contracts.NfError } {
-    let a = parse(argv, "clean", 0)?
-    let _ = at_least(a, "older-than", 30, 0)?
-    let _ = at_least(a, "keep-backups", 5, 1)?
-    let _ = at_least(a, "keep-boards", 10, 0)?
-    fail not_ported("clean")
+priv fn skills_link(cli: Cli, argv: Vec<str>) needs { System } fails { UsageError, nf.contracts.NfError } {
+    let a = parse(argv, "skills link", 0)?
+    let options = nf.sources.LinkOptions {
+        home: a.text("home") ?? user_home(),
+        skills_dir: skills_dir(),
+        dry_run: a.flag("dry-run"),
+        force: a.flag("force"),
+    }
+    let results = try { nf.sources.link_skills(options)? } catch {
+        nf.sources.Failed { message } => fail nf.contracts.NfError { code: "store_failed", message },
+    }
+    let lines: Vec<str> = [link_result_text(result) for result in results]
+    emit(cli, results, std.text.join(lines, "\n"))
 }

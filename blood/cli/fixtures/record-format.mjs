@@ -112,21 +112,21 @@ const drift = (missing, elsewhere) => ({ missing, elsewhere });
 const D = ({ missing, elsewhere }) => `nf.domain.PolicyDrift { missing: ${list(missing, R)}, elsewhere: ${list(elsewhere, (e) => `nf.domain.RouteElsewhere { route: ${R(e.route)}, environments: ${list(e.environments)} }`)} }`;
 const some = drift([route("a", "b"), route("c", "d:e")], [{ route: route("f", "g"), environments: ["local", "vps"] }]);
 s.test("the catalog a policy was checked against", [
-  ...[{ environments: [], drift: drift([], []) }, { environments: ["local", "vps"], drift: some }].map((r) => [`policy_check_text(PolicyCheck { environments: ${list(r.environments)}, drift: ${D(r.drift)} })`, f.policyCheckText(r)]),
-  ...[["ok", 5], ["ok", 59 * 60_000], ["ok", 47 * 3_600_000], ["ok", 49 * 3_600_000], ["ok", null], ["stale", 1], ["never", null]].map(([state, age_ms]) => [`policy_status_text(PolicyStatus { state: ${variant(state)}, environment: "local", age_ms: ${opt(age_ms)}, drift: ${D(some)} })`, f.policyStatusText({ state, environment: "local", age_ms, drift: some })]),
+  ...[{ environments: [], drift: drift([], []) }, { environments: ["local", "vps"], drift: some }].map((r) => [`policy_check_text(nf.usage.PolicyCheck { environment: "local", checked_at: "", providers: 0, models: 0, environments: ${list(r.environments)}, drift: ${D(r.drift)} })`, f.policyCheckText(r)]),
+  ...[["ok", 5], ["ok", 59 * 60_000], ["ok", 47 * 3_600_000], ["ok", 49 * 3_600_000], ["ok", null], ["stale", 1], ["never", null]].map(([state, age_ms]) => [`policy_status_text(nf.usage.PolicyStatus { state: ${variant(state)}, environment: "local", checked_at: .None, age_ms: ${opt(age_ms)}, stale_after_ms: 0, environments: [], drift: ${D(some)} })`, f.policyStatusText({ state, environment: "local", age_ms, drift: some })]),
 ]);
-const proposal = (more) => ({ environment: "local", policy_file: "C:\\h\\policy.yaml", profiles: [], disabled_add: [], unclassified: [], over_cap: [], summary: { add: 0, reorder: 0, remove: 0, unavailable: 0, over_cap: 0, disabled: 0, changed_profiles: 0 }, ...more });
+const proposal = (more) => ({ version: 2, environment: "local", policy_file: "C:\\h\\policy.yaml", policy_hash: null, profiles: [], disabled_add: [], unclassified: [], over_cap: [], summary: { add: 0, reorder: 0, remove: 0, unavailable: 0, over_cap: 0, disabled: 0, changed_profiles: 0 }, ...more });
 s.test("a policy proposal and what applying it did", [
   ...[
     proposal({}),
     proposal({
-      profiles: [{ name: "deep", action: "updated", candidates: ["add", "keep", "reorder", "remove", "unavailable", "over_cap"].map((action) => candidate({ action, reason: `why ${action}`, ...(action === "add" ? { options } : {}) })) }, { name: "none", action: "unchanged", candidates: [] }],
+      profiles: [{ name: "deep", action: "update", candidates: ["add", "keep", "reorder", "remove", "unavailable", "over_cap"].map((action) => candidate({ action, reason: `why ${action}`, ...(action === "add" ? { options } : {}) })) }, { name: "none", action: "unchanged", candidates: [] }],
       disabled_add: ["a:b", "c:d"], unclassified: [{ provider: "p", model: "m", reason: "x" }], over_cap: [{ profile: "deep", provider: "p", model: "m", price: "$20/M", reason: "over" }],
       summary: { add: 1, reorder: 2, remove: 3, unavailable: 4, over_cap: 5, disabled: 6, changed_profiles: 7 },
     }),
     proposal({ summary: { ...proposal({}).summary, disabled: 1 } }),
-  ].map((data) => [`policy_proposal_text(${read("PolicyProposal", data)}, "f.json")`, f.policyProposalText({ proposal: data, file: "f.json" })]),
-  ...[{ backup: null, profiles: [], disabled: [] }, { backup: "b.yaml", profiles: ["x"], disabled: [] }, { backup: null, profiles: [], disabled: ["a", "b"] }].map((more) => ({ file: "p.yaml", ...more })).map((data) => [`policy_apply_text(${read("ApplyResult", data)})`, f.policyApplyText(data)]),
+  ].map((data) => [`policy_proposal_text(${read("nf.sources.PolicyProposal", data)}, "f.json")`, f.policyProposalText({ proposal: data, file: "f.json" })]),
+  ...[{ backup: null, profiles: [], disabled: [] }, { backup: "b.yaml", profiles: ["x"], disabled: [] }, { backup: null, profiles: [], disabled: ["a", "b"] }].map((more) => ({ file: "p.yaml", policy: policy({}), ...more })).map((data) => [`policy_apply_text(${read("nf.sources.ApplyResult", data)})`, f.policyApplyText(data)]),
 ]);
 const verdict = (reason, probe_due = false) => ({ candidate: candidate(), eligible: reason === null, reason, probe_due });
 const V = (v) => `nf.domain.CandidateVerdict { candidate: ${read(c("PolicyCandidate"), v.candidate)}, eligible: ${v.eligible}, reason: ${opt(v.reason)}, probe_due: ${v.probe_due} }`;
@@ -136,7 +136,7 @@ s.test("the route a profile resolves to", [
   { eligible: null, price: null, verdicts: [verdict("disabled"), verdict("quota", true), verdict(null), verdict("quota", true)], target: null },
   { eligible: null, price: null, verdicts: [], target: null },
 ].map((r) => [
-  `policy_resolve_text(PolicyResolution { profile: "deep", environment: "local", eligible: ${r.eligible === null ? ".None" : `.Some(${read(c("PolicyCandidate"), r.eligible)})`}, price: ${opt(r.price)}, verdicts: ${list(r.verdicts, V)}, target: ${r.target === null ? ".None" : `.Some(${many("TargetOption", r.target)})`} })`,
+  `policy_resolve_text(nf.usage.PolicyResolution { profile: "deep", environment: "local", eligible: ${r.eligible === null ? ".None" : `.Some(${read(c("PolicyCandidate"), r.eligible)})`}, price: ${opt(r.price)}, verdicts: ${list(r.verdicts, V)}, target: ${r.target === null ? ".None" : `.Some(nf.usage.DelegateTarget { providerInstanceId: "codex", model: "gpt-x", options: ${many("nf.usage.DelegateOption", r.target)} })`} })`,
   f.policyResolveText({ profile: "deep", environment: "local", ...r, target: r.target === null ? null : { providerInstanceId: "codex", model: "gpt-x", options: r.target } }),
 ]));
 
@@ -145,9 +145,9 @@ const block = (more) => ({ provider_instance_id: "codex", model: "gpt-x", reason
 s.test("route blocks and probes", [
   ...[block({}), block({ ends_at: "2026-03-01T11:00:00+08:00", evidence: "429", reason: "auth" })].map((data) => [`route_block_text(${read(c("RouteBlock"), data)})`, f.routeBlockText(data)]),
   ...[block({ probe_due: false }), block({ probe_due: true, source: "auto", attempt: "HV-001-A1", ends_at: "2026-03-01T12:00:00.000Z" }), block({ probe_due: false, source: "auto", ends_at: "2026-03-01T12:00:00.001Z", blocked_at: "2026-03-02T00:00:00Z" }), block({ probe_due: false, attempt: "HV-001-A1", ends_at: "2026-03-01T21:00:00+08:00", blocked_at: "2026-02-01T00:00:00Z" })].map(({ probe_due, ...data }) => [`route_block_line(${read(c("RouteBlock"), data)}, ${probe_due}, ${now})`, f.routeBlockLine({ ...data, probe_due }, now)]),
-  ...[{ result: "ok", note: null, probe_after: null }, { result: "fail", note: "still 429", probe_after: "2026-03-01T12:00:00.000Z" }].map((more) => ({ provider_instance_id: "codex", model: "gpt-x", ...more })).map((data) => [`route_probe_text(${read("RouteProbeReport", data)})`, f.routeProbeText(data)]),
+  ...[{ result: "ok", note: null, probe_after: null }, { result: "fail", note: "still 429", probe_after: "2026-03-01T12:00:00.000Z" }].map((more) => ({ id: "r", provider_instance_id: "codex", model: "gpt-x", probed_at: "2026-03-01T12:00:00.000Z", unblocked: more.result === "ok", ...more })).map((data) => [`route_probe_text(${read("nf.usage.RouteProbeReport", data)})`, f.routeProbeText(data)]),
 ]);
-s.test("linked skills", [{ action: "created" }, { action: "would-replace", note: "a real folder" }, { action: "skipped", note: "" }].map((more) => ({ source: "C:\\s\\nf-meta", target: "C:\\u\\nf-meta", ...more })).map((data) => [`link_result_text(${read("LinkResult", data)})`, f.linkResultText(data)]));
+s.test("linked skills", [{ action: "created" }, { action: "would-replace", note: "a real folder" }, { action: "skipped", note: "" }].map((more) => ({ name: "nf-meta", source: "C:\\s\\nf-meta", target: "C:\\u\\nf-meta", ...more })).map((data) => [`link_result_text(${read("nf.sources.LinkResult", data)})`, f.linkResultText(data)]));
 
 const decision = (more) => ({ review: true, rule: "always_when.paths", reason: "touches src", diff_lines: 12, touched_note_paths: [], ...more });
 const decisions = [decision({}), decision({ review: false, base: "a1", head: "b2", module_collisions: [{ module: "core", paths: ["a", "b"] }, { module: "cli", paths: [] }], touched_note_paths: ["docs/x.md", "y"] }), decision({ base: "a1", head: null }), decision({ base: null, head: "b2", module_collisions: [] })];
@@ -174,7 +174,7 @@ const delivered = [
 ];
 const outcomes = [{ decision: decisions[0], error: null }, { decision: decisions[1], error: null }, { decision: null, error: { message: "no base; pass --base", retry: "nf review decide HV-001 --base <commit>" } }];
 const O = (o) => (o.decision === null ? `.Undecided { message: ${lit(o.error.message)}, retry: ${lit(o.error.retry)} }` : `.Decided(${read(c("ReviewDecision"), o.decision)})`);
-s.test("a delivery and what comes next", delivered.flatMap((data) => outcomes.map((outcome) => [`delivery_text(${read("DeliveredTask", data)}, ${O(outcome)})`, deliveryText(data, outcome)])));
+s.test("a delivery and what comes next", delivered.flatMap((data) => outcomes.map((outcome) => [`delivery_text(${read("nf.work.DeliveredTask", data)}, ${O(outcome)})`, deliveryText(data, outcome)])));
 
 const lints = [{ checked: 0, added: [] }, { checked: 1, added: [] }, { checked: 2, added: [{ line: 3, text: "Never\t wait \u00a0 here" }] }, { checked: 9, added: [{ line: 3, text: "a" }, { line: 40, text: "  b\n" }] }];
 const L = (lint) => `nf.domain.BriefLintResult { checked: ${lint.checked}, added: ${many("nf.domain.AddedConstraint", lint.added)} }`;

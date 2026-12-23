@@ -20,7 +20,7 @@ priv fn read_brief(path: str) -> str needs { std.sys.Fs } fails { nf.contracts.N
     text
 }
 
-priv fn brief_lint(cli: Cli, argv: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { UsageError, ExitStatus, nf.contracts.NfError } {
+priv fn brief_lint(cli: Cli, argv: Vec<str>) needs { System, nf.sources.Git } fails { UsageError, ExitStatus, nf.contracts.NfError } {
     let a = parse(argv, "brief lint", 1)?
     let source = a.need("source")?
     let worker = a.pos(0, "worker brief")?
@@ -28,16 +28,31 @@ priv fn brief_lint(cli: Cli, argv: Vec<str>) needs { std.sys.Fs, std.sys.Stdio }
     let lint = nf.domain.lint_brief(source_text, read_brief(worker)?)
     if a.has("attempt") {
         let _ = a.actor(.Coordinator)?
-        fail not_ported("brief lint --attempt")
+        over_store(cli, "brief lint", Input { args: move a, lint: .Some(lint) })?
+    } else {
+        show_lint(cli, a, lint, .None)?
     }
-    let output = BriefLintOutput {
-        source: source.clone(),
-        worker: worker.clone(),
-        attempt: .None,
-        event_id: .None,
-        checked: lint.checked,
-        added: lint.added.clone(),
-    }
-    emit(cli, output, brief_lint_text(lint, source, worker))
+}
+
+/// Prints the lint, and `event_id` when it was recorded on the attempt.
+priv fn show_lint(cli: Cli, a: Args, lint: nf.domain.BriefLintResult, event_id: Option<str>) needs { std.sys.Stdio } fails { UsageError, ExitStatus } {
+    let source = a.need("source")?
+    let worker = a.pos(0, "worker brief")?
+    let attempt = a.text("attempt")
+    let recorded = if event_id is .Some(_) { "\nrecorded ${nf.domain.BRIEF_LINT_EVENT} on ${attempt ?? ""}" } else { "" }
+    let human = "${brief_lint_text(lint, source, worker)}$recorded"
+    let added = lint.added.clone()
+    emit(cli, BriefLintOutput { source, worker, attempt, event_id: event_id.clone(), checked: lint.checked, added }, human)
     if lint.added.len() > 0 { fail ExitStatus { code: ADDED_CONSTRAINTS } }
+}
+
+priv fn brief_lint_recorded(cli: Cli, input: Input) needs { Work } fails { UsageError, ExitStatus, nf.contracts.NfError } {
+    let a = input.args
+    let .Some(lint) = input.lint else { return }
+    let project = current_project(cli)?
+    let attempt = nf.store.get_attempt(project.id, a.need("attempt")?)?
+    let note = brief_lint_note(lint, a.pos(0, "worker brief")?)
+    let extra = nf.store.EventExtra { attempt_id: .Some(attempt.id.clone()), note: .Some(note) }
+    let event_id = nf.store.event(attempt.task_id, nf.domain.BRIEF_LINT_EVENT, a.actor(.Coordinator)?, extra)?
+    show_lint(cli, a, lint, .Some(event_id))?
 }

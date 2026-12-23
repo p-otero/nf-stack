@@ -28,8 +28,9 @@ priv fn route_block_line(block: nf.contracts.RouteBlock, probe_due: bool, now_ms
 }
 
 /// What the probe found and where the block stands.
-priv fn route_probe_text(probe: RouteProbeReport) -> str {
-    let next = if probe.probe_after is .Some(at) { "next probe after $at" } else { "unblocked" }
+priv fn route_probe_text(report: nf.usage.RouteProbeReport) -> str {
+    let probe = report.probe
+    let next = if report.probe_after is .Some(at) { "next probe after $at" } else { "unblocked" }
     let note = if probe.note is .Some(text) { " · $text" } else { "" }
     "probe ${probe.result.text()} ${nf.contracts.route_key(probe.provider_instance_id, probe.model)} · $next$note"
 }
