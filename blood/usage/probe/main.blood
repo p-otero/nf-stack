@@ -1,0 +1,194 @@
+namespace nf.usage_probe
+
+
+/// The clock of the machine, but for the time of day: each question sets it.
+priv layer Given(at: std.sync.Shared<std.sync.Mutex<i64>>): std.sys.Clock needs { std.sys.Clock } {
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: at.with_mutex(|mut ms: i64| -> i64 { ms }) * 1_000_000 } }
+    ..
+}
+
+priv bundle Asked = { nf.store.Store, std.sys.Fs, nf.sqlite.Sys }
+
+priv fn optional_word(word: str) -> Option<str> { if word == "-" { .None } else { .Some(word.clone()) } }
+
+priv fn words(a: Vec<str>, from: u64) -> Vec<str> { [a[at].clone() for at in from..a.len()] }
+
+priv fn unquoted(word: str) -> str {
+    let .Some(value) = nf.contracts.parse_json(word) else { return "" }
+    value.as_str() ?? ""
+}
+
+/// The word after `at`, or the text of JSON null as none.
+priv fn quoted_word(word: str) -> Option<str> {
+    let .Some(value) = nf.contracts.parse_json(word) else { return .None }
+    value.as_str()
+}
+
+priv fn options(project: str) -> nf.usage.StatsOptions {
+    if project == "all" { return nf.usage.StatsOptions { all_projects: true } }
+    nf.usage.StatsOptions { project_id: optional_word(if project == "empty" { "" } else { project }) }
+}
+
+/// The price chain of the policy home, the rate file and the traits file of the run.
+priv fn chain(home: str) -> nf.sources.PriceBook needs { std.sys.Fs, std.sys.Clock, std.sys.Env } fails { nf.contracts.NfError } {
+    provide { nf.sources.OpenRouter.Unreachable("HTTP 503") } {
+        nf.usage.load_price_chain(nf.usage.PriceFiles {
+            home: home.clone(),
+            litellm_file: std.sys.Env.var("NF_PRICES") ?? "",
+            traits_file: std.sys.Env.var("NF_TRAITS") ?? "",
+            offline: true,
+        })?
+    }
+}
+
+priv fn stats_answer(a: Vec<str>) -> str needs { Asked } fails { nf.contracts.NfError } {
+    match a[1] {
+        "stats" => nf.contracts.encode(nf.usage.usage_stats(a[2], options(a[3]))?),
+        "strategy" => nf.contracts.encode(nf.usage.strategy_stats(options(a[2]))?),
+        "context" => nf.contracts.encode(nf.usage.context_stats(options(a[2]))?),
+        "coordinator" => nf.contracts.encode(nf.usage.coordinator_stats(options(a[2]), a[3] == "profiles")?),
+        "review" => nf.contracts.encode(nf.usage.review_stats(options(a[2]))?),
+        _ => nf.contracts.encode(nf.usage.task_usage(a[2], a[3])?),
+    }
+}
+
+priv fn telemetry_answer(a: Vec<str>) -> str needs { Asked, std.sys.Env } fails { nf.contracts.NfError } {
+    let prices: Option<nf.sources.PriceBook> = if a[4] == "-" { .None } else { .Some(chain(a[4])?) }
+    let groups: Vec<nf.contracts.TelemetryGroupBy> = []
+    for word in words(a, 5) {
+        let group: Option<nf.contracts.TelemetryGroupBy> = nf.contracts.parse(word)
+        if group is .Some(it) { groups.push(it) }
+    }
+    if groups.len() == 1 { return nf.contracts.encode(nf.usage.telemetry_view(optional_word(a[2]), groups[0], a[3], prices)?) }
+    let inputs = nf.usage.telemetry_inputs(optional_word(a[2]), groups)?
+    let views = nf.usage.telemetry_groupings(move inputs, a[3], prices)
+    nf.contracts.encode([views.view(group) for group in groups])
+}
+
+priv fn sync_answer(a: Vec<str>) -> str needs { Asked, std.sys.Env } fails { nf.contracts.NfError } {
+    if a[1] == "view" {
+        let report = nf.usage.SyncReport { running: a[2] == "true", error: optional_word(a[3]), skipped: optional_word(a[4]) }
+        return nf.contracts.encode(nf.usage.sync_view(report)?)
+    }
+    let source: Option<nf.contracts.UsageSource> = nf.contracts.parse(a[2])
+    nf.contracts.encode(nf.usage.sync_usage(nf.usage.SyncOptions {
+        t3_state: a[4].clone(),
+        pi_sessions: a[5].clone(),
+        prices: chain(a[6])?,
+        source,
+        dry_run: a[3] == "dry",
+        coordinator_threads: words(a, 7),
+    })?)
+}
+
+priv fn payload(environment: str, text: str) -> nf.usage.CatalogPayload {
+    nf.usage.CatalogPayload { environment: environment.clone(), source: "stdin", text: unquoted(text) }
+}
+
+@derive(std.Json)
+priv struct Proposed {
+    priv file: str,
+    priv proposal: nf.sources.PolicyProposal,
+}
+
+priv fn policy_answer(a: Vec<str>) -> str needs { Asked, std.sys.Env } fails { nf.contracts.NfError } {
+    let home = a[2].clone()
+    let traits_file = std.sys.Env.var("NF_TRAITS") ?? ""
+    match a[1] {
+        "policy-check" => nf.contracts.encode(nf.usage.check_policy(home, payload(a[3], a[4]))?),
+        "policy-status" => nf.contracts.encode(nf.usage.policy_status(home)?),
+        "policy-resolve" => nf.contracts.encode(nf.usage.resolve_candidate(home, nf.usage.ResolveInput {
+            profile: a[3].clone(),
+            environment: a[4].clone(),
+            approved: a[5] == "approved",
+            prices: chain(home)?,
+            exclude: words(a, 6),
+        })?),
+        "policy-attempt" => nf.contracts.encode(nf.usage.resolve_attempt_route(nf.usage.AttemptRouteInput {
+            policy: if a[7] == "none" { .None } else { .Some(nf.sources.load_policy(home)?) },
+            explicit_profile: optional_word(a[3]),
+            task_profile: optional_word(a[4]),
+            kind: a[5].clone(),
+            environment: a[6].clone(),
+            prices: chain(home)?,
+        })?),
+        "policy-propose" => {
+            let done = nf.usage.propose_policy(nf.usage.ProposeInput { home, payload: payload(a[3], a[4]), prices: chain(a[2])?, traits_file, reorder: a[5] == "reorder" })?
+            nf.contracts.encode(Proposed { file: done.file.clone(), proposal: done.proposal.clone() })
+        }
+        _ => nf.contracts.encode(nf.usage.init_policy(nf.usage.InitInput { home, payload: payload(a[3], a[4]), template: a[5].clone(), prices: chain(a[2])?, traits_file })?),
+    }
+}
+
+priv fn route_answer(a: Vec<str>) -> str needs { Asked } fails { nf.contracts.NfError } {
+    if a[1] == "route-list" { return nf.contracts.encode(nf.usage.active_route_blocks()?) }
+    if a[1] == "route-auto" {
+        let attempt = nf.store.get_attempt(a[3], a[4])?
+        return nf.contracts.encode(nf.usage.auto_block_quota_route(a[2], attempt, quoted_word(a[5]), quoted_word(a[6]))?)
+    }
+    if a[1] == "route-unblock" && a.len() == 2 { return nf.contracts.encode(nf.usage.unblock_route(.None)?) }
+    let at: u64 = if a[1] == "route-unblock" { 2 } else { 3 }
+    let route = nf.contracts.RouteRef { provider: a[at].clone(), model: a[at + 1].clone() }
+    match a[1] {
+        "route-unblock" => nf.contracts.encode(nf.usage.unblock_route(.Some(route))?),
+        "route-block" => {
+            let reason: Option<nf.contracts.RouteBlockReason> = nf.contracts.parse(a[5])
+            nf.contracts.encode(nf.usage.block_route(a[2], nf.usage.ManualBlock { route, reason: reason ?? .Other, reset_at: quoted_word(a[6]), evidence: quoted_word(a[7]) })?)
+        }
+        _ => {
+            let result: Option<nf.contracts.RouteProbeResult> = nf.contracts.parse(a[5])
+            nf.contracts.encode(nf.usage.probe_route(a[2], route, result ?? .Fail, quoted_word(a[6]))?)
+        }
+    }
+}
+
+priv fn answer(a: Vec<str>) -> str needs { Asked, std.sys.Env } fails { nf.contracts.NfError } {
+    if a[1] == "instant" { return nf.contracts.encode([nf.usage.instant_ms(unquoted(word)) for word in words(a, 2)]) }
+    if a[1] == "telemetry" { return telemetry_answer(a)? }
+    if a[1] == "sync" || a[1] == "view" { return sync_answer(a)? }
+    if a[1].starts_with("policy") { return policy_answer(a)? }
+    if a[1].starts_with("route") { return route_answer(a)? }
+    stats_answer(a)?
+}
+
+@derive(std.Json)
+priv struct Refusal {
+    priv code: str,
+    priv message: str,
+}
+
+priv fn shown(a: Vec<str>) -> str needs { Asked, std.sys.Env } {
+    try { answer(a)? } catch { e => nf.contracts.encode(Refusal { code: e.code.clone(), message: e.message.clone() }) }
+}
+
+priv fn answer_all(home: str, questions: Vec<str>, at: std.sync.Shared<std.sync.Mutex<i64>>) needs { std.sys.Env, std.sys.Random, std.sys.Fs, std.sys.Clock, std.sys.Stdio, nf.sqlite.Sys } fails { std.sys.IoError, nf.contracts.NfError, sql.Error } {
+    let store = nf.store.Options { home: home.clone() }
+    let file = nf.store.database(store)?
+    let machine = nf.store.machine_id(home)?
+    provide {
+        nf.sqlite.Open(file, nf.store.connection())
+        nf.store.Notice.Silent
+        nf.store.Migrated(store)
+        nf.store.Records.Live(machine)
+    } {
+        for line in questions {
+            if line.len() == 0 { continue }
+            let a = std.text.split(line, "\t")
+            let ms = std.num.parse_i64(a[0]) ?? 0
+            at.with_mutex(|mut now: i64| -> () { now = ms })
+            let from = std.sys.Clock.now()
+            let text = shown(a)
+            std.sys.Stdio.write_out("${(std.sys.Clock.now() - from) / 1000}\t$text\n")?
+        }
+    }
+}
+
+/// Answers the questions of the file in the first argument over the home in the second one. A question
+/// is a line: the time it is asked at, its name and its words, split by tabs. An answer is the
+/// microseconds it took and its JSON.
+fn main() needs { std.sys.Env, std.sys.Random, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, nf.contracts.NfError, sql.Error } {
+    let questions = std.text.split(std.sys.Fs.read_text(std.sys.Env.arg(0) ?? "")?, "\n")
+    let at: std.sync.Shared<std.sync.Mutex<i64>> = std.sync.Shared.new_mutex<i64>(0)
+    defer std.sync.Shared.release_mutex(move at)
+    provide { Given(at), nf.sqlite.Sys } { answer_all(std.sys.Env.arg(1) ?? "", questions, at)? }
+}
