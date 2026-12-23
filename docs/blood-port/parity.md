@@ -101,8 +101,8 @@ ejecutarlo aquí.
 | 30 | `bsqlite` no tiene `data_version`, rechaza uniones grandes y escribe despacio | macOS y Linux: el tablero no notaría cambios de otro proceso y registrar un coordinador tardaría más de 1 s | Por decidir antes de dar soporte a esos sistemas. En Windows no afecta: se usa `winsqlite3` | Probado |
 | 31 | Sin `Intl`, el front no sabe el idioma del navegador | Las fechas de los commits y el orden salen siempre con reglas inglesas. La TS usa ahí el idioma del navegador | Aceptarlo: el resto del tablero ya está en inglés | Probado |
 | 32 | Un código de salida mayor que 255 se recorta a un byte (`std.sys.Exit` es `u8`) | Solo el texto `t3 exited with N`, si T3 no explica el fallo | Aceptarlo | Probado |
-| 33 | Una ventana de `pkg/ui` guarda hasta 4096 nodos | Un tablero con unas 170 tarjetas ya los llena | Dibujar solo las tarjetas visibles de cada columna | En curso |
-| 34 | `pkg/ui` no desplaza la vista hasta un control con el foco que queda fuera | Teclado: no se llega a las tarjetas de más abajo | Desplazar desde nuestras vistas | En curso |
+| 33 | La ventana de Windows dibuja hasta 4.096 cajas y 32.768 letras, y quita el resto sin avisar | Un tablero con unas 170 tarjetas las pasaba | Se dibuja solo lo visible. Una ventana de más de unos 14.000 px de alto avisa en Backlog de que no cabe todo | Resuelto |
+| 34 | `pkg/ui` no desplaza la vista hasta un control con el foco que queda fuera, ni deja mover un área desde el programa | Teclado: no se llegaba a las tarjetas de más abajo | `nf.page.place` mueve nuestras vistas. Falta usarlo en Inbox y Telemetry | Resuelto en Tasks y diálogos |
 | 35 | `pkg/ui` no tiene papeles de accesibilidad para tablas, filas, pestañas ni orden ([#352](https://github.com/anomalyco/blood/issues/352)) | Un lector de pantalla no anuncia la tabla como tabla | En el navegador, por ver con la capa de texto | Probado |
 | 36 | `pkg/ui` ignora el botón derecho en Windows y no abre enlaces web en la ventana | Menús del botón derecho y enlaces a GitHub en la ventana | Enlaces: en curso. Botón derecho: por ver | Probado |
 | 37 | La ventana nativa mezcla los colores translúcidos en luz lineal | El fondo de los diálogos se ve más claro y las áreas de las gráficas más fuertes que en el navegador | Mezclar antes con `theme.over` donde deban coincidir | Probado |
@@ -172,7 +172,7 @@ Hora local del 2026-12-23. La espera se cuenta aparte.
 | 3e. Texto y dibujos en el navegador, y ventana nativa | 11:42 | 13:03 | 81 min | Un subagente Opus |
 | 3f. Inbox | 12:53 | 13:42 | 49 min | Un subagente Opus |
 | 3g. Detalle de tarea y diálogos de revisión | 12:53 | 14:18 | 74 min | Un subagente Opus. Sin contar una pausa de 11 min |
-| 3h. Tablero con muchas tarjetas y foco | 12:52 | | | El agente de 3d |
+| 3h. Tablero con muchas tarjetas y foco | 12:52 | 14:21 | 77 min | El agente de 3d. Sin contar una pausa de 11 min |
 | 3i. Git | 13:09 | | | Un subagente Opus |
 | 3j. Telemetry | 13:09 | 13:54 | 45 min | Un subagente Opus |
 | 3k. Peticiones de la página al servidor y ajustes guardados | 13:09 | | | El agente de 3e |
@@ -190,6 +190,10 @@ Hora local del 2026-12-23. La espera se cuenta aparte.
 - Location del detalle enseña todas las etapas. En React no sale por un fallo: `nf` no le pasa las etapas. Se queda así.
 - Quitar `Approve`, `Reject`, `NotifyAgain` y `Ask.Reject`, que la página ya no usa.
 - Las filas de la tabla de Telemetry se anuncian como botones y no hacen nada.
+- Inbox y Telemetry no llevan a la vista el control con el foco: falta usar `place.on_page`.
+- Ctrl+F en el navegador solo encuentra las tarjetas dibujadas. En React, todas.
+- El tablero no tiene barra de desplazamiento lateral debajo. En React sí.
+- En la tabla de Tasks, el icono de orden de las columnas de números va antes del título. En React, detrás.
 
 ## Mediciones frente a la 0.7.1
 
