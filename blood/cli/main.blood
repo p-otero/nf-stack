@@ -1,3 +1,107 @@
 namespace nf
 
-pub fn main() -> u8 { 0 }
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
+    let argv: Vec<str> = []
+    while std.sys.Env.arg(argv.len()) is .Some(word) { argv.push(word) }
+    provide { nf.sqlite.Sys } { run(argv) }
+}
+
+priv fn usage_exit(message: str) -> u8 needs { std.sys.Stdio } {
+    write_err("nf: $message (see 'nf help')\n")
+    2
+}
+
+/// Runs one command line and returns the exit code of the process.
+priv fn run(argv: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, nf.sqlite.Sys } {
+    if argv.len() == 0 {
+        write_out("${help_index()}\n")
+        return 2
+    }
+    let command = argv[0].clone()
+    let rest: Vec<str> = argv[1..].to_vec()
+    match command {
+        "--version" | "-v" | "version" => {
+            write_out("nf $VERSION\n")
+            return 0
+        },
+        "help" | "--help" | "-h" => return help_command(rest),
+        _ => (),
+    }
+    if asks_for_help(command, rest) {
+        let words: Vec<str> = [command.clone()]
+        for word in rest {
+            if !is_help_word(word) { words.push(word.clone()) }
+        }
+        return print_help(words)
+    }
+    let globals = scan_globals(rest)
+    let cli = Cli { json: globals.json, project: globals.project.clone(), home: nf_home() }
+    try {
+        let found = dispatch(command, rest)?
+        run_command(cli, found.path, found.argv)?
+        0
+    } catch {
+        ExitStatus { code } => code,
+        UsageError { message } => usage_exit(message),
+        nf.contracts.NfError { code, message } => {
+            write_err("nf: ${error_line(code, message)}\n")
+            1
+        },
+    }
+}
+
+/// A rejected operation says its message; a failing store is a fault of nf unless it is only busy.
+priv fn error_line(code: str, message: str) -> str {
+    if code != "store_failed" { return message.clone() }
+    if message == "database is locked" { return "the store is busy with another nf command; run the command again" }
+    "internal error: $message"
+}
+
+priv fn is_help_word(word: str) -> bool { word == "--help" || word == "-h" }
+
+/// `--help` or `-h` where an option name stands, never as the value of an option.
+priv fn asks_for_help(command: str, rest: Vec<str>) -> bool {
+    let sub = if rest.len() > 0 { rest[0].clone() } else { "" }
+    let spec = command_options("$command $sub") ?? command_options(command) ?? []
+    for word in read_argv(rest, spec).option_words {
+        if is_help_word(word) { return true }
+    }
+    false
+}
+
+priv fn print_help(words: Vec<str>) -> u8 needs { std.sys.Stdio } {
+    if words.len() == 0 {
+        write_out("${help_index()}\n")
+        return 0
+    }
+    match resolve_help(words) {
+        .Page(page) => {
+            write_out("$page\n")
+            0
+        },
+        .UnknownSubcommand { command, name, valid } => usage_exit("unknown $command subcommand '$name' (${std.text.join(valid, "|")})"),
+        .UnknownCommand => usage_exit("unknown command '${std.text.join(words, " ")}'"),
+    }
+}
+
+/// `nf help`: the global options are accepted, as in every command, and mean nothing here.
+priv fn help_command(rest: Vec<str>) -> u8 needs { std.sys.Stdio } {
+    let words: Vec<str> = []
+    let at = 0u64
+    while at < rest.len() {
+        let word = rest[at].clone()
+        at += 1
+        if word == "--all" || word == "--json" || is_help_word(word) { continue }
+        if word.starts_with("--project=") || word.starts_with("--actor=") { continue }
+        if word == "--project" || word == "--actor" {
+            at += 1
+            continue
+        }
+        if word.starts_with("-") { return usage_exit("unknown option '$word' for help") }
+        words.push(word)
+    }
+    if !rest.contains("--all") { return print_help(words) }
+    if words.len() > 0 { return usage_exit("--all takes no command") }
+    write_out("${help_all()}\n")
+    0
+}

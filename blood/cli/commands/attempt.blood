@@ -1,0 +1,163 @@
+namespace nf
+
+priv const REPAIR_OF_HINT: str = "--repair-of needs an attempt key such as NF-001-A1"
+
+/// Evidence `--check "1=cmd: bun test"` proposes for one acceptance item.
+@derive(Eq, Show)
+priv struct Proposal {
+    item: i64,
+    evidence: str,
+}
+
+priv fn read_proposal(value: str) -> Option<(str, str)> {
+    let text = nf.domain.js_trim(value)
+    let from = if text.starts_with("#") { 1u64 } else { 0 }
+    let count = digit_run(text, from)
+    if count == 0 { return .None }
+    let rest = nf.domain.js_trim(text[from + count..])
+    if !rest.starts_with("=") { return .None }
+    let evidence = nf.domain.js_trim(rest[1..])
+    if evidence.is_empty() { return .None }
+    .Some((text[from..from + count].clone(), evidence))
+}
+
+priv fn proposals_of(values: Vec<str>) -> Vec<Proposal> fails { UsageError } {
+    let out: Vec<Proposal> = []
+    for value in values {
+        let .Some((item, evidence)) = read_proposal(value) else {
+            fail UsageError { message: "--check needs <item>=<evidence>, such as \"1=cmd: bun test\", not '$value'" }
+        }
+        let position = js_integer(item, 0, MAX_INTEGER) ?? MAX_INTEGER
+        for proposal in out {
+            if proposal.item == position {
+                fail UsageError { message: "--check names item $item twice; put all its evidence in one" }
+            }
+        }
+        out.push(Proposal { item: position, evidence })
+    }
+    out
+}
+
+/// Only the parser's words about `--repair-of` itself become its hint; a misspelled option stays unknown.
+priv fn parse_start(argv: Vec<str>) -> Args fails { UsageError } {
+    try { parse(argv, "attempt start", 1)? } catch {
+        UsageError { message } => fail UsageError {
+            message: if message.starts_with("Option '--repair-of") { REPAIR_OF_HINT } else { message },
+        },
+    }
+}
+
+/// Naming any of these says how to run the repair; without them it continues the repaired attempt.
+priv fn chooses_repair(a: Args) -> bool {
+    a.has("kind") || a.has("mechanism") || a.has("context-mode") || a.has("source-thread")
+}
+
+priv fn attempt_start(argv: Vec<str>) fails { UsageError, nf.contracts.NfError } {
+    let a = parse_start(argv)?
+    project_here()
+    let _ = a.pos(0, "task")?
+    let repair_of = a.text("repair-of")
+    if repair_of is .Some(key) {
+        if nf.domain.js_trim(key).is_empty() { fail UsageError { message: REPAIR_OF_HINT } }
+    }
+    if repair_of is .None || chooses_repair(a) {
+        let _ = a.need("kind")?
+        let _ = a.need("mechanism")?
+        let _ = a.json("options")?
+    }
+    let _ = a.actor(.Coordinator)?
+    fail not_ported("attempt start")
+}
+
+/// What `--add-check` records.
+@derive(std.Json, Eq, Show)
+priv struct CheckInput {
+    command: str,
+    result: str,
+    detail: Option<str>,
+}
+
+priv fn check_input(value: std.json.Value) -> CheckInput fails { UsageError } {
+    let shape = nf.contracts.Shape.Fields([
+        nf.contracts.required("command", .Text),
+        nf.contracts.required("result", .Text),
+        nf.contracts.optional("detail", .OneOf([.Text, .Null])),
+    ])
+    try { nf.contracts.decode_value<CheckInput>(shape, value)? } catch {
+        _ => fail UsageError {
+            message: "--add-check needs JSON like {\"command\":\"bun test\",\"result\":\"pass\"}",
+        },
+    }
+}
+
+priv fn attempt_update(argv: Vec<str>) fails { UsageError, nf.contracts.NfError } {
+    let a = parse(argv, "attempt update", 1)?
+    let _ = a.actor(.Coordinator)?
+    project_here()
+    let _ = a.jsons("add-fallback")?
+    for value in a.jsons("add-check")? { let _ = check_input(value)? }
+    let _ = a.pos(0, "attempt")?
+    fail not_ported("attempt update")
+}
+
+priv fn attempt_finish(argv: Vec<str>) fails { UsageError, nf.contracts.NfError } {
+    let a = parse(argv, "attempt finish", 1)?
+    project_here()
+    let _ = a.override_reason()?
+    let _ = a.pos(0, "attempt")?
+    let _ = a.need("status")?
+    let _ = a.actor(.Coordinator)?
+    fail not_ported("attempt finish")
+}
+
+priv fn report_body(a: Args) -> str needs { std.sys.Fs, std.sys.Stdio } fails { UsageError } {
+    if a.text("file") is .Some(file) {
+        let .Some(body) = read_file(file) else { fail UsageError { message: "cannot read --file $file" } }
+        return body
+    }
+    let .Some(body) = read_stdin() else {
+        fail UsageError { message: "no report body: pipe it on stdin or pass --file" }
+    }
+    body
+}
+
+priv fn attempt_report(argv: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { UsageError, nf.contracts.NfError } {
+    let a = parse(argv, "attempt report", 1)?
+    let _ = a.pos(0, "attempt")?
+    let _ = a.need("kind")?
+    let _ = proposals_of(a.texts("check"))?
+    let _ = report_body(a)?
+    project_here()
+    let _ = a.actor(.Worker)?
+    fail not_ported("attempt report")
+}
+
+priv fn attempt_reconcile(argv: Vec<str>) fails { UsageError, nf.contracts.NfError } {
+    let a = parse(argv, "attempt reconcile", 0)?
+    if a.int("stall-minutes")? == .Some(0) { fail UsageError { message: "--stall-minutes must be positive" } }
+    fail not_ported("attempt reconcile")
+}
+
+priv fn attempt_attach(argv: Vec<str>) fails { UsageError, nf.contracts.NfError } {
+    let a = parse(argv, "attempt attach", 1)?
+    project_here()
+    let _ = a.need("file")?
+    let _ = a.pos(0, "attempt")?
+    let _ = a.actor(.Worker)?
+    fail not_ported("attempt attach")
+}
+
+priv fn attempt_detach(argv: Vec<str>) fails { UsageError, nf.contracts.NfError } {
+    let a = parse(argv, "attempt detach", 2)?
+    project_here()
+    let _ = a.pos(0, "attempt")?
+    let _ = a.pos(1, "attachment")?
+    let _ = a.actor(.Worker)?
+    fail not_ported("attempt detach")
+}
+
+priv fn attempt_show(argv: Vec<str>) fails { UsageError, nf.contracts.NfError } {
+    let a = parse(argv, "attempt show", 1)?
+    let _ = a.pos(0, "attempt")?
+    fail not_ported("attempt show")
+}

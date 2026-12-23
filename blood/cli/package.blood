@@ -14,6 +14,6 @@ Package {
     ]
     batches: [
         Batch { name: "tests", marks: [.Test, .Leaf], include: ["blood/cli/*_tests.blood"] }
-        Batch { name: "nf", include: ["blood/cli/*.blood", "blood/cli/help/*.blood"] }
+        Batch { name: "nf", include: ["blood/cli/*.blood", "blood/cli/commands/*.blood", "blood/cli/help/*.blood"] }
     ]
 }

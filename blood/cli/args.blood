@@ -5,7 +5,7 @@ namespace nf
 pub struct UsageError { pub message: str }
 
 /// The command succeeded but its result requires this process exit code (stale catalog: 3).
-@derive(Eq, Show)
+@derive(Copy, Eq, Show)
 pub struct ExitStatus { pub code: u8 }
 
 /// Parsed options and positionals of one command. Required values fail with `UsageError`.

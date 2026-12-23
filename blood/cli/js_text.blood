@@ -30,3 +30,22 @@ priv fn words_of(text: str) -> Vec<str> {
     if at > from { out.push(text[from..at].clone()) }
     out
 }
+
+/// `text.replace(/\s+/g, " ")` in JavaScript.
+priv fn one_line(text: str) -> str {
+    let out = ""
+    let at = 0u64
+    let in_space = false
+    while at < text.len() {
+        let decoded = std.text.decode_char(text, at)
+        let space = nf.domain.is_js_space(decoded.c)
+        if !space {
+            out.push(text[at..at + decoded.len])
+        } else if !in_space {
+            out.push(" ")
+        }
+        in_space = space
+        at += decoded.len
+    }
+    out
+}

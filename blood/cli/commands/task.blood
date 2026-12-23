@@ -1,0 +1,174 @@
+namespace nf
+
+priv const PASS_ALL: str = "all"
+
+priv fn ui_flag(a: Args) -> Option<bool> fails { UsageError } {
+    if a.flag("ui") && a.flag("no-ui") { fail UsageError { message: "pass either --ui or --no-ui" } }
+    if a.flag("ui") { return .Some(true) }
+    if a.flag("no-ui") { return .Some(false) }
+    .None
+}
+
+priv fn acceptance_positions(values: Vec<str>) -> Vec<i64> fails { UsageError } {
+    let out: Vec<i64> = []
+    for value in values {
+        if !is_digits(value) {
+            fail UsageError { message: "--remove-acceptance needs an acceptance number, not '$value'" }
+        }
+        out.push(js_integer(value, 0, MAX_INTEGER) ?? MAX_INTEGER)
+    }
+    out
+}
+
+/// What `--pass` names: every item, or some of them.
+@derive(Eq, Show)
+priv enum Pass {
+    All,
+    Items(Vec<i64>),
+}
+
+priv fn pass_value(value: Option<str>) -> Pass fails { UsageError } {
+    let .Some(given) = value else { return .Items([]) }
+    let text = nf.domain.js_trim(given)
+    if text == PASS_ALL { return .All }
+    let items: Vec<i64> = []
+    for part in text.split(",") {
+        let item = nf.domain.js_trim(part)
+        if !is_digits(item) {
+            fail UsageError { message: "--pass needs acceptance numbers such as 1,2, or $PASS_ALL, not '$given'" }
+        }
+        items.push(js_integer(item, 0, MAX_INTEGER) ?? MAX_INTEGER)
+    }
+    .Items(items)
+}
+
+priv fn task_add(argv: Vec<str>) fails { UsageError, nf.contracts.NfError } {
+    let a = parse(argv, "task add", 0)?
+    project_here()
+    let _ = a.need("title")?
+    let _ = a.need("goal")?
+    let _ = ui_flag(a)?
+    let _ = a.actor(.Coordinator)?
+    fail not_ported("task add")
+}
+
+priv fn task_list(argv: Vec<str>) fails { UsageError, nf.contracts.NfError } {
+    let a = parse(argv, "task list", 0)?
+    if a.text("status") is .Some(status) {
+        if !status.is_empty() { let _: nf.contracts.TaskStatus = nf.domain.one_of("status", .Some(status))? }
+    }
+    fail not_ported("task list")
+}
+
+priv fn task_show(argv: Vec<str>) fails { UsageError, nf.contracts.NfError } {
+    let a = parse(argv, "task show", 1)?
+    project_here()
+    let _ = a.pos(0, "task")?
+    fail not_ported("task show")
+}
+
+priv fn task_next(argv: Vec<str>) fails { UsageError, nf.contracts.NfError } {
+    let _ = parse(argv, "task next", 0)?
+    fail not_ported("task next")
+}
+
+priv fn changes_task(a: Args) -> bool {
+    for name in ["profile", "analysis-mode", "strategy", "kind", "ui", "no-ui", "authorization", "source", "design-ref", "decision-needed", "evidence", "superseded-by", "blocker", "title", "goal", "acceptance", "add-acceptance", "remove-acceptance", "status"] {
+        if a.has(name) { return true }
+    }
+    false
+}
+
+priv fn task_set(argv: Vec<str>) fails { UsageError, nf.contracts.NfError } {
+    let a = parse(argv, "task set", 1)?
+    project_here()
+    let _ = a.pos(0, "task")?
+    let _ = ui_flag(a)?
+    if a.text("blocker") != .Some("") { let _ = a.json("blocker")? }
+    if a.has("acceptance") && (a.has("add-acceptance") || a.has("remove-acceptance")) {
+        fail UsageError {
+            message: "pass either --acceptance or --add-acceptance/--remove-acceptance, not both",
+        }
+    }
+    let _ = acceptance_positions(a.texts("remove-acceptance"))?
+    if !changes_task(a) {
+        fail UsageError { message: "nothing to set (use --status, --blocker, --evidence, ...)" }
+    }
+    let _ = a.actor(.Coordinator)?
+    let _ = a.override_reason()?
+    fail not_ported("task set")
+}
+
+priv fn task_approve(argv: Vec<str>) fails { UsageError, nf.contracts.NfError } {
+    let a = parse(argv, "task approve", 1)?
+    project_here()
+    let _ = a.pos(0, "task")?
+    let _ = a.actor(.User)?
+    fail not_ported("task approve")
+}
+
+priv fn task_accept(argv: Vec<str>) fails { UsageError, nf.contracts.NfError } {
+    let a = parse(argv, "task accept", 1)?
+    project_here()
+    let _ = a.pos(0, "task")?
+    let _ = a.actor(.Coordinator)?
+    let _ = a.override_reason()?
+    fail not_ported("task accept")
+}
+
+priv fn task_reject(argv: Vec<str>) fails { UsageError, nf.contracts.NfError } {
+    let a = parse(argv, "task reject", 1)?
+    project_here()
+    let _ = a.pos(0, "task")?
+    let _ = a.need("comment")?
+    let _ = a.actor(.User)?
+    fail not_ported("task reject")
+}
+
+priv fn task_intervene(argv: Vec<str>) fails { UsageError, nf.contracts.NfError } {
+    let a = parse(argv, "task intervene", 1)?
+    project_here()
+    let _ = a.pos(0, "task")?
+    let _ = a.need("note")?
+    let _ = a.actor(.User)?
+    fail not_ported("task intervene")
+}
+
+priv fn task_check(argv: Vec<str>) fails { UsageError, nf.contracts.NfError } {
+    let a = parse(argv, "task check", 1)?
+    if a.int("item")? is .None { fail UsageError { message: "missing --item" } }
+    project_here()
+    let _ = a.pos(0, "task")?
+    let _ = a.need("result")?
+    let _ = a.actor(.Coordinator)?
+    fail not_ported("task check")
+}
+
+priv fn dependency_kind(a: Args) -> Option<nf.contracts.DependencyKind> fails { UsageError, nf.contracts.NfError } {
+    let parent = a.flag("parent")
+    let .Some(given) = a.text("kind") else { return if parent { .Some(.Parent) } else { .None } }
+    let kind: nf.contracts.DependencyKind = nf.domain.one_of("kind", .Some(given))?
+    if parent && !(kind is .Parent) {
+        fail UsageError { message: "--parent conflicts with --kind needs; pass one of them" }
+    }
+    .Some(kind)
+}
+
+priv fn task_depend(argv: Vec<str>) fails { UsageError, nf.contracts.NfError } {
+    let a = parse(argv, "task depend", 1)?
+    project_here()
+    let _ = a.pos(0, "task")?
+    let _ = a.need("on")?
+    let _ = a.actor(.Coordinator)?
+    let _ = dependency_kind(a)?
+    fail not_ported("task depend")
+}
+
+priv fn task_deliver(argv: Vec<str>) fails { UsageError, nf.contracts.NfError } {
+    let a = parse(argv, "task deliver", 1)?
+    let _ = a.pos(0, "task")?
+    let _ = pass_value(a.text("pass"))?
+    let _ = a.actor(.Coordinator)?
+    project_here()
+    fail not_ported("task deliver")
+}

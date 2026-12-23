@@ -1,0 +1,37 @@
+namespace nf
+
+priv fn working_commands() -> Vec<str> { ["brief lint", "backup"] }
+
+/// The commands that only hold others.
+priv fn group_names() -> Vec<str> { [found.name.clone() for found in commands() if !runs_alone(found)] }
+
+test "every command works, waits for its data or holds others, and only one of them" {
+    let waiting: Vec<str> = [pending.path.clone() for pending in pending_commands()]
+    let wrong: Vec<str> = []
+    for path in dispatched_paths() {
+        let places = 0u64
+        for list in [working_commands(), waiting.clone(), group_names()] {
+            if list.contains(path) { places += 1 }
+        }
+        if places != 1 { wrong.push(path.clone()) }
+    }
+    assert wrong == []
+}
+
+test "nothing waits that is not a command or one option of it" {
+    let unknown: Vec<str> = []
+    for pending in pending_commands() {
+        assert pending.missing.len() > 0
+        let words = pending.path.split(" --")
+        if !dispatched_paths().contains(words[0]) { unknown.push(pending.path.clone()) }
+    }
+    assert unknown == []
+}
+
+test "the commands and the pages of help are the same" {
+    let pages: Vec<str> = [entry.path.clone() for entry in help_entries() if entry.path != "help" && entry.path != "stats task"]
+    let commands = dispatched_paths()
+    pages.sort()
+    commands.sort()
+    assert pages == commands
+}

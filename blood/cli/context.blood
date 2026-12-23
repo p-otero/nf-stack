@@ -19,3 +19,42 @@ priv fn scan_globals(argv: Vec<str>) -> Globals {
     }
     found
 }
+
+/// One run of the CLI.
+priv struct Cli {
+    json: bool,
+    project: Option<str>,
+    home: str,
+}
+
+/// Nobody can be told that a standard stream is closed.
+priv fn write_out(text: str) needs { std.sys.Stdio } {
+    let _: Result<(), std.sys.IoError> = try std.sys.Stdio.write_out(std.bytes.of_str(text))
+}
+
+priv fn write_err(text: str) needs { std.sys.Stdio } {
+    let _: Result<(), std.sys.IoError> = try std.sys.Stdio.write_err_bytes(std.bytes.of_str(text))
+}
+
+/// Prints `data` as one JSON line with `--json`, otherwise the human text.
+priv fn emit<T: std.Json>(cli: Cli, data: T, human: str) needs { std.sys.Stdio } {
+    let text = if cli.json { nf.contracts.encode(data) } else { human.clone() }
+    write_out("$text\n")
+}
+
+/// The whole standard input, or nothing when it is a terminal.
+priv fn read_stdin() -> Option<str> needs { std.sys.Stdio } {
+    if std.sys.Stdio.is_tty(0) { return .None }
+    let input = std.bytes.Bytes.new()
+    loop {
+        let read: Result<u64, std.sys.IoError> = try std.sys.Stdio.read_in(mut input)
+        if (read.ok() ?? 0) == 0 { break }
+    }
+    .Some(std.bytes.Bytes.into_str_lossy(move input))
+}
+
+priv fn read_file(path: str) -> Option<str> needs { std.sys.Fs } {
+    let read: Result<Vec<u8>, std.sys.IoError> = try std.sys.Fs.read(path)
+    let .Ok(bytes) = read else { return .None }
+    .Some(std.text.from_utf8_lossy(bytes))
+}

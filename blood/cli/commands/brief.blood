@@ -1,0 +1,43 @@
+namespace nf
+
+@derive(std.Json)
+priv struct BriefLintOutput {
+    source: str,
+    worker: str,
+    attempt: Option<str>,
+    event_id: Option<str>,
+    checked: i64,
+    added: Vec<nf.domain.AddedConstraint>,
+}
+
+/// The exit code of a worker brief with constraints its source does not have.
+priv const ADDED_CONSTRAINTS: u8 = 4
+
+priv fn read_brief(path: str) -> str needs { std.sys.Fs } fails { nf.contracts.NfError } {
+    let .Some(text) = read_file(path) else {
+        fail nf.contracts.NfError { code: "brief_missing", message: "$path cannot be read" }
+    }
+    text
+}
+
+priv fn brief_lint(cli: Cli, argv: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { UsageError, ExitStatus, nf.contracts.NfError } {
+    let a = parse(argv, "brief lint", 1)?
+    let source = a.need("source")?
+    let worker = a.pos(0, "worker brief")?
+    let source_text = read_brief(source)?
+    let lint = nf.domain.lint_brief(source_text, read_brief(worker)?)
+    if a.has("attempt") {
+        let _ = a.actor(.Coordinator)?
+        fail not_ported("brief lint --attempt")
+    }
+    let output = BriefLintOutput {
+        source: source.clone(),
+        worker: worker.clone(),
+        attempt: .None,
+        event_id: .None,
+        checked: lint.checked,
+        added: lint.added.clone(),
+    }
+    emit(cli, output, brief_lint_text(lint, source, worker))
+    if lint.added.len() > 0 { fail ExitStatus { code: ADDED_CONSTRAINTS } }
+}
