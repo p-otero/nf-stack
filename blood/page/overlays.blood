@@ -319,7 +319,7 @@ priv fn drawer(mut v: ui.View<Msg>, s: State, t: theme.Theme, h: f32) {
             brand(mut v, s, t, t.dialog, inner - sp.control - sp.inline, sp.control_large, false, .Projects)
             controls.icon_button(mut v, "close", "Close navigation", icon.X, sp.control, t.ink, controls.Skin.ghost(t, t.dialog, t.shape.control_at(sp.control)), .Close)
         }
-        navigation(mut v, s, t, t.dialog, inner, TOUCH, true)
+        navigation(mut v, s, t, t.dialog, inner, theme.TOUCH, true)
     }
 }
 

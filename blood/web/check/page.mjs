@@ -221,6 +221,27 @@ const CASES = {
     assert((await page.evaluate("visualViewport.scale")) > 1.5, "a pinch zooms")
     await shot(page, "pinch")
   },
+  "a finger beside a small control presses it": async (open) => {
+    const page = await open({ width: 390, height: 844, scale: 2, touch: true })
+    const tap = async (x, y) => {
+      await page.touch("touchStart", [[x, y]])
+      await page.touch("touchEnd", [])
+      await page.settle(300)
+    }
+    const control = (name) => page.evaluate(`(() => { const own = document.querySelector('[aria-label=${JSON.stringify(name)}]')?.getBoundingClientRect(); return own && { left: own.left, top: own.top, right: own.right, bottom: own.bottom, x: (own.left + own.right) / 2, y: (own.top + own.bottom) / 2 } })()`)
+    const menu = await control("Appearance")
+    assert(menu.bottom - menu.top < 44, "the button is small for a finger", menu)
+    await tap(menu.x, menu.bottom + 3)
+    assert(await seen(page, "Dark"), "a tap under the button opens its menu")
+    await page.key("Escape", { vk: 27 })
+    await page.settle(300)
+    await tap(menu.x, menu.bottom + 30)
+    assert(!(await seen(page, "Dark")), "and one far from it does not")
+    const drawer = await control("Open navigation")
+    await tap(drawer.x, drawer.y)
+    const [row] = await page.evaluate("[...document.querySelectorAll('#access-overlay [aria-label^=Tasks]')].map(own => own.getBoundingClientRect().height)")
+    same(row, 44, "the height of a row of the drawer")
+  },
   "nothing stops a long press": async (open) => {
     const page = await open({ width: 390, height: 844, scale: 2, touch: true })
     await page.evaluate("window.stopped = []; for (const type of ['pointerdown', 'touchstart', 'selectstart', 'contextmenu']) window.addEventListener(type, e => { if (e.defaultPrevented) stopped.push(type) })")

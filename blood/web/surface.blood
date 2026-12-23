@@ -346,6 +346,16 @@ pub fn prefer_reduced(handle: u64, reduced: bool) -> bool {
     true
 }
 
+/// Whether a finger is what presses, which needs more room.
+@export("touch_page")
+pub fn touch_page(handle: u64, touch: bool) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.model.touch = touch
+    s.surface.win.invalidate()
+    true
+}
+
 /// Whether some view wants this key, so that the browser keeps every other shortcut. Tab is the
 /// browser's too, but for the control with the keyboard that says where to go from it.
 @export("takes_key")

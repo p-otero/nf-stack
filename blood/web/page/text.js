@@ -390,5 +390,27 @@ export const textLayer = (surface, blood, handle, scrollBy, needPicture) => {
     main.box.scrollTop = Math.min(most, Math.max(0, main.y + by))
   }
 
-  return { sync, scrollMain, state: () => `${changes} ${document.activeElement?.dataset.id}`, selected: () => selectedText(getSelection(), node => itemOf.get(node)) }
+  /** Where the controls in view are: a finger may fall beside the one it means. */
+  const controls = () => {
+    const found = []
+    for (const item of items) {
+      if (item.kind !== KIND.control || (base.inert && !groupOf(item).overlay)) continue
+      const node = nodes.get(keyOf(item)), box = node.getBoundingClientRect()
+      const x = (box.left + box.right) / 2, y = (box.top + box.bottom) / 2
+      let area = node.closest('.area'), shown = true
+      for (; area && shown; area = area.parentElement.closest('.area')) {
+        const own = area.getBoundingClientRect()
+        shown = x >= own.left && x < own.right && y >= own.top && y < own.bottom
+      }
+      if (shown) found.push(box)
+    }
+    return found
+  }
+  const groupOf = item => {
+    let group = groups[item.group]
+    while (group.parent >= 0) group = groups[group.parent]
+    return group
+  }
+
+  return { sync, scrollMain, controls, state: () => `${changes} ${document.activeElement?.dataset.id}`, selected: () => selectedText(getSelection(), node => itemOf.get(node)) }
 }

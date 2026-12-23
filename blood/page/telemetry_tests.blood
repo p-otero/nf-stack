@@ -236,15 +236,14 @@ test "every chart has its numbers as words" {
 test "a wheel over a chart scrolls the page, and over a long one the chart first" {
     provide { std.sys.SystemFs } {
         let d = Desk.telemetry(1440.0, 900.0)
-        let main = content().child("main")
         let .Some(r) = d.w.rect_of(d.called(COST)) else { assert false; return }
         d.act(.Wheel { x: r.x + 200.0, y: r.y + 100.0, dy: 60.0 })
-        assert d.w.scroll_of(main) > 0.0
+        assert d.s.pieces.offset(nf.page.telemetry.PAGE).y == 60.0
         let l = Desk.telemetry(1440.0, 900.0)
         l.change(more_rows)
         let .Some(c) = l.w.rect_of(l.called(COST)) else { assert false; return }
         l.act(.Wheel { x: c.x + 200.0, y: c.y + 100.0, dy: 60.0 })
-        assert l.w.scroll_of(main) == 0.0
+        assert l.s.pieces.offset(nf.page.telemetry.PAGE).y == 0.0
         assert l.s.pieces.offset("telemetry-cost-scroll").y == 60.0
     }
 }

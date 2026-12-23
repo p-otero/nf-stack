@@ -604,6 +604,11 @@ priv struct Track {
     h: f32
 }
 
+/// What the bar under the columns takes when they do not fit.
+priv const BAR_ROOM: f32 = 12.0
+
+priv fn Track.tall(own: Track, room: f32) -> f32 { own.h + (if own.width > room { BAR_ROOM } else { 0.0 }) }
+
 priv fn track_of(s: State, board: model.BoardData, shown: Vec<u64>, sp: theme.Space, narrow: bool) -> Track {
     let column = if narrow { NARROW_COLUMN } else { sp.column }
     let lanes = lanes_of(s, board, model.columns(board, shown), sp, column)
@@ -637,9 +642,10 @@ priv fn columns(mut v: ui.View<Msg>, s: State, board: model.BoardData, track: Tr
     let width = track.width
     let pan = s.pan().min((width - room).max(0.0))
     let clip = v.style(ui.Style { clip_children: true })
-    v.stack("board", ui.Box { w: .Fixed(room), h: .Fixed(track.h), style: clip }) { mut v =>
+    let h = track.tall(room)
+    v.stack("board", ui.Box { w: .Fixed(room), h: .Fixed(h), style: clip }) { mut v =>
         v.describe(0u8, "Board")
-        v.row("track", ui.Box { w: .Fixed(if width > room { width - pan } else { room }), h: .Fill, justify: if width > room { .End } else { .Start } }) { mut v =>
+        v.row("track", ui.Box { w: .Fixed(if width > room { width - pan } else { room }), h: .Fixed(track.h), justify: if width > room { .End } else { .Start } }) { mut v =>
             v.row("columns", ui.Box { w: .Fixed(width), h: .Fill, gap: sp.section }) { mut v =>
                 let near = areas(s, track, x, y, sp, room)
                 let lanes: Vec<grid.Lane> = []
@@ -651,8 +657,12 @@ priv fn columns(mut v: ui.View<Msg>, s: State, board: model.BoardData, track: Tr
                 }
                 let grid = grid.Grid { scope: v.scope_id(), x: x - pan, y, head: head_height(sp), side: sp.items + 1.0, lanes: move lanes, place: t.place }
                 let sight = Sight { left: pan - SPARE, right: pan + room + SPARE, top: 0.0 - y - head_height(sp) - SPARE, bottom: v.height() - y - head_height(sp) + SPARE }
-                for i in 0..track.lanes.len() { draw_lane(mut v, s, board, track.lanes[i], i, t, sp, narrow, sight, grid) }
+                for i in 0..track.lanes.len() { draw_lane(mut v, s, board, track.lanes[i], i, t, sp, narrow || s.touch, sight, grid) }
             }
+        }
+        if width > room {
+            let own = scroller.Area { name: "$BOARD", label: "", w: room, h, inner_w: width, inner_h: h }
+            v.stack("bars", ui.Box { w: .Fill, h: .Fill }) { mut v => scroller.bars(mut v, s, own, t, scroller.Offset { x: pan }) }
         }
     }
 }
@@ -720,7 +730,7 @@ pub fn tasks_page(mut v: ui.View<Msg>, s: State, board: model.BoardData, t: them
         (.Table(move own), h)
     } else {
         let own = track_of(s, board, shown, sp, narrow)
-        let h = own.h
+        let h = own.tall(room)
         (.Board(move own), h)
     }
     let ends = place.Ends {

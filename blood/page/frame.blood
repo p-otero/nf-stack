@@ -2,7 +2,6 @@
 namespace nf.page
 
 pub const WIDE: f32 = 768.0
-priv const TOUCH: f32 = 44.0
 priv const BOTTOM_BAR: f32 = 57.0
 
 pub fn band(mut v: ui.View<Msg>, sp: theme.Space) -> rows.Band {
@@ -118,7 +117,7 @@ priv fn sidebar(mut v: ui.View<Msg>, s: State, t: theme.Theme) {
             let inner = w - 1.0 - 2.0 * sp.items
             brand(mut v, s, t, t.sidebar, inner, sp.control_large, s.rail, .Projects)
             v.scroll("screens", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-                navigation(mut v, s, t, t.sidebar, inner, sp.control, !s.rail)
+                navigation(mut v, s, t, t.sidebar, inner, sp.pressed(sp.control), !s.rail)
             }
         }
         v.rect("edge", ui.Box { w: .Fixed(1.0), h: .Fill, style: v.style(ui.Style { bg: .Some(t.edge_on(t.sidebar)) }) })

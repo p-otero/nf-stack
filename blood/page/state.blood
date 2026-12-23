@@ -96,6 +96,8 @@ pub enum Msg {
 pub struct State {
     /// The system asks for less motion.
     pub calm: bool = false
+    /// Whoever looks at it presses with a finger.
+    pub touch: bool = false
     /// Whether there is a server behind the board. The picture of a board writes nothing and stays in its project.
     pub live: bool = true
     pub load: Load = .Waiting
@@ -154,7 +156,7 @@ pub fn State.dark(s: State) -> bool {
     }
 }
 
-pub fn State.theme(s: State) -> theme.Theme { theme.Theme { calm: s.calm, ..theme.Theme.of(s.dark(), theme.Space.of(s.density is .Compact), s.corners, s.linear) } }
+pub fn State.theme(s: State) -> theme.Theme { theme.Theme { calm: s.calm, ..theme.Theme.of(s.dark(), theme.Space.of(s.density is .Compact).touched(s.touch), s.corners, s.linear) } }
 
 pub fn State.project_name(s: State) -> Option<str> {
     match s.board {
