@@ -71,7 +71,7 @@ Comprobado con `blood 0.0.19` en Windows:
 - `.to_owned()` guarda una vista. Si llega como trozo de otro texto y da `view_escapes`, usa `"$text"`.
 - En `@derive` se escribe `std.Json`. Lee `null` como clave ausente y acepta claves que faltan: para leer estricto, `nf.contracts.decode_value`.
 - Para JSON idéntico al de JavaScript, `nf.contracts.encode`: `std.json` escribe `1.0` donde JavaScript escribe `1`.
-- En `pkg/regex`, el final del texto es `\\z`, no `$`.
+- En `pkg/regex`, el final del texto es `\z`, no `$`.
 - En un `loop`, lo reservado dentro de `try { … } catch { … }` no se libera hasta salir de la función: pasa ese cuerpo a otra función. Importa en `nf serve`.
 - Un valor lineal no puede seguir vivo cuando un `?` puede salir: haz antes lo que pueda fallar.
 - Un `///` vacío es un error de sintaxis y esconde los demás. Usa `check --all-errors`.
