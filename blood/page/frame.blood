@@ -362,4 +362,18 @@ pub fn ring(mut v: ui.View<Msg>, focus: ui.Id) {
     let calm = if v.is_hovered(focus) { own.pressed_bg } else { own.bg }
     let around = if own.focus_for.is_none() { focus } else { own.focus_for }
     v.decl.style[i] = v.decl.intern_style(node, ui.Style { focus_for: around, pressed_bg: calm, ..own })
+    unveil(mut v, i)
+}
+
+/// Brings into sight what the control at `hit` keeps for whoever comes to it with the keyboard.
+priv fn unveil(mut v: ui.View<Msg>, hit: u64) {
+    let around = v.decl.parent[hit]
+    if around == ui.NO_NODE { return }
+    for i in hit + 1u64..v.decl.style.len() {
+        if v.decl.parent[i] < around { return }
+        let own = v.decl.styles[v.decl.style[i].to_u64()]
+        if own.color == .Some(ui.Color.clear()) && own.hover_color is .Some(ink) {
+            v.decl.style[i] = v.decl.intern_style(i.to_u32(), ui.Style { color: .Some(ink), ..own })
+        }
+    }
 }

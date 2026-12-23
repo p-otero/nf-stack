@@ -170,7 +170,7 @@ priv fn land(g: nf.page.inbox_parts.Sight, top: f32, bottom: f32, id: ui.Id) -> 
 pub fn draw(mut v: ui.View<nf.page.Msg>, s: nf.page.State, board: nf.page.model.BoardData, t: nf.page.theme.Theme, at: ui.Rect) {
     let sp = t.space
     let wide = v.width() >= nf.page.WIDE
-    let kind = nf.page.theme.entry(!wide)
+    let kind = sp.entry()
     let p = plan(s, board, at.w - 2.0 * sp.surface_pad, wide, sp, kind)
     let g = nf.page.inbox_parts.Sight.of(v, s, nf.page.inbox.PAGE, "Inbox", at, p.h.max(at.h), under(p.bar, sp))
     let screen = v.scope_id()

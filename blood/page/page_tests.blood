@@ -152,6 +152,22 @@ test "the columns share the room, no narrower than their least and no wider than
     }
 }
 
+test "the fold button of a column shows its mark to the keyboard" {
+    let d = Desk.open(1440.0, 900.0)
+    let own = columns().child("todo").child("inside").child("head").child("fold").child("hit")
+    for (focus, seen) in [(ui.Id.none(), false), (own, true)] {
+        d.w.invalidate()
+        let _ = d.w.step_with(d.s, mut d.sh, ui.OutlineText {}) { s, mut v => nf.page.draw(s, mut v); nf.page.ring(mut v, focus) }
+        let .Some(hit) = d.w.slab.v.decl.find(own) else { assert false; return }
+        let shown = false
+        for i in hit.to_u64()..hit.to_u64() + 4u64 {
+            let style = d.w.slab.v.decl.styles[d.w.slab.v.decl.style[i].to_u64()]
+            if style.hover_color is .Some(ink) && style.color == .Some(ink) { shown = true }
+        }
+        assert shown == seen
+    }
+}
+
 test "an arrow past the edge of a narrow board brings its column into view" {
     let d = Desk.open(390.0, 844.0)
     d.send(.Focus(card("todo", "TDW-002")))

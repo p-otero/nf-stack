@@ -55,6 +55,13 @@ pub fn glyph(mut v: ui.View<nf.page.Msg>, key: str, mark: str, size: f32, ink: u
     v.decorative()
 }
 
+/// A mark in sight only while the control it is on has the keyboard, which [[nf.page.ring]] sees to.
+pub fn veiled(mut v: ui.View<nf.page.Msg>, key: str, mark: str, size: f32, ink: ui.Color) {
+    let style = v.style(ui.Style { hover_color: .Some(ink), ..ink_style(size, nf.page.metrics.ICONS, ui.Color.clear()) })
+    v.text_box(key, mark, .Fixed(size), .Fixed(size), style)
+    v.decorative()
+}
+
 pub fn dot(mut v: ui.View<nf.page.Msg>, key: str, size: f32, fill: ui.Color) {
     let style = v.style(ui.Style { bg: .Some(fill), radius: nf.page.theme.circle(size) })
     v.rect(key, ui.Box { w: .Fixed(size), h: .Fixed(size), style })
@@ -131,6 +138,14 @@ pub fn pressable(
     flags: u8, face: |mut ui.View<nf.page.Msg>| -> (),
 ) {
     target(mut v, key, label, w, h, skin, move msg, flags, .None, "", face)
+}
+
+/// A [[pressable]] with a tooltip.
+pub fn hinted(
+    mut v: ui.View<nf.page.Msg>, key: str, label: str, w: f32, h: f32, skin: Skin, move msg: nf.page.Msg,
+    flags: u8, tip: str, face: |mut ui.View<nf.page.Msg>| -> (),
+) {
+    target(mut v, key, label, w, h, skin, move msg, flags, .None, tip, face)
 }
 
 /// A [[pressable]] that is one row of a menu.

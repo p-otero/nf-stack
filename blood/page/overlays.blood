@@ -240,7 +240,7 @@ priv fn palette(mut v: ui.View<Msg>, s: State, t: theme.Theme, w: f32, h: f32, w
     })
     let y = if wide { ((h - tall) / 2.0).round().max(8.0) } else { (h - tall + 1.0).max(0.0) }
     let x = (w - panel_w) / 2.0
-    at(mut v, x, y) { mut v => palette_panel(mut v, s, t, x, y, panel_w, style, if wide { 14.0 } else { 16.0 }) }
+    at(mut v, x, y) { mut v => palette_panel(mut v, s, t, x, y, panel_w, style, t.space.entry().size) }
 }
 
 priv fn palette_panel(mut v: ui.View<Msg>, s: State, t: theme.Theme, x: f32, y: f32, w: f32, style: ui.StyleId, size: f32) {

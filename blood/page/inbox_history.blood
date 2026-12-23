@@ -105,7 +105,7 @@ priv fn loading(mut v: ui.View<nf.page.Msg>, t: nf.page.theme.Theme) {
 priv fn search(mut v: ui.View<nf.page.Msg>, s: nf.page.State, w: f32, g: nf.page.inbox_parts.Sight, t: nf.page.theme.Theme) {
     let sp = t.space
     let text = s.inbox.search.text.clone()
-    let kind = nf.page.theme.entry(v.width() < nf.page.WIDE)
+    let kind = sp.entry()
     let field = v.scope_id().child("search").child("find").child("field")
     let end = if text == "" { 0.0 } else { CLEAR + sp.inline }
     let side = sp.control_pad + 1.0

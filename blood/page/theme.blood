@@ -293,8 +293,8 @@ pub const TEXT: Type = Type { size: 14.0, line: 20.0 }
 pub const SMALL: Type = Type { size: 12.0, line: 16.0 }
 pub const META: Type = Type { size: 11.0, line: 14.0 }
 
-/// Text a person types: larger on a narrow window, where phones zoom into smaller fields.
-pub fn entry(narrow: bool) -> Type { if narrow { Type { size: 16.0, line: 24.0 } } else { TEXT } }
+/// Text a person types: larger for a finger, as phones zoom into smaller fields.
+pub fn Space.entry(s: Space) -> Type { if s.touch > 0.0 { Type { size: 16.0, line: 24.0 } } else { TEXT } }
 
 pub fn Space.of(compact: bool) -> Space { if compact { COMPACT } else { ROOMY } }
 

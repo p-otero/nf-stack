@@ -333,7 +333,7 @@ priv fn table(mut out: nf.page.detail_sheet.Sheet, key: str, usage: nf.contracts
     for i in 0..rows.len() {
         let y = at.y + head + i.to_f32() * row
         let _ = out.line("$key-row$i", left, y + (row - 1.0 - SMALL.line) / 2.0, rows[i].label, SMALL, REGULAR, t.quiet)
-        nf.page.detail_body.amount(mut out, "$key-row$i-value", right, y + (row - 1.0 - SMALL.line) / 2.0, rows[i].value, SMALL, REGULAR, t.ink)
+        nf.page.detail_body.amount(mut out, "$key-row$i-value", right, y + (row - 1.0 - SMALL.line) / 2.0, rows[i].value, SMALL, REGULAR, t)
         if i + 1u64 < rows.len() { out.rule("$key-row$i-edge", at.x, y + row - 1.0, at.w, 1.0, edge) }
     }
     head + rows.len().to_f32() * row

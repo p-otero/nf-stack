@@ -399,9 +399,10 @@ priv fn fold_button(mut v: ui.View<Msg>, lane: Lane, t: theme.Theme, w: f32, h: 
     let mark = if lane.folded { icon.CIRCLE_PLUS } else { icon.CIRCLE_MINUS }
     let skin = controls.Skin { fill: ui.Color.clear(), hover: theme.over(t.column, t.ink, 0.06), radius: t.shape.control_at(w.min(h)) }
     let flags = if lane.folded { 0u8 } else { ui.EXPANDED }
-    controls.pressable(mut v, "fold", name, w, h, skin, .Fold("${lane.column.id}"), flags) { mut v =>
+    let tip = if lane.folded { "Expand column" } else { "Collapse column" }
+    controls.hinted(mut v, "fold", name, w, h, skin, .Fold("${lane.column.id}"), flags, tip) { mut v =>
         controls.gap_w(mut v, "lead", (w - 16.0) / 2.0)
-        controls.glyph(mut v, "icon", mark, 16.0, if shown { t.quiet } else { ui.Color.clear() })
+        if shown { controls.glyph(mut v, "icon", mark, 16.0, t.quiet) } else { controls.veiled(mut v, "icon", mark, 16.0, t.quiet) }
     }
 }
 
@@ -804,7 +805,7 @@ priv fn tasks(
     let narrow = v.width() < WIDE
     v.col("tasks", ui.Box { w: .Fixed(at.w), h: .Hug, gap: sp.section, style: v.style(ui.Style { pad: ui.Insets.all(inset) }) }) { mut v =>
         v.col("toolbar", ui.Box { w: .Fill, h: .Hug, gap: sp.items }) { mut v =>
-            toolbar(mut v, s, board, stages, t.scrolling(whole.looking(place.FAR, place.AHEAD)), t.scrolling(whole.looking(place.AHEAD, place.FAR)), sp, room, if narrow { 16.0 } else { 14.0 })
+            toolbar(mut v, s, board, stages, t.scrolling(whole.looking(place.FAR, place.AHEAD)), t.scrolling(whole.looking(place.AHEAD, place.FAR)), sp, room, sp.entry().size)
         }
         summary(mut v, model.summarize(board, shown), t, sp, room)
         view(mut v, s, board, under, t.scrolling(inside), sp, at.x + inset, y, room, narrow)
