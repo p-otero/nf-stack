@@ -16,6 +16,7 @@ El código TS se queda en `packages/` como referencia hasta que haya paridad. El
 | `nf.work` | `blood/work` | Intentos, revisión, entrega y avisos al coordinador | `nf.store`, `nf.sources` |
 | `nf.usage` | `blood/usage` | Sincronización del consumo, estadísticas, telemetría, operaciones de política y bloqueos | `nf.store`, `nf.sources` |
 | `nf.board` | `blood/board` | Datos del tablero, servidor HTTP y acceso privado | `nf.work`, `nf.usage`, `http` |
+| `nf.view` | `blood/view` | Lógica del front sin pantalla: diffs, historia, bandeja, gráficas y peticiones | `nf.domain`, `syntax` |
 | `nf.page` | `blood/page` | Vistas y estado del front con `pkg/ui`, para ventana nativa y navegador | `nf.contracts`, `ui` |
 | `nf` | `blood/cli` | Comandos, ayuda y `main` | todos |
 
@@ -103,6 +104,15 @@ Comprobado con `blood 0.0.19` en Windows:
 - Un bloque pasado a una función `@inline` conserva la `Db` del sitio donde se escribe: dale él mismo
   `sql.InTx(tx)`, o saldrá «database is locked».
 - `sql.list` rechaza una lista vacía.
+- Los argumentos van por posición, sin nombre.
+- `..base` en un struct mueve los campos de `base` y va al final. Para volver a usarla, `..base.clone()`.
+- `Map.get`, `Vec.pop` y `Vec.insert` fallan en vez de devolver una opción: usa `lookup` y `truncate`. Un `Map`
+  se recorre con `keys_view()` o `values_view()`.
+- Llamar a un método `priv` desde otro fichero dice «no method», no «private».
+- `match` e `is` no admiten `mut`. Guarda un `try` en una variable antes de comprobarlo.
+- El lado derecho de `??` no puede ser una opción.
+- Las tuplas y las listas fijas no tienen `std.Json`.
+- Un servicio `shareable` no puede necesitar otro que no lo sea.
 - Un trait de un paquete no se puede implementar para un tipo de otro: usa un envoltorio.
 - `scope` es palabra reservada.
 - Mide las consultas en modo WAL, como la base real: sin él, las lecturas salen varias veces más lentas.

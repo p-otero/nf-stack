@@ -71,7 +71,7 @@ ejecutarlo aquí.
 | 3 | En el navegador, `pkg/ui` necesita JavaScript para arrancar y pinta en un lienzo. Los controles y los campos llevan HTML por encima, pero el resto del texto no es HTML | Seleccionar y copiar texto, buscar en la página, contraste alto e impresión | Usar `ui.web` y su JavaScript. Medir su tamaño y probar cada efecto | Leído |
 | 4 | `bsqlite` no admite subconsultas correlacionadas generales | Doce sentencias del store, solo en macOS y Linux | Reescribirlas como `JOIN` o bucle, con el mismo resultado | Leído |
 | 5 | No hay equivalente a `Intl` ni a `localeCompare` en lo revisado | Fechas, plurales y orden alfabético | En el navegador, `Intl` a través del cargador. En la CLI, reglas propias | Leído |
-| 6 | `pkg/syntax` no es lezer | Los colores del código pueden cambiar en los diffs | Usar `pkg/syntax` y enseñar las diferencias | Leído |
+| 6 | `pkg/syntax` no es lezer, y no tiene CSS, HTML ni Markdown | Colores del código en los diffs: TypeScript y JavaScript coinciden en el 97 % de los caracteres, JSON en todos. CSS, HTML y Markdown salen sin color | Aceptarlo por ahora. Escribir esos tres lectores o pedirlos a Blood, por decidir | Probado |
 | 7 | `pkg/image` no aplica la rotación EXIF, y su JPEG no sale igual byte a byte que el de `sharp` | Miniaturas de las capturas | Leer la orientación aparte y aceptar igualdad visual, no de bytes | Leído |
 | 8 | TLS en alfa temprana y sin auditar, según Blood. Solo TLS 1.3, IPv4 y respuestas de hasta 8 MiB | Precios de OpenRouter, que se piden por HTTPS | Usarlo solo para ese catálogo público. Nunca con credenciales | Probado: verifica el certificado y lee los 394 modelos |
 | 9 | `pkg/yaml` descarta los comentarios y no da la posición de cada nodo (`pkg/yaml/parse/state.blood:135`) | `nf policy apply` conserva los de `policy.yaml` | `yaml_spans.blood` edita el texto por tramos. Un fichero que no se puede editar sin riesgo da `policy_not_editable` y no se toca | Probado |
@@ -79,7 +79,7 @@ ejecutarlo aquí.
 | 11 | Desde una ruta de carpeta larga, `blood build` y `blood test` fallan en Windows con `emit: I/O errno 2` | Tests y compilación en carpetas profundas | Trabajar desde una ruta corta. [#142](https://github.com/anomalyco/blood/issues/142) figura como cerrado después de la 0.0.19 | Probado |
 | 12 | Un paquete que solo pasa una capa con FFI de otro debe declarar también `ffi` | `nf.store` lo declara con la lista de símbolos vacía | Ninguna. No enlaza nada | Probado |
 | 13 | Un `Vec` local se libera tras su último uso, aunque C conserve su puntero ([#717](https://github.com/anomalyco/blood/issues/717)) | Ninguno: `nf.sqlite` ya pide a SQLite que copie el texto durante la llamada (`SQLITE_TRANSIENT`) | Mantener esa regla en cualquier FFI nuevo | Comprobado en el código |
-| 14 | `std` no convierte fechas a la zona local, aunque sí da su diferencia horaria (`std.sys.Clock.zone_offset`) | Fechas sin zona en `nf route block --reset-at` y en `tasks.json` importados | Leer la fecha aparte y aplicar esa diferencia. Las formas sueltas como `Jan 2 2026` no se aceptan | Leído; por probar en Windows |
+| 14 | `std` no convierte fechas a la zona local, aunque sí da su diferencia horaria (`std.sys.Clock.zone_offset`) | Fechas sin zona en `nf route block --reset-at` y en `tasks.json` importados | `nf.usage.instant_ms` lee la fecha y aplica esa diferencia. Las formas sueltas como `Jan 2 2026` no se aceptan, y antes de 1996 puede variar | Resuelto. 35.976 fechas iguales a Node |
 | 15 | `std` no tiene el orden de `Intl.Collator` por idioma | En este PC Node ordena con `es-ES`, que coloca la `ñ` de otra forma | Orden raíz fijo, igual en todas las máquinas | Probado |
 | 16 | No se puede incluir un fichero dentro del programa | Fuentes, `model-traits.yaml` y skills | Guardarlos como constantes generadas en el código | Leído en Vein |
 | 17 | `ld_flags` no deja crear un `.exe` sin consola ([#353](https://github.com/anomalyco/blood/issues/353)) | La ventana de NF abriría una consola | Cambiar el tipo de programa después de compilar, como hace Vein | Leído en Vein |
@@ -96,6 +96,7 @@ ejecutarlo aquí.
 | 28 | `Fs.symlink` no funciona en Windows (`std/os/fd/paths.blood:150`) | `nf skills link` | Crear las uniones con `cmd /c mklink /J` | Probado |
 | 29 | Una función que se llama a sí misma dentro de un bloque pasa `check`, pero puede fallar al compilar (`bad_callback`, `malformed`) | Ninguno | Usar un bucle o sacar la recursión del bloque. Compilar siempre, no solo `check` | Probado el primer error |
 | 30 | `bsqlite` no tiene `data_version`, rechaza uniones grandes y escribe despacio | macOS y Linux: el tablero no notaría cambios de otro proceso y registrar un coordinador tardaría más de 1 s | Por decidir antes de dar soporte a esos sistemas. En Windows no afecta: se usa `winsqlite3` | Probado |
+| 31 | Sin `Intl`, el front no sabe el idioma del navegador | Las fechas de los commits y el orden salen siempre con reglas inglesas. La TS usa ahí el idioma del navegador | Aceptarlo: el resto del tablero ya está en inglés | Probado |
 
 Dos puntos no son huecos de Blood, pero cambian con un binario nativo:
 
@@ -111,6 +112,9 @@ de algún error del sistema. Las casillas de cada lista se marcan línea a líne
 
 | Parte | Programa | Iguales | Secciones que cubre en `integrations.md` |
 |---|---|---|---|
+| Consumo y política, datos inventados | `blood/usage/fixtures/compare-usage.mjs` | 11.956 de 11.956 respuestas y 26.444 de 26.444 filas | `integrations.md` 2.1 a 2.7, 3.1 a 3.4, 4.6 y 4.7 |
+| Consumo, copia de la base real | El mismo, con otra carpeta | 900 de 900 respuestas y 110.848 de 110.848 filas | Las mismas |
+| Diffs del front | `blood/view/fixtures/compare.mjs` | 400 de 400 parches y 55 de 55 ficheros enteros | `ui.md` 6.3 |
 | Store, base real | Grabación y repetición, fuera del repo | 3.189 lecturas y 12.420 escrituras, todas | `store.md` 1.9 a 1.11 y 3.1 a 3.19 |
 | Store, suites de tests | Igual | 15.867 de 16.114. El resto son carreras o cambios hechos con SQL directo en los propios tests | `store.md` 3 |
 | Git | `blood/sources/fixtures/compare-git.mjs` | 102 de 102 | 5.1 a 5.5 |
@@ -135,11 +139,11 @@ Hora local del 2026-12-23. La espera se cuenta aparte.
 | 1c. Consultas del store | 06:57 | 08:13 | 76 min | Un subagente Opus. 55 tests |
 | 1d. Git, T3, política y sistema | 06:57 | 08:14 | 77 min | Un subagente Opus. Falta lo que necesita `nf.db`: operaciones de política, bloqueos y sincronización del consumo |
 | 1e. Intentos y coordinación | 08:17 | | | Un subagente Opus |
-| 1f. Consumo, telemetría y operaciones de política | 08:17 | | | Un subagente Opus |
+| 1f. Consumo, telemetría y operaciones de política | 08:18 | 09:16 | 58 min | Un subagente Opus. 42 tests |
 | 2a. Base de la CLI: argumentos, ayuda y textos | 07:05 | 07:43 | 38 min | Un subagente Opus. Los comandos que necesitan datos se conectan después |
 | 2b. Comandos con datos | | | | |
 | 3a. Servidor HTTP del tablero | 07:06 | 07:59 | 53 min | Un subagente Opus. Los datos del tablero se conectan después |
-| 3a2. Lógica del front sin pantalla | 08:05 | | | Un subagente Opus |
+| 3a2. Lógica del front sin pantalla | 08:02 | 09:15 | 73 min | Un subagente Opus. 117 tests |
 | 3b. Front: marco y Tasks | 06:57 | 08:10 | 73 min | Un subagente Opus. Ventana nativa y navegador |
 | 3c. Datos del tablero y demás pantallas | | | | |
 | 4. Tests y mediciones | | | | |
