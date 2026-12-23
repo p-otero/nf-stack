@@ -8,6 +8,7 @@ priv struct FakeState {
     refusal: str = "",
     /// Turns private access off in this home while `serve --bg` runs.
     turned_off: str = "",
+    signed_out: bool = false,
     calls: Vec<str> = [],
 }
 
@@ -33,7 +34,7 @@ priv layer StatefulTailscale(state: std.sync.Shared<std.sync.Mutex<FakeState>>):
         })
         if late { fail std.sys.io(.TimedOut, cmd.program) }
         std.sync.Shared.with_mutex(state, |mut s: FakeState| -> std.sys.Output {
-            if args == "status --json" { return scripted(0, status_json("Running", "null"), "") }
+            if args == "status --json" { return scripted(0, status_json(if s.signed_out { "NeedsLogin" } else { "Running" }, "null"), "") }
             if args == "serve status --json" { return scripted(0, serve_json(s.entry), "") }
             if !s.refusal.is_empty() { return scripted(1, "", s.refusal) }
             s.entry = if args.starts_with("serve --bg") { .Some("$BOX") } else { .None }
@@ -178,5 +179,43 @@ test "the tailnet origin holds only on the recorded port, and the owner is asked
             assert PrivateAccess.owner() == .Some("owner@example.test")
         }
         assert calls_of(state) == ["status --json"]
+    }
+}
+
+/// The wall clock, moved by what `ahead` holds.
+priv layer Moved(ahead: std.sync.Shared<std.sync.Mutex<i64>>): std.sys.Clock needs { std.sys.Clock } {
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: std.sys.Clock.wall().ns + ahead.with_mutex(|mut ms: i64| -> i64 { ms }) * 1_000_000 } }
+    ..
+}
+
+priv fn move_clock(ahead: std.sync.Shared<std.sync.Mutex<i64>>, to: i64) { ahead.with_mutex(|mut ms: i64| { ms = to }) }
+
+test "a known owner is asked for again after a minute, and an unknown one after ten seconds" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let dir = std.r#test.TempDir.with_prefix("nf-owner-")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let bench = bench_in(dir.path(), "")?
+        let state: std.sync.Shared<std.sync.Mutex<FakeState>> = std.sync.Shared.new_mutex(FakeState {})
+        defer std.sync.Shared.release_mutex(move state)
+        let ahead: std.sync.Shared<std.sync.Mutex<i64>> = std.sync.Shared.new_mutex(0)
+        defer std.sync.Shared.release_mutex(move ahead)
+        provide { Moved(ahead), StatefulTailscale(state) } {
+            provide { PrivateAccess.Tailnet(bench.home, bench.env) } {
+                assert PrivateAccess.owner() is .Some(_)
+                move_clock(ahead, 55_000)
+                assert PrivateAccess.owner() is .Some(_)
+                assert calls_of(state).len() == 1
+                std.sync.Shared.with_mutex(state, |mut s: FakeState| { s.signed_out = true })
+                move_clock(ahead, 61_000)
+                assert PrivateAccess.owner() is .None
+                move_clock(ahead, 66_000)
+                assert PrivateAccess.owner() is .None
+                assert calls_of(state).len() == 2
+                std.sync.Shared.with_mutex(state, |mut s: FakeState| { s.signed_out = false })
+                move_clock(ahead, 72_000)
+                assert PrivateAccess.owner() is .Some(_)
+                assert calls_of(state).len() == 3
+            }
+        }
     }
 }

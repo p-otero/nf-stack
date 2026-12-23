@@ -115,3 +115,15 @@ test "a timeout from the environment is a positive number and at least the minim
     assert override_ms(.Some("5"), 1000) == .Some(1000)
     assert override_ms(.Some("1e12"), 1) == .Some(2_147_483_647)
 }
+
+test "the command is looked for in the path and then where installers put it" {
+    if is_windows() {
+        let env: Vec<EnvEntry> = [EnvEntry { name: "PATH", value: "Q:\\one;;Q:\\two" }, EnvEntry { name: "ProgramFiles", value: "Q:\\programs" }]
+        assert paths_to_try(env) == ["Q:\\one\\tailscale.exe", "Q:\\two\\tailscale.exe", "Q:\\programs\\Tailscale\\tailscale.exe"]
+        assert paths_to_try([]) == ["C:\\Program Files\\Tailscale\\tailscale.exe"]
+    } else {
+        let env: Vec<EnvEntry> = [EnvEntry { name: "PATH", value: "/one::/two" }]
+        assert paths_to_try(env)[..2].to_vec() == ["/one/tailscale", "/two/tailscale"]
+        assert paths_to_try([]).len() == 3
+    }
+}
