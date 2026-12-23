@@ -24,7 +24,7 @@ const bodyOf = async (request) => {
  * An `nf serve` with an invented board and the guards of the real one, on a port of its own. `rules` answers a path
  * before it does: a function that returns nothing, or `[status, body]`, and may wait.
  */
-export const boardServer = async (folder, port = 0) => {
+export const boardServer = async (folder, { port = 0, home = "invented" } = {}) => {
   const board = JSON.parse(readFileSync(FIXTURE, "utf8"))
   const heard = [], rules = {}, open = new Set()
   let token = "", server
@@ -53,7 +53,7 @@ export const boardServer = async (folder, port = 0) => {
     return id ? decide(id, action, body) : [404, { error: `'${path}' is not an nf serve route` }]
   }
   const read = (path, query) => {
-    if (path === "/api/health") return [200, { app: "nf", version: "0.0.0", nfHome: "invented" }]
+    if (path === "/api/health") return [200, { app: "nf", version: "0.0.0", nfHome: home }]
     if (path !== "/api/board") return null
     const prefix = query.get("project")
     if (prefix && !board.projects.some((own) => own.prefix === prefix)) return [404, { error: `project '${prefix}' is not registered` }]
@@ -67,7 +67,7 @@ export const boardServer = async (folder, port = 0) => {
     const url = new URL(request.url, "http://x"), path = decodeURIComponent(url.pathname)
     if (path.startsWith("/api/")) heard.push({ method: request.method, path: path + url.search, headers: request.headers, at: Date.now() })
     const say = (status, type, body) => {
-      response.writeHead(status, { "content-type": type, "cache-control": "no-store" })
+      response.writeHead(status, { "content-type": type, "content-length": Buffer.byteLength(body), "cache-control": "no-store" })
       response.end(body)
     }
     const ruled = await rules[path]?.(request, url)
@@ -81,8 +81,9 @@ export const boardServer = async (folder, port = 0) => {
     return bytes ? say(200, TYPES[extname(path)] ?? "application/octet-stream", bytes) : say(404, "application/json", JSON.stringify({ error: `'${path}' is not an nf serve route` }))
   }
 
+  const renew = () => { token = randomBytes(32).toString("base64url") }
   const start = async () => {
-    token = randomBytes(32).toString("base64url")
+    renew()
     server = createServer((request, response) => { answer(request, response).catch((error) => { response.destroy(error) }) })
     server.on("connection", (socket) => {
       open.add(socket)
@@ -96,5 +97,5 @@ export const boardServer = async (folder, port = 0) => {
     await new Promise((done) => server.close(done))
   }
   await start()
-  return { board, task, touch, heard, rules, start, stop, url: `http://127.0.0.1:${port}/`, port, count: (method, start) => heard.filter((own) => own.method === method && own.path.startsWith(start)).length }
+  return { board, task, touch, heard, rules, renew, start, stop, url: `http://127.0.0.1:${port}/`, port, count: (method, start) => heard.filter((own) => own.method === method && own.path.startsWith(start)).length }
 }

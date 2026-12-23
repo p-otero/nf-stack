@@ -86,6 +86,12 @@ pub fn Feed.stirs(mut f: Feed) -> bool {
 /// Whether some answer is still to come.
 pub fn Feed.waits(f: Feed) -> bool { !f.flights.is_empty() }
 
+/// Whether a write has not been answered: what a window that closes waits for.
+pub fn Feed.writes(f: Feed) -> bool {
+    for own in f.flights { if own.method != "GET" { return true } }
+    false
+}
+
 priv fn Feed.reads(f: Feed) -> bool {
     for i in 0u64..f.flights.len() { if f.flights[i].key is .None { return true } }
     false

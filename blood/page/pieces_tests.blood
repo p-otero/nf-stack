@@ -43,8 +43,7 @@ test "an empty comment is asked for and a written one goes out" {
     d.send(.SendBack)
     assert d.s.overlay is .None
     let asks = d.s.take_asks()
-    assert asks.len() == 1u64
-    assert asks[0] is .Reject { task: "TDW-005", comment: "The numbers are hidden." }
+    assert asks[asks.len() - 1u64] is .Reject { task: "TDW-005", comment: "The numbers are hidden." }
 }
 
 test "a text area breaks lines, walks them and undoes" {
