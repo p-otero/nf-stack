@@ -224,7 +224,46 @@ function crowdedRepository(at) {
   }
 }
 
+/** Presses Ctrl+C in the console of `pid`, which is not this one. */
+const PRESS_CTRL_C = `
+$console = Add-Type -PassThru -Name Console -Namespace Fixture -MemberDefinition '
+[DllImport("kernel32.dll")] public static extern bool FreeConsole();
+[DllImport("kernel32.dll")] public static extern bool AttachConsole(uint pid);
+[DllImport("kernel32.dll")] public static extern bool SetConsoleCtrlHandler(IntPtr handler, bool add);
+[DllImport("kernel32.dll")] public static extern bool GenerateConsoleCtrlEvent(uint kind, uint group);'
+# A process that ignores Ctrl+C passes it on to what it starts.
+$null = $console::SetConsoleCtrlHandler([IntPtr]::Zero, $false)
+$server = Start-Process -FilePath $env:SERVER -ArgumentList $env:SERVER_ARGS -WorkingDirectory $env:SERVER_CWD -WindowStyle Hidden -RedirectStandardOutput $env:SERVER_OUT -RedirectStandardError $env:SERVER_ERR -PassThru
+$null = $server.Handle
+while (-not (Test-Path $env:READY)) { Start-Sleep -Milliseconds 50 }
+$null = $console::FreeConsole(); $null = $console::AttachConsole($server.Id); $null = $console::SetConsoleCtrlHandler([IntPtr]::Zero, $true)
+$null = $console::GenerateConsoleCtrlEvent(0, 0)
+$left = $server.WaitForExit(20000)
+[IO.File]::WriteAllText($env:ENDED, "left $left with $($server.ExitCode)")
+if (-not $left) { $server.Kill() }`;
+
 const SCENARIOS = {
+  ...(process.platform === "win32" && {
+    "Ctrl+C in the terminal": async (both) => {
+      withTailscale(both);
+      for (const at of both) ownPort(at);
+      await same("Ctrl+C: private access", both, ["serve", "--private", "on"]);
+      await Promise.all(both.map(async (at) => {
+        const [command, ...before] = SIDES[at.side];
+        const file = (name) => join(at.root, name);
+        const quoted = [...before, "serve", "--port", String(at.port)].map((word) => `"${word}"`).join(" ");
+        const env = { ...at.env, SERVER: command, SERVER_ARGS: quoted, SERVER_CWD: at.cwd, SERVER_OUT: file("out"), SERVER_ERR: file("err"), READY: file("ready"), ENDED: file("ended") };
+        const pressing = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", PRESS_CTRL_C], { env, stdio: "ignore", windowsHide: true });
+        const over = new Promise((done) => pressing.once("exit", done));
+        await until(async () => Object.keys(at.tailscale.serveConfig()).length > 0 && (await answers(at)) !== null, "the published board");
+        writeFileSync(file("ready"), "");
+        await over;
+      }));
+      const read = (at) => ["ended", "out", "err"].map((name) => readFileSync(join(at.root, name), "utf8")).join("\n");
+      equal("Ctrl+C: how it ends and what it says", both, both.map(read));
+      equal("Ctrl+C: the entry it takes away", both, both.map(asked));
+    },
+  }),
   "a repository past every limit": async (both) => {
     for (const at of both) crowdedRepository(at);
     await same("limits: init", both, ["init", "--prefix", "BX"]);
