@@ -2,6 +2,15 @@
 
 Rutas relativas a `packages/core/src/` salvo prefijo `cli/` (= `packages/cli/src/`), `contracts/` (= `packages/contracts/src/`), `test/` (= `packages/core/test/`), `skills/` o `scripts/` (raíz del repo). Mensajes e identificadores verbatim. `…` dentro de SQL = lista `IN (?, ?, …)`. `v2_X` abrevia la tabla `orchestration_v2_projection_X`.
 
+Tras la flecha de cada punto va el código de Blood (rutas desde `blood/`) y lo que lo comprueba. Los nombres entre «» son los del caso o el test.
+
+- **BT** `paquete/fichero`: test de Blood, `<fichero>_tests.blood`. **TS** `nombre`: test de TypeScript de `packages/cli/test` ejecutado contra `nf.exe` con `blood/cli/fixtures/on-blood.ts`.
+- **WIRE** y **DATA**: `board/fixtures/compare.mjs`, las respuestas HTTP de los dos servidores; DATA son lecturas y escrituras sobre un home inventado, con las filas de la base.
+- **CMD**: `cli/fixtures/compare-commands.mjs`. **SRV**: `cli/fixtures/compare-serve.mjs`. **LIN**: `cli/fixtures/compare-cli.mjs`. **CLI**: `cli/fixtures/compare-tests.mjs`. **COX**: `cli/fixtures/coexist.mjs`.
+- **SRC**, **GIT**, **SYS**, **POL**: `sources/fixtures/compare-{sources,git,system,policy}.mjs`. **USE**: `usage/fixtures/compare-usage.mjs`. **WRK**: `work/fixtures/compare-tests.mjs`.
+
+Sin marcar quedan los puntos que no aplican a un programa nativo y los que cambia una decisión: `hueco N` es la fila N de [parity.md](../parity.md#huecos-de-blood).
+
 ## 1. T3 Code
 
 ### 1.1 Localización y apertura
