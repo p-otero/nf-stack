@@ -40,7 +40,6 @@ pub fn brand(mut v: ui.View<Msg>, s: State, t: theme.Theme, base: ui.Color, w: f
     let name = s.project_name() ?? s.project.clone() ?? "All projects"
     let hit = v.scope_id().child("brand").child("hit")
     let flags = if s.overlay == overlay { ui.EXPANDED } else { 0u8 }
-    let sp = t.space
     let round = t.shape.control_at(h.min(w))
     if !s.live {
         v.row("brand", ui.Box { w: .Fixed(w), h: .Fixed(h), align: .Center }) { mut v => brand_face(mut v, name, t, w, small, false) }

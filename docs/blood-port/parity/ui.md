@@ -398,7 +398,7 @@ Cuatro gráficas, todas sin animación (`isAnimationActive={false}`), con `Carte
 - [-] `<style>` por gráfica con `--color-{serie}` en claro y oscuro; claves `[\w-]+`, valores con `;{}<>\` descartados (`lib/chart-config.ts:24-45`) — **no aplica**: gancho de HTML o CSS; en Blood lo pinta `pkg/ui`
 
 ### 5.3 lezer
-- [x] Gramáticas: JavaScript con dialectos `ts`, `ts jsx`, `jsx` y base; JSON, CSS, HTML con `script`/`style` anidados, Markdown con GFM (`ui/code-highlight.ts:77-98`) — «the colours of a file's two sides»: JSON, CSS, HTML y Markdown, iguales; TypeScript y JavaScript, el 97 % de los caracteres; capturas `blood-front-final` `git-colours`
+- [x] Gramáticas: JavaScript con dialectos `ts`, `ts jsx`, `jsx` y base; JSON, CSS, HTML con `script`/`style` anidados, Markdown con GFM (`ui/code-highlight.ts:77-98`) — «the colours of a file's two sides»: JSON, igual; CSS, HTML y Markdown, casi todos los caracteres; TypeScript y JavaScript, el 97 %; capturas `blood-front-final` `git-colours`
 - [x] Extensiones y alias: ts mts cts, js mjs cjs, json jsonc json5, html xml svg, md mdx, css; el resto sin color (py, go, rs, yaml, sh incluidos) (`ui/code-highlight.ts:12-43`, `ui/diff-syntax.ts:142-145`) — «the language of a file»
 - [x] Nueve tonos por etiqueta lezer → clase `text-syntax-*` (`ui/code-highlight.ts:65-75`, `ui/diff-view-rows.tsx:17-27`) — «the colours of a file's two sides»
 - [x] Se analiza cada lado del fichero uniendo las líneas de los bloques, no el fichero entero; el color de un parche parcial sale de ahí (`ui/diff-syntax.ts:35-60`) — «the colours of a file's two sides»

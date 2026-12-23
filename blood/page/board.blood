@@ -677,7 +677,7 @@ priv fn track_place(s: State, track: Track, x: f32, y: f32, room: f32, page: nf.
     nf.page.place.Place { across: .Some(nf.page.place.Axis { name: ui.key(BOARD), down: false, x, y, w: room, h: track.h, inner: track.width, from: pan }), ..page }
 }
 
-priv fn columns(mut v: ui.View<Msg>, s: State, board: model.BoardData, track: Track, t: theme.Theme, sp: theme.Space, x: f32, y: f32, room: f32, narrow: bool) {
+priv fn columns(mut v: ui.View<Msg>, s: State, board: model.BoardData, track: Track, t: theme.Theme, sp: theme.Space, x: f32, y: f32, room: f32) {
     let width = track.width
     let pan = s.pan().min((width - room).max(0.0))
     let clip = v.style(ui.Style { clip_children: true })
@@ -696,7 +696,7 @@ priv fn columns(mut v: ui.View<Msg>, s: State, board: model.BoardData, track: Tr
                 }
                 let grid = grid.Grid { scope: v.scope_id(), x: x - pan, y, head: head_height(sp), side: sp.items + 1.0, lanes: move lanes, place: t.place }
                 let sight = Sight { left: pan - SPARE, right: pan + room + SPARE, top: 0.0 - y - head_height(sp) - SPARE, bottom: v.height() - y - head_height(sp) + SPARE }
-                for i in 0..track.lanes.len() { draw_lane(mut v, s, board, track.lanes[i], i, t, sp, narrow || s.touch, sight, grid) }
+                for i in 0..track.lanes.len() { draw_lane(mut v, s, board, track.lanes[i], i, t, sp, s.touch, sight, grid) }
             }
         }
         if width > room {
@@ -760,7 +760,6 @@ pub fn tasks_page(mut v: ui.View<Msg>, s: State, board: model.BoardData, t: them
     let inset = t.space.section
     let room = at.w - 2.0 * inset
     let sp = t.space.in_board(room)
-    let narrow = v.width() < WIDE
     let project = model.name_of(board, s.project)
     let shown = model.shown(board, project, s.filters)
     let stages = model.stage_choices(board, project, s.filters)
@@ -803,13 +802,12 @@ priv fn tasks(
 ) {
     let inset = t.space.section
     let room = at.w - 2.0 * inset
-    let narrow = v.width() < WIDE
     v.col("tasks", ui.Box { w: .Fixed(at.w), h: .Hug, gap: sp.section, style: v.style(ui.Style { pad: ui.Insets.all(inset) }) }) { mut v =>
         v.col("toolbar", ui.Box { w: .Fill, h: .Hug, gap: sp.items }) { mut v =>
             toolbar(mut v, s, board, stages, t.scrolling(whole.looking(place.FAR, place.AHEAD)), t.scrolling(whole.looking(place.AHEAD, place.FAR)), sp, room, sp.entry().size)
         }
         summary(mut v, model.summarize(board, shown), t, sp, room)
-        view(mut v, s, board, under, t.scrolling(inside), sp, at.x + inset, y, room, narrow)
+        view(mut v, s, board, under, t.scrolling(inside), sp, at.x + inset, y, room)
     }
 }
 
@@ -820,9 +818,9 @@ priv fn toolbar(mut v: ui.View<Msg>, s: State, board: model.BoardData, stages: V
     stages_row(mut v, s, stages, last, sp, room)
 }
 
-priv fn view(mut v: ui.View<Msg>, s: State, board: model.BoardData, under: Under, t: theme.Theme, sp: theme.Space, x: f32, y: f32, room: f32, narrow: bool) {
+priv fn view(mut v: ui.View<Msg>, s: State, board: model.BoardData, under: Under, t: theme.Theme, sp: theme.Space, x: f32, y: f32, room: f32) {
     match under {
-        .Board(own) => columns(mut v, s, board, own, t, sp, x, y, room, narrow),
+        .Board(own) => columns(mut v, s, board, own, t, sp, x, y, room),
         .Table(own) => tasks_table.draw(mut v, s, board, own, t, sp, room),
         .Backlog(own) => tasks_backlog.draw(mut v, s, board, own, t, sp, room, 0.0 - y - SPARE, v.height() - y + SPARE),
         .Nothing => nothing(mut v, t, sp, s.filters.active(), room),
