@@ -141,11 +141,12 @@ Hora local del 2026-12-23. La espera se cuenta aparte.
 | 1e. Intentos y coordinación | 08:17 | | | Un subagente Opus |
 | 1f. Consumo, telemetría y operaciones de política | 08:18 | 09:16 | 58 min | Un subagente Opus. 42 tests |
 | 2a. Base de la CLI: argumentos, ayuda y textos | 07:05 | 07:43 | 38 min | Un subagente Opus. Los comandos que necesitan datos se conectan después |
-| 2b. Comandos con datos | | | | |
+| 2b. Comandos con datos | 09:22 | | | Un subagente Opus |
 | 3a. Servidor HTTP del tablero | 07:06 | 07:59 | 53 min | Un subagente Opus. Los datos del tablero se conectan después |
 | 3a2. Lógica del front sin pantalla | 08:02 | 09:15 | 73 min | Un subagente Opus. 117 tests |
 | 3b. Front: marco y Tasks | 06:57 | 08:10 | 73 min | Un subagente Opus. Ventana nativa y navegador |
-| 3c. Datos del tablero y demás pantallas | | | | |
+| 3c. Datos del tablero y `nf serve` | 09:22 | | | Un subagente Opus |
+| 3d. Demás pantallas | | | | Esperan el visto bueno del aspecto |
 | 4. Tests y mediciones | | | | |
 
 ## Mediciones frente a la 0.7.1
