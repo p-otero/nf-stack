@@ -1,0 +1,100 @@
+namespace nf.view
+
+/// Where a live page reads and writes, as its server wrote it in the page.
+@derive(std.Json, Eq, Show)
+pub struct BoardSource {
+    pub api: str,
+    pub actions: str,
+    pub token: str,
+}
+
+pub fn BoardSource.parse(text: str) -> Option<BoardSource> {
+    let .Some(record) = nf.domain.parse_json_object(.Some(text.clone())) else { return .None }
+    if nf.domain.text_field(record, "kind") != .Some("live") { return .None }
+    let .Some(api) = nf.domain.text_field(record, "api") else { return .None }
+    let .Some(actions) = nf.domain.text_field(record, "actions") else { return .None }
+    let .Some(token) = nf.domain.text_field(record, "token") else { return .None }
+    .Some(BoardSource { api, actions, token })
+}
+
+pub fn BoardSource.channel(source: BoardSource) -> WriteChannel { WriteChannel { actions: source.actions.clone(), token: source.token.clone() } }
+
+@derive(std.Json, Eq, Show)
+pub struct BoardProject {
+    pub prefix: str,
+    pub name: str,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct BoardTelemetry {
+    pub strategy: nf.contracts.TelemetryView,
+    pub model: nf.contracts.TelemetryView,
+    pub coordinator: nf.contracts.TelemetryView,
+}
+
+/// Everything a board shows, for one project or for all of them.
+@derive(std.Json, Eq, Show)
+pub struct BoardData {
+    pub tasks: Vec<nf.contracts.TaskView>,
+    pub stages: Vec<nf.contracts.TaskStage>,
+    pub telemetry: BoardTelemetry,
+    pub sync: nf.contracts.SyncView,
+    pub inbox: nf.contracts.InboxView,
+    pub project: Option<str>,
+    pub projects: Vec<BoardProject>,
+    pub generatedAt: str,
+    pub timeZone: str,
+}
+
+/// The board of a page or of an answer, or nothing when something is missing in it.
+pub fn BoardData.parse(text: str) -> Option<BoardData> {
+    let read: Option<BoardData> = try std.json.decode<BoardData>(text)
+    read
+}
+
+/// The project in the page's address.
+pub fn project_of_search(search: str) -> Option<str> {
+    let found = Query.parse(search).get("project") ?? ""
+    if found.is_empty() { .None } else { .Some(found) }
+}
+
+/// The page's address for a project, or for all of them.
+pub fn board_href(href: str, project: Option<str>) -> str {
+    let (path, query) = path_and_query(href)
+    Query.set(mut query, "project", project)
+    address(path, query)
+}
+
+pub fn board_request(api: str, project: Option<str>) -> str {
+    if project is .Some(prefix) { "$api?project=${nf.domain.encode_uri_component(prefix)}" } else { api.clone() }
+}
+
+/// A board that was answered, or why there is none.
+pub fn board_answer(status: i64, body: str) -> Fetched<BoardData> {
+    if !is_success(status) { return Fetched { error: .Some("${server_error(body) ?? "the board API answered $status"}") } }
+    if BoardData.parse(body) is .Some(found) { return Fetched { data: .Some(found.clone()) } }
+    Fetched { error: .Some("the board API answered with an unexpected shape") }
+}
+
+/// The closed questions of an answer, or why there are none.
+pub fn questions_answer(status: i64, body: str) -> Fetched<Vec<nf.contracts.QuestionView>> {
+    if !is_success(status) { return Fetched { error: .Some("${server_error(body) ?? "the history answered $status"}") } }
+    let list: Option<Vec<std.json.Value>> = if nf.domain.parse_json_object(.Some(body.clone())) is .Some(record) { list_field(record, "questions") } else { .None }
+    let .Some(entries) = list else { return Fetched { error: .Some("the history answered with an unexpected shape") } }
+    let out: Vec<nf.contracts.QuestionView> = []
+    for entry in entries {
+        let read: Option<nf.contracts.QuestionView> = try std.json.decode<nf.contracts.QuestionView>(std.json.encode(entry))
+        if read is .Some(question) { out.push(question.clone()) }
+    }
+    Fetched { data: .Some(out) }
+}
+
+/// Runs a telemetry sync, and answers once it has ended.
+pub fn sync_request(api: str) -> PostRequest { PostRequest { href: beside_board(api, "/api/sync"), body: "" } }
+
+pub fn sync_outcome(status: i64, body: str) -> WriteOutcome {
+    if is_success(status) { .Done } else { .Failed("${server_error(body) ?? "the sync API answered $status"}") }
+}
+
+/// The browser tab's title.
+pub fn board_title(waiting: i64) -> str { if waiting > 0 { "($waiting) NF board" } else { "NF board" } }
