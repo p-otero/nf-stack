@@ -19,6 +19,10 @@ const PRIVATE = {
   "components/ui/repository-select.tsx": ["RepositoryState"],
   "components/nf/git/checkout-status.tsx": ["upstreamText"],
   "components/nf/git/worktree-select.tsx": ["labelOf"],
+  "components/ui/diff-stat.tsx": ["barBlocks"],
+  "components/ui/diff-view-rows.tsx": ["splitAtToneAndHighlightBoundaries", "srLabel"],
+  "components/ui/diff-file-header.tsx": ["FilePath"],
+  "components/ui/git-diff-tree.tsx": ["itemsOf"],
 };
 
 const expose = {

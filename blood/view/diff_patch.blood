@@ -1,0 +1,370 @@
+namespace nf.view
+
+/// The lines of a text without copying them: where each one is.
+priv struct LineSpans {
+    from: Vec<u64>,
+    to: Vec<u64>,
+}
+
+/// Splits at every line feed, like `split("\n")`.
+priv fn line_spans(text: str) -> LineSpans {
+    let out = LineSpans { from: [], to: [] }
+    let from: u64 = 0
+    for at in 0..text.len() {
+        if text.byte(at) == '\n' {
+            out.from.push(from)
+            out.to.push(at)
+            from = at + 1
+        }
+    }
+    out.from.push(from)
+    out.to.push(text.len())
+    out
+}
+
+priv fn starts_at(text: str, from: u64, to: u64, prefix: str) -> bool {
+    if to - from < prefix.len() { return false }
+    for i in 0..prefix.len() { if text.byte(from + i) != prefix.byte(i) { return false } }
+    true
+}
+
+/// Reads decimal digits from `at`, and says where they end.
+priv fn digits_at(text: str, at: u64) -> Option<(i64, u64)> {
+    let end = at
+    let value: i64 = 0
+    while end < text.len() && std.text.is_ascii_digit(text.byte(end)) {
+        if end - at < 16 { value = value * 10 + (text.byte(end) - '0').to_i64() }
+        end += 1
+    }
+    if end == at { .None } else { .Some((value, end)) }
+}
+
+/// `@@ -1,2 +3,4 @@ heading`, with its counts left out when they are 1.
+priv fn hunk_header(line: str) -> Option<DiffHunk> {
+    if !line.starts_with("@@ -") { return .None }
+    let (old_start, at) = digits_at(line, 4) ?? return .None
+    let old_lines: i64 = 1
+    if at < line.len() && line.byte(at) == ',' {
+        let (count, end) = digits_at(line, at + 1) ?? return .None
+        old_lines = count
+        at = end
+    }
+    if !line[at..].starts_with(" +") { return .None }
+    let (new_start, next) = digits_at(line, at + 2) ?? return .None
+    at = next
+    let new_lines: i64 = 1
+    if at < line.len() && line.byte(at) == ',' {
+        let (count, end) = digits_at(line, at + 1) ?? return .None
+        new_lines = count
+        at = end
+    }
+    if !line[at..].starts_with(" @@") { return .None }
+    at += 3
+    if at < line.len() && line.byte(at) == ' ' { at += 1 }
+    let heading = "${line[at..]}"
+    if heading.contains("\r") || heading.contains("\u{2028}") || heading.contains("\u{2029}") { return .None }
+    .Some(DiffHunk { old_start, old_lines, new_start, new_lines, heading, lines: [] })
+}
+
+/// Git quotes a path with unusual bytes as a C string: `"a/caf\303\251.txt"`.
+priv fn unquoted(path: str) -> str {
+    if !path.starts_with("\"") { return path.clone() }
+    let bytes: Vec<u8> = []
+    let at: u64 = 1
+    while at + 1 < path.len() {
+        let byte = path.byte(at)
+        if byte != '\\' {
+            bytes.push(byte)
+            at += 1
+            continue
+        }
+        let next = path.byte(at + 1)
+        if next >= '0' && next <= '7' {
+            let end = at + 1
+            let value: u32 = 0
+            while end < path.len() && end < at + 4 && path.byte(end) >= '0' && path.byte(end) <= '7' {
+                value = value * 8 + (path.byte(end) - '0').to_u32()
+                end += 1
+            }
+            bytes.push((value % 256).to_u8())
+            at = end
+            continue
+        }
+        bytes.push(
+            match next {
+                'n' => 10,
+                't' => 9,
+                'r' => 13,
+                'b' => 8,
+                'f' => 12,
+                'a' => 7,
+                'v' => 11,
+                _ => next,
+            },
+        )
+        at += 2
+    }
+    std.sys.decode_utf8_lossy(bytes)
+}
+
+priv fn has_side(path: str) -> bool {
+    path.len() > 1 && path.byte(0) >= 'a' && path.byte(0) <= 'z' && path.byte(1) == '/'
+}
+
+priv fn without_side(path: str, prefixed: bool) -> str {
+    if prefixed && has_side(path) { "${path[2..]}" } else { path.clone() }
+}
+
+/// `trimEnd()`.
+priv fn trimmed_end(text: str) -> str {
+    let (at, end) = (0u64, 0u64)
+    for c in text.chars() {
+        at += char_size(c)
+        if !nf.domain.is_js_space(c) { end = at }
+    }
+    "${text[..end]}"
+}
+
+/// The bytes a character takes.
+priv fn char_size(c: u32) -> u64 { if c < 0x80 { 1 } else if c < 0x800 { 2 } else if c < 0x10000 { 3 } else { 4 } }
+
+/// The closing quote of a path that starts with one, as an index, or where the text ends.
+priv fn closing_quote(text: str) -> Option<u64> {
+    for at in 1..text.len() { if text.byte(at) == '"' { return .Some(at) } }
+    .None
+}
+
+/// The path after `--- ` or `+++ `, which a tab and a date can follow. None for `/dev/null`.
+priv fn header_path(rest: str) -> Option<str> {
+    let value = if rest.starts_with("\"") {
+        if closing_quote(rest) is .Some(end) { "${rest[..end + 1]}" } else { "" }
+    } else {
+        trimmed_end("${rest[..rest.find("\t") ?? rest.len()]}")
+    }
+    if value == "/dev/null" { .None } else { .Some(unquoted(value)) }
+}
+
+/// The two paths of `diff --git a/x b/x`. With spaces in the name, the two halves are equal.
+priv fn git_header_paths(rest: str) -> Option<(str, str)> {
+    if rest.starts_with("\"") {
+        let end = closing_quote(rest) ?? return .Some(("", unquoted("${rest[1..]}")))
+        let second = if end + 2 < rest.len() { "${rest[end + 2..]}" } else { "" }
+        return .Some((unquoted("${rest[..end + 1]}"), unquoted(second)))
+    }
+    if rest.contains(" \"") {
+        let quoted = rest.find(" \"") ?? 0
+        if quoted > 0 { return .Some(("${rest[..quoted]}", unquoted("${rest[quoted + 1..]}"))) }
+    }
+    let size = nf.domain.utf16_len(rest)
+    if size % 2 == 1 {
+        let middle = size / 2
+        if nf.domain.utf16_slice(rest, middle, middle + 1) == " " {
+            return .Some((nf.domain.utf16_slice(rest, 0, middle), nf.domain.utf16_slice(rest, middle + 1, size)))
+        }
+    }
+    let parts = rest.split(" ")
+    if parts.len() == 2 { .Some((parts[0].clone(), parts[1].clone())) } else { .None }
+}
+
+priv struct PatchReader {
+    files: Vec<FileDiff>,
+    file: Option<FileDiff>,
+    prefixed: bool,
+    git_paths: Option<(str, str)>,
+}
+
+priv fn PatchReader.close(mut r: PatchReader) {
+    if r.file is .None {
+        r.git_paths = .None
+        return
+    }
+    let file = std.Option.take(mut r.file) ?? empty_file()
+    if r.git_paths is .Some((before, after)) {
+        if file.old_path is .None && file.status != .Added { file.old_path = .Some(without_side(before, r.prefixed)) }
+        if file.new_path is .None && file.status != .Deleted { file.new_path = .Some(without_side(after, r.prefixed)) }
+    }
+    let before = file.old_path ?? ""
+    let after = file.new_path ?? ""
+    if file.status == .Modified && before.len() > 0 && after.len() > 0 && before != after { file.status = .Renamed }
+    if file.status == .Added { file.old_path = .None }
+    if file.status == .Deleted { file.new_path = .None }
+    r.files.push(file)
+    r.git_paths = .None
+}
+
+/// Every file of a unified diff, as `git diff`, `git show` or `git format-patch` print it, or a
+/// plain `diff -u`. What comes before the first file is skipped, and combined diffs are left out.
+pub fn parse_patch(patch: str) -> Vec<FileDiff> {
+    let lines = line_spans(patch)
+    let count = lines.from.len()
+    let r = PatchReader { files: [], file: .None, prefixed: true, git_paths: .None }
+    let index: u64 = 0
+    while index < count {
+        let (from, to) = (lines.from[index], lines.to[index])
+        if to > from && patch.byte(to - 1) == '\r' { to -= 1 }
+        if starts_at(patch, from, to, "diff --git ") {
+            PatchReader.close(mut r)
+            r.file = .Some(empty_file())
+            r.git_paths = git_header_paths("${patch[from + 11..to]}")
+            r.prefixed = if r.git_paths is .Some((before, after)) { has_side(before) && has_side(after) } else { false }
+            index += 1
+            continue
+        }
+        if starts_at(patch, from, to, "diff --cc ") || starts_at(patch, from, to, "diff --combined ") {
+            PatchReader.close(mut r)
+            index += 1
+            continue
+        }
+        if starts_at(patch, from, to, "--- ") && index + 1 < count
+            && starts_at(patch, lines.from[index + 1], lines.to[index + 1], "+++ ") {
+            let end = lines.to[index + 1]
+            if patch.byte(end - 1) == '\r' { end -= 1 }
+            let before = "${patch[from + 4..to]}"
+            let after = "${patch[lines.from[index + 1] + 4..end]}"
+            if r.file is .None {
+                r.prefixed = has_side(before.replace("\"", "")) && has_side(after.replace("\"", ""))
+                r.file = .Some(empty_file())
+            }
+            let prefixed = r.prefixed
+            if r.file is .Some(known) {
+                let file = known.clone()
+                file.old_path = if header_path(before) is .Some(path) { .Some(without_side(path, prefixed)) } else { .None }
+                file.new_path = if header_path(after) is .Some(path) { .Some(without_side(path, prefixed)) } else { .None }
+                if file.old_path is .None { file.status = .Added }
+                if file.new_path is .None { file.status = .Deleted }
+                r.file = .Some(file)
+            }
+            index += 2
+            continue
+        }
+        if r.file is .None {
+            index += 1
+            continue
+        }
+        let file = std.Option.take(mut r.file) ?? empty_file()
+        if starts_at(patch, from, to, "@@ -") {
+            if hunk_header("${patch[from..to]}") is .Some(hunk) {
+                index = read_hunk(patch, lines, index + 1, hunk.clone(), mut file)
+                r.file = .Some(file)
+                continue
+            }
+        }
+        read_extended("${patch[from..to]}", mut file)
+        r.file = .Some(file)
+        index += 1
+    }
+    PatchReader.close(mut r)
+    r.files
+}
+
+priv fn after_prefix(line: str, prefix: str) -> Option<str> {
+    if line.starts_with(prefix) { .Some("${line[prefix.len()..]}") } else { .None }
+}
+
+/// The lines git writes between `diff --git` and the first hunk.
+priv fn read_extended(line: str, mut file: FileDiff) {
+    if after_prefix(line, "new file mode ") is .Some(mode) {
+        file.status = .Added
+        file.new_mode = .Some(mode.clone())
+    } else if after_prefix(line, "deleted file mode ") is .Some(mode) {
+        file.status = .Deleted
+        file.old_mode = .Some(mode.clone())
+    } else if after_prefix(line, "old mode ") is .Some(mode) {
+        file.old_mode = .Some(mode.clone())
+    } else if after_prefix(line, "new mode ") is .Some(mode) {
+        file.new_mode = .Some(mode.clone())
+    } else if after_prefix(line, "rename from ") is .Some(path) {
+        file.status = .Renamed
+        file.old_path = .Some(unquoted(path))
+    } else if after_prefix(line, "rename to ") is .Some(path) {
+        file.new_path = .Some(unquoted(path))
+    } else if after_prefix(line, "copy from ") is .Some(path) {
+        file.status = .Copied
+        file.old_path = .Some(unquoted(path))
+    } else if after_prefix(line, "copy to ") is .Some(path) {
+        file.new_path = .Some(unquoted(path))
+    } else if after_prefix(line, "similarity index ") is .Some(text) {
+        file.similarity = if digits_at(text, 0) is .Some((value, _)) { .Some(value) } else { .None }
+    } else if line.starts_with("Binary files ") || line == "GIT binary patch" {
+        file.binary = true
+    } else if after_prefix(line, "index ") is .Some(rest) {
+        let parts = rest.split(" ")
+        if parts.len() != 2 || parts[0].len() == 0 { return }
+        let mode = parts[1].clone()
+        let end = if digits_at(mode, 0) is .Some((_, end)) { end } else { 0 }
+        if end == 0 || end != mode.len() { return }
+        if file.old_mode is .None { file.old_mode = .Some(mode.clone()) }
+        if file.new_mode is .None { file.new_mode = .Some(mode) }
+    }
+}
+
+/// Reads the lines of a hunk. Its counts say where it ends, and not the marks: a removed line can
+/// start with `--`.
+priv fn read_hunk(patch: str, lines: LineSpans, start: u64, move hunk: DiffHunk, mut file: FileDiff) -> u64 {
+    let (old_line, new_line) = (hunk.old_start, hunk.new_start)
+    let (old_left, new_left) = (hunk.old_lines, hunk.new_lines)
+    let index = start
+    while index < lines.from.len() {
+        let (from, to) = (lines.from[index], lines.to[index])
+        let mark: u8 = if to > from { patch.byte(from) } else { 0 }
+        if old_left <= 0 && new_left <= 0 && mark != '\\' { break }
+        if to > from && patch.byte(to - 1) == '\r' { to -= 1 }
+        if to == from { mark = 0 }
+        if mark == '\\' {
+            if hunk.lines.len() > 0 { hunk.lines[hunk.lines.len() - 1].no_newline = true }
+            index += 1
+            continue
+        }
+        let text = if to > from { "${patch[std.text.floor_char_boundary(patch, from + 1)..to]}" } else { "" }
+        if mark == '+' {
+            hunk.lines.push(DiffLine { kind: .Added, text, old_line: 0, new_line })
+            new_line += 1
+            new_left -= 1
+            file.additions += 1
+        } else if mark == '-' {
+            hunk.lines.push(DiffLine { kind: .Removed, text, old_line, new_line: 0 })
+            old_line += 1
+            old_left -= 1
+            file.deletions += 1
+        } else if mark == ' ' || mark == 0 {
+            hunk.lines.push(DiffLine { kind: .Context, text, old_line, new_line })
+            old_line += 1
+            new_line += 1
+            old_left -= 1
+            new_left -= 1
+        } else {
+            break
+        }
+        index += 1
+    }
+    file.hunks.push(hunk)
+    index
+}
+
+priv fn range_text(start: i64, count: i64) -> str { if count == 1 { "$start" } else { "$start,$count" } }
+
+/// `@@ -1,2 +3,4 @@ heading`.
+pub fn DiffHunk.header(hunk: DiffHunk) -> str {
+    let heading = if hunk.heading.len() > 0 { " ${hunk.heading}" } else { "" }
+    let before = range_text(hunk.old_start, hunk.old_lines)
+    let after = range_text(hunk.new_start, hunk.new_lines)
+    "@@ -$before +$after @@$heading"
+}
+
+/// Hunks written back as git prints them.
+pub fn format_hunks(hunks: Vec<DiffHunk>) -> str {
+    let out: Vec<str> = []
+    for hunk in hunks {
+        out.push(hunk.header())
+        for line in hunk.lines {
+            let mark = match line.kind {
+                .Added => "+",
+                .Removed => "-",
+                .Context => " ",
+            }
+            out.push("$mark${line.text}")
+            if line.no_newline { out.push("\\ No newline at end of file") }
+        }
+    }
+    std.text.join(out, "\n")
+}

@@ -1,0 +1,340 @@
+namespace nf.view
+
+/// Which spaces do not count: all of them, how many there are in a row, or those at a line's end.
+@derive(std.Json, Eq, Copy, Show)
+pub enum IgnoreSpaces {
+    @std.Json(rename: "none") None,
+    @std.Json(rename: "all") All,
+    @std.Json(rename: "change") Change,
+    @std.Json(rename: "trailing") Trailing,
+}
+
+@derive(Copy)
+pub struct DiffOptions {
+    pub algorithm: DiffAlgorithm = .Histogram,
+    /// Unchanged lines kept around each change.
+    pub context: u64 = 3,
+    pub ignore_spaces: IgnoreSpaces = .None,
+    pub most_lines: u64 = 200_000,
+    pub most_chars: u64 = 20_000_000,
+    /// Steps before Myers settles for a good split; 0 leaves it to the size.
+    pub most_cost: i64 = 0,
+}
+
+@derive(std.Json, Eq, Copy, Show)
+pub enum DiffStatus {
+    @std.Json(rename: "ok") Ok,
+    @std.Json(rename: "binary") Binary,
+    @std.Json(rename: "too-large") TooLarge,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct TextDiff {
+    pub status: DiffStatus,
+    pub hunks: Vec<DiffHunk>,
+    pub additions: i64,
+    pub deletions: i64,
+    pub old_line_count: i64,
+    pub new_line_count: i64,
+}
+
+/// The lines of a text, without their ends and without an empty one after the last end.
+pub fn split_lines(text: str) -> Vec<str> {
+    if text.len() == 0 { return [] }
+    let spans = line_spans(text)
+    let count = spans.from.len()
+    if spans.from[count - 1] == spans.to[count - 1] { count -= 1 }
+    let out: Vec<str> = []
+    for i in 0..count {
+        let (from, to) = (spans.from[i], spans.to[i])
+        if to > from && text.byte(to - 1) == '\r' { to -= 1 }
+        out.push("${text[from..to]}")
+    }
+    out
+}
+
+priv fn spaces_as(text: str, ignore: IgnoreSpaces) -> str {
+    match ignore {
+        .None => text.clone(),
+        .Trailing => trimmed_end(text),
+        .All => {
+            let out = ""
+            for c in text.chars() { if !nf.domain.is_js_space(c) { out.push_char(std.text.Char(c)) } }
+            out
+        },
+        .Change => {
+            let out = ""
+            let space = false
+            for c in text.chars() {
+                if !nf.domain.is_js_space(c) {
+                    out.push_char(std.text.Char(c))
+                } else if !space {
+                    out.push(" ")
+                }
+                space = nf.domain.is_js_space(c)
+            }
+            trimmed_end(out)
+        },
+    }
+}
+
+priv fn intern_lines(lines: Vec<str>, open: bool, ignore: IgnoreSpaces, mut ids: Map<str, i64>) -> Vec<i64> {
+    let out: Vec<i64> = []
+    for i in 0..lines.len() {
+        let key = spaces_as(lines[i], ignore)
+        if open && i + 1 == lines.len() { key.push("\u{0}") }
+        let next = ids.len().to_i64()
+        out.push(if ids.lookup(key) is .Some(id) { id } else { next })
+        if out[i] == next { ids.insert(key, next) }
+    }
+    out
+}
+
+priv fn looks_binary(text: str) -> bool {
+    let units: u64 = 0
+    for c in text.chars() {
+        if units >= 8000 { return false }
+        if c == 0 { return true }
+        units += if c > 0xffff { 2 } else { 1 }
+    }
+    false
+}
+
+priv fn is_blank(lines: Vec<str>, at: i64) -> bool {
+    at < 0 || at >= lines.len().to_i64() || nf.domain.js_trim(lines[at.to_u64()]).len() == 0
+}
+
+priv fn indent_of(lines: Vec<str>, at: i64) -> i64 {
+    if at < 0 || at >= lines.len().to_i64() { return 0 }
+    let line = lines[at.to_u64()]
+    let width: i64 = 0
+    for i in 0..line.len() {
+        match line.byte(i) {
+            ' ' => { width += 1 },
+            '\t' => { width += 4 },
+            _ => { return width },
+        }
+    }
+    0
+}
+
+/// Git's rule for a block that could be anywhere along a run of equal lines: after an empty line, up
+/// to one, and where it is indented the least; the lowest place of those as good.
+priv fn place_score(lines: Vec<str>, start: i64, size: i64) -> i64 {
+    let total: i64 = 0
+    if is_blank(lines, start - 1) { total += 10 }
+    if is_blank(lines, start + size - 1) { total += 10 }
+    total - indent_of(lines, start) - indent_of(lines, start + size)
+}
+
+priv fn is_context(ops: Vec<LineKind>, at: i64) -> bool {
+    at >= 0 && at < ops.len().to_i64() && ops[at.to_u64()] == .Context
+}
+
+priv fn same_id(ids: Vec<i64>, a: i64, b: i64) -> bool {
+    let inside = a >= 0 && b >= 0 && a < ids.len().to_i64() && b < ids.len().to_i64()
+    if inside { ids[a.to_u64()] == ids[b.to_u64()] } else { (a < 0 || a >= ids.len().to_i64()) && (b < 0 || b >= ids.len().to_i64()) }
+}
+
+priv fn slide_blocks(mut ops: Vec<LineKind>, a: Vec<i64>, b: Vec<i64>, old_lines: Vec<str>, new_lines: Vec<str>) {
+    let (i, j, p) = (0i64, 0i64, 0i64)
+    let total = ops.len().to_i64()
+    while p < total {
+        let kind = ops[p.to_u64()]
+        if kind == .Context {
+            i += 1
+            j += 1
+            p += 1
+            continue
+        }
+        let q = p
+        let pure = true
+        let (removed, added) = (0i64, 0i64)
+        while q < total && ops[q.to_u64()] != .Context {
+            if ops[q.to_u64()] != kind { pure = false }
+            if ops[q.to_u64()] == .Removed { removed += 1 } else { added += 1 }
+            q += 1
+        }
+        if !pure {
+            i += removed
+            j += added
+            p = q
+            continue
+        }
+        let size = q - p
+        let start = if kind == .Added { j } else { i }
+        let up: i64 = 0
+        let down: i64 = 0
+        while is_context(ops, p - up - 1) && (p - up - 2 < 0 || is_context(ops, p - up - 2))
+            && same_id(if kind == .Added { b } else { a }, start - up - 1, start + size - up - 1) { up += 1 }
+        while is_context(ops, q + down) && (q + down + 1 >= total || is_context(ops, q + down + 1))
+            && same_id(if kind == .Added { b } else { a }, start + down, start + size + down) { down += 1 }
+        let best: i64 = 0
+        if up > 0 || down > 0 {
+            let best_score: i64 = -1_000_000_000
+            for shift in -up..down + 1 {
+                let value = place_score(if kind == .Added { new_lines } else { old_lines }, start + shift, size)
+                if value >= best_score {
+                    best_score = value
+                    best = shift
+                }
+            }
+        }
+        if best != 0 {
+            for at in p..q { ops[at.to_u64()] = .Context }
+            for at in p + best..q + best { ops[at.to_u64()] = kind }
+        }
+        let after = max_i64(best, 0)
+        i += removed + after
+        j += added + after
+        p = q + after
+    }
+}
+
+/// The nearest line above `old_start` that starts a definition, as git names a hunk.
+pub fn heading_above(lines: Vec<str>, old_start: i64) -> str {
+    let index = min_i64(old_start - 2, lines.len().to_i64() - 1)
+    while index >= 0 {
+        let line = lines[index.to_u64()]
+        if line.len() > 0 {
+            let first = line.byte(0)
+            if std.text.is_ascii_alpha(first) || first == '_' || first == '$' {
+                return trimmed_end(nf.domain.utf16_slice(line, 0, 80))
+            }
+        }
+        index -= 1
+    }
+    ""
+}
+
+/// Compares two versions of a text line by line.
+pub fn diff_text(old_text: str, new_text: str, options: DiffOptions = DiffOptions {}) -> TextDiff {
+    let empty = TextDiff { status: .TooLarge, hunks: [], additions: 0, deletions: 0, old_line_count: 0, new_line_count: 0 }
+    if nf.domain.utf16_len(old_text) > options.most_chars || nf.domain.utf16_len(new_text) > options.most_chars { return empty }
+    if looks_binary(old_text) || looks_binary(new_text) {
+        empty.status = .Binary
+        return empty
+    }
+    let old_lines = split_lines(old_text)
+    let new_lines = split_lines(new_text)
+    empty.old_line_count = old_lines.len().to_i64()
+    empty.new_line_count = new_lines.len().to_i64()
+    if old_lines.len() > options.most_lines || new_lines.len() > options.most_lines { return empty }
+    let old_open = old_text.len() > 0 && !old_text.ends_with("\n")
+    let new_open = new_text.len() > 0 && !new_text.ends_with("\n")
+    let ids: Map<str, i64> = Map.new()
+    let a = intern_lines(old_lines, old_open, options.ignore_spaces, mut ids)
+    let b = intern_lines(new_lines, new_open, options.ignore_spaces, mut ids)
+    let matches = sequence_match(a, b, options.algorithm, options.most_cost)
+    let ops: Vec<LineKind> = []
+    let (i, j) = (0u64, 0u64)
+    while i < a.len() || j < b.len() {
+        if i < a.len() && matches[i] < 0 {
+            ops.push(.Removed)
+            i += 1
+        } else if j < (if i < a.len() { matches[i].to_u64() } else { b.len() }) {
+            ops.push(.Added)
+            j += 1
+        } else {
+            ops.push(.Context)
+            i += 1
+            j += 1
+        }
+    }
+    slide_blocks(mut ops, a, b, old_lines, new_lines)
+    let lines: Vec<DiffLine> = []
+    let (additions, deletions) = (0i64, 0i64)
+    i = 0
+    j = 0
+    for op in ops {
+        if op == .Removed {
+            let no_newline = old_open && i + 1 == a.len()
+            lines.push(DiffLine { kind: .Removed, text: old_lines[i].clone(), old_line: i.to_i64() + 1, new_line: 0, no_newline })
+            deletions += 1
+            i += 1
+            continue
+        }
+        let no_newline = new_open && j + 1 == b.len()
+        let old_line: i64 = if op == .Added { 0 } else { i.to_i64() + 1 }
+        lines.push(DiffLine { kind: op, text: new_lines[j].clone(), old_line, new_line: j.to_i64() + 1, no_newline })
+        j += 1
+        if op == .Added { additions += 1 } else { i += 1 }
+    }
+    TextDiff {
+        status: .Ok,
+        hunks: hunks_of(lines, old_lines, options.context),
+        additions,
+        deletions,
+        old_line_count: a.len().to_i64(),
+        new_line_count: b.len().to_i64(),
+    }
+}
+
+priv fn hunks_of(lines: Vec<DiffLine>, old_lines: Vec<str>, context: u64) -> Vec<DiffHunk> {
+    let out: Vec<DiffHunk> = []
+    let index: u64 = 0
+    let (old_seen, new_seen) = (0i64, 0i64)
+    let counted: u64 = 0
+    while index < lines.len() {
+        while index < lines.len() && lines[index].kind == .Context { index += 1 }
+        if index >= lines.len() { break }
+        let start = if index > context { index - context } else { 0 }
+        let end = index
+        for scan in index..lines.len() {
+            if lines[scan].kind != .Context {
+                end = scan + 1
+            } else if scan - end + 1 > context * 2 {
+                break
+            }
+        }
+        let stop = if end + context < lines.len() { end + context } else { lines.len() }
+        while counted < start {
+            if lines[counted].kind != .Added { old_seen += 1 }
+            if lines[counted].kind != .Removed { new_seen += 1 }
+            counted += 1
+        }
+        let hunk = DiffHunk { old_start: old_seen + 1, old_lines: 0, new_start: new_seen + 1, new_lines: 0, heading: "", lines: [] }
+        for at in start..stop {
+            if lines[at].kind != .Added { hunk.old_lines += 1 }
+            if lines[at].kind != .Removed { hunk.new_lines += 1 }
+            hunk.lines.push(lines[at].clone())
+        }
+        if hunk.old_lines == 0 { hunk.old_start -= 1 }
+        if hunk.new_lines == 0 { hunk.new_start -= 1 }
+        hunk.heading = heading_above(old_lines, hunk.old_start)
+        out.push(hunk)
+        index = stop
+    }
+    out
+}
+
+/// Two versions of a file, with both texts so that what is between hunks can be shown.
+pub fn FileDiff.of(
+    old_text: str,
+    new_text: str,
+    move old_path: Option<str> = .None,
+    move new_path: Option<str> = .None,
+    options: DiffOptions = DiffOptions {},
+) -> FileDiff {
+    let diff = diff_text(old_text, new_text, options)
+    let file = empty_file()
+    file.status = if old_path is .None && new_path is .Some(_) {
+        .Added
+    } else if new_path is .None && old_path is .Some(_) {
+        .Deleted
+    } else if old_path != new_path {
+        .Renamed
+    } else {
+        .Modified
+    }
+    file.old_path = old_path
+    file.new_path = new_path
+    file.binary = diff.status == .Binary
+    file.too_large = diff.status == .TooLarge
+    file.hunks = diff.hunks
+    file.additions = diff.additions
+    file.deletions = diff.deletions
+    file.old_text = .Some(old_text.clone())
+    file.new_text = .Some(new_text.clone())
+    file
+}

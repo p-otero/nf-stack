@@ -1,0 +1,329 @@
+namespace nf.view
+
+/// `Histogram` anchors on what is rare in both sides, so that moved blocks and braces do not pair up
+/// by accident, and falls back to Myers where nothing is rare. `Myers` finds the shortest script.
+@derive(std.Json, Eq, Copy, Show)
+pub enum DiffAlgorithm {
+    @std.Json(rename: "histogram") Histogram,
+    @std.Json(rename: "myers") Myers,
+}
+
+priv const NO_MATCH: i64 = -1
+/// Farther than any place of a side.
+priv const FAR: i64 = 2_147_483_647
+/// Git's histogram ignores what is more common than this as an anchor.
+priv const LONGEST_CHAIN: u64 = 64
+
+/// Matches two lists of ids, where equal ids are equal elements. For each index of `a` it gives the
+/// index of `b` it matches, or -1. Matches only grow. `most_cost` is how many steps Myers takes
+/// before it settles for a good split; 0 leaves it to the size.
+pub fn sequence_match(a: Vec<i64>, b: Vec<i64>, algorithm: DiffAlgorithm = .Histogram, most_cost: i64 = 0) -> Vec<i64> {
+    let out: Vec<i64> = [NO_MATCH for _ in 0..a.len()]
+    if a.len() == 0 || b.len() == 0 { return out }
+    if algorithm == .Myers {
+        myers(a, b, mut out, most_cost)
+    } else {
+        histogram(a, b, mut out, most_cost)
+    }
+    out
+}
+
+priv fn cost_for(size: u64, most_cost: i64) -> i64 {
+    if most_cost > 0 { return most_cost }
+    max_i64(1024, (size.to_f64().sqrt().floor()).to_i64() * 16)
+}
+
+@derive(Copy)
+priv struct Region {
+    a_from: i64,
+    a_to: i64,
+    b_from: i64,
+    b_to: i64,
+}
+
+/// How far each diagonal got from both ends. One is enough for all the regions of a pair of lists.
+@derive(Default)
+priv struct Reach {
+    ahead: Vec<i64>,
+    back: Vec<i64>,
+}
+
+/// Myers in linear space, as GNU diff writes it: past `too_expensive` steps it splits at the
+/// diagonal that got furthest instead of at the middle.
+priv fn myers_region(
+    a: Vec<i64>,
+    b: Vec<i64>,
+    mut out: Vec<i64>,
+    move whole: Region,
+    too_expensive: i64,
+    mut reach: Reach,
+) {
+    let offset = b.len().to_i64() + 1
+    if reach.ahead.len() == 0 {
+        reach.ahead = [0 for _ in 0..a.len() + b.len() + 3]
+        reach.back = reach.ahead.clone()
+    }
+    let left = [whole.a_from, whole.a_to, whole.b_from, whole.b_to].to_vec()
+    while left.len() > 0 {
+        let top = left.len()
+        let (x_from, x_to, y_from, y_to) = (left[top - 4], left[top - 3], left[top - 2], left[top - 1])
+        left.truncate(top - 4)
+        while x_from < x_to && y_from < y_to && a[x_from.to_u64()] == b[y_from.to_u64()] {
+            out[x_from.to_u64()] = y_from
+            x_from += 1
+            y_from += 1
+        }
+        while x_to > x_from && y_to > y_from && a[(x_to - 1).to_u64()] == b[(y_to - 1).to_u64()] {
+            x_to -= 1
+            y_to -= 1
+            out[x_to.to_u64()] = y_to
+        }
+        if x_from == x_to || y_from == y_to { continue }
+        let (x_mid, y_mid) = split_point(a, b, mut reach.ahead, mut reach.back, x_from, x_to, y_from, y_to, offset, too_expensive)
+        for value in [x_mid, x_to, y_mid, y_to, x_from, x_mid, y_from, y_mid] { left.push(value) }
+    }
+}
+
+priv fn split_point(
+    a: Vec<i64>,
+    b: Vec<i64>,
+    mut ahead: Vec<i64>,
+    mut back: Vec<i64>,
+    x_from: i64,
+    x_to: i64,
+    y_from: i64,
+    y_to: i64,
+    offset: i64,
+    too_expensive: i64,
+) -> (i64, i64) {
+    let lowest = x_from - y_to
+    let highest = x_to - y_from
+    let ahead_mid = x_from - y_from
+    let back_mid = x_to - y_to
+    let (ahead_min, ahead_max) = (ahead_mid, ahead_mid)
+    let (back_min, back_max) = (back_mid, back_mid)
+    let odd = (ahead_mid - back_mid) % 2 != 0
+    ahead[(ahead_mid + offset).to_u64()] = x_from
+    back[(back_mid + offset).to_u64()] = x_to
+    let cost: i64 = 1
+    while true {
+        if ahead_min > lowest {
+            ahead_min -= 1
+            ahead[(ahead_min - 1 + offset).to_u64()] = -1
+        } else {
+            ahead_min += 1
+        }
+        if ahead_max < highest {
+            ahead_max += 1
+            ahead[(ahead_max + 1 + offset).to_u64()] = -1
+        } else {
+            ahead_max -= 1
+        }
+        let d = ahead_max
+        while d >= ahead_min {
+            let at = (d + offset).to_u64()
+            let (low, high) = (ahead[at - 1], ahead[at + 1])
+            let x = if low < high { high } else { low + 1 }
+            let y = x - d
+            while x < x_to && y < y_to && a[x.to_u64()] == b[y.to_u64()] {
+                x += 1
+                y += 1
+            }
+            ahead[at] = x
+            if odd && back_min <= d && d <= back_max && back[at] <= x { return (x, y) }
+            d -= 2
+        }
+        if back_min > lowest {
+            back_min -= 1
+            back[(back_min - 1 + offset).to_u64()] = FAR
+        } else {
+            back_min += 1
+        }
+        if back_max < highest {
+            back_max += 1
+            back[(back_max + 1 + offset).to_u64()] = FAR
+        } else {
+            back_max -= 1
+        }
+        d = back_max
+        while d >= back_min {
+            let at = (d + offset).to_u64()
+            let (low, high) = (back[at - 1], back[at + 1])
+            let x = if low < high { low } else { high - 1 }
+            let y = x - d
+            while x_from < x && y_from < y && a[(x - 1).to_u64()] == b[(y - 1).to_u64()] {
+                x -= 1
+                y -= 1
+            }
+            back[at] = x
+            if !odd && ahead_min <= d && d <= ahead_max && x <= ahead[at] { return (x, y) }
+            d -= 2
+        }
+        if cost >= too_expensive { break }
+        cost += 1
+    }
+    let (ahead_best, ahead_x) = (-1i64, x_from)
+    let d = ahead_max
+    while d >= ahead_min {
+        let x = min_i64(ahead[(d + offset).to_u64()], x_to)
+        let y = x - d
+        if y_to < y {
+            x = y_to + d
+            y = y_to
+        }
+        if ahead_best < x + y {
+            ahead_best = x + y
+            ahead_x = x
+        }
+        d -= 2
+    }
+    let (back_best, back_x) = (FAR, x_to)
+    d = back_max
+    while d >= back_min {
+        let x = max_i64(x_from, back[(d + offset).to_u64()])
+        let y = x - d
+        if y < y_from {
+            x = y_from + d
+            y = y_from
+        }
+        if x + y < back_best {
+            back_best = x + y
+            back_x = x
+        }
+        d -= 2
+    }
+    if x_to + y_to - back_best < ahead_best - (x_from + y_from) {
+        (ahead_x, ahead_best - ahead_x)
+    } else {
+        (back_x, back_best - back_x)
+    }
+}
+
+/// What is on one side only can never match, so Myers runs on the rest.
+priv fn myers(a: Vec<i64>, b: Vec<i64>, mut out: Vec<i64>, most_cost: i64) {
+    let highest: i64 = 0
+    for id in a { highest = max_i64(highest, id) }
+    for id in b { highest = max_i64(highest, id) }
+    let in_a: Vec<bool> = [false for _ in 0..highest.to_u64() + 1]
+    let in_b = in_a.clone()
+    for id in a { in_a[id.to_u64()] = true }
+    for id in b { in_b[id.to_u64()] = true }
+    let keep_a: Vec<u64> = [i for i in 0..a.len() if in_b[a[i].to_u64()]]
+    let keep_b: Vec<u64> = [j for j in 0..b.len() if in_a[b[j].to_u64()]]
+    let short_a: Vec<i64> = [a[i] for i in keep_a]
+    let short_b: Vec<i64> = [b[j] for j in keep_b]
+    let inner: Vec<i64> = [NO_MATCH for _ in 0..short_a.len()]
+    let whole = Region { a_from: 0, a_to: short_a.len().to_i64(), b_from: 0, b_to: short_b.len().to_i64() }
+    let reach = Reach.default()
+    myers_region(short_a, short_b, mut inner, move whole, cost_for(short_a.len() + short_b.len(), most_cost), mut reach)
+    for i in 0..inner.len() { if inner[i] >= 0 { out[keep_a[i]] = keep_b[inner[i].to_u64()].to_i64() } }
+}
+
+/// The places of each id in a stretch of one side: `next` chains the ones after, in order.
+priv struct Places {
+    first: Vec<i64>,
+    last: Vec<i64>,
+    count: Vec<u64>,
+    next: Vec<i64>,
+}
+
+priv fn histogram(a: Vec<i64>, b: Vec<i64>, mut out: Vec<i64>, most_cost: i64) {
+    let too_expensive = cost_for(a.len() + b.len(), most_cost)
+    let highest: i64 = 0
+    for id in a { highest = max_i64(highest, id) }
+    for id in b { highest = max_i64(highest, id) }
+    let ids = highest.to_u64() + 1
+    let places = Places {
+        first: [-1 for _ in 0..ids],
+        last: [-1 for _ in 0..ids],
+        count: [0 for _ in 0..ids],
+        next: [-1 for _ in 0..a.len()],
+    }
+    let reach = Reach.default()
+    let left: Vec<Region> = [Region { a_from: 0, a_to: a.len().to_i64(), b_from: 0, b_to: b.len().to_i64() }]
+    while left.len() > 0 {
+        let top = left.len() - 1
+        let (a_from, a_to, b_from, b_to) = (left[top].a_from, left[top].a_to, left[top].b_from, left[top].b_to)
+        left.truncate(top)
+        while a_from < a_to && b_from < b_to && a[a_from.to_u64()] == b[b_from.to_u64()] {
+            out[a_from.to_u64()] = b_from
+            a_from += 1
+            b_from += 1
+        }
+        while a_to > a_from && b_to > b_from && a[(a_to - 1).to_u64()] == b[(b_to - 1).to_u64()] {
+            a_to -= 1
+            b_to -= 1
+            out[a_to.to_u64()] = b_to
+        }
+        if a_from == a_to || b_from == b_to { continue }
+        for i in a_from.to_u64()..a_to.to_u64() {
+            let id = a[i].to_u64()
+            places.next[i] = -1
+            if places.count[id] == 0 { places.first[id] = i.to_i64() } else { places.next[places.last[id].to_u64()] = i.to_i64() }
+            places.last[id] = i.to_i64()
+            places.count[id] += 1
+        }
+        let anchor = best_anchor(a, b, places, a_from, a_to, b_from, b_to)
+        for i in a_from.to_u64()..a_to.to_u64() { places.count[a[i].to_u64()] = 0 }
+        let (a_start, a_end, b_start) = anchor
+        if a_start < 0 {
+            myers_region(a, b, mut out, Region { a_from, a_to, b_from, b_to }, too_expensive, mut reach)
+            continue
+        }
+        for i in a_start..a_end { out[i.to_u64()] = b_start + (i - a_start) }
+        left.push(Region { a_from: a_end, a_to, b_from: b_start + (a_end - a_start), b_to })
+        left.push(Region { a_from, a_to: a_start, b_from, b_to: b_start })
+    }
+}
+
+/// The longest stretch both sides share among those with the rarest line: where it starts and ends
+/// in `a`, and where it starts in `b`.
+priv fn best_anchor(
+    a: Vec<i64>,
+    b: Vec<i64>,
+    places: Places,
+    a_from: i64,
+    a_to: i64,
+    b_from: i64,
+    b_to: i64,
+) -> (i64, i64, i64) {
+    let best_count = LONGEST_CHAIN + 1
+    let best_length: i64 = 0
+    let best = (-1i64, -1i64, -1i64)
+    let j = b_from
+    while j < b_to {
+        let id = b[j.to_u64()].to_u64()
+        let count = places.count[id]
+        if count == 0 || count > best_count {
+            j += 1
+            continue
+        }
+        let next_j = j
+        let i = places.first[id]
+        while i >= 0 {
+            let (s, t, low) = (i, j, count)
+            while s > a_from && t > b_from && a[(s - 1).to_u64()] == b[(t - 1).to_u64()] {
+                s -= 1
+                t -= 1
+                let here = places.count[a[s.to_u64()].to_u64()]
+                if here < low { low = here }
+            }
+            let (e, f) = (i + 1, j + 1)
+            while e < a_to && f < b_to && a[e.to_u64()] == b[f.to_u64()] {
+                let here = places.count[a[e.to_u64()].to_u64()]
+                if here < low { low = here }
+                e += 1
+                f += 1
+            }
+            if low < best_count || (low == best_count && e - s > best_length) {
+                best_count = low
+                best_length = e - s
+                best = (s, e, t)
+            }
+            if f - 1 > next_j { next_j = f - 1 }
+            i = places.next[i.to_u64()]
+        }
+        j = next_j + 1
+    }
+    best
+}
