@@ -184,15 +184,10 @@ priv fn work_after(task_id: str, decision: SkippedReview) -> Option<str> needs {
 /// The skip a `review_decision` note records, unless it asks for a review or cannot be read.
 priv fn skipped_review(row: NoteRow) -> Option<SkippedReview> {
     let .Some(note) = row.note else { return .None }
-    let .Some(record) = nf.contracts.parse_json(note) else { return .None }
-    let .Some(review) = nf.domain.object_field(record, "review") else { return .None }
-    let head = nf.domain.object_field(record, "head") ?? std.json.Value.Null
-    if !(review is .Bool { value: false }) { return .None }
-    match head {
-        .Null => .Some(SkippedReview { id: row.id.clone(), head: .None }),
-        .Str { value } => .Some(SkippedReview { id: row.id.clone(), head: .Some(value.clone()) }),
-        _ => .None,
-    }
+    let .Some(record) = nf.domain.parse_json_object(.Some(note.clone())) else { return .None }
+    if !(record.get_view("review") is .Some(review) && review.as_bool() == .Some(false)) { return .None }
+    let .Some(head) = record.get_view("head") else { return .Some(SkippedReview { id: row.id.clone(), head: .None }) }
+    if head.is_null() || head.is_str() { .Some(SkippedReview { id: row.id.clone(), head: head.as_str() }) } else { .None }
 }
 
 /// Why the task's newest review_decision does not let an integration start.
