@@ -3,6 +3,7 @@ namespace nf.sources
 priv const BUSY_RETRIES: u64 = 3
 priv const BUSY_WAIT_MS: i64 = 100
 priv const SOURCE_BUSY: str = "store_busy"
+pub const SOURCE_MISSING: str = "source_missing"
 
 /// A column whose value matters only when it is text; anything else is unknown.
 @derive(Eq, Show)
@@ -87,7 +88,7 @@ priv fn read_source<T>(
     file: str,
     body: || -> Result<T, nf.contracts.NfError> from { body } fails E,
 ) -> T needs { std.sys.Fs, std.sys.Clock } fails { nf.contracts.NfError, E } {
-    if !path_exists(file) { fail nf_error("source_missing", "source database not found: $file") }
+    if !path_exists(file) { fail nf_error(SOURCE_MISSING, "source database not found: $file") }
     let tries: u64 = 0
     let wait = BUSY_WAIT_MS
     loop {

@@ -258,6 +258,17 @@ describe("sending", () => {
     await deliver(await f.run(core.findMessage(answer.id)));
   });
 
+  test("a T3 database that cannot be read keeps the notice for later", async () => {
+    const broken = join(tempDir(), "broken.sqlite");
+    writeFileSync(broken, "not a database, just some text that is long enough to be read as a header of one".repeat(20));
+    const { t3, notice, message, sending, deliver } = await lab({ state: broken });
+    t3.configure(TAKEN);
+    await deliver(await notice());
+    await deliver(await message());
+    await sending(core.drainCoordinatorNotices({ backoffMs: () => 0 }));
+    await sending(core.drainCoordinatorMessages({ backoffMs: () => 0 }));
+  });
+
   test("a thread nobody registered, or none at all", async () => {
     const { f, t3, notice, message, deliver } = await lab();
     t3.configure(TAKEN);
