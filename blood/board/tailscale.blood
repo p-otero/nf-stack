@@ -1,0 +1,360 @@
+namespace nf.board
+
+priv const STATUS_MS: i64 = 10_000
+priv const CHANGE_MS: i64 = 30_000
+priv const NOT_INSTALLED: str = "Tailscale is not installed or nf cannot find it: install it from https://tailscale.com/download, sign in on this machine and on your phone, or set NF_TAILSCALE_CLI to its path"
+priv const NOT_RUNNING: str = "Tailscale is not running on this machine: open the Tailscale app (on Linux start the tailscaled service) and sign in"
+
+/// Why the tailnet cannot carry the board right now, in words the person can act on.
+@derive(Eq, Show)
+pub struct Unavailable {
+    pub message: str,
+    pub timed_out: bool = false,
+}
+
+priv fn unavailable(message: str) -> Unavailable { Unavailable { message: message.clone() } }
+
+/// Where the installers put the command when it is not on PATH.
+priv fn installed_paths(env: Vec<EnvEntry>) -> Vec<str> {
+    match std.os.target() {
+        .Windows => [child_path(child_path(env_value(env, "ProgramFiles") ?? "C:\\Program Files", "Tailscale"), "tailscale.exe")],
+        .MacOs => ["/Applications/Tailscale.app/Contents/MacOS/Tailscale", "/opt/homebrew/bin/tailscale", "/usr/local/bin/tailscale"],
+        _ => ["/usr/bin/tailscale", "/usr/local/bin/tailscale", "/usr/sbin/tailscale"],
+    }
+}
+
+priv fn paths_to_try(env: Vec<EnvEntry>) -> Vec<str> {
+    let out: Vec<str> = []
+    for dir in (env_value(env, "PATH") ?? "").split(if is_windows() { ";" } else { ":" }) {
+        if dir.len() > 0 { out.push(child_path(dir, if is_windows() { "tailscale.exe" } else { "tailscale" })) }
+    }
+    for path in installed_paths(env) { out.push(path.clone()) }
+    out
+}
+
+priv fn find_tailscale(env: Vec<EnvEntry>) -> str needs { std.sys.Fs } fails { Unavailable } {
+    let configured = env_value(env, "NF_TAILSCALE_CLI") ?? ""
+    let candidates: Vec<str> = if configured.is_empty() { paths_to_try(env) } else { [configured] }
+    for path in candidates {
+        if exists(path) { return path.clone() }
+    }
+    fail unavailable(NOT_INSTALLED)
+}
+
+/// A Windows batch launcher, as tests use, runs only through `cmd.exe`.
+priv fn is_batch(path: str) -> bool {
+    let lower = std.text.ascii_lower_str(path)
+    is_windows() && (lower.ends_with(".cmd") || lower.ends_with(".bat"))
+}
+
+priv struct Ran {
+    /// None when it did not end by itself in time.
+    exit_code: Option<u8>,
+    stdout: str = "",
+    stderr: str = "",
+}
+
+/// How to reach this machine's Tailscale.
+pub struct TailscaleCli {
+    pub env: Vec<EnvEntry>,
+    /// On the clock of `Clock.now()`: no command runs past it.
+    pub until: Option<u64> = .None,
+}
+
+priv fn TailscaleCli.time_left(cli: TailscaleCli, limit_ns: u64) -> u64 needs { std.sys.Clock } {
+    let .Some(until) = cli.until else { return limit_ns }
+    let now = std.sys.Clock.now()
+    if until <= now { 1 } else if until - now < limit_ns { until - now } else { limit_ns }
+}
+
+priv fn run_tailscale(cli: TailscaleCli, args: Vec<str>, limit_name: str, limit_ms: i64) -> Ran needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Unavailable } {
+    let path = find_tailscale(cli.env)?
+    let command = if is_batch(path) {
+        std.sys.Command.win_shell(env_value(cli.env, "ComSpec") ?? "cmd.exe", "\"$path\" ${std.text.join(args, " ")}")
+    } else {
+        std.sys.command(path)
+    }
+    if !is_batch(path) {
+        for arg in args { command.args.push(arg.clone()) }
+    }
+    command.env = .Some(env_lines(cli.env))
+    command.timeout_ns = cli.time_left((override_ms(env_value(cli.env, limit_name), 1) ?? limit_ms).to_u64() * 1_000_000)
+    let done: Result<std.sys.Output, std.sys.IoError> = try std.sys.Process.run_status(command)
+    match done {
+        .Ok(output) => Ran {
+            exit_code: if output.timed_out { .None } else if output.status is .Code { code } { .Some(code) } else { .Some(255) },
+            stdout: output.stdout.clone(),
+            stderr: output.stderr.clone(),
+        },
+        .Err(e) => if e.kind is .TimedOut { Ran { exit_code: .None } } else { fail unavailable(NOT_INSTALLED) },
+    }
+}
+
+priv fn first_line(text: str) -> str { nf.domain.js_trim(nf.domain.js_trim(text).split("\n")[0]) }
+
+/// User ids are 64-bit and lose digits as numbers, so they are read as text.
+priv fn quote_user_ids(json: str) -> str {
+    let out = ""
+    let pieces = json.split("\"UserID\"")
+    for i in 0..pieces.len() {
+        if i == 0 {
+            out.push(pieces[0])
+            continue
+        }
+        out.push("\"UserID\"")
+        let raw: [u8] = pieces[i]
+        let at: u64 = 0
+        while at < raw.len && (raw[at] == ':' || raw[at] == ' ' || raw[at] == '\t' || raw[at] == '\r' || raw[at] == '\n') { at += 1 }
+        let end = digits_from(raw, at)
+        if end == at {
+            out.push(pieces[i])
+        } else {
+            out.push("${pieces[i][0..at]}\"${pieces[i][at..end]}\"${pieces[i][end..]}")
+        }
+    }
+    out
+}
+
+priv fn or_null(move shape: nf.contracts.Shape) -> nf.contracts.Shape { .OneOf([shape, .Null]) }
+
+priv fn status_shape() -> nf.contracts.Shape {
+    .Fields([
+        nf.contracts.required("BackendState", .Text),
+        nf.contracts.optional("Self", or_null(.Fields([
+            nf.contracts.optional("DNSName", .Text),
+            nf.contracts.optional("UserID", .Text),
+            nf.contracts.optional("Tags", or_null(.List([.Text]))),
+        ]))),
+        nf.contracts.optional("User", or_null(.Record([.Fields([nf.contracts.optional("LoginName", .Text)])]))),
+        nf.contracts.optional("CurrentTailnet", or_null(.Fields([nf.contracts.optional("MagicDNSEnabled", .Flag)]))),
+    ])
+}
+
+priv fn field_text(value: std.json.Value, name: str) -> Option<str> {
+    let .Some(found) = value.get_view(name) else { return .None }
+    found.as_str()
+}
+
+/// This machine on the tailnet: its MagicDNS name and the login of the person who owns it.
+@derive(Eq, Show)
+pub struct TailnetIdentity {
+    pub host: str,
+    pub owner: str,
+}
+
+priv fn backend_advice(state: str) -> str {
+    match state {
+        "Stopped" => "Tailscale is turned off on this machine: turn it on in the Tailscale app or run 'tailscale up'",
+        "NeedsLogin" => "Tailscale is signed out on this machine: sign in from the Tailscale app or run 'tailscale up'",
+        "NeedsMachineAuth" => "this machine waits for an admin to approve it in the Tailscale admin console",
+        _ => "Tailscale is not ready on this machine ($state); try again in a moment",
+    }
+}
+
+priv fn checked_json(text: str, shape: nf.contracts.Shape) -> Option<std.json.Value> {
+    let .Some(value) = nf.contracts.parse_json(text) else { return .None }
+    if shape.check(value) is .Some(_) { .None } else { .Some(value) }
+}
+
+priv fn identity_of(stdout: str, stderr: str) -> TailnetIdentity fails { Unavailable } {
+    let .Some(status) = checked_json(quote_user_ids(stdout), status_shape()) else {
+        let detail = first_line(stderr)
+        fail unavailable(if detail.is_empty() { NOT_RUNNING } else { "$NOT_RUNNING ($detail)" })
+    }
+    let state = field_text(status, "BackendState") ?? ""
+    if state != "Running" { fail unavailable(backend_advice(state)) }
+    let empty = std.json.object().finish()
+    let own = status.get("Self") ?? empty.clone()
+    let tags = own.get("Tags") ?? empty.clone()
+    if tags.is_array() && tags.len() > 0 {
+        fail unavailable("this machine is a tagged Tailscale device, so Tailscale tells nf no login to check; private access needs a machine signed in as a person")
+    }
+    let host = nf.domain.js_lower(field_text(own, "DNSName") ?? "")
+    if host.ends_with(".") { host = "${host[0..host.len() - 1]}" }
+    let tailnet = status.get("CurrentTailnet") ?? empty.clone()
+    let magic = tailnet.get("MagicDNSEnabled") ?? empty.clone()
+    if host.is_empty() || magic.as_bool() == .Some(false) {
+        fail unavailable("MagicDNS is off in this tailnet: turn it on in the DNS page of the Tailscale admin console")
+    }
+    let users = status.get("User") ?? empty.clone()
+    let owner = match field_text(own, "UserID") {
+        .Some(id) => field_text(users.get(id) ?? empty.clone(), "LoginName") ?? "",
+        .None => "",
+    }
+    if owner.is_empty() { fail unavailable("Tailscale did not say which login owns this machine") }
+    TailnetIdentity { host, owner }
+}
+
+/// `tailscale status --json`, which only reads.
+pub fn tailnet_identity(cli: TailscaleCli) -> TailnetIdentity needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Unavailable } {
+    let ran = run_tailscale(cli, ["status", "--json"], "NF_TAILSCALE_STATUS_MS", STATUS_MS)?
+    if ran.exit_code is .None { fail Unavailable { message: "$NOT_RUNNING (tailscale did not answer)", timed_out: true } }
+    identity_of(ran.stdout, ran.stderr)?
+}
+
+/// What Tailscale serves on the board's port: nothing, the board under this machine's name, the board
+/// only under a name the machine had before a rename, someone else's entry, or Funnel.
+@derive(std.Json, Eq, Copy, Show)
+pub enum ServeEntry {
+    @std.Json(rename: "free") Free,
+    @std.Json(rename: "ours") Ours,
+    @std.Json(rename: "renamed") Renamed,
+    @std.Json(rename: "foreign") Foreign,
+    @std.Json(rename: "funnel") Funnel,
+}
+
+priv fn layer_fields() -> Vec<nf.contracts.ShapeField> {
+    [
+        nf.contracts.optional("TCP", or_null(.Record([.Fields([
+            nf.contracts.optional("HTTP", .Flag),
+            nf.contracts.optional("HTTPS", .Flag),
+            nf.contracts.optional("TCPForward", .Text),
+        ])]))),
+        nf.contracts.optional("Web", or_null(.Record([.Fields([
+            nf.contracts.optional("Handlers", or_null(.Record([.Fields([nf.contracts.optional("Proxy", .Text)])]))),
+        ])]))),
+        nf.contracts.optional("AllowFunnel", or_null(.Record([.Flag]))),
+    ]
+}
+
+priv fn serve_shape() -> nf.contracts.Shape {
+    let fields = layer_fields()
+    fields.push(nf.contracts.optional("Foreground", or_null(.Record([.Fields(layer_fields())]))))
+    or_null(.Fields(fields))
+}
+
+pub fn proxy_target(port: i64) -> str { "http://$HOST:$port" }
+
+priv struct Entry {
+    key: str,
+    value: std.json.Value,
+}
+
+/// The entries of an object field; none when it is absent or null.
+priv fn entries_of(value: std.json.Value, name: str) -> Vec<Entry> {
+    let out: Vec<Entry> = []
+    let .Some(found) = value.get_view(name) else { return out }
+    let .Object { keys, values } = found else { return out }
+    for i in 0..keys.len() { out.push(Entry { key: keys[i].clone(), value: values[i].clone() }) }
+    out
+}
+
+priv fn on_port(key: str, port: i64) -> bool { key.ends_with(":$port") }
+
+priv fn allows_funnel(layer: std.json.Value, port: i64) -> bool {
+    for entry in entries_of(layer, "AllowFunnel") {
+        if entry.value.as_bool() == .Some(true) && on_port(entry.key, port) { return true }
+    }
+    false
+}
+
+priv fn tcp_on(layer: std.json.Value, port: i64) -> Option<std.json.Value> {
+    for entry in entries_of(layer, "TCP") {
+        if entry.key == "$port" { return .Some(entry.value.clone()) }
+    }
+    .None
+}
+
+priv fn uses_port(layer: std.json.Value, port: i64) -> bool {
+    if tcp_on(layer, port) is .Some(_) { return true }
+    for entry in entries_of(layer, "Web") {
+        if on_port(entry.key, port) { return true }
+    }
+    false
+}
+
+priv fn is_board_proxy(server: std.json.Value, port: i64) -> bool {
+    let handlers = entries_of(server, "Handlers")
+    handlers.len() == 1 && handlers[0].key == "/" && field_text(handlers[0].value, "Proxy") == .Some(proxy_target(port))
+}
+
+priv fn flag_of(value: std.json.Value, name: str) -> bool { (value.get(name) ?? std.json.object().finish()).as_bool() == .Some(true) }
+
+/// The board's entry is told apart by what it does, plain HTTP on the port proxied to the board's
+/// loopback address, not by the host name, which changes when the machine is renamed. A web entry
+/// without its TCP listener is inert: Tailscale no longer listens on that port.
+priv fn entry_of(layer: std.json.Value, host: str, port: i64) -> ServeEntry {
+    let .Some(tcp) = tcp_on(layer, port) else { return .Free }
+    if !flag_of(tcp, "HTTP") || flag_of(tcp, "HTTPS") || tcp.get_view("TCPForward") is .Some(_) { return .Foreign }
+    let named = false
+    let count: u64 = 0
+    for entry in entries_of(layer, "Web") {
+        if !on_port(entry.key, port) { continue }
+        if !is_board_proxy(entry.value, port) { return .Foreign }
+        count += 1
+        if entry.key == "$host:$port" { named = true }
+    }
+    if count == 0 { .Foreign } else if named { .Ours } else { .Renamed }
+}
+
+priv fn read_entry(stdout: str, host: str, port: i64) -> Option<ServeEntry> {
+    let .Some(config) = checked_json(stdout, serve_shape()) else { return .None }
+    if allows_funnel(config, port) { return .Some(.Funnel) }
+    let foreground = entries_of(config, "Foreground")
+    for layer in foreground {
+        if allows_funnel(layer.value, port) { return .Some(.Funnel) }
+    }
+    for layer in foreground {
+        if uses_port(layer.value, port) { return .Some(.Foreign) }
+    }
+    .Some(entry_of(config, host, port))
+}
+
+/// `tailscale serve status --json`, which only reads.
+pub fn serve_entry(cli: TailscaleCli, host: str, port: i64) -> ServeEntry needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Unavailable } {
+    let ran = run_tailscale(cli, ["serve", "status", "--json"], "NF_TAILSCALE_STATUS_MS", STATUS_MS)?
+    if ran.exit_code is .None { fail Unavailable { message: "tailscale serve status failed: tailscale did not answer", timed_out: true } }
+    if ran.exit_code == .Some(0) {
+        if read_entry(ran.stdout, host, port) is .Some(entry) { return entry }
+    }
+    let detail = first_line(ran.stderr)
+    fail unavailable("tailscale serve status failed: ${if detail.is_empty() { "no readable answer" } else { detail }}")
+}
+
+priv fn change(cli: TailscaleCli, args: Vec<str>) needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Unavailable } {
+    let ran = run_tailscale(cli, args, "NF_TAILSCALE_CHANGE_MS", CHANGE_MS)?
+    if ran.exit_code == .Some(0) { return }
+    if std.os.target() is .Linux && std.text.ascii_lower_str(ran.stderr).contains("access denied") {
+        fail unavailable("tailscale serve needs operator rights on Linux: run 'sudo tailscale set --operator=$$USER' once, then try again")
+    }
+    let late = ran.exit_code is .None
+    let detail = if late { "tailscale did not answer" } else { first_line(ran.stderr) }
+    fail Unavailable { message: "tailscale serve failed: ${if detail.is_empty() { "no reason given" } else { detail }}", timed_out: late }
+}
+
+/// Tailnet-only plain HTTP on the board's port, proxied to its loopback address. Never Funnel.
+priv fn publish(cli: TailscaleCli, port: i64) needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Unavailable } {
+    change(cli, ["serve", "--bg", "--http=$port", proxy_target(port)])?
+}
+
+/// Removes this machine's name on the port, and with it the port's listener.
+priv fn unpublish(cli: TailscaleCli, port: i64) needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Unavailable } {
+    change(cli, ["serve", "--http=$port", "off"])?
+}
+
+/// Refuses a port nf must not take: published with Funnel, or by someone else.
+pub fn check_port(cli: TailscaleCli, host: str, port: i64) -> ServeEntry needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Unavailable } {
+    let entry = serve_entry(cli, host, port)?
+    if entry is .Funnel {
+        fail unavailable("port $port is published to the internet with Tailscale Funnel; nf never serves the board there. Turn Funnel off for that port ('tailscale serve status' shows it) or move the board with 'nf serve stop' and 'nf serve --background --port <n>'")
+    }
+    if entry is .Foreign {
+        fail unavailable("Tailscale already serves another target on port $port ('tailscale serve status' shows it) and nf leaves it alone; remove it, or move the board with 'nf serve stop' and 'nf serve --background --port <n>'")
+    }
+    entry
+}
+
+/// Publishes the board under this machine's name unless it already is; never takes another entry.
+pub fn ensure_published(cli: TailscaleCli, host: str, port: i64) needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Unavailable } {
+    if !(check_port(cli, host, port)? is .Ours) { publish(cli, port)? }
+}
+
+/// Removes the board's entry, and only the board's. An entry left under an old name can only be
+/// removed through the current one, so it is published under that name first: removing it drops the
+/// port's listener, which leaves the old name inert.
+pub fn withdraw(cli: TailscaleCli, host: str, port: i64) -> ServeEntry needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Unavailable } {
+    let entry = serve_entry(cli, host, port)?
+    if entry is .Renamed { publish(cli, port)? }
+    if entry is .Ours || entry is .Renamed { unpublish(cli, port)? }
+    entry
+}
