@@ -1,0 +1,226 @@
+namespace nf.usage
+
+priv const MORNING: i64 = 1_780_308_000_000
+
+priv const ROUTES: str = "version: 1\nanalysis_mode: review\nprofiles:\n  bounded:\n    - { provider: pi, model: go/flash, options: { thinking: max } }\n    - { provider: pi, model: go/small, options: { thinking: max } }\n    - { provider: pi, model: codex/luna, options: { thinking: ultra } }\n    - { provider: claudeAgent, model: sonnet, options: { effort: high } }\n  reasoning:\n    - { provider: pi, model: codex/sol, options: { thinking: medium } }\n    - { provider: pi, model: phantom }\n  lookup:\n    - { provider: cursor, model: whatever }\ndisabled: [ \"pi:go/small\" ]\ncontext_transfer: { default: fresh, never_reuse_for: [ review ] }\nrecovery: { pi_usage_limit_with_reset: schedule_task, max_repair_cycles: 2, reasoning_escalations: 1 }\n"
+
+priv const CAPPED: str = "version: 1\nanalysis_mode: review\nprofiles:\n  reasoning:\n    max_output_per_m: 4\n    candidates:\n      - { provider: pi, model: codex/terra, options: { thinking: high } }\n      - { provider: pi, model: codex/luna, options: { thinking: medium } }\n  frontier:\n    requires_approval: true\n    candidates:\n      - { provider: claudeAgent, model: sonnet, options: { effort: high } }\ndisabled: []\ncontext_transfer: { default: fresh, never_reuse_for: [ review ] }\nrecovery: { pi_usage_limit_with_reset: schedule_task, max_repair_cycles: 2, reasoning_escalations: 1 }\n"
+
+priv const RANKED: str = "version: 1\nprofiles: [bounded, reasoning]\nlimit: 4\nmodels:\n  - { pattern: '*flash', family: flash, reasoning: true, reasoning_options: [thinking], context_window: null, profiles: { bounded: { rank: 1, options: { thinking: max } } } }\n  - { pattern: '*terra', family: terra, reasoning: true, reasoning_options: [thinking], context_window: null, profiles: { reasoning: { rank: 1, options: { thinking: high } } } }\n  - { pattern: '*luna', family: luna, reasoning: true, reasoning_options: [thinking], context_window: null, profiles: { bounded: { rank: 2, options: { thinking: low } } } }\n"
+
+priv fn model_json(id: str, option: str, values: str) -> str { "{\"id\":\"$id\",\"label\":\"$id\",\"options\":[{\"id\":\"$option\",\"values\":[$values]}]}" }
+
+priv fn provider_json(id: str, runs: bool, constraints: str, models: Vec<str>) -> str {
+    "{\"providerInstanceId\":\"$id\",\"displayName\":\"$id\",\"canRunChildTask\":$runs,\"constraints\":[$constraints],\"models\":[${std.text.join(models, ",")}]}"
+}
+
+priv fn capabilities(providers: Vec<str>) -> str { "{\"providers\":[${std.text.join(providers, ",")}]}" }
+
+priv const THINKING: str = "\"low\",\"medium\",\"high\",\"max\""
+
+priv fn local_text() -> str {
+    capabilities([
+        provider_json("pi", true, "", [model_json("go/flash", "thinking", THINKING), model_json("go/small", "thinking", THINKING), model_json("codex/luna", "thinking", THINKING), model_json("codex/terra", "thinking", THINKING)]),
+        provider_json("claudeAgent", true, "", [model_json("sonnet", "effort", THINKING)]),
+        provider_json("cursor", false, "\"Provider instance is disabled.\"", [model_json("whatever", "effort", THINKING)]),
+    ])
+}
+
+priv fn payload(environment: str, text: str) -> CatalogPayload { CatalogPayload { environment: environment.clone(), source: "test", text: text.clone() } }
+
+priv fn vps() -> CatalogPayload { payload("vps", capabilities([provider_json("pi", true, "", [model_json("codex/sol", "thinking", THINKING), model_json("codex/luna", "thinking", THINKING)])])) }
+
+/// The policy in `home`, checked against the invented local catalog.
+priv fn checked(home: str, policy: str) -> PolicyCheck needs { nf.store.Store, std.sys.Fs } fails { nf.contracts.NfError, std.sys.IoError } {
+    put(beside(home, "policy.yaml"), policy)?
+    provide { At(MORNING) } { check_policy(home, payload("local", local_text()))? }
+}
+
+priv fn test_prices(home: str) -> nf.sources.PriceBook needs { std.sys.Fs, std.sys.Clock } fails { nf.contracts.NfError, std.sys.IoError } {
+    put(beside(home, "rates.json"), "{\"fetchedAtMs\":1780308000000,\"document\":{\"luna\":{\"input_cost_per_token\":1e-7,\"output_cost_per_token\":5e-7},\"terra\":{\"input_cost_per_token\":1e-6,\"output_cost_per_token\":5e-6},\"sonnet\":{\"input_cost_per_token\":2e-6,\"output_cost_per_token\":1e-5}}}")?
+    put(beside(home, "traits.yaml"), RANKED)?
+    provide { nf.sources.OpenRouter.Unreachable("offline") } {
+        load_price_chain(PriceFiles { home: home.clone(), litellm_file: beside(home, "rates.json"), traits_file: beside(home, "traits.yaml"), offline: true })?
+    }
+}
+
+priv fn asked(home: str, profile: str) -> ResolveInput needs { std.sys.Fs, std.sys.Clock } fails { nf.contracts.NfError, std.sys.IoError } {
+    ResolveInput { profile: profile.clone(), environment: "local", prices: test_prices(home)? }
+}
+
+priv fn reasons(resolution: PolicyResolution) -> str {
+    let chosen = if resolution.eligible is .Some(it) { it.model.clone() } else { "none" }
+    "$chosen: ${std.text.join([it.reason.clone() ?? "ok" for it in resolution.verdicts], " | ")}"
+}
+
+priv fn resolved(home: str, at: i64, input: ResolveInput) -> PolicyResolution needs { nf.store.Store, std.sys.Fs } fails { nf.contracts.NfError } {
+    provide { At(at) } { resolve_candidate(home, input)? }
+}
+
+priv fn missing(drift: nf.domain.PolicyDrift) -> str {
+    let away = ["${it.route.model} in ${std.text.join(it.environments, ",")}" for it in drift.elsewhere]
+    "${std.text.join([it.model.clone() for it in drift.missing], ",")} / ${std.text.join(away, ",")}"
+}
+
+test "a check merges the catalog of its environment and finds what the policy lacks" {
+    provide { nf.sqlite.Sys, nf.sqlite.Open(":memory:", journal_wal: false), std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, nf.store.Notice.Silent, nf.store.Migrated(nf.store.Options { home: "" }), nf.store.Records.Live("m") } {
+        let dir = std.r#test.TempDir.with_prefix("nf-policy")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let home = dir.path().clone()
+        let first = checked(home, ROUTES)?
+        assert (first.providers, first.models) == (3, 6) && first.environments == ["local"] && first.checked_at == "2026-06-01T10:00:00.000Z"
+        assert missing(first.drift) == "codex/sol,phantom,whatever / "
+        let both = provide { At(MORNING) } { check_policy(home, vps())? }
+        assert both.environments == ["local", "vps"] && missing(both.drift) == "phantom,whatever / codex/sol in vps"
+        let later = MORNING + 60 * MINUTE
+        let search = capabilities([provider_json("pi", false, "\"Provider instance is disabled.\"", [model_json("new/model", "thinking", THINKING)])])
+        let merged = provide { At(later) } { check_policy(home, payload("local", search))? }
+        assert merged.models == 7 && merged.checked_at == "2026-06-01T11:00:00.000Z"
+        let .Some(catalog) = nf.store.load_catalog("local")? else { assert false; return }
+        let .Some(pi) = catalog.providers.find { it => it.provider_instance_id == "pi" } else { assert false; return }
+        assert pi.disabled && !pi.can_run_child_task && pi.models.len() == 5
+        assert refused(try check_policy(home, payload("local", "not json"))).contains("not valid JSON")
+        assert refused(try check_policy(home, payload("local", "{}"))).contains("providers")
+    }
+}
+
+test "the first eligible candidate is the target, and the others say why not" {
+    provide { nf.sqlite.Sys, nf.sqlite.Open(":memory:", journal_wal: false), std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, nf.store.Notice.Silent, nf.store.Migrated(nf.store.Options { home: "" }), nf.store.Records.Live("m") } {
+        let dir = std.r#test.TempDir.with_prefix("nf-policy")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let home = dir.path().clone()
+        let _ = checked(home, ROUTES)?
+        let best = resolved(home, MORNING, asked(home, "bounded")?)?
+        assert reasons(best) == "go/flash: ok" && nf.contracts.encode(best.target) == "{\"providerInstanceId\":\"pi\",\"model\":\"go/flash\",\"options\":[{\"id\":\"thinking\",\"value\":\"max\"}]}"
+        let flash = ManualBlock { route: route_of("go/flash"), reason: .Quota, reset_at: .Some("2026-06-01T12:00:00.000Z") }
+        let _ = provide { At(MORNING) } { block_route(home, flash)? }
+        assert reasons(resolved(home, MORNING, asked(home, "bounded")?)?) == "sonnet: route blocked (quota, until 2026-06-01T12:00:00.000Z) | disabled in policy | option 'thinking' value \"ultra\" not accepted | ok"
+        assert reasons(resolved(home, MORNING + 120 * MINUTE, asked(home, "bounded")?)?) == "go/flash: ok"
+        let _ = provide { At(MORNING) } { block_route(home, ManualBlock { reset_at: .None, ..flash })? }
+        assert !resolved(home, MORNING + 44 * MINUTE, asked(home, "bounded")?)?.verdicts[0].probe_due
+        assert resolved(home, MORNING + 45 * MINUTE, asked(home, "bounded")?)?.verdicts[0].probe_due
+        let _ = provide { At(MORNING) } { unblock_route(.Some(route_of("go/flash")))? }
+        let without = resolved(home, MORNING, ResolveInput { exclude: ["pi:go/flash"], ..asked(home, "bounded")? })?
+        assert reasons(without).starts_with("sonnet: excluded by --exclude | ")
+        let lookup = resolved(home, MORNING, asked(home, "lookup")?)?
+        assert reasons(lookup) == "none: provider 'cursor' disabled in local catalog" && lookup.target is .None
+    }
+}
+
+test "a resolution refuses what it cannot answer" {
+    provide { nf.sqlite.Sys, nf.sqlite.Open(":memory:", journal_wal: false), std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, nf.store.Notice.Silent, nf.store.Migrated(nf.store.Options { home: "" }), nf.store.Records.Live("m") } {
+        let dir = std.r#test.TempDir.with_prefix("nf-policy")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let home = dir.path().clone()
+        let _ = checked(home, ROUTES)?
+        provide { At(MORNING) } {
+            assert refused(try resolve_candidate(home, asked(home, "nope")?)) == "unknown_profile: profile 'nope' is not in the policy (bounded|reasoning|lookup)"
+            assert refused(try resolve_candidate(home, ResolveInput { exclude: ["nope"], ..asked(home, "bounded")? })) == "invalid_value: --exclude takes provider:model, got 'nope'"
+            assert refused(try resolve_candidate(home, ResolveInput { environment: "vps", ..asked(home, "bounded")? })) == "no_catalog: no cached catalog for 'vps'; run orchestrator_capabilities and pipe it to 'nf policy check --env vps'"
+            let _ = check_policy(home, vps())?
+            let away = resolve_candidate(home, ResolveInput { environment: "vps", ..asked(home, "reasoning")? })?
+            assert reasons(away) == "codex/sol: ok" && away.target is .Some(target) && target.environmentId == .Some("vps")
+        }
+    }
+}
+
+test "a cap skips the dearer model, and a guarded profile waits for the user" {
+    provide { nf.sqlite.Sys, nf.sqlite.Open(":memory:", journal_wal: false), std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, nf.store.Notice.Silent, nf.store.Migrated(nf.store.Options { home: "" }), nf.store.Records.Live("m") } {
+        let dir = std.r#test.TempDir.with_prefix("nf-policy")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let home = dir.path().clone()
+        let _ = checked(home, CAPPED)?
+        let capped = resolved(home, MORNING, asked(home, "reasoning")?)?
+        assert reasons(capped) == "codex/luna: over cap > max output $$4/M · $$1/$$5 per M (litellm) | ok"
+        provide { At(MORNING) } {
+            assert refused(try resolve_candidate(home, asked(home, "frontier")?)) == "approval_required: profile 'frontier' needs the user's approval: ask the user, then rerun 'nf policy resolve frontier --approved'"
+        }
+        assert reasons(resolved(home, MORNING, ResolveInput { approved: true, ..asked(home, "frontier")? })?) == "sonnet: ok"
+    }
+}
+
+test "an attempt takes its route from its own profile, its task's or its kind's" {
+    provide { nf.sqlite.Sys, nf.sqlite.Open(":memory:", journal_wal: false), std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, nf.store.Notice.Silent, nf.store.Migrated(nf.store.Options { home: "" }), nf.store.Records.Live("m") } {
+        let dir = std.r#test.TempDir.with_prefix("nf-policy")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let home = dir.path().clone()
+        let _ = checked(home, ROUTES)?
+        let policy = nf.sources.load_policy(home)?
+        let input = AttemptRouteInput { policy: .Some(policy), explicit_profile: .None, task_profile: .Some("bounded"), kind: "implementation", environment: "local", prices: test_prices(home)? }
+        let by_task = resolve_attempt_route(input)?
+        assert by_task.profile == .Some("bounded") && by_task.route is .Some(route) && route.model == "go/flash" && by_task.reason is .None
+        let given = resolve_attempt_route(AttemptRouteInput { explicit_profile: .Some("lookup"), ..input.clone() })?
+        assert given.route is .None && given.reason == .Some("every route of profile 'lookup' is blocked, disabled, over its price cap or absent from the catalog")
+        assert resolve_attempt_route(AttemptRouteInput { task_profile: .None, kind: "lookup", ..input.clone() })?.reason == given.reason
+        assert resolve_attempt_route(AttemptRouteInput { task_profile: .None, ..input.clone() })?.reason == .Some("no --profile and the task has none")
+        assert resolve_attempt_route(AttemptRouteInput { explicit_profile: .Some("nope"), ..input.clone() })?.reason == .Some("profile 'nope' is not in the policy")
+        assert resolve_attempt_route(AttemptRouteInput { environment: "vps", ..input.clone() })?.reason == .Some("no cached catalog for 'vps'")
+        assert resolve_attempt_route(AttemptRouteInput { policy: .None, ..input.clone() })?.reason == .Some("this machine has no policy")
+    }
+}
+
+test "only a recent check of this machine makes the status fresh" {
+    provide { nf.sqlite.Sys, nf.sqlite.Open(":memory:", journal_wal: false), std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, nf.store.Notice.Silent, nf.store.Migrated(nf.store.Options { home: "" }), nf.store.Records.Live("m") } {
+        let dir = std.r#test.TempDir.with_prefix("nf-policy")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let home = dir.path().clone()
+        put(beside(home, "policy.yaml"), ROUTES)?
+        let never = provide { At(MORNING) } { policy_status(home)? }
+        assert never.state is .Never && never.checked_at is .None && never.age_ms is .None && never.environments.len() == 0
+        let _ = provide { At(MORNING) } { check_policy(home, vps())? }
+        let away = provide { At(MORNING) } { policy_status(home)? }
+        assert away.state is .Never && away.environments == ["vps"]
+        assert missing(away.drift) == "go/flash,sonnet,phantom,whatever / codex/luna in vps,codex/sol in vps"
+        let _ = checked(home, ROUTES)?
+        let fresh = provide { At(MORNING + 180 * MINUTE) } { policy_status(home)? }
+        assert fresh.state is .Ok && fresh.age_ms == .Some(180 * MINUTE) && fresh.checked_at == .Some("2026-06-01T10:00:00.000Z")
+        assert provide { At(MORNING + 1440 * MINUTE) } { policy_status(home)? }.state is .Ok
+        assert provide { At(MORNING + 1440 * MINUTE + 1) } { policy_status(home)? }.state is .Stale
+    }
+}
+
+test "a proposal is written beside the policy and leaves out a blocked route" {
+    provide { nf.sqlite.Sys, nf.sqlite.Open(":memory:", journal_wal: false), std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, nf.store.Notice.Silent, nf.store.Migrated(nf.store.Options { home: "" }), nf.store.Records.Live("m") } {
+        let dir = std.r#test.TempDir.with_prefix("nf-policy")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let home = dir.path().clone()
+        put(beside(home, "policy.yaml"), ROUTES)?
+        let prices = test_prices(home)?
+        let input = ProposeInput { home: home.clone(), payload: payload("local", local_text()), prices, traits_file: beside(home, "traits.yaml") }
+        provide { At(MORNING) } {
+            let _ = block_route(home, ManualBlock { route: route_of("go/flash"), reason: .Quota, reset_at: .Some("2999-01-01T00:00:00Z") })?
+            let _ = block_route(home, ManualBlock { route: route_of("codex/terra"), reason: .Quota })?
+            let made = propose_policy(input)?
+            assert made.file == nf.sources.proposal_file(home)
+            let .Some(bounded) = made.proposal.profiles.find { it => it.name == "bounded" } else { assert false; return }
+            assert bounded.candidates[0].model == "go/flash" && bounded.candidates[0].action.text() == "keep"
+            assert bounded.candidates[0].reason.contains("route blocked (quota, until 2999-01-01T00:00:00Z)")
+            assert !made.proposal.disabled_add.contains("pi:go/flash")
+            assert made.proposal.profiles.all { profile => profile.candidates.all { it => it.model != "codex/terra" } }
+            assert std.bytes.to_str(std.sys.Fs.read(made.file)?)? == "${nf.contracts.encode_pretty(made.proposal)}\n"
+            assert std.bytes.to_str(std.sys.Fs.read(beside(home, "policy.yaml"))?)? == ROUTES
+        }
+    }
+}
+
+test "a machine without a policy gets one from the template, once" {
+    provide { nf.sqlite.Sys, nf.sqlite.Open(":memory:", journal_wal: false), std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, nf.store.Notice.Silent, nf.store.Migrated(nf.store.Options { home: "" }), nf.store.Records.Live("m") } {
+        let dir = std.r#test.TempDir.with_prefix("nf-policy")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let home = dir.path().clone()
+        let prices = test_prices(home)?
+        let template = beside(home, "template.yaml")
+        put(template, "# An invented template.\n$ROUTES")?
+        let input = InitInput { home: home.clone(), payload: payload("local", local_text()), template, prices, traits_file: beside(home, "traits.yaml") }
+        provide { At(MORNING) } {
+            let made = init_policy(input)?
+            assert made.file == nf.sources.policy_file(home)
+            let written = std.bytes.to_str(std.sys.Fs.read(made.file)?)?
+            assert written.starts_with("# An invented template.\n") && nf.sources.load_policy(home)? == made.policy
+            let .Some(reasoning) = made.policy.profiles.lookup("reasoning") else { assert false; return }
+            assert [it.model.clone() for it in reasoning.candidates].contains("codex/terra")
+            assert !nf.sources.path_exists(nf.sources.proposal_file(home))
+            assert refused(try init_policy(input)) == "policy_exists: ${made.file} already exists; run 'nf policy propose' to review the diff instead"
+        }
+    }
+}

@@ -1,0 +1,185 @@
+namespace nf.usage
+
+bundle Machine = { nf.sqlite.Sys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, std.tasks.PoolTasks }
+
+/// What the invented passes did, and what the next ones will find.
+@derive(Eq, Show)
+priv struct Passes {
+    priv runs: i64 = 0,
+    priv active: i64 = 0,
+    priv peak: i64 = 0,
+    priv ended: Option<str> = .None,
+}
+
+priv fn empty_result() -> nf.contracts.SyncResult {
+    nf.contracts.SyncResult { dry_run: false, price_date: .None, price_sources: [], sources: [], seen: 0, inserted: 0, updated: 0, skipped: 0, attributed: 0, coordination: 0, unattributed: 0, spawns: 0, warnings: [] }
+}
+
+/// A pass that takes `ms` and reads nothing.
+priv layer SyncWork.Slow(passes: std.sync.Shared<std.sync.Mutex<Passes>>, ms: i64): SyncWork needs { std.sys.Clock } {
+    fn source_available() -> bool { true }
+    fn sync() -> nf.contracts.SyncResult fails { nf.contracts.NfError } {
+        passes.with_mutex(|mut it: Passes| -> () {
+            it.runs += 1
+            it.active += 1
+            if it.active > it.peak { it.peak = it.active }
+        })
+        rest(ms)
+        passes.with_mutex(|mut it: Passes| -> () { it.active -= 1 })
+        empty_result()
+    }
+    fn finished_attempt() -> Option<str> { passes.with_mutex(|mut it: Passes| -> Option<str> { it.ended.clone() }) }
+}
+
+priv fn rest(ms: i64) needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.millis(ms)) }
+
+priv fn counted(passes: std.sync.Shared<std.sync.Mutex<Passes>>) -> Passes { passes.with_mutex(|mut it: Passes| -> Passes { it.clone() }) }
+
+priv fn is_ok(outcome: SyncOutcome) -> bool { outcome is .Ok { .. } }
+
+test "two requests share one pass" {
+    provide { Machine } {
+        let passes: std.sync.Shared<std.sync.Mutex<Passes>> = std.sync.Shared.new_mutex(Passes {})
+        defer std.sync.Shared.release_mutex(move passes)
+        let scheduler = SyncScheduler.new()
+        defer SyncScheduler.release(move scheduler)
+        let same = false
+        provide { SyncWork.Slow(passes, 150) } {
+            scope {
+                let first = fork { scheduler.request() }
+                rest(40)
+                assert scheduler.running()
+                let second = scheduler.request()
+                let answered = std.tasks.Task.join(move first)
+                same = is_ok(second) && answered is .Ok(it) && it == second
+            }
+        }
+        assert same
+        let seen = counted(passes)
+        assert (seen.runs, seen.peak) == (1, 1) && !scheduler.running()
+        assert scheduler.last() is .Some(outcome) && is_ok(outcome)
+    }
+}
+
+test "the interval repeats, and a slow pass holds off the next one" {
+    provide { Machine } {
+        let passes: std.sync.Shared<std.sync.Mutex<Passes>> = std.sync.Shared.new_mutex(Passes {})
+        defer std.sync.Shared.release_mutex(move passes)
+        let scheduler = SyncScheduler.new()
+        defer SyncScheduler.release(move scheduler)
+        let stopping: std.sync.Channel<bool> = std.sync.Channel.new(1)
+        defer std.sync.Channel.release(move stopping)
+        let during = false
+        provide { SyncWork.Slow(passes, 60) } {
+            scope {
+                let running = fork { scheduler.run_interval(5, stopping) }
+                rest(30)
+                during = scheduler.running()
+                rest(300)
+                stopping.close()
+                let _ = std.tasks.Task.join(move running)
+            }
+        }
+        let seen = counted(passes)
+        assert during && seen.runs > 1 && seen.peak == 1 && seen.active == 0
+    }
+}
+
+test "an attempt that ends starts one pass, and an unchanged store none" {
+    provide { Machine } {
+        let passes: std.sync.Shared<std.sync.Mutex<Passes>> = std.sync.Shared.new_mutex(Passes {})
+        defer std.sync.Shared.release_mutex(move passes)
+        let scheduler = SyncScheduler.new()
+        defer SyncScheduler.release(move scheduler)
+        let stopping: std.sync.Channel<bool> = std.sync.Channel.new(1)
+        defer std.sync.Channel.release(move stopping)
+        let runs: Vec<i64> = []
+        provide { SyncWork.Slow(passes, 0) } {
+            scope {
+                let watching = fork { scheduler.run_watcher(10, stopping) }
+                rest(80)
+                runs.push(counted(passes).runs)
+                passes.with_mutex(|mut it: Passes| -> () { it.ended = .Some("2026-01-02T11:00:00Z") })
+                rest(150)
+                runs.push(counted(passes).runs)
+                rest(80)
+                runs.push(counted(passes).runs)
+                stopping.close()
+                let _ = std.tasks.Task.join(move watching)
+            }
+        }
+        assert runs == [0, 1, 1]
+    }
+}
+
+priv fn target_in(dir: str) -> SyncTarget {
+    SyncTarget {
+        store: nf.store.Options { home: beside(dir, "home") },
+        machine: "m",
+        prices: PriceFiles { home: beside(dir, "home"), litellm_file: beside(dir, "rates.json"), traits_file: beside(dir, "traits.yaml"), offline: true },
+        t3_state: beside(dir, "statev2.sqlite"),
+        pi_sessions: beside(dir, "sessions"),
+    }
+}
+
+/// What a query's `cell` column holds in the store the schedule writes.
+priv fn stored_in(target: SyncTarget, q: sql.Query) -> str needs { std.sys.Fs, nf.sqlite.Sys } fails { nf.contracts.NfError, sql.Error } {
+    let file = nf.store.database(target.store)?
+    provide { nf.sqlite.Open(file, nf.store.connection()) } { column(q)? }
+}
+
+test "without a source a pass is skipped quietly, and runs once there is one" {
+    provide { Machine } {
+        let dir = std.r#test.TempDir.with_prefix("nf-schedule")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let target = target_in(dir.path())
+        std.sys.Fs.make_dir_all(target.store.home)?
+        put(target.prices.traits_file, "version: 1\nprofiles: [bounded]\nlimit: 1\nmodels: []\n")?
+        let scheduler = SyncScheduler.new()
+        defer SyncScheduler.release(move scheduler)
+        provide { SyncWork.OfStore(target.clone()) } {
+            assert SyncWork.finished_attempt() is .None
+            let skipped = scheduler.request()
+            assert skipped is .Skipped { reason, .. } && reason == "no T3 or Pi usage source is readable"
+            assert scheduler.report() == SyncReport { running: false, error: .None, skipped: .Some("no T3 or Pi usage source is readable") }
+            std.sys.Fs.make_dir_all(beside(target.pi_sessions, "demo"))?
+            session(beside(target.pi_sessions, "demo/one.jsonl"), [
+                "{\"type\":\"session\",\"version\":3,\"id\":\"pi-sync\",\"timestamp\":\"2026-01-01T10:00:00Z\"}",
+                pi_turn("resp-sync", "2026-01-01T10:05:00Z", "demo-model", 120, 12, "0.004"),
+            ])?
+            let synced = scheduler.request()
+            assert synced is .Ok { result, .. } && result.seen == 1 && result.inserted == 1
+            // The T3 database is absent here: its own row says so, and the pass still ran.
+            assert stored_in(target, sql"SELECT source || ' ' || last_status AS cell FROM sync_state ORDER BY source")? == "pi ok; t3 failed"
+        }
+    }
+}
+
+test "a pass that fails answers with its message, and stays as the last one" {
+    provide { Machine } {
+        let dir = std.r#test.TempDir.with_prefix("nf-schedule")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let target = target_in(dir.path())
+        std.sys.Fs.make_dir_all(target.store.home)?
+        put(target.prices.traits_file, "version: 1\nprofiles: [bounded]\nlimit: 1\nmodels: []\n")?
+        put(target.t3_state, "not a database")?
+        let scheduler = SyncScheduler.new()
+        defer SyncScheduler.release(move scheduler)
+        provide { SyncWork.OfStore(target.clone()) } {
+            let failed = scheduler.request()
+            assert failed is .Failed { message, .. } && message.len() > 0
+            assert scheduler.last() == .Some(failed.clone())
+            assert scheduler.report().error is .Some(_)
+        }
+    }
+}
+
+test "the newest end of an attempt is what the watcher compares" {
+    provide { nf.sqlite.Sys, nf.sqlite.Open(":memory:", journal_wal: false), std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, nf.store.Notice.Silent, nf.store.Migrated(nf.store.Options { home: "" }), nf.store.Records.Live("m") } {
+        let id = demo()?
+        let attempt = started(id, new_task(id, "a", .None)?.key, on_route("pi", "x"))?
+        assert nf.store.latest_attempt_end()? is .None
+        finished(id, attempt.key, "succeeded")?
+        assert nf.store.latest_attempt_end()? == nf.store.get_attempt(id, attempt.key)?.ended_at
+    }
+}
