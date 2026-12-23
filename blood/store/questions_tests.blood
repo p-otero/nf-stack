@@ -27,6 +27,10 @@ test "a question is numbered in its project, found by key and closed once" {
         let closed = close_question(first.id, CloseQuestionInput { state: .Answered, by: .User, answer_option: .Some("o1"), answer_text: .Some(" ") })?
         assert closed.state is .Answered && closed.answer_text is .None && closed.closed_at is .Some(_)
         assert refused(try close_question(first.id, CloseQuestionInput { state: .Withdrawn, by: .Coordinator })) == "conflict: T-Q1 was already answered on the board by the user at ${closed.closed_at.clone() ?? ""}"
+        let at = closed.closed_at.clone() ?? ""
+        assert [q.key.clone() for q in list_questions(QuestionQuery { closed_since: .Some(at.clone()) })?] == ["T-Q1"]
+        assert list_questions(QuestionQuery { closed_since: .Some("9999") })?.len() == 0 && list_questions(QuestionQuery { before: .Some("2000") })?.len() == 0
+        assert [q.key.clone() for q in list_questions(QuestionQuery { before: .Some("9999") })?] == ["T-Q1", "T-Q2"]
         link_questions_to_message("msg", [first.id.clone()])?
         link_questions_to_message("msg", [])?
         assert list_questions(QuestionQuery { states: .Some([.Answered]), project_id: .Some(id) })?[0].message_id == .Some("msg")
@@ -49,11 +53,13 @@ test "a message is sent once and only by the machine that holds it" {
         let id = demo()?
         let input = InsertMessageInput { project_id: id.clone(), machine_id: "m", thread_id: "checkout", text: " go " }
         assert refused(try insert_message(InsertMessageInput { text: " ", ..input.clone() })) == "invalid_value: message text must not be empty"
+        assert refused(try insert_message(InsertMessageInput { thread_id: " ", ..input.clone() })) == "invalid_value: message thread must not be empty"
+        assert refused(try requeue_message("none", "m")) == "not_found: message none not found"
         let message = insert_message(input)?
         assert message.text == "go" && list_undelivered_messages("2000", "m")? == [message.clone()] && list_undelivered_messages("9999", "other")?.len() == 0
         assert claim_message(message.id)? && !claim_message(message.id)?
         assert list_undelivered_messages("2000", "m")?.len() == 0 && list_undelivered_messages("9999", "m")?.len() == 1
-        assert reclaim_stale_message(message.id, "9999")? is .Some(back) && back.state is .Failed
+        assert reclaim_stale_message(message.id, "9999")? is .Some(back) && back.state is .Failed && back.reason == .Some("the sender stopped before recording a result")
         assert refused(try mark_message_result(message.id, .Failed { error_kind: "odd", reason: .None })).starts_with("invalid_value: invalid message error kind 'odd' (one of ")
         assert mark_message_result(message.id, .Failed { error_kind: "rejected", reason: .None })?.tries == 1
         assert refused(try requeue_message(message.id, "other")) == "conflict: message ${message.id} belongs to machine m; only that machine sends it"

@@ -152,6 +152,6 @@ pub fn apply_policy(input: ApplyInput) -> ApplyResult needs { std.sys.Fs } fails
     try {
         if backup is .Some(copy) { copy_file(file, copy)? }
         replace_file(file, text)?
-    } catch { e => fail nf_error(POLICY_WRITE_FAILED, open_failure(e, file)) }
+    } catch { e => fail nf_error("store_failed", replace_failure(e, file)) }
     ApplyResult { file, backup, profiles: changed, disabled: proposal.disabled_add.clone(), policy }
 }

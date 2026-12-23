@@ -1,6 +1,6 @@
 /**
- * Runs `nf board`, `nf setup` and the `nf serve` commands of the TypeScript CLI and of the Blood one in
- * twin folders and compares exit code, output, and the files each left behind.
+ * Runs `nf board`, `nf setup`, the `nf serve` commands and those that read a git that fails, of the
+ * TypeScript CLI and of the Blood one in twin folders and compares exit code, output, and the files each left behind.
  *
  *   node blood/cli/fixtures/compare-commands.mjs <nf executable> [--only <text>] [--home <folder>] [--show]
  *
@@ -12,7 +12,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { pageData } from "../../board/fixtures/page-data.mjs";
-import { copyHome, dataHome } from "../../board/fixtures/data-home.mjs";
+import { buildFake, copyHome, dataHome } from "../../board/fixtures/data-home.mjs";
 import { ROOT } from "../../board/fixtures/servers.mjs";
 import { inCheckout, openTwins } from "./twins.mjs";
 
@@ -32,6 +32,7 @@ const SETUPS = {
   "a new machine, twice": async (both) => {
     await same("setup: a new machine", both, ["setup"], { look: linked });
     await same("setup: again", both, ["setup"], { look: linked });
+    await same("setup: asked for JSON", both, ["setup", "--json"], { look: linked });
   },
   "a registered project with a policy": async (both) => {
     for (const at of both) writePolicy(at);
@@ -297,10 +298,66 @@ async function compareBoards() {
   }
 }
 
+const WHEN = { GIT_AUTHOR_NAME: "Fixture", GIT_AUTHOR_EMAIL: "fixture@example.test", GIT_COMMITTER_NAME: "Fixture", GIT_COMMITTER_EMAIL: "fixture@example.test", GIT_AUTHOR_DATE: "1795000000 +0000", GIT_COMMITTER_DATE: "1795000000 +0000" };
+const commit = (at, file, text = file) => {
+  writeFileSync(join(at.cwd, file), text);
+  const git = (...args) => execFileSync("git", args, { cwd: at.cwd, encoding: "utf8", env: { ...process.env, ...WHEN } }).trim();
+  git("add", "-A");
+  git("commit", "-q", "-m", file);
+  return git("rev-parse", "HEAD");
+};
+const GITS = {
+  "a git that fails halfway": async (both) => {
+    const bin = join(dir, "git-bin");
+    mkdirSync(bin);
+    buildFake(join(bin, "git.exe"), join(import.meta.dirname, "fake-git.cs"));
+    const [real] = execFileSync("where", ["git"], { encoding: "utf8" }).split(/\r?\n/);
+    const refusing = (pattern) => ({ env: (at) => ({ PATH: `${bin};${process.env.PATH}`, Path: `${bin};${process.env.PATH}`, NF_REAL_GIT: real, NF_GIT_REFUSES: pattern, ...at.extra }) });
+    const heads = both.map((at) => {
+      const base = commit(at, "a.ts");
+      return [base, commit(at, "b.ts")].join(" ");
+    });
+    if (heads[0] !== heads[1]) throw new Error("the twin repositories differ");
+    const [base] = heads[0].split(" ");
+    for (const at of both) {
+      mkdirSync(join(at.home, "projects"), { recursive: true });
+      writeFileSync(join(at.home, "projects/BX.yaml"), "ui:\n  review:\n    maxChangedLines: 5\n");
+      writePolicy(at, `${POLICY}\nreview_gate:\n  always_when:\n    module_collision: true\n    manifest_changed: any\n  default: never\n`);
+      writeFileSync(join(at.cwd, "note.txt"), "half way\n");
+      writeFileSync(join(at.root, "light.png"), "light");
+    }
+    const say = (line, options) => same(`git: ${line}`, both, line.split(" "), options);
+    const report = (task, pattern) => say(`attempt report ${task}-A1 --kind checkpoint --file note.txt`, refusing(pattern));
+    await say("init --prefix BX");
+    const start = `--kind implementation --mechanism direct --provider pi --model small/model --base-commit ${base}`;
+    for (const task of ["BX-001", "BX-002"]) {
+      await say(`task add --title ${task} --goal g --acceptance a --ui`);
+      await say(`attempt start ${task} ${start}`);
+    }
+    await report("BX-001", "^status|HEAD");
+    await report("BX-001", "^rev-list");
+    await report("BX-001", "^merge-base");
+    await report("BX-001", "");
+    await report("BX-002", "");
+    for (const pattern of ["^ls-tree", "^diff", "^rev-parse"]) await say("review decide BX-001", { ...refusing(pattern), code: 1 });
+    for (const pattern of ["^merge-base", "^show", ""]) await say("review decide BX-001", refusing(pattern));
+    await say("task check BX-001 --item 1 --result pass --evidence cmd:ok");
+    for (const theme of ["light", "dark"]) await say(`attempt attach BX-001-A1 --file ../light.png --kind screenshot --theme ${theme} --name screen`);
+    await say("attempt finish BX-001-A1 --status succeeded");
+    for (const pattern of ["^diff", "^rev-parse", ""]) {
+      await say("task show BX-001", refusing(pattern));
+      await say("task accept BX-001", { ...refusing(pattern), code: pattern === "" ? 0 : 1 });
+    }
+    await say("task deliver BX-002 --pass all", { ...refusing("^status"), code: 1 });
+    await say("setup", { ...refusing("^--version"), code: 1 });
+    await say("status", refusing("."));
+  },
+};
+
 const started = performance.now();
 const wanted = (name) => flags.only === undefined || name.includes(flags.only);
 try {
-  const scenarios = [...Object.entries(SETUPS).map(([name, run]) => [`setup: ${name}`, run]), ...Object.entries(POLICIES).map(([name, run]) => [`policy: ${name}`, run]), ...Object.entries(SERVES).map(([name, run]) => [`serve: ${name}`, run])].filter(([name]) => wanted(name));
+  const scenarios = [...Object.entries(SETUPS).map(([name, run]) => [`setup: ${name}`, run]), ...Object.entries(POLICIES).map(([name, run]) => [`policy: ${name}`, run]), ...Object.entries(SERVES).map(([name, run]) => [`serve: ${name}`, run]), ...Object.entries(GITS).map(([name, run]) => [`git: ${name}`, run])].filter(([name]) => wanted(name));
   const runs = scenarios.map(async ([name, run], index) => {
     await run(await twins(`s${index}`)).catch((error) => results.push({ name: `${name} ended early`, same: false, ts: String(error.stack), blood: "" }));
   });

@@ -38,6 +38,22 @@ test "the exit code tells a usage error from a rejected operation" {
     }
 }
 
+test "NF_DEBUG names the error behind an internal one" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.TlsRoots.Live, std.sys.Dns.Live, http.DnsLookup, nf.sqlite.Sys, nf.boarddata.Icu, nf.board.ErrorStream, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("nf-main")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        std.sys.Fs.write(child_path(dir.path(), "nf.db"), std.bytes.of_str("not a database"))?
+        for (debug, more) in [("", ""), ("1", "store_failed: file is not a database\n")] {
+            provide { std.sys.Env.Test, std.sys.Process.Test, std.sys.Stdio.Capture } {
+                std.sys.Env.Test.set("NF_HOME", dir.path())
+                std.sys.Env.Test.set("NF_DEBUG", debug)
+                assert run(["backup"]) == 1
+                assert std.sys.Stdio.Capture.stderr_text()? == "nf: internal error: file is not a database\n$more"
+            }
+        }
+    }
+}
+
 test "a dash where an option stands asks for help, and as a value does not" {
     provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.TlsRoots.Live, std.sys.Dns.Live, http.DnsLookup, nf.sqlite.Sys, nf.boarddata.Icu, nf.board.ErrorStream, std.tasks.PoolTasks } {
         let page = ran(["task", "intervene", "NF-001", "--note", "-h", "-h"], ".", "")?

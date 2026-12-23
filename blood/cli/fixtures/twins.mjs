@@ -10,6 +10,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { pageData } from "../../board/fixtures/page-data.mjs";
 import { BIN, ROOT } from "../../board/fixtures/servers.mjs";
+import { coverWhole, heard } from "../../work/fixtures/cover.mjs";
 
 export const inCheckout = (exe) => existsSync(exe) && exe.startsWith(ROOT);
 
@@ -62,7 +63,9 @@ export function openTwins(exe) {
     if (!{ ...at.env, ...env }.NF_TAILSCALE_CLI) throw new Error(`${args.join(" ")}: would look for the Tailscale of this machine`);
     return new Promise((done) => {
       const [command, ...before] = SIDES[at.side];
-      const child = spawn(command, [...before, ...args], { cwd: at.cwd, env: { ...at.env, ...env }, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+      const words = [...before, ...args];
+      const [given, seen] = at.side === "ts" ? coverWhole(words, { ...at.env, ...env }) : [words, { ...at.env, ...env }];
+      const child = spawn(command, given, { cwd: at.cwd, env: seen, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
       const out = { stdout: "", stderr: "" };
       for (const stream of ["stdout", "stderr"]) child[stream].setEncoding("utf8").on("data", (chunk) => (out[stream] += chunk));
       child.on("exit", (code) => setTimeout(() => done({ code, ...out }), 50));
@@ -113,6 +116,7 @@ export function openTwins(exe) {
     );
     const asked = expected === null || ts.startsWith(`exit ${expected}\n`);
     results.push({ name: asked ? name : `${name}, which should end with ${expected}`, same: ts === blood && asked, ts, blood });
+    if (ts === blood) heard(name, [ts], []);
   }
   const twins = (name) => Promise.all(["ts", "blood"].map((side) => twin(name, side)));
 

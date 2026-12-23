@@ -117,6 +117,6 @@ pub fn load_openrouter_catalog(file: str, now_ms: i64, offline: bool) -> OpenRou
             return OpenRouterLoad { catalog: cached, warnings: [note] }
         }
     }
-    try { write_openrouter_cache(file, fetched)? } catch { e => fail nf_error("price_cache_failed", open_failure(e, file)) }
+    try { write_openrouter_cache(file, fetched)? } catch { e => fail nf_error("store_failed", replace_failure(e, file)) }
     OpenRouterLoad { catalog: .Some(fetched), warnings: [] }
 }

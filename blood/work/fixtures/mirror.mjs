@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { DatabaseSync } from "node:sqlite";
+import { covered, heard } from "./cover.mjs";
 
 const PROBE = process.env.NF_MIRROR_PROBE;
 const LOG = process.env.NF_MIRROR_LOG;
@@ -170,7 +171,7 @@ export const compareCall = async ({ request, store, t3, now, operation, render, 
     };
     frozen = now;
     const [outcome, reply] = await Promise.all([
-      timed("ts", operation()),
+      timed("ts", covered(operation)),
       timed("blood", ask({ ...request, now, env: launcher.values, ...(home === undefined ? {} : { db: join(home, "nf.db"), home }) })),
     ]);
     frozen = undefined;
@@ -191,6 +192,7 @@ export const compareCall = async ({ request, store, t3, now, operation, render, 
     const [a, b] = [comparable(left, known, homes), comparable(right, known, homes)];
     const at = a.findIndex((line, i) => line !== b[i]);
     const same = at === -1 && a.length === b.length;
+    if (same) heard(request.op, left, before);
     record({
       op: request.op,
       ms,

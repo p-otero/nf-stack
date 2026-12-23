@@ -7,16 +7,17 @@ Cómo se porta: [porting.md](porting.md).
 
 El detalle está en cinco ficheros, uno por área, para que varios subagentes puedan marcar a la vez.
 Un punto se marca cuando el comportamiento está portado **y** lo comprueba un test o una comparación
-con la versión TS. Las cifras son casillas marcadas / totales.
+con la versión TS. Las cifras son casillas marcadas / totales. Un punto que no
+se marca lleva al lado «no aplica» o «sin marcar», con el motivo.
 
 | Área | Fichero | Casillas |
 |---|---|---|
-| Store, dominio, intentos y coordinación | [parity/store.md](parity/store.md) | 0 / 660 |
-| CLI `nf` | [parity/cli.md](parity/cli.md) | 0 / 424 |
+| Store, dominio, intentos y coordinación | [parity/store.md](parity/store.md) | 677 / 687. 7 no aplican y 3 siguen sin marcar |
+| CLI `nf` | [parity/cli.md](parity/cli.md) | 409 / 424. 11 no aplican y 4 siguen sin marcar |
 | T3, consumo, política, git y sistema | [parity/integrations.md](parity/integrations.md) | 543 / 555. Otras 10 no aplican |
 | Servidor del tablero | [parity/server.md](parity/server.md) | 498 / 528. Otras 23 no aplican |
 | UI del tablero | [parity/ui.md](parity/ui.md) | 266 / 358. Otras 58 no aplican |
-| Skills, npm y CI | esta página | 0 / 11 |
+| Skills, npm y CI | esta página | 8 / 12 |
 
 Algunas reglas salen en más de una lista, así que los totales no se pueden sumar como trabajo distinto.
 
@@ -28,7 +29,7 @@ Algunas reglas salen en más de una lista, así que los totales no se pueden sum
 - [x] `npm i -g @p.otero/nf-stack` deja `nf` en el `PATH`, también con el tablero en marcha, que pasa solo a la versión nueva
 - [x] La instalación limpia pasa las comprobaciones de `packages/nf/scripts/clean-install.mjs`
 - [x] `sharp` deja de ser dependencia
-- [ ] Desde un checkout, un solo comando compila, enlaza `nf` y ejecuta `nf setup` (hoy `bun run setup`, `scripts/setup.mjs`)
+- [x] Desde un checkout, un solo comando compila, enlaza `nf` y ejecuta `nf setup` (`bun run setup`, `scripts/setup.mjs`)
 - [ ] CI comprueba y pasa los tests en Linux (`.github/workflows/ci.yml`)
 - [ ] La etiqueta de la release coincide con la versión publicada (`.github/workflows/release.yml`)
 - [ ] La publicación en npm conserva la procedencia (`--provenance`)
@@ -117,7 +118,7 @@ ejecutarlo aquí.
 | 45 | Los atajos de `v.key` valen para toda la ventana mientras el nodo exista | Uno puesto en un botón se come la tecla en todas partes | `v.on_key`, que es del nodo | Resuelto |
 | 46 | `pkg/ui` ignora los márgenes interiores negativos | Ninguno | Calcular la posición | Resuelto |
 | 47 | En el navegador, un rectángulo pintado sobre texto anterior copia la ventana entera a otra textura | Más tiempo por fotograma en diffs largos | Pintar primero los fondos de las filas y después el texto | Resuelto |
-| 48 | `NF_DEBUG=1` no añade la traza de un error: Blood no la conserva en los errores esperados | Diagnóstico | Aceptarlo. El texto y el código de salida son los mismos | Probado |
+| 48 | `NF_DEBUG=1` no añade la traza de un error: Blood no la conserva en los errores esperados | Diagnóstico | Aceptarlo. Añade una línea con la causa, `store_failed: <mensaje>`. El texto y el código de salida son los mismos | Probado |
 | 49 | El detalle de un YAML o un JSON roto lo redacta otra biblioteca | `policy.yaml`, `config.yaml`, configuración de proyecto, `t3.json` y skills con un error de sintaxis. El código, el fichero y el principio del mensaje son iguales | Aceptarlo | Probado |
 | 50 | Un ejecutable en uso no se puede sobrescribir en Windows | La actualización lo renombra antes. La marca de versión del servidor sale de la ruta, el tamaño y la fecha del ejecutable, no de los ficheros JavaScript | Ninguna | Resuelto |
 | 51 | Una respuesta de `/api/health` de algo más de 16 KiB se rechaza siempre | La TS la acepta si llega en un solo trozo. Solo la daría otro programa en el puerto de NF | Aceptarlo | Probado |
@@ -125,6 +126,7 @@ ejecutarlo aquí.
 | 53 | Si `gh auth token` contesta vacío, se vuelve a preguntar en la siguiente consulta. La TS lo recuerda | Alguna llamada más a `gh` en máquinas sin esa cuenta | Aceptarlo | Leído |
 | 54 | De los errores de la CLI de T3 se leen 64 KiB. La TS deja de leer pasados 4.096 caracteres | Ninguno: solo se usa la primera línea | Aceptarlo | Leído |
 | 55 | `nf setup` no comprueba Node, y si su tablero de prueba contesta con un código de error dice `did not answer for nf` y no `answered N` | Una fila menos en la salida | Aceptarlo: el ejecutable no usa Node | Probado sin el código de error |
+| 56 | `Fs.write` escribe otro fichero y lo renombra encima | `t3.json`, `policy.yaml` y `nf board --out`: sustituía un fichero de solo lectura y rompía los enlaces | `nf.sources.write_file` escribe sobre el propio fichero | Resuelto |
 
 Dos puntos no son huecos de Blood, pero cambian con un binario nativo:
 
@@ -168,13 +170,18 @@ de algún error del sistema. Las casillas de cada lista se marcan línea a líne
 |---|---|---|---|
 | Consumo y política, datos inventados | `blood/usage/fixtures/compare-usage.mjs` | 11.956 de 11.956 respuestas y 26.444 de 26.444 filas | `integrations.md` 2.1 a 2.7, 3.1 a 3.4, 4.6 y 4.7 |
 | Consumo, copia de la base real | El mismo, con otra carpeta | 900 de 900 respuestas y 110.848 de 110.848 filas | Las mismas |
-| Intentos, revisión y avisos | `blood/work/fixtures/compare-tests.mjs` | 3.668 de 3.668 operaciones de los propios tests de la TS | `store.md` 3.7 a 3.16, 4.8, 4.14 y 5; `integrations.md` 1.6 a 1.8 |
-| CLI con datos | `blood/cli/fixtures/compare-tests.mjs` | 5.245 de 5.245 llamadas | `cli.md` 1.2 a 1.7, 2 sin `board`, `serve` ni `setup`, y 3 |
-| CLI, líneas sueltas | `blood/cli/fixtures/compare-cli.mjs` | 1.663 de 1.663, byte a byte | Las mismas |
+| Intentos, revisión y avisos | `blood/work/fixtures/compare-tests.mjs` | 3.675 de 3.675 operaciones de los propios tests de la TS y de casos añadidos | `store.md` 3.7 a 3.16, 4.8, 4.14 y 5; `integrations.md` 1.6 a 1.8 |
+| CLI con datos | `blood/cli/fixtures/compare-tests.mjs` | 6.011 de 6.011 llamadas, 15 de ellas con diferencias conocidas | `cli.md` 1.2 a 1.7, 2 sin `board`, `serve` ni `setup`, y 3 |
+| CLI, líneas sueltas | `blood/cli/fixtures/compare-cli.mjs` | 1.663 de 1.663, byte a byte. De 23 almacenes, 21 iguales y 2 con el texto de un error del sistema | Las mismas |
 | Servidor con datos | `blood/board/fixtures/compare.mjs` | 524 peticiones: 503 iguales y 21 diferencias conocidas. 655 comprobaciones con datos y escrituras, iguales | `server.md`, `integrations.md` 3.4, 5.6, 6.2 y 6.6 |
-| `board`, `setup`, `serve` y políticas escritas a mano | `blood/cli/fixtures/compare-commands.mjs` | 92 de 92 | `cli.md` 2, esas órdenes; `integrations.md` 4.1, 4.5 y 6.3 |
+| `board`, `setup`, `serve`, políticas escritas a mano y un git que falla a mitad | `blood/cli/fixtures/compare-commands.mjs` | 122 de 122 | `cli.md` 2, esas órdenes; `integrations.md` 4.1, 4.5 y 6.3 |
 | `serve` por dentro: puertos ocupados, Tailscale, límites de git, `gh`, Ctrl+C, miniaturas | `blood/cli/fixtures/compare-serve.mjs` | 273 de 273 | `server.md` 1, 2 y 4; `integrations.md` 5, 6.2 y 6.8 |
 | Los dos servidores en el mismo `NF_HOME` | `blood/cli/fixtures/coexist.mjs` | 13 de 13 | `server.md` 1.9 |
+| Mensajes de la consola y ficheros protegidos | `blood/cli/fixtures/compare-console.ps1` | 18 de 18 | `cli.md` 1.2 y 2 |
+| Cambio de versión, datos inventados | `blood/cli/fixtures/compare-versions.mjs` | 339 de 339 al migrar de v1 a v17, 446 de 446 al alternar las dos versiones y 3 de 3 con las dos a la vez | `store.md` 1 y 2 |
+| Cambio de versión, copia de la base real | El mismo | 109.911 filas y 1.064 lecturas, ninguna distinta | Las mismas |
+| Listas de valores y códigos de error | `blood/contracts/fixtures/compare-words.mjs` | 97 listas y 78 códigos | `cli.md` 1.8 y 1.9 |
+| Tests de la TS contra el ejecutable | `blood/cli/fixtures/on-blood.ts` | 237 de 241. Fallan dos por los huecos 19 y 38, y dos que inyectan un módulo JavaScript en el servidor | `cli.md` 5 |
 | Lecturas de la copia de la base real | `blood/board/fixtures/measure-home.mjs` | 970 de 970 | Rutas de lectura |
 | Diffs del front | `blood/view/fixtures/compare.mjs` | 400 de 400 parches y 55 de 55 ficheros enteros | `ui.md` 6.3 |
 | Store, base real | Grabación y repetición, fuera del repo | 3.189 lecturas y 12.420 escrituras, todas | `store.md` 1.9 a 1.11 y 3.1 a 3.19 |
@@ -219,6 +226,7 @@ Hora local del 2026-12-23. La espera se cuenta aparte.
 | 3l. Unión de todo, cambios de Git en el detalle y sombras | 14:21 | 15:20 | 59 min | El coordinador |
 | 3m. Repaso final del front | 15:13 | 17:33 | 90 min | Un subagente Opus. Sin contar una pausa de 50 min |
 | 3n. Repaso línea a línea de integraciones y servidor | 15:14 | 18:00 | 113 min | Un subagente Opus. Sin contar una pausa de 53 min |
+| 3ñ. Store y CLI: listas línea a línea y cambio de versión | 15:13 | 18:05 | 120 min | Un subagente Opus. Sin contar la pausa de 15:28 a 16:20 |
 | 4. Tests y mediciones | | | | |
 
 ## Repaso final del front
