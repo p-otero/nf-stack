@@ -264,7 +264,7 @@ No correlacionadas pero avanzadas; comprobar una a una:
 - [x] **C16** token de generación — P/store-generation:26-28
   `SELECT (SELECT data_version FROM pragma_data_version) AS version, total_changes() AS changes`
 - [x] **C17** `VACUUM INTO ?` — P/backup:86 (la limitación conocida es del `VACUUM` a secas; verificar `INTO`)
-- [ ] Alternativa: C2–C12 se reescriben con JOIN + GROUP BY o con un bucle en código sin cambiar el resultado; C1 y C13 con un paso de datos en código dentro de la misma transacción — **no aplica**: era la alternativa para un motor sin subconsultas correlacionadas. `winsqlite3` las admite y C1 a C13 van tal cual
+- [x] Alternativa: C2–C12 se reescriben con JOIN + GROUP BY o con un bucle en código sin cambiar el resultado; C1 y C13 con un paso de datos en código dentro de la misma transacción — en Blood, C2 a C12 van así. C1 y C13 son el SQL de la migración, palabra por palabra
 
 ---
 
@@ -897,7 +897,7 @@ Motivos de `review_required`:
 ## Riesgos para el port
 
 ### Motor SQL
-- [x] 12 sentencias con subconsulta correlacionada (C1–C12), varias en caminos calientes: tareas listas, guardas, `checkItem`, cierre de tarea — P/tasks:106-114, P/attempt-guards:302-377
+- [x] 12 sentencias con subconsulta correlacionada (C1–C12), varias en caminos calientes: tareas listas, guardas, `checkItem`, cierre de tarea — P/tasks:106-114, P/attempt-guards:302-377 — reescritas sin correlación, salvo C1
 - [x] v17 exige además `UPDATE … FROM` y ventana (C13); v6 y v17 son migraciones congeladas que se ejecutan una sola vez sobre datos reales: comparar el resultado con el de SQLite — P/migration-sql.ts:364-381
 - [x] `RENAME TO` debe reescribir la FK propia de `attempts_v5` sin tocar las de otras tablas que apuntan a `attempts` — P/migration-sql.ts:101-102
 - [x] Índices únicos parciales y triggers `RAISE` son el último respaldo de las invariantes; un motor que los ignore al escribir corrompe en silencio — P/migration-sql-legacy.ts:101-104,131-152
