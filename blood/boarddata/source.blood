@@ -1,0 +1,254 @@
+namespace nf.boarddata
+
+pub struct LiveOptions {
+    pub store: nf.store.Options,
+    pub t3_state: str,
+    /// The price chain, read from its cache.
+    pub prices: nf.usage.PriceFiles,
+    /// Milliseconds between telemetry syncs; none leaves only the asked ones.
+    pub sync_interval_ms: Option<i64>,
+}
+
+/// What a running board keeps between requests.
+pub struct LiveBoard {
+    priv options: LiveOptions,
+    /// Whether the store is open and migrated; held while someone opens it.
+    priv opened: std.sync.Shared<std.sync.Mutex<bool>>,
+    priv cache: BoardCache,
+    priv scheduler: nf.usage.SyncScheduler,
+    priv outbox: nf.work.Outbox,
+}
+
+pub fn LiveBoard.new(move options: LiveOptions) -> LiveBoard {
+    let outbox = nf.work.Outbox.new(options.t3_state, nf.work.OUTBOX_INTERVAL_MS)
+    LiveBoard { options: move options, opened: std.sync.Shared.new_mutex(false), cache: BoardCache.new(), scheduler: nf.usage.SyncScheduler.new(), outbox: move outbox }
+}
+
+pub fn LiveBoard.release(move board: LiveBoard) {
+    let LiveBoard { opened, cache, scheduler, outbox, .. } = move board
+    std.sync.Shared.release_mutex(move opened)
+    BoardCache.release(move cache)
+    nf.usage.SyncScheduler.release(move scheduler)
+    nf.work.Outbox.release(move outbox)
+}
+
+/// What reaches the store, for as many tasks as ask.
+pub bundle SharedStore = { nf.sqlite.SharedDb, nf.sqlite.Sys, nf.store.Records, std.sys.Fs, std.sys.Clock, std.sys.Stdio }
+
+priv fn store_failed(e: sql.Error) -> nf.contracts.NfError { nf.contracts.NfError { code: "store_failed", message: "$e" } }
+
+priv fn migrate_shared(options: nf.store.Options) needs { SharedStore } fails { nf.contracts.NfError } {
+    let _ = nf.store.database(options)?
+    try { nf.sqlite.SharedDb.connect()? } catch { e => fail store_failed(e) }
+    let migrated: Result<(), nf.contracts.NfError> = try { provide { nf.sqlite.Through, nf.store.Notice.Stderr, nf.store.Migrated(options) } { () } }
+    if migrated is .Err(e) {
+        nf.sqlite.SharedDb.disconnect()
+        fail e.clone()
+    }
+}
+
+/// Opens the store the first time. A server outlives a lock on it, so only an open that worked is
+/// kept and the next request tries again.
+priv fn LiveBoard.open(board: LiveBoard) needs { SharedStore } fails { nf.contracts.NfError } {
+    let done = board.opened.with_mutex(|mut opened: bool| -> Result<(), nf.contracts.NfError> {
+        if opened { return .Ok(()) }
+        let result: Result<(), nf.contracts.NfError> = try migrate_shared(board.options.store)
+        opened = result is .Ok(_)
+        result
+    })
+    if done is .Err(e) { fail e.clone() }
+}
+
+/// A store that broke is not a refusal: the page gets a 500 with its text.
+priv fn source_error(e: nf.contracts.NfError) -> nf.board.SourceError {
+    if e.code == "store_failed" { .Broken { message: e.message.clone() } } else { .Refused { error: e.clone() } }
+}
+
+priv fn answered<T>(move done: Result<T, nf.contracts.NfError>) -> T fails { nf.board.SourceError } {
+    match move done {
+        .Ok(value) => move value,
+        .Err(e) => fail source_error(e),
+    }
+}
+
+priv fn wall_iso() -> str needs { std.sys.Clock } { nf.domain.iso_text(now_ms()) }
+
+priv fn read_projects(board: LiveBoard) -> Vec<nf.board.ProjectRef> needs { SharedStore } fails { nf.contracts.NfError } {
+    board.open()?
+    let projects = provide { nf.sqlite.Through } { nf.store.list_projects()? }
+    [nf.board.ProjectRef { id: project.id.clone(), prefix: project.prefix.clone() } for project in projects]
+}
+
+priv fn read_board(board: LiveBoard, query: nf.board.BoardQuery) -> nf.board.BoardAnswer needs { SharedStore, nf.store.Connection, nf.sources.Git, Located, Icu, std.tasks.Tasks } fails { nf.contracts.NfError } {
+    board.open()?
+    let at = wall_iso()
+    let prices = provide { nf.sources.OpenRouter.Unreachable("offline") } { nf.usage.load_price_chain(board.options.prices)? }
+    let page = provide { nf.sqlite.Through } {
+        board_data(board.cache, BoardOptions {
+            project_id: query.project_id.clone(),
+            at,
+            home: board.options.store.home.clone(),
+            t3_state: board.options.t3_state.clone(),
+            artifact_base: .Some(query.artifact_base.clone()),
+            prices,
+            sync: board.scheduler.report(),
+        })?
+    }
+    page_text(page)
+}
+
+priv fn read_attachment(board: LiveBoard, id: str) -> Option<nf.board.AttachmentRef> needs { SharedStore } fails { nf.contracts.NfError } {
+    board.open()?
+    let found = provide { nf.sqlite.Through } { nf.store.find_attachment(id)? }
+    let .Some(row) = found else { return .None }
+    .Some(nf.board.AttachmentRef { path: row.path.clone(), sha256: row.sha256.clone() })
+}
+
+priv fn read_task(board: LiveBoard, key: str) -> Option<nf.board.TaskRef> needs { SharedStore } fails { nf.contracts.NfError } {
+    board.open()?
+    let found = provide { nf.sqlite.Through } { nf.store.find_task_by_key(key)? }
+    let .Some(task) = found else { return .None }
+    .Some(nf.board.TaskRef { project_id: task.project_id.clone(), key: task.key.clone() })
+}
+
+priv fn accept_with_config(home: str, ref_: nf.board.TaskRef, reason: Option<str>, shown: nf.board.Shown) -> BoardDecision needs { nf.store.Store, std.sys.Fs, nf.sources.Git } fails { nf.contracts.NfError } {
+    let project = nf.store.get_project(ref_.project_id)?
+    let config = nf.sources.load_project_config(home, project.prefix)?
+    let ui_change: Option<nf.domain.UiChange> = .None
+    if nf.store.get_task(ref_.project_id, ref_.key)?.ui {
+        ui_change = nf.work.ui_change_of(project.root_path, nf.store.list_attempts(ref_.project_id, ref_.key)?, config.ui_review, nf.store.list_events(ref_.project_id, ref_.key)?)
+    }
+    accept_task_on_board(ref_.project_id, ref_.key, BoardAccept { reason: reason.clone(), approved_by_user: true, themes: .Some(config.themes.clone()), ui_change }, .Some(shown.clone()))?
+}
+
+priv fn record_decision(board: LiveBoard, task: nf.board.TaskRef, decision: nf.board.Decision, shown: nf.board.Shown) -> nf.board.Decided needs { SharedStore, nf.sources.Git } fails { nf.contracts.NfError } {
+    board.open()?
+    let done = provide { nf.sqlite.Through } {
+        match decision {
+            .Accept { reason } => accept_with_config(board.options.store.home, task, reason, shown)?,
+            .Reject { comment } => reject_review_on_board(task.project_id, task.key, comment, .Some(shown.clone()))?,
+        }
+    }
+    nf.board.Decided { key: done.task.key.clone(), status: done.task.status, notice: done.notice.clone() }
+}
+
+priv fn read_notice(board: LiveBoard, id: str) -> Option<nf.contracts.CoordinatorNotice> needs { SharedStore } fails { nf.contracts.NfError } {
+    board.open()?
+    provide { nf.sqlite.Through } { nf.store.find_notice(id)? }
+}
+
+priv fn queue_notice_again(board: LiveBoard, id: str) -> nf.contracts.CoordinatorNotice needs { SharedStore } fails { nf.contracts.NfError } {
+    board.open()?
+    provide { nf.sqlite.Through } { nf.store.requeue_notice(id)? }
+}
+
+priv fn try_notice(board: LiveBoard, notice: nf.contracts.CoordinatorNotice) needs { SharedStore, nf.work.T3Sender } fails { nf.contracts.NfError } {
+    board.open()?
+    let _ = provide { nf.sqlite.Through } { nf.work.deliver_notice(board.options.t3_state, notice)? }
+}
+
+priv fn record_answers(board: LiveBoard, answers: Vec<nf.board.GivenAnswer>) -> nf.board.Answered needs { SharedStore } fails { nf.contracts.NfError } {
+    board.open()?
+    let given: Vec<nf.work.BoardAnswer> = [nf.work.BoardAnswer { question: own.question.clone(), option: own.option.clone(), text: own.text.clone() } for own in answers]
+    let done = provide { nf.sqlite.Through } { nf.work.answer_on_board(given)? }
+    let outcomes: Vec<nf.board.AnswerOutcome> = []
+    for own in done.outcomes {
+        outcomes.push(match own.outcome {
+            .Answered => nf.board.AnswerOutcome.Answered { question: own.question.clone(), key: own.key.clone() ?? "" },
+            .Refused => nf.board.AnswerOutcome.Refused { question: own.question.clone(), key: own.key.clone(), reason: own.reason.clone() ?? "" },
+        })
+    }
+    nf.board.Answered { outcomes, messages: done.messages.clone() }
+}
+
+priv fn read_message(board: LiveBoard, id: str) -> Option<nf.contracts.CoordinatorMessage> needs { SharedStore } fails { nf.contracts.NfError } {
+    board.open()?
+    provide { nf.sqlite.Through } { nf.store.find_message(id)? }
+}
+
+priv fn queue_message_again(board: LiveBoard, id: str) -> nf.contracts.CoordinatorMessage needs { SharedStore } fails { nf.contracts.NfError } {
+    board.open()?
+    provide { nf.sqlite.Through } { nf.store.requeue_message(id, nf.store.Records.machine())? }
+}
+
+priv fn try_message(board: LiveBoard, message: nf.contracts.CoordinatorMessage) needs { SharedStore, nf.work.T3Sender } fails { nf.contracts.NfError } {
+    board.open()?
+    let _ = provide { nf.sqlite.Through } { nf.work.deliver_message(board.options.t3_state, message)? }
+}
+
+priv fn read_questions(board: LiveBoard, query: nf.board.QuestionQuery) -> Vec<nf.contracts.QuestionView> needs { SharedStore } fails { nf.contracts.NfError } {
+    board.open()?
+    provide { nf.sqlite.Through } {
+        let prefixes: Map<str, str> = Map.new()
+        for project in nf.store.list_projects()? { prefixes.insert(project.id.clone(), project.prefix.clone()) }
+        let found = nf.store.list_questions(nf.store.QuestionQuery {
+            project_id: query.project_id.clone(),
+            states: .Some(query.states.clone()),
+            search: query.search.clone(),
+            before: query.before.clone(),
+            limit: .Some(query.limit),
+            newest_first: true,
+        })?
+        let no_titles: Map<str, str> = Map.new()
+        [question_view(question, prefixes.lookup(question.project_id) ?? "", no_titles) for question in found]
+    }
+}
+
+priv fn read_git(board: LiveBoard, read: nf.board.GitRead) -> nf.board.GitAnswer needs { SharedStore, nf.sources.Git, Located, std.tasks.Tasks } fails { nf.contracts.NfError } {
+    board.open()?
+    provide { nf.sqlite.Through } { git_answer(GitPlaces { home: board.options.store.home.clone(), t3_state: board.options.t3_state.clone() }, read)? }
+}
+
+priv fn synced(outcome: nf.usage.SyncOutcome) -> nf.board.SyncOutcome {
+    match outcome {
+        .Ok { at, result } => .Ok { at: at.clone(), result: result.clone() },
+        .Failed { at, message } => .Failed { at: at.clone(), message: message.clone() },
+        .Skipped { at, reason } => .Skipped { at: at.clone(), reason: reason.clone() },
+    }
+}
+
+/// The message retry timer, until `stopping` closes; a store that cannot be opened is tried again.
+priv fn LiveBoard.run_outbox(board: LiveBoard, stopping: std.sync.Channel<bool>) needs { SharedStore, nf.work.T3Sender } {
+    loop {
+        let ready: Result<(), nf.contracts.NfError> = try board.open()
+        let sleep = if ready is .Ok(_) { provide { nf.sqlite.Through } { board.outbox.step() } } else { nf.work.OUTBOX_INTERVAL_MS }
+        if stopping.recv_timeout(sleep.to_u64() * 1_000_000) is .Err(.Closed) { break }
+    }
+}
+
+priv fn LiveBoard.keep_current(board: LiveBoard, stopping: std.sync.Channel<bool>) needs { SharedStore, nf.work.T3Sender, nf.usage.SyncWork, std.tasks.Tasks } {
+    scope {
+        let outbox = fork { board.run_outbox(stopping) }
+        let watcher = fork { board.scheduler.run_watcher(nf.usage.ATTEMPT_WATCH_INTERVAL_MS, stopping) }
+        if board.options.sync_interval_ms is .Some(ms) { board.scheduler.run_interval(ms, stopping) }
+        let _ = std.tasks.Task.join(move watcher)
+        let _ = std.tasks.Task.join(move outbox)
+    }
+}
+
+/// The board's data from the store of this machine, its repositories, T3 and GitHub.
+pub layer BoardSource.Live(board: LiveBoard, locations: LocationCache): nf.board.BoardSource needs {
+    SharedStore, nf.store.Connection, nf.sources.Git, Gh, Located, Icu, nf.work.T3Sender, nf.usage.SyncWork, std.tasks.Tasks
+} {
+    fn projects() -> Vec<nf.board.ProjectRef> fails { nf.board.SourceError } { answered(try read_projects(board))? }
+    fn board(query: nf.board.BoardQuery) -> nf.board.BoardAnswer fails { nf.board.SourceError } { answered(try read_board(board, query))? }
+    fn attachment(id: str) -> Option<nf.board.AttachmentRef> fails { nf.board.SourceError } { answered(try read_attachment(board, id))? }
+    fn task(key: str) -> Option<nf.board.TaskRef> fails { nf.board.SourceError } { answered(try read_task(board, key))? }
+    fn decide(task: nf.board.TaskRef, decision: nf.board.Decision, shown: nf.board.Shown) -> nf.board.Decided fails { nf.board.SourceError } { answered(try record_decision(board, task, decision, shown))? }
+    fn notice(id: str) -> Option<nf.contracts.CoordinatorNotice> fails { nf.board.SourceError } { answered(try read_notice(board, id))? }
+    fn requeue_notice(id: str) -> nf.contracts.CoordinatorNotice fails { nf.board.SourceError } { answered(try queue_notice_again(board, id))? }
+    fn send_notice(notice: nf.contracts.CoordinatorNotice) fails { nf.board.SourceError } { answered(try try_notice(board, notice))? }
+    fn answer(answers: Vec<nf.board.GivenAnswer>) -> nf.board.Answered fails { nf.board.SourceError } { answered(try record_answers(board, answers))? }
+    fn message(id: str) -> Option<nf.contracts.CoordinatorMessage> fails { nf.board.SourceError } { answered(try read_message(board, id))? }
+    fn requeue_message(id: str) -> nf.contracts.CoordinatorMessage fails { nf.board.SourceError } { answered(try queue_message_again(board, id))? }
+    fn send_message(message: nf.contracts.CoordinatorMessage) fails { nf.board.SourceError } { answered(try try_message(board, message))? }
+    fn questions(query: nf.board.QuestionQuery) -> Vec<nf.contracts.QuestionView> fails { nf.board.SourceError } { answered(try read_questions(board, query))? }
+    fn sync() -> nf.board.SyncOutcome { synced(board.scheduler.request()) }
+    fn git(read: nf.board.GitRead) -> nf.board.GitAnswer fails { nf.board.SourceError } { answered(try read_git(board, read))? }
+    fn retry_messages() {
+        let ready: Result<(), nf.contracts.NfError> = try board.open()
+        if ready is .Ok(_) { provide { nf.sqlite.Through } { board.outbox.retry_now() } }
+    }
+    fn refresh() { locations.refresh() }
+    fn keep_current(stopping: std.sync.Channel<bool>) { board.keep_current(stopping) }
+}
