@@ -1,0 +1,88 @@
+namespace nf.board
+
+priv fn bound_text(move bound: Bound) -> str needs { std.sys.Net } {
+    match move bound {
+        .Listening { listener, port } => {
+            std.sys.Net.close_quiet(move listener)
+            "listening $port"
+        }
+        .Running { port, health } => "running $port ${health.version}",
+    }
+}
+
+priv fn bind_text(port: i64, home: str, version: str) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    let done: Result<Bound, nf.contracts.NfError> = try bind_in_background(port, home, version)
+    match move done { .Ok(bound) => bound_text(move bound), .Err(e) => "${e.code}: ${e.message}" }
+}
+
+test "a background server names itself in the home once it has the port" {
+    provide { Service } {
+        let dir = std.r#test.TempDir.with_prefix("nf-bind-")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let home = dir.path()
+        prepare_state(home)?
+        let port = free_port()?
+        assert bind_text(port, home, "0.9.0") == "listening $port"
+        assert read_record(home) == .Some(ServerRecord { port, pid: own_pid(), version: "0.9.0" })
+        assert bind_text(0, home, "0.9.0").starts_with("listening ")
+        assert recorded_port(home) > 0
+    }
+}
+
+/// Holds a free port, tells which one, and leaves it once `stopping` closes.
+priv fn hold_port(health: Health, held: std.sync.Channel<i64>, stopping: std.sync.Channel<bool>) needs { std.sys.Net, std.sys.Clock } {
+    let listener = std.sys.Net.listen(loopback(0), std.sys.ListenOptions {}) ?? { held.close(); return }
+    let port = (std.sys.Net.local_port(listener) ?? 0).to_i64()
+    let _ = held.try_send(port)
+    let answering = Answering { listener, port }
+    answer_always(answering, health, stopping)
+    let Answering { listener: used, port: _ } = move answering
+    std.sys.Net.close_quiet(move used)
+}
+
+/// Binds while a server of `version` answers on the port and leaves it `leave_ms` later.
+priv fn against(home: str, holder_home: str, version: str, leave_ms: i64) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    let health = Health { app: "nf", version: version.clone(), nfHome: holder_home.clone(), background: .Some(true), pid: .Some(4_000_000) }
+    let stopping: std.sync.Channel<bool> = std.sync.Channel.new(1)
+    let held: std.sync.Channel<i64> = std.sync.Channel.new(1)
+    let text = ""
+    scope {
+        let served = fork { hold_port(health, held, stopping) }
+        let left = fork {
+            pause_ms(leave_ms)
+            stopping.close()
+        }
+        let port: Option<i64> = try held.recv()
+        text = bind_text(port ?? 0, home, "0.9.0").replace("${port ?? 0}", "PORT")
+        let _ = std.tasks.Task.join(move served)
+        let _ = std.tasks.Task.join(move left)
+    }
+    std.sync.Channel.release(move stopping)
+    std.sync.Channel.release(move held)
+    text
+}
+
+test "a background server waits for an older one to leave and never for another" {
+    provide { Service } {
+        let dir = std.r#test.TempDir.with_prefix("nf-takeover-")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let home = child_path(dir.path(), "home")
+        prepare_state(home)?
+        prepare_state(child_path(dir.path(), "other"))?
+        assert against(home, home, "0.8.0", 900) == "listening PORT"
+        assert against(home, home, "0.9.0", 900) == "running PORT 0.9.0"
+        assert against(home, child_path(dir.path(), "other"), "0.8.0", 900) == "running PORT 0.8.0"
+    }
+}
+
+test "a port held by something else is refused" {
+    provide { Service } {
+        let dir = std.r#test.TempDir.with_prefix("nf-held-")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let listener = std.sys.Net.listen(loopback(0), std.sys.ListenOptions {})?
+        let port = (std.sys.Net.local_port(listener) ?? 0).to_i64()
+        let text = bind_text(port, dir.path(), "0.9.0")
+        std.sys.Net.close_quiet(move listener)
+        assert text == "port_in_use: port $port is already in use by another process; pass --port <n> (nf serve defaults to 4646)"
+    }
+}

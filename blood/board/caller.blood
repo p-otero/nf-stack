@@ -40,7 +40,10 @@ pub fn env_value(env: Vec<EnvEntry>, name: str) -> Option<str> {
 pub fn read_env() -> Vec<EnvEntry> needs { std.sys.Env } {
     let out: Vec<EnvEntry> = []
     for entry in std.sys.Env.vars_bytes() {
-        out.push(EnvEntry { name: std.text.from_utf8_lossy(entry.key.view_of()), value: std.text.from_utf8_lossy(entry.value.view_of()) })
+        // Windows keeps each drive's directory under a name that starts with '='.
+        let name = std.text.from_utf8_lossy(entry.key.view_of())
+        if name.is_empty() || name.starts_with("=") { continue }
+        out.push(EnvEntry { name, value: std.text.from_utf8_lossy(entry.value.view_of()) })
     }
     out
 }

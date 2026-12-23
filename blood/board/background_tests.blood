@@ -1,0 +1,204 @@
+namespace nf.board
+
+bundle Service = { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemStdio, std.tasks.PoolTasks }
+
+priv fn caller_in(home: str) -> Caller {
+    Caller { home: home.clone(), cwd: home.clone(), env: [], version: "0.9.0", program: child_path(home, "nf.exe"), auto_start: .Some(true) }
+}
+
+/// Counts what it was asked to start and starts nothing.
+priv layer CountingLauncher(asked: std.sync.Shared<std.sync.Mutex<Vec<str>>>): Launcher {
+    fn server(_home: str, port: i64) -> Option<i64> {
+        std.sync.Shared.with_mutex(asked, |mut list: Vec<str>| { list.push("server $port") })
+        .None
+    }
+    fn start_command(_home: str, port: i64) {
+        std.sync.Shared.with_mutex(asked, |mut list: Vec<str>| { list.push("command $port") })
+    }
+}
+
+priv fn asked_text(asked: std.sync.Shared<std.sync.Mutex<Vec<str>>>) -> str {
+    std.sync.Shared.with_mutex(asked, |mut list: Vec<str>| -> str { std.text.join(list, ", ") })
+}
+
+priv fn code_and_message(result: Result<Option<Printed>, nf.contracts.NfError>) -> str {
+    match result { .Ok(.Some(printed)) => printed.text.clone(), .Ok(.None) => "nothing", .Err(e) => "${e.code}: ${e.message}" }
+}
+
+/// A server that answers every request with one health.
+priv struct Answering {
+    listener: std.os.Fd,
+    port: i64,
+}
+
+priv fn answer_always(answering: Answering, health: Health, stopping: std.sync.Channel<bool>) needs { std.sys.Net, std.sys.Clock } {
+    let body = nf.contracts.encode(health)
+    let answer = "HTTP/1.1 200 OK\r\nContent-Length: ${body.len}\r\nConnection: close\r\n\r\n$body"
+    let _ = try std.sys.Net.set_nonblocking(answering.listener, true)
+    while !stopping.is_closed() {
+        let peer: Result<std.os.Fd, std.sys.IoError> = try std.sys.Net.accept(answering.listener)
+        match move peer {
+            .Ok(fd) => {
+                let _ = try std.sys.Net.set_nonblocking(fd, false)
+                let asked = std.bytes.Bytes.new()
+                let _ = try std.sys.Net.recv_upto(fd, mut asked, 4096)
+                let _ = try std.sys.Net.send(fd, answer)
+                std.sys.Net.close_quiet(move fd)
+            }
+            .Err(_) => pause_ms(5),
+        }
+    }
+}
+
+test "the launched server loses the session's variables and gets absolute paths" {
+    let env: Vec<EnvEntry> = [
+        EnvEntry { name: "T3CODE_THREAD_ID", value: "t" }, EnvEntry { name: "t3code_cli_path", value: "kept" }, EnvEntry { name: "T3CODE_HOME", value: "kept" },
+        EnvEntry { name: "T3CODE_HOMES", value: "x" }, EnvEntry { name: "T3_ACP_X", value: "x" }, EnvEntry { name: "ClaudeCode", value: "x" },
+        EnvEntry { name: "CODEX_HOME", value: "x" }, EnvEntry { name: "AI_AGENT", value: "x" }, EnvEntry { name: "AI_AGENTS", value: "kept" },
+        EnvEntry { name: "NF_HOME", value: "home" }, EnvEntry { name: "NF_PRICES", value: "" }, EnvEntry { name: "PATH", value: "bin" },
+    ]
+    let cwd = if is_windows() { "C:\\work" } else { "/work" }
+    let kept: Vec<str> = ["${entry.name}=${entry.value}" for entry in server_environment(cwd, env)]
+    assert kept == ["t3code_cli_path=kept", "T3CODE_HOME=kept", "AI_AGENTS=kept", "NF_HOME=${child_path(cwd, "home")}", "NF_PRICES=", "PATH=bin"]
+}
+
+test "a background server leaves when it is stopped, replaced, updated or uninstalled" {
+    provide { Service } {
+        let dir = std.r#test.TempDir.with_prefix("nf-watch-")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let home = dir.path()
+        let program = child_path(home, "nf.exe")
+        write_file(program, "one")?
+        prepare_state(home)?
+        write_record(home, ServerRecord { port: 1, pid: own_pid(), version: "0.9.0" })?
+        let watch = BackgroundWatch.start(home, program, code_stamp(program) ?? "", 0)
+        assert watch.look(9_999) is .None
+        assert watch.look(10_000) is .None
+        assert watch.look(20_000) is .None
+        write_file(program, "another")?
+        assert watch.look(25_000) is .None
+        assert watch.look(30_000) is .None
+        assert watch.look(40_000) == .Some(.Updated)
+        remove_file(program)?
+        assert watch.look(50_000) is .None
+        assert watch.look(640_000) is .None
+        assert watch.look(650_001) == .Some(.Uninstalled)
+        write_record(home, ServerRecord { port: 1, pid: own_pid() + 1, version: "0.9.0" })?
+        assert watch.look(650_002) == .Some(.Replaced)
+        set_stopped(home, true)?
+        assert watch.look(650_003) == .Some(.Stopped)
+    }
+}
+
+test "a silent port is this home's board only by a live record written since the boot" {
+    provide { Service } {
+        let dir = std.r#test.TempDir.with_prefix("nf-own-")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let home = dir.path()
+        prepare_state(home)?
+        assert own_board(home, 5151, .Silent, 0) is .None
+        write_record(home, ServerRecord { port: 5151, pid: own_pid(), version: "0.9.0" })?
+        let own = own_board(home, 5151, .Silent, now_ms() - 60_000)
+        assert own is .Some(board) && board.busy && board.health.pid == .Some(own_pid())
+        assert own_board(home, 5152, .Silent, 0) is .None
+        assert own_board(home, 5151, .Free, 0) is .None
+        assert own_board(home, 5151, .Other, 0) is .None
+        assert own_board(home, 5151, .Silent, now_ms() + 60_000) is .None
+        write_record(home, ServerRecord { port: 5151, pid: 0, version: "0.9.0" })?
+        assert own_board(home, 5151, .Silent, 0) is .None
+        assert booted_at() < now_ms()
+    }
+}
+
+priv fn started_text(home: str, version: str, requested: Option<i64>, unless_stopped: bool, asked: std.sync.Shared<std.sync.Mutex<Vec<str>>>) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    let caller = caller_in(home)
+    caller.version = version.clone()
+    provide { CountingLauncher(asked) } {
+        let done: Result<Option<Printed>, nf.contracts.NfError> = try start_in_background(caller, requested, unless_stopped)
+        code_and_message(done)
+    }
+}
+
+test "start reuses this home's server, replaces only an older one and refuses the rest" {
+    provide { Service } {
+        let dir = std.r#test.TempDir.with_prefix("nf-start-")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let home = child_path(dir.path(), "home")
+        let other = child_path(dir.path(), "other")
+        prepare_state(home)?
+        prepare_state(other)?
+        let asked: std.sync.Shared<std.sync.Mutex<Vec<str>>> = std.sync.Shared.new_mutex([])
+        defer std.sync.Shared.release_mutex(move asked)
+        let listener = std.sys.Net.listen(loopback(0), std.sys.ListenOptions {})?
+        let port = (std.sys.Net.local_port(listener) ?? 0).to_i64()
+        let answering = Answering { listener, port }
+        let stopping: std.sync.Channel<bool> = std.sync.Channel.new(1)
+        defer std.sync.Channel.release(move stopping)
+        let health = Health { app: "nf", version: "0.8.0", nfHome: home.clone(), background: .Some(true), pid: .Some(4_000_000) }
+        let seen: Vec<str> = []
+        let recorded: Result<(), nf.contracts.NfError> = try write_record(home, ServerRecord { port, pid: 4_000_000, version: "0.8.0" })
+        scope {
+            let served = fork { answer_always(answering, health, stopping) }
+            seen.push(started_text(home, "0.8.0", .None, false, asked))
+            seen.push(started_text(home, "0.7.9", .Some(port), false, asked))
+            seen.push(started_text(other, "0.8.0", .Some(port), false, asked))
+            seen.push(started_text(home, "0.8.0", .Some(port + 1), false, asked))
+            let stopped: Result<(), nf.contracts.NfError> = try set_stopped(home, true)
+            if stopped is .Ok(_) { seen.push(started_text(home, "0.8.0", .None, true, asked)) }
+            seen.push(asked_text(asked))
+            seen.push(started_text(home, "0.9.0", .None, false, asked))
+            seen.push(asked_text(asked))
+            stopping.close()
+            let _ = std.tasks.Task.join(move served)
+        }
+        let Answering { listener: used, port: _ } = move answering
+        std.sys.Net.close_quiet(move used)
+        recorded?
+        let reused = "nf serve: already running at http://localhost:$port/ in the background (pid 4000000); stop it with 'nf serve stop'"
+        assert seen[0] == reused
+        assert seen[1] == reused
+        assert seen[2] == "nf_home_mismatch: nf serve is already running on port $port with NF_HOME $home; one server serves one store, so use that one or pass another --port"
+        assert seen[3] == "already_running: nf serve already runs at http://localhost:$port/; run 'nf serve stop' before you change its port"
+        assert seen[4] == "nothing"
+        assert seen[5] == ""
+        assert seen[6] == "serve_failed: the background nf serve did not start: no output (log: ${log_file(home)})"
+        assert seen[7] == "server $port"
+    }
+}
+
+test "a write starts the board only when it is down and may start by itself" {
+    provide { Service } {
+        let dir = std.r#test.TempDir.with_prefix("nf-auto-")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let home = dir.path()
+        let port = free_port()?
+        prepare_state(home)?
+        write_record(home, ServerRecord { port, pid: 0, version: "0.9.0" })?
+        let asked: std.sync.Shared<std.sync.Mutex<Vec<str>>> = std.sync.Shared.new_mutex([])
+        defer std.sync.Shared.release_mutex(move asked)
+        provide { CountingLauncher(asked) } {
+            let caller = caller_in(home)
+            caller.auto_start = .Some(false)
+            assert board_status(caller).text.contains("\n  auto-start  off (serve.autoStart is false)\n")
+            keep_board_on(caller)
+            caller.auto_start = .None
+            caller.env = [EnvEntry { name: "NF_HOME", value: home.clone() }]
+            keep_board_on(caller)
+            assert asked_text(asked) == ""
+            caller.env = []
+            keep_board_on(caller)
+            assert asked_text(asked) == "command $port"
+            keep_board_on(caller)
+            assert asked_text(asked) == "command $port"
+            end_start(home)?
+            let stopped = stop_board(caller)?
+            assert stopped.json == r##"{"stopped":false,"port":null,"pid":null}"##
+            assert stopped.text == "nf serve: not running; it stays off until 'nf serve --background'"
+            keep_board_on(caller)
+            assert asked_text(asked) == "command $port"
+            let status = board_status(caller)
+            assert status.text.starts_with("nf serve: not running\n  start       nf serve --background\n  home        $home\n  auto-start  off (stopped with")
+            assert status.json.starts_with("{\"running\":false,\"busy\":false,\"url\":null,\"port\":$port,\"pid\":null,\"version\":null,\"nfHome\":")
+        }
+    }
+}

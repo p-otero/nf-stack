@@ -1,0 +1,120 @@
+namespace nf.board
+
+/// The option a server process is started with; its value is the stamp of the code it loads.
+pub const BACKGROUND_SERVER_FLAG: str = "background-server"
+priv const OUTSIDE_JOB_NS: u64 = 15_000_000_000
+
+/// Starts processes that outlive this one.
+pub service Launcher {
+    /// Starts the server and answers its pid, none when it cannot be created.
+    fn server(home: str, port: i64) -> Option<i64>
+    /// Leaves `nf serve --background` to a process of its own, for callers that do not wait: a
+    /// coordinator's write and a server whose code changed. What it complains about goes to the log.
+    fn start_command(home: str, port: i64)
+}
+
+/// Changes when an update or a build replaces the executable; none while it is missing.
+pub fn code_stamp(program: str) -> Option<str> needs { std.sys.Fs } {
+    let stat: Option<std.sys.Stat> = try std.sys.Fs.stat(program)
+    let .Some(found) = stat else { return .None }
+    .Some(sha256_hex("$program ${found.len} ${found.modified.ns}"))
+}
+
+/// What identifies the agent session that ran the command. T3 ties a listening port to the thread it
+/// finds in the server's environment and keeps that session alive for it.
+priv fn is_session_variable(name: str) -> bool {
+    let upper = std.text.ascii_upper_str(name)
+    if upper.starts_with("T3CODE_") { return upper != "T3CODE_CLI_PATH" && upper != "T3CODE_HOME" }
+    upper.starts_with("T3_ACP_") || upper.starts_with("CLAUDE") || upper.starts_with("CODEX_") || upper == "AI_AGENT"
+}
+
+/// Paths the server reads from its environment; its working directory is not the caller's.
+priv fn is_path_variable(name: str) -> bool {
+    for known in ["NF_HOME", "NF_T3_STATE", "NF_PI_SESSIONS", "NF_PRICES"] {
+        if same_name(name, known) { return true }
+    }
+    false
+}
+
+pub fn server_environment(cwd: str, env: Vec<EnvEntry>) -> Vec<EnvEntry> {
+    let out: Vec<EnvEntry> = []
+    for entry in env {
+        if is_session_variable(entry.name) { continue }
+        let value = if is_path_variable(entry.name) && !entry.value.is_empty() { absolute_from(cwd, entry.value) } else { entry.value.clone() }
+        out.push(EnvEntry { name: entry.name.clone(), value })
+    }
+    out
+}
+
+/// Creates a process through WMI, whose provider is its parent, so it belongs to no job object of the
+/// caller. The data travels in the environment: nothing here is parsed as PowerShell. Flag 8 is
+/// DETACHED_PROCESS, which leaves the server without a console.
+priv const CREATE_OUTSIDE_JOB: str = r##"$ErrorActionPreference = 'Stop'; $command = $env:NF_LAUNCH_COMMAND; $directory = $env:NF_LAUNCH_DIRECTORY; Remove-Item env:NF_LAUNCH_COMMAND, env:NF_LAUNCH_DIRECTORY; $startup = ([wmiclass]'Win32_ProcessStartup').CreateInstance(); $startup.ShowWindow = 0; $startup.CreateFlags = 8; $startup.EnvironmentVariables = [string[]](Get-ChildItem env: | ForEach-Object { $_.Name + '=' + $_.Value }); $made = ([wmiclass]'Win32_Process').Create($command, $directory, $startup); if ($made.ReturnValue -ne 0) { exit 1 }; $made.ProcessId"##
+
+/// The pid, or none when PowerShell or WMI is missing, blocked or stuck.
+priv fn create_outside_job(program: str, args: Vec<str>, home: str, env: Vec<EnvEntry>) -> Option<i64> needs { std.sys.Process } {
+    let quoted: Vec<str> = ["\"$program\""]
+    for arg in args { quoted.push("\"$arg\"") }
+    let passed: Vec<EnvEntry> = [entry.clone() for entry in env]
+    passed.push(EnvEntry { name: "NF_LAUNCH_COMMAND", value: std.text.join(quoted, " ") })
+    passed.push(EnvEntry { name: "NF_LAUNCH_DIRECTORY", value: home.clone() })
+    let command = std.sys.command("${env_value(env, "SystemRoot") ?? "C:\\Windows"}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe")
+    command.args = ["-NoProfile", "-NonInteractive", "-Command", CREATE_OUTSIDE_JOB]
+    command.cwd = home.clone()
+    command.env = .Some(env_lines(passed))
+    command.timeout_ns = OUTSIDE_JOB_NS
+    let ran: Option<std.sys.Output> = try std.sys.Process.run_status(command)
+    let .Some(output) = ran else { return .None }
+    if output.timed_out || !(output.status is .Code { code: 0 }) { return .None }
+    let pid: Option<i64> = try std.num.parse_i64(nf.domain.js_trim(output.stdout))
+    if pid is .Some(id) && id > 0 { .Some(id) } else { .None }
+}
+
+/// Starts the program with no console and no handle of the caller's, and disowns it.
+priv fn spawn_detached(program: str, args: Vec<str>, home: str, env: Vec<EnvEntry>, move stderr: std.sys.Stream) -> Option<i64> needs { std.sys.Process } {
+    let command = std.sys.command(program)
+    command.args = args.clone()
+    command.cwd = home.clone()
+    command.env = .Some(env_lines(env))
+    let started: Result<std.sys.IoChild, std.sys.IoError> = try std.sys.spawn_io(command, std.sys.SpawnOptions {
+        stdin: .Null,
+        stdout: .Null,
+        stderr,
+        own_group: true,
+        reset_sigpipe: true,
+        detached: true,
+    })
+    match move started {
+        .Ok(child) => match std.sys.IoChild.detach(move child) {
+            .Ok(pid) => .Some(pid.to_i64()),
+            .Err(std.sys.IoDetachError { child: kept, error: _ }) => {
+                kept.abort()
+                .None
+            }
+        },
+        .Err(_) => .None,
+    }
+}
+
+/// The server's working directory is the NF home, so it outlives the shell and the worktree it was
+/// started from. On Windows it also leaves the job object T3 ends an agent with, which a detached
+/// process alone does not.
+pub layer Launcher.Processes(caller: Caller): Launcher needs { std.sys.Fs, std.sys.Process } {
+    fn server(home: str, port: i64) -> Option<i64> {
+        let env = server_environment(caller.cwd, caller.env)
+        let args: Vec<str> = ["serve", "--$BACKGROUND_SERVER_FLAG=${code_stamp(caller.program) ?? ""}", "--port=$port"]
+        if is_windows() {
+            if create_outside_job(caller.program, args, home, env) is .Some(pid) { return .Some(pid) }
+        }
+        spawn_detached(caller.program, args, home, env, .Null)
+    }
+    fn start_command(home: str, port: i64) {
+        let _ = spawn_detached(
+            caller.program,
+            ["serve", "--background", "--unless-stopped", "--port=$port"],
+            home,
+            server_environment(caller.cwd, caller.env),
+            .File { path: log_file(home), append: true },
+        )
+    }
+}

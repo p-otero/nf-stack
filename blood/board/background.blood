@@ -1,0 +1,402 @@
+namespace nf.board
+
+priv const ASKED_PROBE_MS: i64 = 5_000
+priv const CLAIM_WAIT_MS: i64 = 5_000
+priv const AUTO_PROBE_MS: i64 = 250
+priv const AUTO_LEFTOVER_MS: i64 = 1_000
+priv const START_MS: i64 = 60_000
+priv const STOP_MS: i64 = 30_000
+priv const POLL_MS: i64 = 100
+priv const CODE_WATCH_MS: i64 = 10_000
+priv const UNINSTALLED_MS: i64 = 10 * 60_000
+/// The boot time worked out from the uptime is a little off the wall clock that stamped the record.
+priv const BOOT_MARGIN_MS: i64 = 2_000
+
+@derive(Eq, Show)
+pub enum BackgroundEnd { Signal, Stopped, Replaced, Updated, Uninstalled }
+
+pub fn BackgroundEnd.text(end: BackgroundEnd) -> str {
+    match end { .Signal => "signal", .Stopped => "stopped", .Replaced => "replaced", .Updated => "updated", .Uninstalled => "uninstalled" }
+}
+
+/// What a background server remembers between two looks at whether it has to leave.
+pub struct BackgroundWatch {
+    home: str,
+    program: str,
+    loaded: str,
+    seen: Option<str> = .None,
+    checked_at: i64,
+    complete_at: i64,
+}
+
+/// `loaded` is the stamp of the code the server was started from.
+pub fn BackgroundWatch.start(home: str, program: str, loaded: str, now: i64) -> BackgroundWatch {
+    BackgroundWatch { home: home.clone(), program: program.clone(), loaded: loaded.clone(), checked_at: now, complete_at: now }
+}
+
+/// Why the server has to leave, if it has to: the person stopped it, the home names another server
+/// (or is gone), or its code changed on disk and has settled. An install that is missing is an update
+/// in progress until it lasts too long.
+pub fn BackgroundWatch.look(mut watch: BackgroundWatch, now: i64) -> Option<BackgroundEnd> needs { std.sys.Fs, std.sys.Process } {
+    if is_stopped(watch.home) { return .Some(.Stopped) }
+    if !names_this_process(watch.home) { return .Some(.Replaced) }
+    if now - watch.checked_at < CODE_WATCH_MS { return .None }
+    watch.checked_at = now
+    trim_log(watch.home)
+    let .Some(current) = code_stamp(watch.program) else {
+        return if now - watch.complete_at > UNINSTALLED_MS { .Some(.Uninstalled) } else { .None }
+    }
+    watch.complete_at = now
+    let settled = watch.seen == .Some(current.clone())
+    watch.seen = .Some(current.clone())
+    if settled && current != watch.loaded { .Some(.Updated) } else { .None }
+}
+
+/// The last words of a background server, and its successor when only its code went out of date.
+pub fn after_background_end(home: str, port: i64, end: BackgroundEnd) needs { std.sys.Clock, std.sys.Fs, std.sys.Process, Launcher } {
+    log_line(home, "pid ${own_pid()} ended: ${end.text()}")
+    if end is .Updated { Launcher.start_command(home, port) }
+}
+
+@derive(Eq, Show)
+pub struct RunningBoard {
+    pub port: i64,
+    pub health: Health,
+    /// It did not answer in time, and the home's record names it as a live server on the port.
+    pub busy: bool,
+}
+
+/// Whether some process has the pid. A reused pid passes too: waiting on it only costs time, and
+/// `own_board` trusts a pid only from a record written since this boot.
+priv fn is_alive(pid: i64) -> bool needs { std.sys.Process } {
+    if pid <= 0 { return false }
+    let asked: Result<(), std.os.Errno> = try std.sys.Process.kill(pid.to_u64(), 0)
+    match asked { .Ok(_) => true, .Err(e) => e.code == std.os.EPERM }
+}
+
+priv fn uptime_ms() -> i64 needs { std.sys.Clock, std.sys.Fs } {
+    let ticks = (std.sys.Clock.now() / 1_000_000).to_i64()
+    if !(std.os.target() is .Linux) { return ticks }
+    let text = read_file("/proc/uptime") ?? ""
+    let seconds: Option<f64> = try std.num.parse_f64(text.split(" ")[0])
+    if seconds is .Some(s) { (s * 1000.0).to_i64() } else { ticks }
+}
+
+/// When this machine started, on the wall clock.
+pub fn booted_at() -> i64 needs { std.sys.Clock, std.sys.Fs } { now_ms() - uptime_ms() }
+
+/// This home's board on the port, whoever started it: one that answers, or one too busy to while the
+/// home's record, written since this boot, names a live process on the port.
+pub fn own_board(home: str, port: i64, holder: Holder, booted_at: i64) -> Option<RunningBoard> needs { std.sys.Fs, std.sys.Process } {
+    match holder {
+        .Nf { health } => if same_home(health.nfHome, home) { .Some(RunningBoard { port, health: health.clone(), busy: false }) } else { .None },
+        .Silent => {
+            let .Some(record) = read_record(home) else { return .None }
+            if record.port != port || !is_alive(record.pid) { return .None }
+            let .Some(written_at) = record_written_at(home) else { return .None }
+            if written_at < booted_at - BOOT_MARGIN_MS { return .None }
+            let health = Health { app: SERVER_APP, version: record.version.clone(), nfHome: home.clone(), pid: .Some(record.pid), background: .Some(true) }
+            .Some(RunningBoard { port, health, busy: true })
+        }
+        _ => .None,
+    }
+}
+
+priv fn own_server(home: str, port: i64) -> Option<RunningBoard> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    own_board(home, port, port_holder(port, ASKED_PROBE_MS), booted_at())
+}
+
+/// A server being started counts once it answers, so a busy one it replaces is not taken for it.
+priv fn answering(home: str, port: i64) -> Option<RunningBoard> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    let found = own_server(home, port)
+    if found is .Some(running) && !running.busy { .Some(running.clone()) } else { .None }
+}
+
+priv fn start_failed(home: str) -> nf.contracts.NfError needs { std.sys.Fs } {
+    let last = last_log_line(home)
+    serve_failed("the background nf serve did not start: ${if last.is_empty() { "no output" } else { last }} (log: ${log_file(home)})")
+}
+
+priv enum StartSeen { Up(RunningBoard), Failed, Waiting }
+
+priv fn look_at_start(home: str, port: i64, launched: Option<i64>, replaced: Option<i64>) -> StartSeen needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    let starting = is_alive(launched ?? 0)
+    let another = false
+    if read_record(home) is .Some(record) {
+        if answering(home, record.port) is .Some(running) {
+            if running.health.pid == .Some(record.pid) && replaced != .Some(record.pid) { return .Up(running.clone()) }
+        }
+        another = replaced != .Some(record.pid) && is_alive(record.pid)
+    }
+    if starting || another { return .Waiting }
+    if port != 0 && answering(home, port) is .Some(terminal) {
+        if terminal.health.pid != replaced { return .Up(terminal.clone()) }
+    }
+    .Failed
+}
+
+priv fn wait_until_running(home: str, port: i64, launched: Option<i64>, replaced: Option<i64>) -> RunningBoard needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { nf.contracts.NfError } {
+    let until = now_ms() + START_MS
+    while now_ms() < until {
+        match look_at_start(home, port, launched, replaced) {
+            .Up(running) => return running.clone(),
+            .Failed => break,
+            .Waiting => pause_ms(POLL_MS),
+        }
+    }
+    fail start_failed(home)
+}
+
+priv fn wait_until_gone(running: RunningBoard) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let until = now_ms() + STOP_MS
+    while now_ms() < until {
+        match port_holder(running.port, ASKED_PROBE_MS) {
+            .Free => return true,
+            .Nf { health } => if health.pid != running.health.pid { return true },
+            _ => (),
+        }
+        pause_ms(POLL_MS)
+    }
+    false
+}
+
+priv fn pid_text(health: Health) -> str { match health.pid { .Some(pid) => " (pid $pid)", .None => "" } }
+
+priv fn in_background(health: Health) -> bool { health.background == .Some(true) }
+
+priv fn place_text(health: Health) -> str { if in_background(health) { "in the background" } else { "in a terminal" } }
+
+priv struct Started {
+    board: RunningBoard,
+    reused: bool,
+    private_pending: bool = false,
+}
+
+/// The server the port already has, `.None` when a new one has to start; `replaced` is the pid of the
+/// older server it takes over from.
+priv fn reusable(home: str, version: str, port: i64, mut replaced: Option<i64>) -> Option<RunningBoard> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { nf.contracts.NfError } {
+    let holder = port_holder(port, ASKED_PROBE_MS)
+    if own_board(home, port, holder, booted_at()) is .Some(own) && own.busy { return .Some(own.clone()) }
+    match holder {
+        .Free => .None,
+        .Other | .Silent => fail port_in_use(port),
+        .Nf { health } => {
+            if !same_home(health.nfHome, home) { fail home_mismatch(port, health.nfHome) }
+            if !is_replaceable(holder, home, version) { return .Some(RunningBoard { port, health: health.clone(), busy: false }) }
+            replaced = health.pid
+            .None
+        }
+    }
+}
+
+/// The server already there, or a new one once it answers.
+priv fn start_board(caller: Caller, home: str, requested: Option<i64>, unless_stopped: bool) -> Option<Started> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Process, Launcher } fails { nf.contracts.NfError } {
+    if !unless_stopped { set_stopped(home, false)? } else if is_stopped(home) { return .None }
+    let recorded = recorded_port(home)
+    let port = requested ?? recorded
+    if port != recorded && read_record(home) is .Some(_) && own_server(home, recorded) is .Some(_) {
+        fail nf.contracts.NfError {
+            code: "already_running",
+            message: "nf serve already runs at ${board_url(recorded)}; run 'nf serve stop' before you change its port",
+        }
+    }
+    let replaced: Option<i64> = .None
+    if port != 0 && reusable(home, caller.version, port, mut replaced)? is .Some(board) {
+        end_start(home)?
+        return .Some(Started { board: board.clone(), reused: true })
+    }
+    let _ = claim_start(home)?
+    let launched = Launcher.server(home, port)
+    let board = wait_until_running(home, port, launched, replaced)?
+    let pending = false
+    if in_background(board.health) {
+        let outcome = await_private_claim(home, board.health.pid, board.port, CLAIM_WAIT_MS)
+        pending = outcome is .Retrying || outcome is .Pending
+    }
+    .Some(Started { board, reused: false, private_pending: pending })
+}
+
+@derive(std.Json)
+priv struct StartedJson {
+    url: str,
+    port: i64,
+    pid: Option<i64>,
+    background: bool,
+    reused: bool,
+    busy: bool,
+}
+
+/// `nf serve --background`. Nothing to print when the person stopped the board and the caller said
+/// `--unless-stopped`.
+pub fn start_in_background(caller: Caller, requested: Option<i64>, unless_stopped: bool) -> Option<Printed> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Process, Launcher } fails { nf.contracts.NfError } {
+    prepare_state(caller.home)?
+    let .Some(started) = start_board(caller, caller.home, requested, unless_stopped)? else { return .None }
+    let RunningBoard { port, health, busy } = started.board.clone()
+    let url = board_url(port)
+    let text = "nf serve: ${if started.reused { "already running" } else { "running" }} at $url ${place_text(health)}${pid_text(health)}"
+    if busy { text.push(", slow to answer") }
+    if started.private_pending { text.push("; private access is publishing in the background") }
+    if in_background(health) { text.push("; stop it with 'nf serve stop'") }
+    .Some(Printed {
+        json: nf.contracts.encode(StartedJson { url, port, pid: health.pid, background: in_background(health), reused: started.reused, busy }),
+        text,
+    })
+}
+
+/// Why a coordinator's write may not start the board, none when it may.
+priv fn auto_start_off(caller: Caller) -> Option<str> needs { std.sys.Fs } {
+    if caller.auto_start == .Some(false) { return .Some("serve.autoStart is false") }
+    if caller.auto_start is .None && !(env_value(caller.env, "NF_HOME") ?? "").is_empty() {
+        return .Some("NF_HOME is set; serve.autoStart: true turns it on")
+    }
+    if is_stopped(caller.home) { return .Some("stopped with 'nf serve stop'; 'nf serve --background' turns it on again") }
+    .None
+}
+
+/// `tailscale serve --bg` outlives a board that crashed or a reboot. While no board of this home
+/// holds the port nf published, its entry would forward the tailnet to whatever takes the port. A
+/// port that does not answer in time keeps it only as `own_board`'s busy board.
+priv fn release_leftover(caller: Caller, probe_ms: i64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let .Some(port) = read_published_port(caller.home) else { return }
+    if own_board(caller.home, port, port_holder(port, probe_ms), booted_at()) is .Some(_) { return }
+    if release_entry(caller.home, caller.env, port) is .Some(line) { note(line) }
+}
+
+priv fn row(label: str, text: str) -> str {
+    let out = "  $label"
+    for _pad in label.len()..12 { out.push(" ") }
+    out.push(text)
+    out
+}
+
+@derive(std.Json)
+priv struct StatusJson {
+    running: bool,
+    busy: bool,
+    url: Option<str>,
+    port: i64,
+    pid: Option<i64>,
+    version: Option<str>,
+    nfHome: str,
+    background: bool,
+    stop: Option<str>,
+    held: Option<str>,
+    autoStart: bool,
+    autoStartOff: Option<str>,
+    log: str,
+}
+
+priv fn held_text(holder: Holder, port: i64) -> Option<str> {
+    match holder {
+        .Free => .None,
+        .Nf { health } => .Some("port $port serves NF_HOME ${health.nfHome}"),
+        .Silent => .Some("port $port is in use by a process that does not answer"),
+        .Other => .Some("port $port is in use by another process"),
+    }
+}
+
+/// `nf serve status`.
+pub fn board_status(caller: Caller) -> Printed needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    release_leftover(caller, ASKED_PROBE_MS)
+    let home = caller.home.clone()
+    let port = recorded_port(home)
+    let off = auto_start_off(caller)
+    let holder = port_holder(port, ASKED_PROBE_MS)
+    let auto = row("auto-start", match off { .None => "on", .Some(why) => "off ($why)" })
+    let answer = StatusJson {
+        running: false, busy: false, url: .None, port, pid: .None, version: .None, nfHome: home.clone(), background: false,
+        stop: .None, held: .None, autoStart: off is .None, autoStartOff: off.clone(), log: log_file(home),
+    }
+    let lines: Vec<str> = []
+    match own_board(home, port, holder, booted_at()) {
+        .Some(own) => {
+            let stop = if in_background(own.health) { "nf serve stop" } else { "Ctrl+C in the terminal that runs it" }
+            answer.running = true
+            answer.busy = own.busy
+            answer.url = .Some(board_url(port))
+            answer.pid = own.health.pid
+            answer.version = .Some(own.health.version.clone())
+            answer.background = in_background(own.health)
+            answer.stop = .Some("$stop")
+            lines.push("nf serve: running at ${board_url(port)} ${place_text(own.health)}${if own.busy { ", slow to answer" } else { "" }}")
+            lines.push(row("pid", if own.health.pid is .Some(pid) { "$pid" } else { "unknown" }))
+            lines.push(row("version", own.health.version))
+            lines.push(row("stop", stop))
+        }
+        .None => {
+            answer.held = held_text(holder, port)
+            lines.push("nf serve: not running${match answer.held { .Some(held) => "; $held", .None => "" }}")
+            lines.push(row("start", "nf serve --background"))
+        }
+    }
+    lines.push(row("home", home))
+    lines.push(auto)
+    lines.push(row("log", log_file(home)))
+    Printed { json: nf.contracts.encode(answer), text: std.text.join(lines, "\n") }
+}
+
+@derive(std.Json)
+priv struct StoppedJson {
+    stopped: bool,
+    port: Option<i64>,
+    pid: Option<i64>,
+}
+
+/// `nf serve stop`.
+pub fn stop_board(caller: Caller) -> Printed needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { nf.contracts.NfError } {
+    let home = caller.home.clone()
+    let found = own_server(home, recorded_port(home))
+    if found is .Some(board) && !in_background(board.health) {
+        fail nf.contracts.NfError {
+            code: "serve_in_terminal",
+            message: "the nf serve at ${board_url(board.port)} runs in a terminal${pid_text(board.health)}; stop it there",
+        }
+    }
+    prepare_state(home)?
+    set_stopped(home, true)?
+    if found is .Some(board) && !wait_until_gone(board) {
+        fail nf.contracts.NfError {
+            code: "serve_stuck",
+            message: "the nf serve at ${board_url(board.port)}${pid_text(board.health)} was told to stop and is still running",
+        }
+    }
+    for port in ports_to_release(home, recorded_port(home)) {
+        if release_entry(home, caller.env, port) is .Some(line) { note(line) }
+    }
+    let answer = match found {
+        .Some(board) => StoppedJson { stopped: true, port: .Some(board.port), pid: board.health.pid },
+        .None => StoppedJson { stopped: false, port: .None, pid: .None },
+    }
+    Printed {
+        json: nf.contracts.encode(answer),
+        text: "nf serve: ${if answer.stopped { "stopped" } else { "not running" }}; it stays off until 'nf serve --background'",
+    }
+}
+
+/// Whether the board's port is free, or held by an older background server of this home.
+priv fn needs_start(caller: Caller, record: Option<ServerRecord>, port: i64) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs } {
+    if port_is_free(port, AUTO_PROBE_MS) { return true }
+    let .Some(found) = record else { return false }
+    is_older(found.version, caller.version) && is_replaceable(port_holder(port, AUTO_PROBE_MS), caller.home, caller.version)
+}
+
+/// What a coordinator's write does after it went well: leaves the board running. It never waits for
+/// it, and a failure here is not the write's.
+pub fn keep_board_on(caller: Caller) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio, Launcher } {
+    release_leftover(caller, AUTO_LEFTOVER_MS)
+    if auto_start_off(caller) is .Some(_) { return }
+    let home = caller.home.clone()
+    let record = read_record(home)
+    let port = recorded_port(home)
+    if !needs_start(caller, record, port) { return }
+    if (try prepare_state(home)) is .Err(_) { return }
+    let claimed: Option<StartClaim> = try claim_start(home)
+    let .Some(claim) = claimed else { return }
+    if claim is .Busy { return }
+    Launcher.start_command(home, port)
+    note(if claim is .First {
+        "starting the live board at ${board_url(port)} ('nf serve stop' keeps it off)"
+    } else {
+        "the live board did not start last time, trying again (log: ${log_file(home)})"
+    })
+}
