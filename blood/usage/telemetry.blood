@@ -1,0 +1,318 @@
+namespace nf.usage
+
+/// Where the tasks and events of one scope stand: every task key by the place it first appears at.
+struct TelemetryIndex {
+    /// The key of each task.
+    priv task_keys: Vec<u64>,
+    /// The last task of each key: two projects may repeat one.
+    priv task_of: Vec<u64>,
+    /// Whether a task of each key was accepted.
+    priv done: Vec<bool>,
+    /// The key of each event that belongs to a task of the scope.
+    priv event_keys: Vec<Option<u64>>,
+    /// Whether each event is a coordinator's own turn.
+    priv coordination: Vec<bool>,
+    /// Spawns of the attempts of the task of each key.
+    priv spawns: Vec<i64>,
+}
+
+priv fn index_of(inputs: TelemetryInputs) -> TelemetryIndex {
+    let places: Map<str, u64> = Map.new()
+    let task_keys: Vec<u64> = []
+    let task_of: Vec<u64> = []
+    let done: Vec<bool> = []
+    for at in 0..inputs.tasks.len() {
+        let accepted = inputs.tasks[at].status.value is .Done
+        if places.lookup(inputs.tasks[at].key) is .Some(key) {
+            task_of[key] = at
+            done[key] = done[key] || accepted
+            task_keys.push(key)
+        } else {
+            places.insert(inputs.tasks[at].key.clone(), task_of.len())
+            task_keys.push(task_of.len())
+            task_of.push(at)
+            done.push(accepted)
+        }
+    }
+    let threads: Set<str> = Set.new()
+    for thread in inputs.coordinator_threads { threads.insert(thread.clone()) }
+    let event_keys: Vec<Option<u64>> = []
+    let coordination: Vec<bool> = []
+    for event in inputs.events {
+        event_keys.push(if event.task_key is .Some(key) { places.lookup(key) } else { .None })
+        // Across projects every coordination thread belongs to the view; one project's view takes only its own.
+        coordination.push(event.bucket.value is .Coordination && (!inputs.scoped || (event.t3_thread_id is .Some(thread) && threads.contains(thread))))
+    }
+    TelemetryIndex { spawns: spawns_by_key(inputs, task_of), task_keys, task_of, done, event_keys, coordination }
+}
+
+priv fn spawns_by_key(inputs: TelemetryInputs, task_of: Vec<u64>) -> Vec<i64> {
+    let by_task: Map<str, i64> = Map.new()
+    for attempt in inputs.attempts {
+        let count = inputs.spawns_by_attempt.lookup(attempt.id) ?? 0
+        if count == 0 { continue }
+        let total = (by_task.lookup(attempt.task_id) ?? 0) + count
+        by_task.insert(attempt.task_id.clone(), total)
+    }
+    [by_task.lookup(inputs.tasks[at].id) ?? 0 for at in task_of]
+}
+
+/// The telemetry of one scope's rows by any grouping, with what the groupings share computed once.
+pub struct TelemetryGroupings {
+    priv inputs: TelemetryInputs,
+    priv index: TelemetryIndex,
+    priv totals: nf.contracts.TelemetryTotals,
+    priv range: nf.contracts.TelemetryRange,
+    priv unpriced: nf.contracts.TelemetryUnpriced,
+    priv cache: nf.contracts.TelemetryCache,
+    priv daily: Vec<nf.contracts.TelemetryDay>,
+    priv price_sources: Vec<str>,
+    priv coordination: Option<nf.contracts.TelemetryRow>,
+}
+
+@derive(Eq, Copy, Show)
+struct DateRange {
+    priv from: Option<i64> = .None,
+    priv to: Option<i64> = .None,
+}
+
+fn DateRange.add(mut range: DateRange, ts: str) {
+    let .Some(at) = nf.domain.date_ms(ts) else { return }
+    if range.from is .None || at < (range.from ?? at) { range.from = .Some(at) }
+    if range.to is .None || at > (range.to ?? at) { range.to = .Some(at) }
+}
+
+/// The range of the events; `at` dates it when the store has no usage yet.
+fn DateRange.view(range: DateRange, at: str) -> nf.contracts.TelemetryRange {
+    let fallback = nf.domain.date_ms(at) ?? 0
+    nf.contracts.TelemetryRange { from: nf.domain.iso_text(range.from ?? fallback), to: nf.domain.iso_text(range.to ?? fallback) }
+}
+
+/// Everything of the view but its rows: no grouping changes the totals, the cache or the days.
+/// Without `prices`, the machine's price chain, cache savings stay unknown, never guessed.
+pub fn telemetry_groupings(move inputs: TelemetryInputs, at: str, prices: Option<nf.sources.PriceBook>) -> TelemetryGroupings {
+    let index = index_of(inputs)
+    let work = EntityTally.new()
+    let turns = EntityTally.new()
+    let coordinated: i64 = 0
+    let range = DateRange {}
+    let unpriced = TokenTally {}
+    let unpriced_events: i64 = 0
+    let cache = CacheTally.new()
+    let rates = RateMemo.new()
+    let daily = DailyTally.new()
+    let layers = PriceLayers.new()
+    for place in 0..inputs.events.len() {
+        let key = index.event_keys[place]
+        if key is .Some(task) {
+            work.add(inputs.events[place], key, index.done[task])
+            cache.add(inputs.events[place], rates.rates(prices, inputs.events[place].model))
+            daily.add_work(inputs.events[place])
+            if inputs.events[place].cost_usd is .None {
+                unpriced_events += 1
+                unpriced.add(inputs.events[place])
+            }
+        }
+        if index.coordination[place] {
+            coordinated += 1
+            turns.add(inputs.events[place], key, true)
+            daily.add_coordination(inputs.events[place])
+        }
+        if key is .None && !index.coordination[place] { continue }
+        range.add(inputs.events[place].ts)
+        layers.add(inputs.events[place].cost_usd, inputs.events[place].price_source)
+    }
+    let count = TaskCount {}
+    for task in inputs.tasks { count.add(task) }
+    let accepted: i64 = 0
+    for was_done in index.done { if was_done { accepted += 1 } }
+    count.done = accepted
+    let spawned: i64 = 0
+    for (_, n) in inputs.spawns_by_attempt.entries() { spawned += n }
+    let own = turns.metrics(TaskCount {}, inputs.coordinator_spawns)
+    let totals = nf.contracts.TelemetryTotals {
+        metrics: work.metrics(count, spawned),
+        coordination: nf.contracts.TelemetryCoordinationTotals {
+            cost: own.costToAcceptance.cost.clone(),
+            tokens: own.tokens.clone(),
+            spawns: inputs.coordinator_spawns,
+        },
+    }
+    let coordination: Option<nf.contracts.TelemetryRow> = if coordinated > 0 || inputs.coordinator_spawns > 0 {
+        .Some(nf.contracts.TelemetryRow {
+            entity: nf.contracts.TelemetryEntity {
+                id: nf.contracts.TELEMETRY_COORDINATION_ID,
+                label: nf.contracts.TELEMETRY_COORDINATION_ID,
+                kind: .Coordination,
+                color: .None,
+            },
+            metrics: own,
+            share: nf.contracts.TelemetryShare { cost: .None, tokens: .None },
+        })
+    } else {
+        .None
+    }
+    let contexts = cache_contexts(inputs, index)
+    TelemetryGroupings {
+        inputs,
+        index,
+        totals,
+        range: range.view(at),
+        unpriced: nf.contracts.TelemetryUnpriced { events: unpriced_events, tokens: measured(unpriced.all).value },
+        cache: nf.contracts.TelemetryCache { contexts, models: cache.rows(), totals: cache.totals() },
+        daily: daily.rows(),
+        price_sources: layers.list(),
+        coordination,
+    }
+}
+
+struct EntityBucket {
+    priv id: str,
+    priv label: str,
+    priv tally: EntityTally,
+    priv keys: Set<u64>,
+}
+
+struct EntityBuckets {
+    priv list: Vec<EntityBucket>,
+    priv places: Map<str, u64>,
+}
+
+fn EntityBuckets.new() -> EntityBuckets { EntityBuckets { list: [], places: Map.new() } }
+
+fn EntityBuckets.place(mut buckets: EntityBuckets, id: str, label: str) -> u64 {
+    if buckets.places.lookup(id) is .Some(at) { return at }
+    let at = buckets.list.len()
+    buckets.places.insert(id.clone(), at)
+    buckets.list.push(EntityBucket { id: id.clone(), label: label.clone(), tally: EntityTally.new(), keys: Set.new() })
+    at
+}
+
+/// The entity a task contributes to; models and coordinators come from its events and attempts.
+fn EntityBuckets.of_task(mut buckets: EntityBuckets, task: nf.store.TelemetryTaskRow, group_by: nf.contracts.TelemetryGroupBy) -> u64 {
+    match group_by {
+        .Strategy => {
+            let id = strategy_id(task.strategy)
+            buckets.place(id, if task.strategy is .None { "(no strategy)" } else { id })
+        }
+        .Task => buckets.place(task.key, "${task.key} · ${task.title}"),
+        _ => {
+            let id = task.profile.clone() ?? NO_PROFILE
+            buckets.place(id, id)
+        }
+    }
+}
+
+/// The view grouped by `group_by`: its rows, with the parts every grouping shares.
+pub fn TelemetryGroupings.view(groupings: TelemetryGroupings, group_by: nf.contracts.TelemetryGroupBy) -> nf.contracts.TelemetryView {
+    let index = groupings.index
+    let buckets = EntityBuckets.new()
+    let by_event = group_by is .Model || group_by is .Coordinator
+    let bucket_of: Vec<u64> = []
+    if !by_event {
+        for at in 0..groupings.inputs.tasks.len() {
+            let place = buckets.of_task(groupings.inputs.tasks[at], group_by)
+            let _ = buckets.list[place].keys.insert(index.task_keys[at])
+        }
+        for at in index.task_of { bucket_of.push(buckets.of_task(groupings.inputs.tasks[at], group_by)) }
+    }
+    if group_by is .Coordinator {
+        let key_of_task: Map<str, u64> = Map.new()
+        for at in 0..groupings.inputs.tasks.len() { key_of_task.insert(groupings.inputs.tasks[at].id.clone(), index.task_keys[at]) }
+        for attempt in groupings.inputs.attempts {
+            let key = key_of_task.lookup(attempt.task_id) ?? continue
+            let id = attempt.coordinator_model.clone() ?? NO_COORDINATOR
+            let place = buckets.place(id, id)
+            let _ = buckets.list[place].keys.insert(key)
+        }
+    }
+    for at in 0..groupings.inputs.events.len() {
+        if index.coordination[at] { continue }
+        let .Some(key) = index.event_keys[at] else { continue }
+        let place: u64 = 0
+        if by_event {
+            let id = if group_by is .Model { groupings.inputs.events[at].model.clone() ?? NO_MODEL } else { groupings.inputs.events[at].attempt_coordinator_model.clone() ?? NO_COORDINATOR }
+            place = buckets.place(id, id)
+            let _ = buckets.list[place].keys.insert(key)
+        } else {
+            place = bucket_of[key]
+        }
+        let accepted = groupings.inputs.tasks[index.task_of[key]].status.value is .Done
+        buckets.list[place].tally.add(groupings.inputs.events[at], .Some(key), accepted)
+    }
+    let colors = nf.domain.color_indexes([bucket.id.clone() for bucket in buckets.list])
+    let rows = [groupings.row(bucket, group_by, colors.lookup(bucket.id)) for bucket in buckets.list]
+    if groupings.coordination is .Some(row) { rows.push(row.clone()) }
+    rows.sort_by { a, b => compare_rows(a, b) }
+    nf.contracts.TelemetryView {
+        range: groupings.range.clone(),
+        groupBy: group_by,
+        rows,
+        totals: groupings.totals.clone(),
+        unpriced: groupings.unpriced,
+        cache: groupings.cache.clone(),
+        daily: groupings.daily.clone(),
+        price_sources: groupings.price_sources.clone(),
+    }
+}
+
+fn TelemetryGroupings.row(groupings: TelemetryGroupings, bucket: EntityBucket, group_by: nf.contracts.TelemetryGroupBy, color: Option<i64>) -> nf.contracts.TelemetryRow {
+    let count = TaskCount {}
+    let spawns: i64 = 0
+    for key in bucket.keys.items() {
+        count.add(groupings.inputs.tasks[groupings.index.task_of[key]])
+        spawns += groupings.index.spawns[key]
+    }
+    if group_by is .Strategy { spawns = groupings.inputs.spawns_by_strategy.lookup(bucket.id) ?? 0 }
+    if group_by is .Model { spawns = groupings.inputs.spawns_by_model.lookup(bucket.id) ?? 0 }
+    let metrics = bucket.tally.metrics(count, spawns)
+    let share = nf.contracts.TelemetryShare {
+        cost: share_of(metrics.costToAcceptance.cost.value, groupings.totals.metrics.costToAcceptance.cost.value),
+        tokens: share_of(metrics.tokens.value, groupings.totals.metrics.tokens.value),
+    }
+    nf.contracts.TelemetryRow {
+        entity: nf.contracts.TelemetryEntity { id: bucket.id.clone(), label: bucket.label.clone(), kind: entity_kind(group_by), color },
+        metrics,
+        share,
+    }
+}
+
+priv fn entity_kind(group_by: nf.contracts.TelemetryGroupBy) -> nf.contracts.TelemetryEntityKind {
+    match group_by {
+        .Strategy => .Strategy,
+        .Model => .Model,
+        .Profile => .Profile,
+        .Task => .Task,
+        .Coordinator => .Coordinator,
+    }
+}
+
+/// One project's telemetry, or every project's, from the same events and cost rules as `nf stats`.
+pub fn telemetry_view(project_id: Option<str>, group_by: nf.contracts.TelemetryGroupBy, at: str, prices: Option<nf.sources.PriceBook>) -> nf.contracts.TelemetryView needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let inputs = telemetry_inputs(project_id, [group_by])?
+    telemetry_groupings(move inputs, at, prices).view(group_by)
+}
+
+/// Named strategies in their canonical order (the tasks without one after them), the coordinator
+/// last; the other groupings by cost, dearest first, because that is the order a reader wants.
+priv fn compare_rows(a: nf.contracts.TelemetryRow, b: nf.contracts.TelemetryRow) -> Ordering {
+    let rank = row_rank(a.entity).cmp(row_rank(b.entity))
+    if !(rank is .Equal) { return rank }
+    match (a.metrics.costToAcceptance.cost.value, b.metrics.costToAcceptance.cost.value) {
+        (.Some(first), .Some(second)) => {
+            if first > second { return .Less }
+            if first < second { return .Greater }
+        }
+        (.Some(_), .None) => return .Less,
+        (.None, .Some(_)) => return .Greater,
+        (.None, .None) => {}
+    }
+    nf.domain.compare_units(a.entity.label, b.entity.label)
+}
+
+priv fn row_rank(entity: nf.contracts.TelemetryEntity) -> u64 {
+    if entity.kind is .Coordination { return nf.contracts.texts<nf.contracts.Strategy>().len() + 1 }
+    if !(entity.kind is .Strategy) { return 0 }
+    let strategy: Option<nf.contracts.Strategy> = nf.contracts.parse(entity.id)
+    rank_of(strategy)
+}

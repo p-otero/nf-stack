@@ -1,0 +1,152 @@
+namespace nf.usage
+
+/// Cache reuse per attempt context transfer. A task can sit in several rows, as in
+/// `nf stats --by context`: what the task cost is reported under each context its attempts used.
+priv fn cache_contexts(inputs: TelemetryInputs, index: TelemetryIndex) -> Vec<nf.contracts.TelemetryCacheContext> {
+    let key_of_task: Map<str, u64> = Map.new()
+    for at in 0..inputs.tasks.len() { key_of_task.insert(inputs.tasks[at].id.clone(), index.task_keys[at]) }
+    let rows: Vec<nf.contracts.TelemetryCacheContext> = []
+    // New work first, then the two ways of continuing a thread, then compaction.
+    let modes: Vec<nf.contracts.ContextMode> = [.Fresh, .Reuse, .Fork, .Compact]
+    for mode in modes {
+        let attempts: i64 = 0
+        let repairs: i64 = 0
+        let used: Set<u64> = Set.new()
+        for attempt in inputs.attempts {
+            if attempt.context_mode.value != mode { continue }
+            attempts += 1
+            if attempt.repair_of is .Some(_) { repairs += 1 }
+            if key_of_task.lookup(attempt.task_id) is .Some(key) { let _ = used.insert(key) }
+        }
+        let events: i64 = 0
+        let tokens = TokenTally {}
+        let accepted = AcceptedTally.new()
+        for at in 0..inputs.events.len() {
+            let .Some(key) = index.event_keys[at] else { continue }
+            let .Some(word) = inputs.events[at].context_mode else { continue }
+            if word.value != mode { continue }
+            events += 1
+            tokens.add(inputs.events[at])
+            if index.done[key] { accepted.add(inputs.events[at], .Some(key)) }
+        }
+        if attempts == 0 && events == 0 { continue }
+        let count = TaskCount {}
+        for at in 0..inputs.tasks.len() { if used.contains(index.task_keys[at]) { count.add(inputs.tasks[at]) } }
+        let cost = accepted.figures()
+        rows.push(nf.contracts.TelemetryCacheContext {
+            mode,
+            tasks: count.tasks,
+            n: count.verdicts,
+            firstPass: count.first_pass(),
+            costPerAcceptedTask: per_accepted(cost.cost, count.done),
+            costToAcceptance: cost,
+            tokens: measured(tokens.all),
+            cacheRead: measured(tokens.cached),
+            cacheShare: tokens.cache_share(),
+            attempts: nf.contracts.TelemetryContextAttempts { newWork: attempts - repairs, repair: repairs },
+        })
+    }
+    rows
+}
+
+struct ModelCache {
+    priv id: str,
+    priv tokens: TokenTally = TokenTally {},
+    priv savings: CacheSavings = CacheSavings {},
+}
+
+/// The cache of the tasks' events, by model and in all.
+struct CacheTally {
+    priv models: Vec<ModelCache>,
+    priv places: Map<str, u64>,
+    priv tokens: TokenTally = TokenTally {},
+    priv savings: CacheSavings = CacheSavings {},
+}
+
+fn CacheTally.new() -> CacheTally { CacheTally { models: [], places: Map.new() } }
+
+fn CacheTally.add(mut tally: CacheTally, row: nf.store.StatsEventRow, rates: Option<CacheRates>) {
+    let id = row.model.clone() ?? NO_MODEL
+    let place: u64 = 0
+    if tally.places.lookup(id) is .Some(at) {
+        place = at
+    } else {
+        place = tally.models.len()
+        tally.places.insert(id.clone(), place)
+        tally.models.push(ModelCache { id })
+    }
+    tally.models[place].tokens.add(row)
+    tally.models[place].savings.add(row, rates)
+    tally.tokens.add(row)
+    tally.savings.add(row, rates)
+}
+
+/// One row per model, dearest cached input first; models without a cache read stay at the end.
+fn CacheTally.rows(tally: CacheTally) -> Vec<nf.contracts.TelemetryCacheModel> {
+    let rows = [nf.contracts.TelemetryCacheModel {
+        id: model.id.clone(),
+        tokens: measured(model.tokens.all),
+        cacheRead: measured(model.tokens.cached),
+        cacheShare: model.tokens.cache_share(),
+        unpriced: model.savings.unpriced_events,
+    } for model in tally.models]
+    rows.sort_by { a, b =>
+        let first = a.cacheRead.value ?? -1.0
+        let second = b.cacheRead.value ?? -1.0
+        if first > second { Ordering.Less } else if first < second { Ordering.Greater } else { nf.domain.compare_units(a.id, b.id) }
+    }
+    rows
+}
+
+fn CacheTally.totals(tally: CacheTally) -> nf.contracts.TelemetryCacheTotals {
+    nf.contracts.TelemetryCacheTotals {
+        tokens: measured(tally.tokens.all),
+        cacheRead: measured(tally.tokens.cached),
+        cacheShare: tally.tokens.cache_share(),
+        savings: tally.savings.quantity(),
+        unpriced: if tally.savings.unpriced_tokens == 0 { .None } else { .Some(tally.savings.unpriced_tokens) },
+    }
+}
+
+struct DayCosts {
+    priv date: str,
+    priv workers: CostTally = CostTally {},
+    priv coordination: CostTally = CostTally {},
+}
+
+/// Cost per UTC day, the tasks' work and the coordinator threads' own turns apart.
+struct DailyTally {
+    priv days: Vec<DayCosts>,
+    priv places: Map<str, u64>,
+}
+
+fn DailyTally.new() -> DailyTally { DailyTally { days: [], places: Map.new() } }
+
+fn DailyTally.place(mut tally: DailyTally, ts: str) -> u64 {
+    let date = nf.domain.utf16_slice(ts, 0, 10)
+    if tally.places.lookup(date) is .Some(at) { return at }
+    let at = tally.days.len()
+    tally.places.insert(date.clone(), at)
+    tally.days.push(DayCosts { date })
+    at
+}
+
+fn DailyTally.add_work(mut tally: DailyTally, row: nf.store.StatsEventRow) {
+    let at = tally.place(row.ts)
+    tally.days[at].workers.add(row.cost_usd, row.cost_quality.value)
+}
+
+fn DailyTally.add_coordination(mut tally: DailyTally, row: nf.store.StatsEventRow) {
+    let at = tally.place(row.ts)
+    tally.days[at].coordination.add(row.cost_usd, row.cost_quality.value)
+}
+
+fn DailyTally.rows(tally: DailyTally) -> Vec<nf.contracts.TelemetryDay> {
+    let rows = [nf.contracts.TelemetryDay {
+        date: day.date.clone(),
+        workers: cost_quantity(day.workers),
+        coordination: cost_quantity(day.coordination),
+    } for day in tally.days]
+    rows.sort_by { a, b => nf.domain.compare_units(a.date, b.date) }
+    rows
+}

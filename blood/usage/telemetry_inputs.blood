@@ -1,0 +1,64 @@
+namespace nf.usage
+
+/// What every grouping of one scope's telemetry is computed from, read once.
+pub struct TelemetryInputs {
+    pub scoped: bool,
+    pub coordinator_threads: Vec<str>,
+    pub tasks: Vec<nf.store.TelemetryTaskRow>,
+    pub attempts: Vec<nf.store.ScopeAttemptRow>,
+    pub events: Vec<nf.store.StatsEventRow>,
+    pub spawns_by_attempt: Map<str, i64>,
+    /// By the id its telemetry row has, `none` for the tasks without a strategy.
+    pub spawns_by_strategy: Map<str, i64>,
+    pub spawns_by_model: Map<str, i64>,
+    pub coordinator_spawns: i64,
+}
+
+/// The rows of one project, or of every project, for the groupings that will be computed.
+pub fn telemetry_inputs(project_id: Option<str>, group_bys: Vec<nf.contracts.TelemetryGroupBy>) -> TelemetryInputs needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let project: Option<nf.contracts.ProjectRef> = .None
+    if project_id is .Some(id) {
+        let found = nf.store.get_project(id)?
+        project = .Some(nf.contracts.ProjectRef { id: found.id.clone(), name: found.name.clone() })
+    }
+    let scope = scope_of(project)
+    let threads = coordinators_of(project)?
+    let events_of = if project is .Some(it) {
+        nf.store.StatsScope.Project { id: it.id.clone(), coordinator_threads: threads.clone() }
+    } else {
+        nf.store.StatsScope.All
+    }
+    let by_strategy: Map<str, i64> = Map.new()
+    if group_bys.contains(.Strategy) {
+        for row in nf.store.select_spawn_counts_by_strategy(scope)? { by_strategy.insert(strategy_id(row.strategy), row.n) }
+    }
+    let by_model: Map<str, i64> = Map.new()
+    if group_bys.contains(.Model) {
+        by_model = if project is .Some(it) {
+            nf.store.select_spawn_counts_by_model(.Project { id: it.id.clone(), coordinator_threads: threads.clone() })?
+        } else {
+            nf.store.select_spawn_counts_by_model(.All)?
+        }
+    }
+    TelemetryInputs {
+        scoped: project is .Some(_),
+        tasks: nf.store.select_telemetry_tasks(scope)?,
+        attempts: nf.store.select_scope_attempts(scope)?,
+        events: nf.store.select_stats_events(events_of)?,
+        spawns_by_attempt: nf.store.select_spawn_counts_by_attempt(scope)?,
+        spawns_by_strategy: by_strategy,
+        spawns_by_model: by_model,
+        coordinator_spawns: nf.store.select_coordinator_spawn_count(threads)?,
+        coordinator_threads: threads,
+    }
+}
+
+priv fn strategy_id(strategy: Option<nf.store.Word<nf.contracts.Strategy>>) -> str {
+    if strategy is .Some(word) { nf.contracts.Literal.text(word.value) } else { NO_STRATEGY }
+}
+
+/// Group ids for the tasks that have no value for the dimension.
+priv const NO_STRATEGY: str = "none"
+priv const NO_PROFILE: str = "(no profile)"
+priv const NO_MODEL: str = "(unknown)"
+priv const NO_COORDINATOR: str = "(unknown)"
