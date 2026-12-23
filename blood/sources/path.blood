@@ -63,3 +63,21 @@ priv fn relative_path(from: str, to: str) -> str needs { std.sys.Fs } {
 priv fn same_name(a: str, b: str) -> bool {
     if on_windows() { nf.domain.js_lower(a) == nf.domain.js_lower(b) } else { a == b }
 }
+
+priv fn last_separator(path: str) -> Option<u64> {
+    let raw: [u8] = path
+    let at = raw.len
+    while at > 0 {
+        at -= 1
+        if raw[at] == '/' || (raw[at] == '\\' && on_windows()) { return .Some(at) }
+    }
+    .None
+}
+
+/// `path.dirname(p)` in Node for a file with a folder.
+priv fn parent_folder(path: str) -> str { path[..last_separator(path) ?? 0].clone() }
+
+/// `path.basename(p)` in Node for a path without a final separator.
+priv fn file_name(path: str) -> str {
+    if last_separator(path) is .Some(at) { path[at + 1..].clone() } else { path.clone() }
+}

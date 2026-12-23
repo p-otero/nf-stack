@@ -1,0 +1,115 @@
+namespace nf.sources
+
+priv const OUTPUT_LIMIT: u64 = 1_048_576
+
+/// How `nf` is started, with the environment it runs in.
+pub struct SetupOptions {
+    pub command: str,
+    pub args: Vec<str>,
+    pub home: str,
+    pub cwd: str,
+    pub env: Vec<str>,
+}
+
+@derive(Eq, Show)
+pub enum ProjectRegistration {
+    Registered(str),
+    Unregistered,
+}
+
+@derive(Eq, Show)
+pub enum PolicyAvailability {
+    Ok(str),
+    Missing,
+    Stale(str),
+}
+
+@derive(Eq, Show)
+pub struct Tools {
+    pub git: str,
+    /// None when `gh` is absent: only the board's pull request state needs it.
+    pub gh: Option<str>,
+}
+
+priv struct Captured {
+    priv status: Option<i64>,
+    priv stdout: str,
+    priv stderr: str,
+}
+
+priv fn captured(command: std.sys.Command) -> Option<Captured> needs { std.sys.Process } {
+    let run: Option<std.sys.BytesOutput> = try std.sys.run_bytes(command, OUTPUT_LIMIT)
+    let .Some(done) = run else { return .None }
+    .Some(Captured {
+        status: match done.status { .Code { code } => .Some(code.to_i64()), _ => .None },
+        stdout: std.text.from_utf8_lossy(done.stdout.view_of()),
+        stderr: std.text.from_utf8_lossy(done.stderr.view_of()),
+    })
+}
+
+priv fn capture(options: SetupOptions, args: Vec<str>) -> Captured needs { std.sys.Process } {
+    let command = std.sys.command(options.command)
+    for arg in options.args { command.args.push(arg.clone()) }
+    for arg in args { command.args.push(arg.clone()) }
+    command.cwd = options.cwd.clone()
+    command.env = .Some(options.env.clone())
+    captured(command) ?? Captured { status: .None, stdout: "", stderr: "" }
+}
+
+priv fn detail(run: Captured) -> str {
+    let text = nf.domain.js_trim("${run.stdout}${run.stderr}")
+    if text.len() > 0 { return text }
+    if run.status is .Some(code) { "exit code $code" } else { "exit code null" }
+}
+
+/// `git version 2.43.0` is `2.43.0`.
+priv fn version_text(output: str) -> str {
+    let line = text_at(std.text.split(nf.domain.js_trim(output), "\n"), 0)
+    let at = line.find(" version ") ?? return nf.domain.js_trim(line)
+    if at == 0 || line[..at].contains(" ") { return nf.domain.js_trim(line) }
+    nf.domain.js_trim(line[at + 9..])
+}
+
+/// None when the tool does not answer.
+priv fn tool_version(tool: str) -> Option<str> needs { std.sys.Process } {
+    let command = std.sys.command(tool)
+    command.args.push("--version")
+    let .Some(run) = captured(command) else { return .None }
+    if run.status == .Some(0i64) { .Some(version_text(run.stdout)) } else { .None }
+}
+
+/// git and optionally gh: what nf needs on the machine.
+pub fn check_tools() -> Tools needs { std.sys.Process } fails { Failed } {
+    let .Some(git) = tool_version("git") else { fail Failed { message: "git is required; install it from https://git-scm.com and open a new terminal" } }
+    Tools { git, gh: tool_version("gh") }
+}
+
+/// The version of the installed nf.
+pub fn check_version(options: SetupOptions) -> str needs { std.sys.Process } fails { Failed } {
+    let run = capture(options, ["--version"])
+    if run.status != .Some(0i64) { fail Failed { message: "nf --version failed: ${detail(run)}" } }
+    let text = nf.domain.js_trim(run.stdout)
+    if text.starts_with("nf ") { text[3..].clone() } else { text }
+}
+
+/// Whether the current folder belongs to a registered project.
+pub fn check_status(options: SetupOptions) -> ProjectRegistration needs { std.sys.Process } fails { Failed } {
+    let run = capture(options, ["status", "--json"])
+    if run.status != .Some(0i64) {
+        let said = "${run.stdout}${run.stderr}"
+        if said.contains("is not registered") || said.contains("not inside a registered Git project") { return .Unregistered }
+        fail Failed { message: "nf status failed: ${detail(run)}" }
+    }
+    if nf.domain.parse_json_object(.Some(run.stdout.clone())) is .Some(summary) && nf.domain.object_field(summary, "project") is .Some(project) {
+        if nf.domain.text_field(project, "name") is .Some(name) && nf.domain.text_field(project, "prefix") is .Some(prefix) { return .Registered("$name [$prefix]") }
+    }
+    fail Failed { message: "nf status --json printed no JSON: ${nf.domain.js_trim(run.stdout)}" }
+}
+
+pub fn check_policy(options: SetupOptions) -> PolicyAvailability needs { std.sys.Fs, std.sys.Process } fails { Failed } {
+    if !path_exists(child(options.home, "policy.yaml")) { return .Missing }
+    let run = capture(options, ["policy", "status"])
+    if run.status == .Some(0i64) { return .Ok(nf.domain.js_trim(run.stdout)) }
+    if run.status == .Some(3i64) { return .Stale(nf.domain.js_trim(run.stdout)) }
+    fail Failed { message: "nf policy status failed: ${detail(run)}" }
+}

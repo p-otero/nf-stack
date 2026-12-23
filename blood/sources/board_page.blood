@@ -1,0 +1,26 @@
+namespace nf.sources
+
+/// What the prebuilt page holds where nf puts its data.
+pub const BOARD_DATA_MARKER: str = "<!-- nf-board-data -->"
+
+/// `<` is escaped so that a task title cannot close the script element.
+priv fn data_script(id: str, json: str) -> str { "<script type=\"application/json\" id=\"$id\">${json.replace("<", "\\u003c")}</script>" }
+
+priv fn embedded(template: str, script: str) -> str {
+    let at = template.find(BOARD_DATA_MARKER) ?? return template.clone()
+    "${template[..at]}$script${template[at + BOARD_DATA_MARKER.len()..]}"
+}
+
+/// The page on its own, with its data inside.
+pub fn render_board_snapshot<T: std.Json>(template: str, payload: T) -> str { embedded(template, data_script("board-data", nf.contracts.encode(payload))) }
+
+/// The live page: the same one, pointed at the API `nf serve` answers on.
+pub fn render_board_source<T: std.Json>(template: str, source: T) -> str { embedded(template, data_script("board-source", nf.contracts.encode(source))) }
+
+/// The page an install carries. There is nothing to build it from there, so a missing page or another
+/// file in its place means a broken install.
+pub fn shipped_board_page(path: str) -> str needs { std.sys.Fs } fails { nf.contracts.NfError } {
+    let page = try { read_file(path)? } catch { _ => fail nf_error("board_not_built", "$path cannot be read; reinstall @p.otero/nf-stack") }
+    if !page.contains(BOARD_DATA_MARKER) { fail nf_error("board_not_built", "$path is not an NF Board page; reinstall @p.otero/nf-stack") }
+    page
+}

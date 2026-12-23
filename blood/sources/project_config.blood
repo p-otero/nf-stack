@@ -1,0 +1,150 @@
+namespace nf.sources
+
+/// One configured environment, in the order the file lists it.
+@derive(std.Json, Eq, Show)
+pub struct ProjectStageSpec {
+    pub id: str,
+    pub label: str,
+    pub tone: Option<str>,
+    pub branch: Option<str>,
+    pub tag: Option<str>,
+}
+
+@derive(Eq, Show)
+pub struct ResolvedProjectConfig {
+    pub t3_deep_links: bool,
+    pub default_branch: Option<str>,
+    /// Empty: the default `branch`, `pr`, `merged` progression.
+    pub stages: Vec<ProjectStageSpec>,
+    /// The themes a `ui` task captures, in the order the evidence is asked for.
+    pub themes: Vec<nf.contracts.AttachmentTheme>,
+    /// Who accepts a `ui` task's change; none without `ui.review`, which always needs the user.
+    pub ui_review: Option<nf.domain.UiReviewPolicy>,
+}
+
+pub fn default_project_config() -> ResolvedProjectConfig {
+    ResolvedProjectConfig { t3_deep_links: true, default_branch: .None, stages: [], themes: [.Light, .Dark], ui_review: .None }
+}
+
+/// `$NF_HOME/projects/<prefix>.yaml`, beside the store; untracked by the project.
+pub fn project_config_file(home: str, prefix: str) -> str { child(child(home, "projects"), "$prefix.yaml") }
+
+priv fn invalid_project(source: str, issues: Vec<str>) -> nf.contracts.NfError { invalid_file("invalid_project_config", "project config $source", issues) }
+
+priv fn is_stage_id(id: str) -> bool {
+    let raw: [u8] = id
+    if raw.len == 0 || raw.len > 32 || raw[0] < 'a' || raw[0] > 'z' { return false }
+    for c in raw {
+        if !((c >= 'a' && c <= 'z') || std.text.is_ascii_digit(c) || c == '_' || c == '-') { return false }
+    }
+    true
+}
+
+priv fn stage_issues(id: str, stage: nf.contracts.ProjectStage) -> Vec<str> {
+    let issues: Vec<str> = []
+    let path = "stages.$id"
+    if !is_stage_id(id) {
+        issues.push("$path: stage ids are lowercase letters, digits, '-' and '_'")
+    } else if id == "branch" || id == "pr" || id == "merged" || id == "none" {
+        issues.push("$path: '$id' is a built-in stage")
+    }
+    if nf.domain.opt_text(stage.branch).is_some() == nf.domain.opt_text(stage.tag).is_some() { issues.push("$path: set exactly one of branch and tag") }
+    if stage.label.is_some() && nf.domain.opt_text(stage.label) is .None { issues.push("$path.label: must not be empty") }
+    issues
+}
+
+priv fn selector_issues(stages: Map<str, nf.contracts.ProjectStage>) -> Vec<str> {
+    let issues: Vec<str> = []
+    let seen: Map<str, str> = Map.new()
+    for (id, stage) in stages.entries() {
+        let selectors: Vec<str> = []
+        if nf.domain.opt_text(stage.branch) is .Some(branch) { selectors.push("branch $branch") }
+        if nf.domain.opt_text(stage.tag) is .Some(tag) { selectors.push("tag $tag") }
+        for selector in selectors {
+            if seen.lookup(selector) is .Some(first) {
+                issues.push("stages.$id: $selector is already used by stages.$first")
+            } else {
+                seen.insert(selector.clone(), id.clone())
+            }
+        }
+    }
+    issues
+}
+
+/// The keys of `ui.review` come from the file as written: the schema silently drops them.
+priv fn review_issues(review: nf.contracts.UiReview, document: std.json.Value) -> Vec<str> {
+    let written: Option<std.json.Value> = .None
+    if nf.domain.object_field(document, "ui") is .Some(ui) { written = nf.domain.object_field(ui, "review") }
+    let issues = unknown_keys(written, nf.contracts.ui_review_keys(), "ui.review.")
+    if review.paths is .Some(paths) {
+        if paths.len() == 0 { issues.push("ui.review.paths: list at least one path glob") }
+        for pattern in paths {
+            if pattern == "" || pattern == "!" { issues.push("ui.review.paths: a path glob must not be empty") }
+        }
+    }
+    if (review.maxChangedLines ?? 0) < 0 { issues.push("ui.review.maxChangedLines: must not be negative") }
+    if (review.maxChangedFiles ?? 0) < 0 { issues.push("ui.review.maxChangedFiles: must not be negative") }
+    issues
+}
+
+/// Rules the shape cannot express.
+priv fn project_issues(document: std.json.Value, config: nf.contracts.ProjectConfig) -> Vec<str> {
+    let issues = unknown_keys(.Some(document.clone()), nf.contracts.project_config_keys(), "")
+    if config.defaultBranch.is_some() && nf.domain.opt_text(config.defaultBranch) is .None { issues.push("defaultBranch: must not be empty") }
+    if config.ui is .Some(ui) {
+        if ui.themes is .Some(themes) {
+            if themes.len() == 0 { issues.push("ui.themes: list at least one theme") }
+            let distinct: Set<str> = Set.new()
+            for theme in themes { let _ = distinct.insert(theme.text()) }
+            if distinct.len() != themes.len() { issues.push("ui.themes: duplicate theme") }
+        }
+        if ui.review is .Some(review) { add_lines(mut issues, review_issues(review, document)) }
+    }
+    if config.stages is .Some(stages) {
+        for (id, stage) in stages.entries() { add_lines(mut issues, stage_issues(id, stage)) }
+        add_lines(mut issues, selector_issues(stages))
+    }
+    issues
+}
+
+priv fn resolved_project(config: nf.contracts.ProjectConfig) -> ResolvedProjectConfig {
+    let out = default_project_config()
+    out.t3_deep_links = config.t3DeepLinks ?? true
+    out.default_branch = nf.domain.opt_text(config.defaultBranch)
+    if config.stages is .Some(stages) {
+        for (id, stage) in stages.entries() {
+            out.stages.push(ProjectStageSpec {
+                id: id.clone(),
+                label: nf.domain.opt_text(stage.label) ?? id.clone(),
+                tone: nf.domain.opt_text(stage.tone),
+                branch: nf.domain.opt_text(stage.branch),
+                tag: nf.domain.opt_text(stage.tag),
+            })
+        }
+    }
+    if config.ui is .Some(ui) {
+        if ui.themes is .Some(themes) { out.themes = themes.clone() }
+        if ui.review.is_some() { out.ui_review = .Some(nf.domain.ui_review_policy(ui.review)) }
+    }
+    out
+}
+
+/// Parse and validate the project config; every problem is a `path: message` line.
+pub fn parse_project_config(text: str, source: str) -> ResolvedProjectConfig fails { nf.contracts.NfError } {
+    let read = try { parse_yaml(text)? } catch { e => fail invalid_project(source, ["yaml: ${e.reason}"]) }
+    let document = if read.is_null() { std.json.object().finish() } else { read }
+    let config: nf.contracts.ProjectConfig = try { nf.contracts.decode_value(nf.contracts.ProjectConfig.shape(), document)? } catch {
+        e => fail invalid_project(source, [e.line("")])
+    }
+    let issues = project_issues(document, config)
+    if issues.len() > 0 { fail invalid_project(source, issues) }
+    resolved_project(config)
+}
+
+/// The project's config file, or the defaults when it does not exist.
+pub fn load_project_config(home: str, prefix: str) -> ResolvedProjectConfig needs { std.sys.Fs } fails { nf.contracts.NfError } {
+    let file = project_config_file(home, prefix)
+    if !path_exists(file) { return default_project_config() }
+    let text = try { read_file(file)? } catch { e => fail invalid_project(file, ["cannot be read: ${read_failure(e, file)}"]) }
+    parse_project_config(text, file)?
+}

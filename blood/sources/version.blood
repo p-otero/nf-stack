@@ -7,25 +7,19 @@ pub struct Version {
     pub patch: i64,
 }
 
-priv fn digits_from(text: str, from: u64) -> u64 {
-    let to = from
-    while to < text.len() && std.text.is_ascii_digit(text.byte(to)) { to += 1 }
-    to
-}
-
 /// The numbers of `>=24.13` or `24.13.0`; zeros when the text has none.
 pub fn parse_version(text: str) -> Version {
     let at: u64 = 0
     while at < text.len() {
-        let major = digits_from(text, at)
+        let major = digits_end(text, at)
         if major == at {
             at += 1
             continue
         }
         if major < text.len() && text.byte(major) == '.' {
-            let minor = digits_from(text, major + 1)
+            let minor = digits_end(text, major + 1)
             if minor > major + 1 {
-                let patch = if minor < text.len() && text.byte(minor) == '.' { digits_from(text, minor + 1) } else { minor }
+                let patch = if minor < text.len() && text.byte(minor) == '.' { digits_end(text, minor + 1) } else { minor }
                 return Version {
                     major: leading_int(text[at..major]) ?? 0,
                     minor: leading_int(text[major + 1..minor]) ?? 0,

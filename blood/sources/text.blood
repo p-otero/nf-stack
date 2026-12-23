@@ -36,6 +36,71 @@ priv fn some_text(text: str) -> Option<str> { if text.len() > 0 { .Some(text.clo
 
 priv fn forward_slashes(path: str) -> str { path.replace("\\", "/") }
 
+/// A failure the TypeScript throws as a plain `Error`: it has a text and no code.
+@derive(Eq, Show)
+pub struct Failed {
+    pub message: str,
+}
+
+priv fn add_lines(mut into: Vec<str>, more: Vec<str>) {
+    for line in more { into.push(line.clone()) }
+}
+
 priv fn nf_error(code: str, message: str) -> nf.contracts.NfError {
     nf.contracts.NfError { code: code.clone(), message: message.clone() }
+}
+
+/// `Number(text)` in JavaScript, or none where it answers `NaN`.
+priv fn js_number(text: str) -> Option<f64> {
+    let raw = nf.domain.js_trim(text)
+    if raw.len() == 0 { return .Some(0.0) }
+    if raw.len() > 2 && raw.byte(0) == '0' {
+        let radix = radix_of(raw.byte(1))
+        if radix > 0.0 { return radix_number(raw[2..], radix) }
+    }
+    let sign = if raw.starts_with("-") { -1.0 } else { 1.0 }
+    let digits = if raw.starts_with("-") || raw.starts_with("+") { raw[1..].clone() } else { raw.clone() }
+    if digits == "Infinity" { return .Some(sign * std.f64.INFINITY) }
+    if !is_decimal(digits) { return .None }
+    let n = std.num.parse_f64(digits) ?? return .None
+    .Some(sign * n)
+}
+
+priv fn radix_of(c: u8) -> f64 {
+    if c == 'x' || c == 'X' { 16.0 } else if c == 'o' || c == 'O' { 8.0 } else if c == 'b' || c == 'B' { 2.0 } else { 0.0 }
+}
+
+priv fn radix_number(digits: str, radix: f64) -> Option<f64> {
+    let total = 0.0
+    let raw: [u8] = digits
+    for c in raw {
+        let .Some(digit) = std.enc.hex_nibble(c) else { return .None }
+        if digit.to_f64() >= radix { return .None }
+        total = total * radix + digit.to_f64()
+    }
+    .Some(total)
+}
+
+priv fn digits_end(text: str, from: u64) -> u64 {
+    let to = from
+    while to < text.len() && std.text.is_ascii_digit(text.byte(to)) { to += 1 }
+    to
+}
+
+priv fn is_decimal(text: str) -> bool {
+    let at = digits_end(text, 0)
+    let count = at
+    if at < text.len() && text.byte(at) == '.' {
+        let end = digits_end(text, at + 1)
+        count += end - at - 1
+        at = end
+    }
+    if count == 0 { return false }
+    if at < text.len() && (text.byte(at) == 'e' || text.byte(at) == 'E') {
+        let from = if at + 1 < text.len() && (text.byte(at + 1) == '-' || text.byte(at + 1) == '+') { at + 2 } else { at + 1 }
+        let end = digits_end(text, from)
+        if end == from { return false }
+        at = end
+    }
+    at == text.len()
 }

@@ -1,0 +1,18 @@
+namespace nf.sources_probe
+
+priv fn answer(name: str, a: Vec<str>) -> str needs { nf.sources.Git, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    if name == "git" { git_answer(a) } else { system_answer(a) }
+}
+
+/// Answers the questions of the file in the first argument, about what the second one names: one
+/// question per line, its words split by tabs.
+fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let file = std.sys.Env.arg(0) ?? ""
+    let name = std.sys.Env.arg(1) ?? ""
+    let env = nf.sources.read_only_env()
+    provide { nf.sources.Git.Installed(env), std.tasks.PoolTasks } {
+        for line in std.text.split(std.sys.Fs.read_text(file)?, "\n") {
+            if line.len() > 0 { std.sys.Stdio.write_out("${answer(name, std.text.split(line, "\t"))}\n")? }
+        }
+    }
+}

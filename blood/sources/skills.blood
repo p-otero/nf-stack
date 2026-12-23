@@ -1,0 +1,157 @@
+namespace nf.sources
+
+@derive(std.Json, Eq, Copy, Show)
+pub enum LinkAction {
+    @std.Json(rename: "created") Created,
+    @std.Json(rename: "linked") Linked,
+    @std.Json(rename: "replaced") Replaced,
+    @std.Json(rename: "skipped") Skipped,
+    @std.Json(rename: "would-create") WouldCreate,
+    @std.Json(rename: "would-replace") WouldReplace,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct LinkResult {
+    pub name: str,
+    pub source: str,
+    pub target: str,
+    pub action: LinkAction,
+    @std.Json(omit_empty: true) pub note: Option<str> = .None,
+}
+
+pub struct LinkOptions {
+    /// The folder holding `.agents` and `.claude`, the user's home.
+    pub home: str,
+    /// The folder of nf's own skills.
+    pub skills_dir: str,
+    pub dry_run: bool = false,
+    pub force: bool = false,
+}
+
+/// The `nf-*` folders of `skills_dir` that hold a `SKILL.md`.
+pub fn list_skills(skills_dir: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let names: Vec<str> = []
+    for entry in std.sys.Fs.list(skills_dir)? {
+        if entry.kind is .Dir && entry.name.starts_with("nf-") && path_exists(child(child(skills_dir, entry.name), "SKILL.md")) { names.push(entry.name.clone()) }
+    }
+    nf.domain.sorted_units(names)
+}
+
+priv fn next_line(text: str, from: u64) -> u64 {
+    let raw: [u8] = text
+    let at = from
+    while at < raw.len && raw[at] != '\n' { at += 1 }
+    std.num.min(at + 1, raw.len)
+}
+
+priv fn closing_fence(text: str, body: u64) -> Option<u64> {
+    let at = body
+    while at < text.len() {
+        let rest = text[at..].clone()
+        if rest == "---" || rest.starts_with("---\n") || rest.starts_with("---\r") { return .Some(at) }
+        at = next_line(text, at)
+    }
+    .None
+}
+
+priv fn frontmatter_text(text: str) -> Option<str> {
+    let at: u64 = 0
+    while at < text.len() {
+        let rest = text[at..].clone()
+        if rest.starts_with("---\n") || rest.starts_with("---\r\n") {
+            let body = next_line(text, at)
+            if closing_fence(text, body) is .Some(end) { return .Some(text[body..end].clone()) }
+        }
+        at = next_line(text, at)
+    }
+    .None
+}
+
+/// The frontmatter of a `SKILL.md`; the failure names the skill.
+pub fn parse_skill_frontmatter(name: str, source: str) -> std.json.Value fails { Failed } {
+    let text = if source.starts_with("\u{feff}") { source[3..].clone() } else { source.clone() }
+    let .Some(front) = frontmatter_text(text) else { fail Failed { message: "$name: SKILL.md has no frontmatter" } }
+    let parsed = try { parse_yaml(front)? } catch { e => fail Failed { message: "$name: SKILL.md frontmatter does not parse: ${e.reason}" } }
+    if !parsed.is_object() { fail Failed { message: "$name: SKILL.md frontmatter is not a mapping" } }
+    parsed
+}
+
+priv fn real_or_none(path: str) -> Option<str> needs { std.sys.Fs } { if path_exists(path) { .Some(real_path(path)) } else { .None } }
+
+priv fn same_folder(a: Option<str>, b: Option<str>) -> bool {
+    let (.Some(left), .Some(right)) = (a.clone(), b.clone()) else { return false }
+    if on_windows() { nf.domain.js_lower(left) == nf.domain.js_lower(right) } else { left == right }
+}
+
+/// A junction on Windows, which needs no administrator, and a symbolic link elsewhere. Blood cannot
+/// create either on Windows, so `mklink` does; it reads both paths from its environment, where no
+/// character of theirs can end the command.
+priv fn link_folder(source: str, target: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Failed } {
+    if !on_windows() {
+        try { std.sys.Fs.symlink(source, target)? } catch { e => fail Failed { message: "$e" } }
+        return
+    }
+    let command = std.sys.command(std.sys.Env.var("ComSpec") ?? "cmd.exe")
+    for arg in ["/d", "/v:off", "/c", "mklink", "/J", "%NF LINK%", "%NF SOURCE%"] { command.args.push(arg.clone()) }
+    let env: Vec<str> = ["NF LINK=$target", "NF SOURCE=$source"]
+    for (name, value) in std.sys.Env.vars() { env.push("$name=$value") }
+    command.env = .Some(env)
+    let done = try { std.sys.run_bytes(command, 65_536)? } catch { e => fail Failed { message: "$e" } }
+    if !(done.status is .Code(0)) { fail Failed { message: "$target could not be linked to $source: ${nf.domain.js_trim(std.text.from_utf8_lossy(done.stderr.view_of()))}" } }
+}
+
+priv fn plan_link(options: LinkOptions, source: str, target: str) -> (LinkAction, Option<str>) needs { std.sys.Fs } {
+    let found: Option<std.sys.Stat> = try std.sys.Fs.lstat(target)
+    let .Some(stat) = found else { return (.Created, .None) }
+    if stat.kind is .Symlink {
+        let points = real_or_none(target)
+        if same_folder(points, real_or_none(source)) { return (.Linked, .Some("already linked")) }
+        let written: Option<str> = try std.sys.Fs.read_link(target)
+        let place = points ?? written ?? "unknown"
+        return if options.force { (.Replaced, .Some("was $place")) } else { (.Skipped, .Some("points elsewhere ($place); use --force")) }
+    }
+    if options.force { (.Replaced, .None) } else { (.Skipped, .Some("exists as a real folder; use --force to move it aside")) }
+}
+
+priv fn failed_io(e: std.sys.IoError) -> Failed { Failed { message: "$e" } }
+
+/// Links `~/.agents/skills/nf-*` and `~/.claude/skills/nf-*` to nf's skills. Running it again changes
+/// nothing. A target that is a real folder or points elsewhere is reported and skipped unless
+/// `force`, which moves a real folder aside and never deletes it.
+pub fn link_skills(options: LinkOptions) -> Vec<LinkResult> needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Failed } {
+    let names = try { list_skills(options.skills_dir)? } catch { e => fail failed_io(e) }
+    for name in names {
+        let file = child(child(options.skills_dir, name), "SKILL.md")
+        let text = try { read_file(file)? } catch { e => fail failed_io(e) }
+        let _ = parse_skill_frontmatter(name, text)?
+    }
+    let results: Vec<LinkResult> = []
+    for owner in [".agents", ".claude"] {
+        let folder = child(child(options.home, owner), "skills")
+        for name in names {
+            let source = child(options.skills_dir, name)
+            let target = child(folder, name)
+            let (action, note) = plan_link(options, source, target)
+            let moves_folder = action is .Replaced && note is .None
+            if options.dry_run {
+                if action is .Created { action = .WouldCreate }
+                if action is .Replaced { action = .WouldReplace }
+                if moves_folder { note = .Some("real folder moved aside") }
+            } else if action is .Created || action is .Replaced {
+                try {
+                    if moves_folder {
+                        let aside = "$target.bak-${nf.store.utc_stamp(std.sys.Clock.wall())}"
+                        std.sys.Fs.rename(target, aside)?
+                        note = .Some("previous folder kept at $aside")
+                    } else if action is .Replaced {
+                        std.sys.Fs.remove(target)?
+                    }
+                    std.sys.Fs.make_dir_all(folder)?
+                } catch { e => fail failed_io(e) }
+                link_folder(source, target)?
+            }
+            results.push(LinkResult { name: name.clone(), source, target, action, note })
+        }
+    }
+    results
+}

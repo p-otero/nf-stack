@@ -1,0 +1,45 @@
+namespace nf.sources
+
+/// The media type of an attachment file; none when the extension says nothing.
+pub fn artifact_mime_type(file: str) -> Option<str> {
+    let extension = nf.domain.attachment_extension(file)
+    for (known, mime) in [
+        (".png", "image/png"),
+        (".jpg", "image/jpeg"),
+        (".jpeg", "image/jpeg"),
+        (".webp", "image/webp"),
+        (".gif", "image/gif"),
+        (".webm", "video/webm"),
+        (".mp4", "video/mp4"),
+        (".mov", "video/quicktime"),
+        (".mkv", "video/x-matroska"),
+    ] {
+        if known == extension { return .Some(mime.clone()) }
+    }
+    .None
+}
+
+pub struct ArtifactSource {
+    pub bytes: Vec<u8>,
+    pub size: i64,
+    pub sha256: str,
+}
+
+priv fn megabytes(bytes: i64) -> str { nf.domain.to_fixed(bytes.to_f64() / 1_048_576.0, 1) }
+
+priv fn unreadable(file: str) -> nf.contracts.NfError { nf_error("artifact_unreadable", "$file cannot be read") }
+
+pub fn read_artifact_source(file: str) -> ArtifactSource needs { std.sys.Fs } fails { nf.contracts.NfError } {
+    let size = (try { std.sys.Fs.stat(file)? } catch { _ => fail unreadable(file) }).len.to_i64()
+    if size > nf.contracts.MAX_ATTACHMENT_BYTES {
+        fail nf_error("artifact_too_large", "$file is ${megabytes(size)} MB; attachments are capped at ${megabytes(nf.contracts.MAX_ATTACHMENT_BYTES)} MB")
+    }
+    let bytes = try { std.sys.Fs.read(file)? } catch { _ => fail unreadable(file) }
+    ArtifactSource { size: bytes.len().to_i64(), sha256: std.enc.hex_32(std.crypto.sha256(bytes.view_of())), bytes }
+}
+
+/// Writes the bytes unless the content-hashed target already exists: an artifact is never overwritten.
+pub fn write_artifact(target: str, move bytes: Vec<u8>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(parent_folder(target))?
+    if !path_exists(target) { std.sys.Fs.write(target, bytes)? }
+}

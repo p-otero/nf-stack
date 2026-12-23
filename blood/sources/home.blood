@@ -1,0 +1,29 @@
+namespace nf.sources
+
+priv fn child(dir: str, name: str) -> str { std.path.join_in(std.path.host_flavor(), dir, name) }
+
+priv fn set_or(name: str, fallback: Vec<str>) -> str needs { std.sys.Env } {
+    let given = std.sys.Env.var(name) ?? ""
+    if given.len() > 0 { return given }
+    let path = std.sys.home_dir() ?? ""
+    for part in fallback { path = child(path, part) }
+    std.path.normalize_in(std.path.host_flavor(), path)
+}
+
+/// `$NF_HOME`, default `~/.nf`.
+pub fn nf_home() -> str needs { std.sys.Env } { set_or("NF_HOME", [".nf"]) }
+
+/// `$NF_T3_STATE`, default `~/.t3/userdata/statev2.sqlite`; never written.
+pub fn t3_state_path() -> str needs { std.sys.Env } { set_or("NF_T3_STATE", [".t3", "userdata", "statev2.sqlite"]) }
+
+/// `$NF_PRICES`, default T3's cached LiteLLM rates; never written.
+pub fn prices_path() -> str needs { std.sys.Env } { set_or("NF_PRICES", [".t3", "userdata", "usage-model-rates.json"]) }
+
+/// `$NF_BACKUP_KEEP`; a value that is not a positive integer keeps the default rather than failing
+/// every command that opens the store.
+pub fn backup_keep() -> u64 needs { std.sys.Env } {
+    let .Some(given) = std.sys.Env.var("NF_BACKUP_KEEP") else { return nf.store.BACKUP_KEEP_DEFAULT }
+    let .Some(n) = js_number(given) else { return nf.store.BACKUP_KEEP_DEFAULT }
+    if n < 1.0 || n > 9007199254740991.0 || n.to_i64().to_f64() != n { return nf.store.BACKUP_KEEP_DEFAULT }
+    n.to_u64()
+}

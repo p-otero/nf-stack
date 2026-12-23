@@ -37,7 +37,7 @@ const run = (probe, args, env) =>
   });
 
 /** Asks the probe every question that matches `$ONLY` and compares each answer with the one from TypeScript. */
-export const compare = async (probe, name, asked, answer, env = {}) => {
+export const compare = async (probe, name, asked, answer, env = {}, normal = (text) => text, quiet = false) => {
   const only = new RegExp(process.env.ONLY ?? "");
   const questions = asked.filter((words) => only.test(words.join(" ")));
   const file = join(mkdtempSync(join(tmpdir(), "nf-ask-")), "questions.txt");
@@ -46,18 +46,18 @@ export const compare = async (probe, name, asked, answer, env = {}) => {
   running.catch(() => undefined);
   const started = performance.now();
   const expected = [];
-  for (const words of questions) expected.push(await answer(words));
+  for (const words of questions) expected.push(normal(await answer(words)));
   const ms = performance.now() - started;
   const got = await running;
   let equal = 0;
   for (const [at, words] of questions.entries()) {
-    const blood = got.lines[at] ?? "";
+    const blood = normal(got.lines[at] ?? "");
     // The source can move between both reads, so a difference counts only when it stays.
-    const same = expected[at] === blood || (await answer(words)) === blood;
+    const same = expected[at] === blood || normal(await answer(words)) === blood;
     if (same) equal += 1;
     else console.log(`DIFFERENT ${words.join(" ").slice(0, 300)}\n  ${firstDifference(expected[at] ?? "", blood)}`);
   }
   const size = expected.reduce((sum, text) => sum + text.length, 0);
-  console.log(`${name}: ${equal} of ${questions.length} equal, ${size} characters, ts ${Math.round(ms)} ms, blood ${Math.round(got.ms)} ms`);
+  if (!quiet) console.log(`${name}: ${equal} of ${questions.length} equal, ${size} characters, ts ${Math.round(ms)} ms, blood ${Math.round(got.ms)} ms`);
   return equal === questions.length;
 };

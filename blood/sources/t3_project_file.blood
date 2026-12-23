@@ -1,0 +1,127 @@
+namespace nf.sources
+
+/// T3 Code's checked-in project configuration, at the root of the checkout.
+pub const T3_PROJECT_FILE_NAME: str = "t3.json"
+pub const T3_PROJECT_FILE_SCHEMA_URL: str = "https://t3.codes/schema/t3.json"
+pub const BOARD_SCRIPT_NAME: str = "Board"
+
+/// T3 Code ignores the whole file when an icon is outside its own list.
+priv fn t3_project_file_shape() -> nf.contracts.Shape {
+    let icons: Vec<nf.contracts.Shape> = []
+    for icon in ["play", "test", "lint", "configure", "build", "debug"] { icons.push(.Literal(icon.clone())) }
+    let script = nf.contracts.Shape.Fields([
+        nf.contracts.required("name", .Text),
+        nf.contracts.required("command", .Text),
+        nf.contracts.optional("icon", .OneOf(icons)),
+        nf.contracts.optional("runOnWorktreeCreate", .Flag),
+        nf.contracts.optional("runOnSettle", .Flag),
+        nf.contracts.optional("stopOnSettle", .Flag),
+        nf.contracts.optional("async", .Flag),
+        nf.contracts.optional("previewUrl", .Text),
+        nf.contracts.optional("autoOpenPreview", .Flag),
+    ])
+    .Fields([
+        nf.contracts.optional("$$schema", .Text),
+        nf.contracts.optional("iconPath", .Text),
+        nf.contracts.optional("scripts", .List([script])),
+    ])
+}
+
+/// The `scripts[]` entry nf writes; the preview URL is the part T3 Code opens.
+@derive(std.Json, Eq, Show)
+pub struct BoardScript {
+    pub name: str,
+    pub command: str,
+    pub icon: str,
+    pub previewUrl: str,
+    pub autoOpenPreview: bool,
+    pub runOnWorktreeCreate: bool,
+}
+
+pub struct BoardScriptOptions {
+    /// The registered project's checkout root.
+    pub root: str,
+    /// What T3 Code runs, e.g. `nf serve`.
+    pub command: str,
+    /// The port the server listens on; the preview URL names it.
+    pub port: u16,
+    /// The project prefix the preview URL selects.
+    pub prefix: str,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct BoardScriptResult {
+    pub file: str,
+    /// The file did not exist and was created.
+    pub created: bool,
+    /// The file's text changed; an unchanged file is not rewritten.
+    pub changed: bool,
+    pub script: BoardScript,
+}
+
+priv fn invalid_t3_file(file: str, issue: str) -> nf.contracts.NfError { invalid_file("invalid_t3_project_file", file, [issue.clone()]) }
+
+priv fn parse_project_file(text: str, file: str) -> std.json.Value fails { nf.contracts.NfError } {
+    let .Some(document) = nf.contracts.parse_json(text) else { fail invalid_t3_file(file, "json: not valid JSON") }
+    if !document.is_object() { fail invalid_t3_file(file, "expected a JSON object") }
+    if t3_project_file_shape().check(document) is .Some(issue) { fail invalid_t3_file(file, issue.line("")) }
+    document
+}
+
+priv fn merged_scripts(document: std.json.Value, script: std.json.Value) -> std.json.Value {
+    let items: Vec<std.json.Value> = []
+    let replaced = false
+    if document.get_view("scripts") is .Some(current) && current.is_array() {
+        for i in 0..current.len() {
+            let .Some(entry) = current.at_view(i) else { break }
+            if !replaced && nf.domain.text_field(entry, "name") == .Some(BOARD_SCRIPT_NAME) {
+                items.push(script.clone())
+                replaced = true
+            } else {
+                items.push(entry.to_owned())
+            }
+        }
+    }
+    if !replaced { items.push(script.clone()) }
+    .List { items: items.items }
+}
+
+/// The document with the board's script in it. Only the parsed JSON is edited, so keys T3 Code adds
+/// later survive.
+priv fn with_board_script(document: std.json.Value, script: std.json.Value) -> std.json.Value {
+    let out = std.json.object()
+    if document.get_view("$$schema") is .None { out.push("$$schema", .Str { value: T3_PROJECT_FILE_SCHEMA_URL }) }
+    let scripts = merged_scripts(document, script)
+    for key in value_keys(document) {
+        if key == "scripts" { out.push(key, scripts) } else if document.get_view(key) is .Some(value) { out.push(key, value.to_owned()) }
+    }
+    if document.get_view("scripts") is .None { out.push("scripts", scripts) }
+    out.finish()
+}
+
+/// Merges the live board script into the project's `t3.json`, creating the file when missing.
+pub fn init_board_script(options: BoardScriptOptions) -> BoardScriptResult needs { std.sys.Fs } fails { nf.contracts.NfError } {
+    let file = child(options.root, T3_PROJECT_FILE_NAME)
+    let created = !path_exists(file)
+    let existing = ""
+    let document = std.json.object().finish()
+    if !created {
+        existing = try { read_file(file)? } catch { e => fail nf_error("t3_project_file_unreadable", "$file cannot be read: ${read_failure(e, file)}") }
+        document = parse_project_file(existing, file)?
+    }
+    let script = BoardScript {
+        name: BOARD_SCRIPT_NAME,
+        command: options.command.clone(),
+        icon: "play",
+        previewUrl: "http://localhost:${options.port}/?project=${options.prefix}",
+        autoOpenPreview: true,
+        runOnWorktreeCreate: false,
+    }
+    let entry = nf.contracts.parse_json(nf.contracts.encode(script)) ?? .Null
+    let text = "${nf.contracts.encode_pretty(with_board_script(document, entry))}\n"
+    let changed = created || text != existing
+    if changed {
+        try { write_file(file, text)? } catch { e => fail nf_error("t3_project_file_unwritable", "$file cannot be written: ${open_failure(e, file)}") }
+    }
+    BoardScriptResult { file, created, changed, script }
+}

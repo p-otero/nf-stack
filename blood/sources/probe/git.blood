@@ -69,14 +69,3 @@ priv fn git_answer(a: Vec<str>) -> str needs { nf.sources.Git, std.sys.Fs, std.t
     if ask == "root" { return nf.contracts.encode(nf.sources.workspace_root_of(a[1], [a[2].clone(), a[3].clone()])) }
     "unknown question"
 }
-
-/// Answers the questions of the file in the first argument: one per line, its words split by tabs.
-fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
-    let file = std.sys.Env.arg(0) ?? ""
-    let env = nf.sources.read_only_env()
-    provide { nf.sources.Git.Installed(env), std.tasks.PoolTasks } {
-        for line in std.text.split(std.sys.Fs.read_text(file)?, "\n") {
-            if line.len() > 0 { std.sys.Stdio.write_out("${git_answer(std.text.split(line, "\t"))}\n")? }
-        }
-    }
-}
