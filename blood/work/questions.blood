@@ -1,0 +1,267 @@
+namespace nf.work
+
+@derive(Eq, Show)
+pub struct AskOption {
+    pub label: str,
+    pub detail: Option<str> = .None,
+}
+
+pub struct AskQuestionInput {
+    pub project_id: str,
+    /// The T3 thread that asks; its answer goes there and nowhere else.
+    pub thread_id: str,
+    /// The T3 environment of that thread, when the caller knows it.
+    pub environment_id: Option<str> = .None,
+    pub title: str,
+    pub context: Option<str> = .None,
+    pub options: Vec<AskOption> = [],
+    /// The recommended option: its 1-based number or its label.
+    pub recommended: Option<str> = .None,
+    /// Why that option is recommended.
+    pub why: Option<str> = .None,
+    /// Task keys of the project the question blocks.
+    pub blocks: Vec<str> = [],
+    /// T3 Code's `statev2.sqlite`, read-only, for the asking thread's title.
+    pub t3_state: Option<str> = .None,
+}
+
+priv fn invalid(message: str) -> nf.contracts.NfError { nf_error("invalid_value", message) }
+
+priv fn options_of(options: Vec<AskOption>) -> Vec<nf.contracts.QuestionOption> fails { nf.contracts.NfError } {
+    let out: Vec<nf.contracts.QuestionOption> = []
+    for option in options {
+        let label = nf.domain.text("option label", .Some(option.label.clone()))?
+        for known in out {
+            if nf.domain.js_lower(known.label) == nf.domain.js_lower(label) { fail invalid("option '$label' is given twice") }
+        }
+        out.push(nf.contracts.QuestionOption { id: "o${out.len() + 1}", label, detail: nf.domain.opt_text(option.detail) })
+    }
+    out
+}
+
+/// The option of a 1-based number, when `value` is one.
+priv fn option_number(options: Vec<nf.contracts.QuestionOption>, value: str) -> Option<nf.contracts.QuestionOption> {
+    let raw: [u8] = value
+    let number: u64 = 0
+    for c in raw {
+        if c < '0' || c > '9' { return .None }
+        number = number * 10 + (c - '0').to_u64()
+        if number > options.len() { return .None }
+    }
+    if number == 0 { .None } else { .Some(options[number - 1].clone()) }
+}
+
+/// The id of the option that `value`, given with `flag`, names by its number, id or label.
+priv fn option_named(options: Vec<nf.contracts.QuestionOption>, flag: str, value: Option<str>) -> Option<str> fails { nf.contracts.NfError } {
+    let .Some(wanted) = value else { return .None }
+    if option_number(options, wanted) is .Some(option) { return .Some(option.id.clone()) }
+    for option in options {
+        if option.id == wanted || nf.domain.js_lower(option.label) == nf.domain.js_lower(wanted) { return .Some(option.id.clone()) }
+    }
+    fail invalid(if options.len() == 0 {
+        "$flag needs options to choose from"
+    } else {
+        "$flag '$wanted' is not one of the options (1-${options.len()} or a label)"
+    })
+}
+
+priv fn thread_title_of(t3_state: Option<str>, thread: str) -> Option<str> needs { T3State } {
+    let .Some(file) = t3_state else { return .None }
+    let read: Result<Map<str, nf.sources.T3ThreadTitle>, nf.contracts.NfError> = try nf.sources.read_thread_titles(file, [thread.clone()])
+    let .Ok(titles) = read else { return .None }
+    let .Some(found) = titles.lookup(thread) else { return .None }
+    found.title.clone()
+}
+
+/// Records a coordinator's question for the board, with the machine it was asked on.
+pub fn ask_question(input: AskQuestionInput) -> nf.contracts.Question needs { nf.store.Store, T3State } fails { nf.contracts.NfError } {
+    let thread = nf.domain.text("asking thread", .Some(input.thread_id.clone()))?
+    if !nf.domain.is_t3_thread_id(thread) { fail invalid("'$thread' is not a T3 thread id") }
+    let title = nf.domain.text("question title", .Some(input.title.clone()))?
+    let options = options_of(input.options)?
+    let recommended = option_named(options, "--recommend", nf.domain.opt_text(input.recommended))?
+    let why = nf.domain.opt_text(input.why)
+    if why is .Some(_) && recommended is .None { fail invalid("--why explains --recommend; give the recommended option too") }
+    let blocks: Vec<str> = []
+    for ref_text in input.blocks { blocks.push(nf.store.get_task(input.project_id, ref_text)?.id.clone()) }
+    nf.store.insert_question(nf.store.InsertQuestionInput {
+        project_id: input.project_id.clone(),
+        machine_id: nf.store.Records.machine(),
+        environment_id: nf.domain.opt_text(input.environment_id),
+        thread_title: thread_title_of(input.t3_state, thread),
+        thread_id: thread,
+        title,
+        context: nf.domain.opt_text(input.context),
+        options,
+        recommended,
+        recommendation_reason: why,
+        blocks,
+    })?
+}
+
+/// Who closes a question from a thread: that thread, and why it closes another's question.
+pub struct Closer {
+    pub actor: nf.contracts.ActorRole = .Coordinator,
+    /// The closing T3 thread, when the caller runs in one.
+    pub thread: Option<str> = .None,
+    /// Why this thread closes a question another thread asked.
+    pub force: Option<str> = .None,
+}
+
+/// A thread closes only its own questions; closing another's needs a reason, kept with the
+/// question. None means no override was needed.
+priv fn override_of(question: nf.contracts.Question, closer: Closer) -> Option<str> fails { nf.contracts.NfError } {
+    let .Some(thread) = nf.domain.opt_text(closer.thread) else { return .None }
+    if thread == question.thread_id { return .None }
+    let .Some(force) = nf.domain.opt_text(closer.force) else {
+        fail nf_error("conflict", "${question.key} was asked by thread ${question.thread_id}, not $thread; only that thread closes it, or pass --force <reason>")
+    }
+    .Some("closed from thread $thread: $force")
+}
+
+/// The asker takes a question back: the board stops showing it and nothing is sent.
+pub fn withdraw_question(project_id: str, ref_text: str, reason: str, closer: Closer) -> nf.contracts.Question needs { sql.Db, nf.sqlite.Info, std.sys.Clock } fails { nf.contracts.NfError } {
+    let question = nf.store.find_question(ref_text, .Some(project_id.clone()))?
+    let why = nf.domain.text("withdraw reason", .Some(reason.clone()))?
+    if override_of(question, closer)? is .Some(override) { why = "$why ($override)" }
+    nf.store.close_question(question.id, nf.store.CloseQuestionInput { state: .Withdrawn, by: closer.actor, reason: .Some(why) })?
+}
+
+@derive(Eq, Show)
+pub struct ChatAnswer {
+    pub text: Option<str> = .None,
+    /// The chosen option: its 1-based number, its id or its label.
+    pub option: Option<str> = .None,
+}
+
+/// The user already answered in the conversation: records it so the board does not ask again.
+pub fn record_chat_answer(project_id: str, ref_text: str, answer: ChatAnswer, closer: Closer) -> nf.contracts.Question needs { sql.Db, nf.sqlite.Info, std.sys.Clock } fails { nf.contracts.NfError } {
+    let question = nf.store.find_question(ref_text, .Some(project_id.clone()))?
+    let override = override_of(question, closer)?
+    let option = option_named(question.options, "--option", nf.domain.opt_text(answer.option))?
+    let text = nf.domain.opt_text(answer.text)
+    if option is .None && text is .None { fail invalid("an answer given in chat needs --text or --option") }
+    nf.store.close_question(question.id, nf.store.CloseQuestionInput { state: .AnsweredInChat, by: closer.actor, answer_option: option, answer_text: text, reason: override })?
+}
+
+/// One answer from the board: an option, text, or an option with a note.
+@derive(std.Json, Eq, Show)
+pub struct BoardAnswer {
+    pub question: str,
+    pub option: Option<str> = .None,
+    pub text: Option<str> = .None,
+}
+
+@derive(std.Json, Eq, Copy, Show)
+pub enum BoardAnswerResult {
+    @std.Json(rename: "answered") Answered,
+    @std.Json(rename: "refused") Refused,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct BoardAnswerOutcome {
+    pub question: str,
+    /// None when no question has that id.
+    pub key: Option<str>,
+    pub outcome: BoardAnswerResult,
+    /// Why it was refused.
+    @std.Json(omit_empty: true) pub reason: Option<str> = .None,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct BoardAnswers {
+    pub outcomes: Vec<BoardAnswerOutcome>,
+    /// One per thread that asked, still to be sent.
+    pub messages: Vec<nf.contracts.CoordinatorMessage>,
+}
+
+priv fn answer_line(question: nf.contracts.Question) -> str {
+    let head = "${question.title} (${question.key}) → "
+    let chosen: Option<nf.contracts.QuestionOption> = .None
+    if question.answer_option is .Some(id) { chosen = question.options.find { option => option.id == id } }
+    let .Some(option) = chosen else { return "$head${question.answer_text.clone() ?? ""}" }
+    if question.answer_text is .Some(note) { "$head${option.label}\nNote: $note" } else { "$head${option.label}" }
+}
+
+/// The one message a thread gets for the answers of one send, numbered in the order they were
+/// asked. A note or a long answer continues under its line.
+pub fn answers_message(questions: Vec<nf.contracts.Question>) -> str {
+    let lines: Vec<str> = ["${counted(questions.len().to_i64(), "answer")} from the board."]
+    for i in 0..questions.len() { lines.push("${i + 1}. ${answer_line(questions[i]).replace("\n", "\n   ")}") }
+    std.text.join(lines, "\n")
+}
+
+priv fn refused(question: str, key: Option<str>, error: nf.contracts.NfError) -> BoardAnswerOutcome fails { nf.contracts.NfError } {
+    // A store that broke is not a refusal: nothing of this send may stay.
+    if error.code == "store_failed" { fail error.clone() }
+    BoardAnswerOutcome { question: question.clone(), key: key.clone(), outcome: .Refused, reason: .Some(error.message.clone()) }
+}
+
+/// Board answers are delivered only from the machine the question was asked on.
+priv fn close_from_board(question: nf.contracts.Question, answer: BoardAnswer) -> nf.contracts.Question needs { nf.store.Store } fails { nf.contracts.NfError } {
+    let machine = nf.store.Records.machine()
+    if question.machine_id != machine {
+        fail nf_error("conflict", "${question.key} was asked on machine ${question.machine_id}, not this one ($machine); answer it on that machine's board")
+    }
+    let option = nf.domain.opt_text(answer.option)
+    let note = nf.domain.opt_text(answer.text)
+    if option is .None && note is .None { fail invalid("${question.key}: pick an option or write an answer") }
+    if option is .Some(id) && question.options.find({ candidate => candidate.id == id }) is .None { fail invalid("${question.key}: '$id' is not one of its options") }
+    nf.store.close_question(question.id, nf.store.CloseQuestionInput { state: .Answered, by: .User, answer_option: option, answer_text: note })?
+}
+
+/// The questions one message answers.
+priv struct AnsweredThread {
+    questions: Vec<nf.contracts.Question>,
+}
+
+priv fn group_by_thread(closed: Vec<nf.contracts.Question>) -> Vec<AnsweredThread> {
+    let groups: Vec<AnsweredThread> = []
+    for question in closed {
+        let at: Option<u64> = .None
+        for i in 0..groups.len() {
+            let first = groups[i].questions[0].clone()
+            if first.machine_id == question.machine_id && first.project_id == question.project_id && first.thread_id == question.thread_id { at = .Some(i) }
+        }
+        if at is .Some(i) { groups[i].questions.push(question.clone()) } else { groups.push(AnsweredThread { questions: [question.clone()] }) }
+    }
+    groups
+}
+
+priv fn queue_message(questions: Vec<nf.contracts.Question>) -> nf.contracts.CoordinatorMessage needs { nf.store.Store } fails { nf.contracts.NfError } {
+    let ordered = questions.clone()
+    ordered.sort_by { a, b => a.seq.cmp(b.seq) }
+    let first = ordered[0].clone()
+    let message = nf.store.insert_message(nf.store.InsertMessageInput { project_id: first.project_id.clone(), machine_id: first.machine_id.clone(), thread_id: first.thread_id.clone(), text: answers_message(ordered) })?
+    nf.store.link_questions_to_message(message.id, [question.id.clone() for question in ordered])?
+    message
+}
+
+priv fn close_answers(answers: Vec<BoardAnswer>) -> BoardAnswers needs { nf.store.Store } fails { nf.contracts.NfError } {
+    let done = BoardAnswers { outcomes: [], messages: [] }
+    let closed: Vec<nf.contracts.Question> = []
+    for answer in answers {
+        let found: Result<nf.contracts.Question, nf.contracts.NfError> = try nf.store.find_question(answer.question, .None)
+        match found {
+            .Err(e) => done.outcomes.push(refused(answer.question, .None, e)?),
+            .Ok(question) => {
+                let result: Result<nf.contracts.Question, nf.contracts.NfError> = try close_from_board(question, answer)
+                match result {
+                    .Err(e) => done.outcomes.push(refused(question.id, .Some(question.key.clone()), e)?),
+                    .Ok(own) => {
+                        done.outcomes.push(BoardAnswerOutcome { question: own.id.clone(), key: .Some(own.key.clone()), outcome: .Answered })
+                        closed.push(own.clone())
+                    },
+                }
+            },
+        }
+    }
+    for group in group_by_thread(closed) { done.messages.push(queue_message(group.questions)?) }
+    done
+}
+
+/// Records the board's answers and queues one message per asking thread, in one transaction. Each
+/// answer stands on its own: one withdrawn a moment ago is refused with its reason, and the rest go.
+pub fn answer_on_board(answers: Vec<BoardAnswer>) -> BoardAnswers needs { nf.store.Store } fails { nf.contracts.NfError } {
+    nf.store.transaction { tx => provide { sql.InTx(tx) } { close_answers(answers)? } }?
+}
