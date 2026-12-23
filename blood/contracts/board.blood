@@ -265,7 +265,7 @@ pub struct AcceptanceItemView {
     @std.Json(omit_empty: true) pub staleSince: Option<str> = .None,
 }
 
-@derive(std.Json, Eq, Show)
+@derive(std.Json, Eq, Copy, Show)
 pub struct TaskCountsView {
     pub attempts: i64,
     pub repairs: i64,

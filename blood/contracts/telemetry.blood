@@ -54,7 +54,7 @@ pub struct TelemetryEntity {
     pub color: Option<i64>,
 }
 
-@derive(std.Json, Eq, Show)
+@derive(std.Json, Eq, Copy, Show)
 pub struct TelemetryFirstPass {
     pub accepted: i64,
     pub total: i64,
@@ -68,7 +68,7 @@ pub struct TelemetryCost {
     pub median: Quantity,
 }
 
-@derive(std.Json, Eq, Show)
+@derive(std.Json, Eq, Copy, Show)
 pub struct TelemetryShare {
     pub cost: Option<f64>,
     pub tokens: Option<f64>,
@@ -108,7 +108,7 @@ pub struct TelemetryTotals {
     pub coordination: TelemetryCoordinationTotals,
 }
 
-@derive(std.Json, Eq, Show)
+@derive(std.Json, Eq, Copy, Show)
 pub struct TelemetryContextAttempts {
     pub newWork: i64,
     pub repair: i64,
@@ -166,7 +166,7 @@ pub struct TelemetryRange {
     pub to: str,
 }
 
-@derive(std.Json, Eq, Show)
+@derive(std.Json, Eq, Copy, Show)
 pub struct TelemetryUnpriced {
     pub events: i64,
     pub tokens: Option<f64>,

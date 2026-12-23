@@ -192,7 +192,7 @@ pub struct SyncView {
     pub skipped: Option<str>,
 }
 
-@derive(std.Json, Eq, Show)
+@derive(std.Json, Eq, Copy, Show)
 pub struct CostSummary {
     pub value: Option<f64>,
     pub quality: CostQuality,
@@ -201,7 +201,7 @@ pub struct CostSummary {
     pub unknown_events: i64,
 }
 
-@derive(std.Json, Eq, Show)
+@derive(std.Json, Eq, Copy, Show)
 pub struct AggregateTotals {
     pub events: i64,
     pub input_tokens: Option<i64>,
@@ -319,7 +319,7 @@ pub struct CoordinatorStats {
     pub price_sources: Vec<str>,
 }
 
-@derive(std.Json, Eq, Show)
+@derive(std.Json, Eq, Copy, Show)
 pub struct ReviewBranchOutcome {
     pub repairs: i64,
     pub n: i64,

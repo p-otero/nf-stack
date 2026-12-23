@@ -65,6 +65,18 @@ Comprobado con `blood 0.0.19` en Windows:
 - Una capa que acaba en `..` reenvía el resto a la que envuelve.
 - Un campo `priv` impide construir el struct desde otro paquete aunque todos tengan valor por defecto: dale un `new()` público.
 - Un fichero a medias bloquea la carga de todos los paquetes. Con dos agentes en la carpeta, reintenta antes de buscar el fallo en lo tuyo.
+- `blood test` solo compila lo que alcanzan los tests: pasa siempre `check` también.
+- `find` y `rfind` fallan en vez de devolver una opción: `… ?? return .None`.
+- No hay `panic`; `assert false` sirve como valor.
+- `.to_owned()` guarda una vista. Si llega como trozo de otro texto y da `view_escapes`, usa `"$text"`.
+- En `@derive` se escribe `std.Json`. Lee `null` como clave ausente y acepta claves que faltan: para leer estricto, `nf.contracts.decode_value`.
+- Para JSON idéntico al de JavaScript, `nf.contracts.encode`: `std.json` escribe `1.0` donde JavaScript escribe `1`.
+- En `pkg/regex`, el final del texto es `\\z`, no `$`.
+- En un `loop`, lo reservado dentro de `try { … } catch { … }` no se libera hasta salir de la función: pasa ese cuerpo a otra función. Importa en `nf serve`.
+- Un valor lineal no puede seguir vivo cuando un `?` puede salir: haz antes lo que pueda fallar.
+- Un `///` vacío es un error de sintaxis y esconde los demás. Usa `check --all-errors`.
+- Un clon limpio necesita `blood pkg fetch` antes de `blood test`.
+- Dos procesos de `blood` no pueden compartir el mismo `--db`.
 - `blood test --dev` compila más rápido. Úsalo mientras trabajas, desde una ruta corta.
 
 ## Front

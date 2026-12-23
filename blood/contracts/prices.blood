@@ -24,7 +24,7 @@ pub struct PriceSourceStatus {
     pub date: Option<str>,
 }
 
-@derive(std.Json, Eq, Show)
+@derive(std.Json, Eq, Copy, Show)
 pub struct ManualPrice {
     pub input_per_m: f64,
     pub output_per_m: f64,

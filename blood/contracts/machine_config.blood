@@ -1,6 +1,6 @@
 namespace nf.contracts
 
-@derive(std.Json, Eq, Show)
+@derive(std.Json, Eq, Copy, Show)
 pub struct MachineSyncConfig {
     @std.Json(omit_empty: true) pub intervalMinutes: Option<i64> = .None,
 }
@@ -11,7 +11,7 @@ pub fn MachineSyncConfig.shape() -> Shape {
     ])
 }
 
-@derive(std.Json, Eq, Show)
+@derive(std.Json, Eq, Copy, Show)
 pub struct MachineServeConfig {
     @std.Json(omit_empty: true) pub autoStart: Option<bool> = .None,
 }
@@ -22,7 +22,7 @@ pub fn MachineServeConfig.shape() -> Shape {
     ])
 }
 
-@derive(std.Json, Eq, Show)
+@derive(std.Json, Eq, Copy, Show)
 pub struct MachineConfig {
     @std.Json(omit_empty: true) pub sync: Option<MachineSyncConfig> = .None,
     @std.Json(omit_empty: true) pub serve: Option<MachineServeConfig> = .None,

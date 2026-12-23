@@ -78,6 +78,11 @@ ejecutarlo aquí.
 | 10 | Un `package.lock` escrito en Windows se rechaza en Linux ([#633](https://github.com/anomalyco/blood/issues/633)) | CI en Linux | Generarlo en Linux | Leído |
 | 11 | Desde una ruta de carpeta larga, `blood build` y `blood test` fallan en Windows con `emit: I/O errno 2` | Tests y compilación en carpetas profundas | Trabajar desde una ruta corta. [#142](https://github.com/anomalyco/blood/issues/142) figura como cerrado después de la 0.0.19 | Probado |
 | 12 | Un paquete que solo pasa una capa con FFI de otro debe declarar también `ffi` | `nf.store` lo declara con la lista de símbolos vacía | Ninguna. No enlaza nada | Probado |
+| 13 | Un `Vec` local se libera tras su último uso, aunque C conserve su puntero ([#717](https://github.com/anomalyco/blood/issues/717)) | `nf.sqlite` pasa texto a la DLL | Que SQLite copie el texto en la propia llamada | Leído |
+| 14 | `std` no conoce la zona horaria local | Fechas sin zona en `nf route block --reset-at` y en `tasks.json` importados | Leer la fecha aparte y aplicar la diferencia horaria del sistema. Las formas sueltas como `Jan 2 2026` no se leen | Probado |
+| 15 | `std` no tiene el orden de `Intl.Collator` por idioma | En este PC Node ordena con `es-ES`, que coloca la `ñ` de otra forma | Orden raíz fijo, igual en todas las máquinas | Probado |
+| 16 | No se puede incluir un fichero dentro del programa | Fuentes, `model-traits.yaml` y skills | Guardarlos como constantes generadas en el código | Leído en Vein |
+| 17 | `ld_flags` no deja crear un `.exe` sin consola ([#353](https://github.com/anomalyco/blood/issues/353)) | La ventana de NF abriría una consola | Cambiar el tipo de programa después de compilar, como hace Vein | Leído en Vein |
 
 Dos puntos no son huecos de Blood, pero cambian con un binario nativo:
 
@@ -97,7 +102,7 @@ Hora local del 2026-12-23. La espera se cuenta aparte.
 | 0. Herramientas, prueba de SQLite y rediseño | 03:20 | 03:49 | 29 min | Las dos cosas a la vez |
 | Parada por el límite de uso de Claude | 03:58 | 06:20 | | No cuenta como trabajo |
 | 1a. Motor del store: abrir, copiar y migrar | 06:20 | 06:38 | 18 min | Un subagente Opus. 26 de 27 casos iguales a la TS; el otro cambia el texto de un error |
-| 1b. Tipos y reglas | 06:20 | | | Un subagente Opus, a la vez que 1a |
+| 1b. Tipos y reglas | 06:20 | 06:54 | 34 min | Un subagente Opus, a la vez que 1a. Los tests comparan con respuestas grabadas de la TS |
 | 1c. Consultas del store | | | | |
 | 2. CLI | | | | |
 | 3. Tablero | | | | |

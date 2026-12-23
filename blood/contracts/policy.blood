@@ -146,7 +146,7 @@ pub fn ReviewGateAlwaysWhen.shape() -> Shape {
     ])
 }
 
-@derive(std.Json, Eq, Show)
+@derive(std.Json, Eq, Copy, Show)
 pub struct ReviewGateNeverWhen {
     @std.Json(omit_empty: true) pub diff_lines_under: Option<i64> = .None,
     @std.Json(omit_empty: true) pub all_acceptance_by_command: Option<bool> = .None,

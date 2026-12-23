@@ -365,7 +365,7 @@ pub struct AttemptLivenessReport {
     pub warnings: Vec<str>,
 }
 
-@derive(std.Json, Eq, Show)
+@derive(std.Json, Eq, Copy, Show)
 pub struct StatusCounts {
     pub proposed: i64,
     pub todo: i64,

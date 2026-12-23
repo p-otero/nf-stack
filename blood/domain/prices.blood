@@ -1,7 +1,7 @@
 namespace nf.domain
 
 /// Rates of one model, with the layer that produced them.
-@derive(Eq, Copy, Show)
+@derive(Eq, Show)
 pub struct PricedRates {
     pub input: Option<f64>,
     pub output: Option<f64>,
