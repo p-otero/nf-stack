@@ -56,7 +56,7 @@ const widthOf = (text, item) => {
 
 /** The greedy wrap of the views broke this line only if its next word did not fit. */
 const isWrapped = (a, b) => a.item.face !== MONO && a.item.box === b.item.box && a.item.font === b.item.font
-  && Math.abs(a.left - b.left) < 1 && Math.abs(b.top - a.top - a.item.h) < 1
+  && Math.abs(a.left - b.left) < 1 && Math.abs(b.top - a.bottom) < 0.5 * a.item.h
   && a.right - a.left + widthOf(` ${b.item.text.split(' ', 1)[0]}`, a.item) > a.item.room + 0.5
 
 const separator = (a, b) => {
@@ -96,7 +96,8 @@ export const selectedText = (selection, itemOf) => {
 
 /**
  * Transparent HTML text exactly over the painted one. It mirrors the app's scroll areas as real ones,
- * so selecting, finding, touch scrolling and reading aloud are the browser's own.
+ * so selecting, finding, touch scrolling and reading aloud are the browser's own. They have to be `overflow: auto`:
+ * the find bar does not scroll hidden ones.
  */
 export const textLayer = (surface, blood, handle, scrollBy, needPicture) => {
   const head = blood.blood_alloc(16, 16) >>> 0
@@ -120,6 +121,7 @@ export const textLayer = (surface, blood, handle, scrollBy, needPicture) => {
     if (!found) {
       const box = document.createElement('div'), content = document.createElement('div')
       box.className = 'area'
+      box.tabIndex = -1
       box.append(content)
       found = { box, content, x: 0, y: 0, left: 0, top: 0 }
       areas.set(group.id, found)
@@ -139,14 +141,28 @@ export const textLayer = (surface, blood, handle, scrollBy, needPicture) => {
     if (Math.abs(own.top - group.offY) >= 1) own.box.scrollTop = own.top = group.offY
   }
 
+  /** Where the app has an area now, which the browser may have scrolled already. */
+  const boxOf = own => {
+    const { w, h } = own.group
+    const [x, y, right, bottom] = own.parent ? boxOf(own.parent) : [0, 0, Infinity, Infinity]
+    const left = own.inX + (own.parent ? own.parent.originX - own.parent.x : 0), top = own.inY + (own.parent ? own.parent.originY - own.parent.y : 0)
+    own.originX = left
+    own.originY = top
+    return [Math.max(x, left), Math.max(y, top), Math.min(right, left + w), Math.min(bottom, top + h)]
+  }
+
   const place = () => {
     for (const group of groups) {
       if (group.parent < 0) continue
       const own = areas.get(group.id), parent = groups[group.parent]
       if (!own) continue
       const { box, content } = own
-      put(box.style, 'left', `${group.x - parent.x + parent.offX}px`)
-      put(box.style, 'top', `${group.y - parent.y + parent.offY}px`)
+      own.group = group
+      own.parent = areas.get(parent.id)
+      own.inX = group.x - parent.x + parent.offX
+      own.inY = group.y - parent.y + parent.offY
+      put(box.style, 'left', `${own.inX}px`)
+      put(box.style, 'top', `${own.inY}px`)
       put(box.style, 'width', `${group.w}px`)
       put(box.style, 'height', `${group.h}px`)
       put(content.style, 'width', `${group.sizeW}px`)
@@ -349,7 +365,7 @@ export const textLayer = (surface, blood, handle, scrollBy, needPicture) => {
     moved.top = moved.box.scrollTop
     const dx = moved.left - moved.x, dy = moved.top - moved.y
     if (Math.abs(dx) < 1 && Math.abs(dy) < 1) return
-    scrollBy(moved.box, Math.abs(dx) < 1 ? 0 : dx, Math.abs(dy) < 1 ? 0 : dy)
+    scrollBy(boxOf(moved), Math.abs(dx) < 1 ? 0 : dx, Math.abs(dy) < 1 ? 0 : dy)
     if (Math.abs(moved.left - moved.x) >= 1) moved.box.scrollLeft = moved.left = moved.x
     if (Math.abs(moved.top - moved.y) >= 1) moved.box.scrollTop = moved.top = moved.y
   }, { capture: true, passive: true })
@@ -363,7 +379,7 @@ export const textLayer = (surface, blood, handle, scrollBy, needPicture) => {
 
   /** Moves the largest area that scrolls down, for the keys no view wants. */
   const scrollMain = by => {
-    const main = [...areas.values()].filter(({ box }) => box.scrollHeight > box.clientHeight + 1 && getComputedStyle(box).overflowY !== 'clip')
+    const main = [...areas.values()].filter(({ box }) => box.scrollHeight > box.clientHeight + 1)
       .sort((a, b) => b.box.clientHeight * b.box.clientWidth - a.box.clientHeight * a.box.clientWidth)[0]
     if (!main) return
     const most = main.box.scrollHeight - main.box.clientHeight

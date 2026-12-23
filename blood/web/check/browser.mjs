@@ -24,12 +24,12 @@ export const until = async (what, probe, ms = 15000) => {
   }
 }
 
-/** Serves one folder on a free port of this machine; `extra` answers paths that are not files. */
+/** Serves one folder on a free port of this machine; `extra` answers other paths with what its functions return. */
 export const serve = async (folder, extra = {}) => {
-  const server = createServer((request, response) => {
+  const server = createServer(async (request, response) => {
     const path = normalize(decodeURIComponent(new URL(request.url, "http://x").pathname)).replaceAll("\\", "/")
     const file = join(folder, path === "/" ? "index.html" : path)
-    const body = extra[path] ?? (existsSync(file) && extname(file) ? readFileSync(file) : null)
+    const body = (await extra[path]?.()) ?? (existsSync(file) && extname(file) ? readFileSync(file) : null)
     response.writeHead(body === null ? 404 : 200, { "content-type": TYPES[extname(path === "/" ? "x.html" : path)] ?? "application/octet-stream", "cache-control": "no-store" })
     response.end(body ?? "")
   })
@@ -37,32 +37,40 @@ export const serve = async (folder, extra = {}) => {
   return { url: `http://127.0.0.1:${server.address().port}/`, close: () => server.close() }
 }
 
-/** A headless browser with a profile of its own, driven through its debugging pipe. */
+/** A headless browser with a profile of its own, or null where it is not installed. */
 export const launch = async (name = "chrome", flags = []) => {
   const exe = PLACES[name].find(existsSync)
   if (!exe) return null
   const profile = mkdtempSync(join(tmpdir(), "nf-browser-"))
-  const child = spawn(exe, ["--headless=new", "--remote-debugging-pipe", `--user-data-dir=${profile}`, "--no-first-run", "--no-default-browser-check", "--hide-scrollbars", "--force-color-profile=srgb", ...flags, "about:blank"], {
-    stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"],
+  spawn(exe, ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--no-default-browser-check", "--hide-scrollbars", "--force-color-profile=srgb", ...flags, "about:blank"], { stdio: "ignore" })
+  const address = await until(`${name} to start`, () => {
+    const [port, path] = existsSync(join(profile, "DevToolsActivePort")) ? readFileSync(join(profile, "DevToolsActivePort"), "utf8").split("\n") : []
+    return path && `ws://127.0.0.1:${port}${path}`
   })
+  const socket = new WebSocket(address)
   const waiting = new Map(), heard = new Set()
-  let last = 0, rest = ""
-  child.stdio[4].setEncoding("utf8").on("data", (chunk) => {
-    const messages = (rest + chunk).split("\0")
-    rest = messages.pop()
-    for (const message of messages.map((text) => JSON.parse(text))) {
-      if (message.id) {
-        const [done, failed] = waiting.get(message.id)
-        waiting.delete(message.id)
-        if (message.error) failed(Error(message.error.message))
-        else done(message.result)
-      } else for (const hear of heard) hear(message)
-    }
+  let last = 0
+  await new Promise((ready, failed) => {
+    socket.onopen = ready
+    socket.onerror = failed
   })
+  const closed = new Promise((done) => { socket.onclose = done })
+  closed.then(() => { for (const [, failed] of waiting.values()) failed(Error(`${name} closed`)) })
+  socket.onmessage = ({ data }) => {
+    const message = JSON.parse(data)
+    if (!message.id) {
+      for (const hear of heard) hear(message)
+      return
+    }
+    const [done, failed] = waiting.get(message.id)
+    waiting.delete(message.id)
+    if (message.error) failed(Error(message.error.message))
+    else done(message.result)
+  }
   const send = (method, params = {}, sessionId) => new Promise((done, failed) => {
     const id = ++last
     waiting.set(id, [done, failed])
-    child.stdio[3].write(`${JSON.stringify({ id, method, params, sessionId })}\0`)
+    socket.send(JSON.stringify({ id, method, params, sessionId }))
   })
 
   const open = async (url, { width = 1440, height = 900, scale = 1, touch = false, media = {}, before = "", ready = READY } = {}) => {
@@ -90,7 +98,7 @@ export const launch = async (name = "chrome", flags = []) => {
       return result.value
     }
     const page = {
-      errors, call, evaluate,
+      errors, call, evaluate, context: browserContextId,
       settle: async (ms = 120) => {
         await evaluate("new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
         await sleep(ms)
@@ -115,8 +123,8 @@ export const launch = async (name = "chrome", flags = []) => {
       },
       wheel: (x, y, deltaX, deltaY) => call("Input.dispatchMouseEvent", { type: "mouseWheel", x, y, deltaX, deltaY }),
       touch: (type, points) => call("Input.dispatchTouchEvent", { type, touchPoints: points.map(([x, y], id) => ({ x, y, id })) }),
-      key: async (key, { code = key, vk = 0, modifiers = 0, text } = {}) => {
-        await call("Input.dispatchKeyEvent", { type: text ? "keyDown" : "rawKeyDown", key, code, windowsVirtualKeyCode: vk, modifiers, text })
+      key: async (key, { code = key, vk = 0, modifiers = 0, text, commands } = {}) => {
+        await call("Input.dispatchKeyEvent", { type: text ? "keyDown" : "rawKeyDown", key, code, windowsVirtualKeyCode: vk, modifiers, text, commands })
         await call("Input.dispatchKeyEvent", { type: "keyUp", key, code, windowsVirtualKeyCode: vk, modifiers })
       },
       close: () => send("Target.closeTarget", { targetId }),
@@ -129,9 +137,8 @@ export const launch = async (name = "chrome", flags = []) => {
   return {
     open, send, name,
     close: async () => {
-      const gone = new Promise((done) => child.once("exit", done))
-      await send("Browser.close").catch(() => child.kill())
-      await Promise.race([gone, sleep(3000)])
+      send("Browser.close").catch(() => {})
+      await Promise.race([closed, sleep(3000)])
       await until("the profile to be free", () => {
         try {
           rmSync(profile, { recursive: true, force: true })

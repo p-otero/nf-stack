@@ -82,12 +82,16 @@ export async function openWindow(bytes, width, height, reduced) {
     }
     surface.dispatchEvent(new KeyboardEvent('keydown', { key: RELAY, bubbles: true, cancelable: true }))
   }
-  const scrollBy = (box, deltaX, deltaY) => {
-    const { left, top, right, bottom } = box.getBoundingClientRect()
+  let pointer = [-16, -16], back = 0
+  const putBack = () => surface.dispatchEvent(new PointerEvent('pointermove', { clientX: pointer[0], clientY: pointer[1], isPrimary: true, bubbles: true }))
+  /** Scrolls what the app has in a box as a wheel over it would, and then puts the pointer back where it was. */
+  const scrollBy = ([left, top, right, bottom], deltaX, deltaY) => {
+    const { x, y } = surface.getBoundingClientRect()
     surface.dispatchEvent(new WheelEvent('wheel', {
-      deltaX, deltaY, bubbles: true, cancelable: true,
-      clientX: (Math.max(0, left) + Math.min(innerWidth, right)) / 2, clientY: (Math.max(0, top) + Math.min(innerHeight, bottom)) / 2,
+      deltaX, deltaY, bubbles: true, cancelable: true, clientX: x + (left + Math.min(innerWidth, right)) / 2, clientY: y + (top + Math.min(innerHeight, bottom)) / 2,
     }))
+    clearTimeout(back)
+    back = setTimeout(putBack, 120)
   }
   const loadPicture = async (id, source) => {
     pictures.set(id, null)
@@ -174,6 +178,8 @@ export async function openWindow(bytes, width, height, reduced) {
     relay()
   })
   onContrast(() => relay())
+  surface.addEventListener('pointermove', e => { if (e.isTrusted) pointer = e.pointerType === 'touch' ? [-16, -16] : [e.clientX, e.clientY] }, { capture: true })
+  surface.addEventListener('pointerleave', () => { pointer = [-16, -16] })
   selectByPointer(surface, () => blood.owns_drag(handle) !== 0)
   blood.system_dark(handle, dark.matches)
   load()

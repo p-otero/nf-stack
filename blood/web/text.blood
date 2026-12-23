@@ -130,12 +130,23 @@ priv fn TextFrame.open(mut f: TextFrame, id: u64, box: ui.Rect, span: Span, pare
     (f.groups.len() - 1u64).to_u32()
 }
 
+/// Makes the content of a group reach as far as `box`.
+priv fn TextFrame.reach(mut f: TextFrame, group: u32, box: ui.Rect) {
+    let top = f.spans[group.to_u64()]
+    top.most_x = top.most_x.max(box.x + box.w)
+    top.most_y = top.most_y.max(box.y + box.h)
+    top.low_x = top.low_x.min(box.x)
+    top.low_y = top.low_y.min(box.y)
+    f.spans[group.to_u64()] = top
+}
+
 priv fn TextFrame.item(mut f: TextFrame, item: TextItem) {
     let at = item.group.to_u64()
     f.items.push(item)
     if item.kind == KIND_SHIELD || (item.flags & UNSEEN) != 0u8 { return }
     f.spans[at].least_x = f.spans[at].least_x.min(item.x)
     f.spans[at].least_y = f.spans[at].least_y.min(item.y)
+    if !f.spans[at].scrolls { f.reach(item.group, ui.Rect.new(item.x, item.y, item.w, item.h)) }
 }
 
 /// Turns window positions into positions inside each group, and signs the result.
@@ -224,14 +235,7 @@ fn TextFrame.gather<Msg>(mut f: TextFrame, scene: ui.Scene<Msg>, w: f32, h: f32)
             group = f.open(id.bits, window, Span { ..everything }, 0u32, OVERLAY)
             nest.push((group, end, true))
         }
-        let top = f.spans[group.to_u64()]
-        if top.node != NONE {
-            top.most_x = top.most_x.max(at.x + at.w)
-            top.most_y = top.most_y.max(at.y + at.h)
-            top.low_x = top.low_x.min(at.x)
-            top.low_y = top.low_y.min(at.y)
-            f.spans[group.to_u64()] = top
-        }
+        if f.spans[group.to_u64()].scrolls { f.reach(group, at) }
         let parent = decl.parent[i].to_u64()
         let blank = TextItem {
             id: id.bits, group, box: (id.bits & 0xFFFFFFFFu64).to_u32(), x: at.x, y: at.y, w: at.w, h: at.h, room: at.w

@@ -1,8 +1,9 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" translate="no">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="google" content="notranslate">
 <meta name="color-scheme" content="light dark">
 <title>NF board</title>
 <style>
@@ -31,9 +32,8 @@
   #words-overlay { pointer-events: none }
   #words-overlay > * { pointer-events: auto }
   .words :is(div, span) { position: absolute }
-  .area { overflow: hidden; scrollbar-width: none; contain: strict }
+  .area { overflow: auto; outline: none; scrollbar-width: none; contain: strict }
   .area > div { will-change: transform }
-  @media (pointer: coarse) { .area { overflow: auto } }
   .words span { white-space: pre; tab-size: 1; user-select: text; -webkit-user-select: text; cursor: text }
   .words [aria-hidden] { cursor: default }
   .words :is(.gutter, .unseen, .control, .shield) { user-select: none; -webkit-user-select: none; cursor: default }
