@@ -1,0 +1,59 @@
+namespace nf.store
+
+/// The machine that writes, and the ids of the rows it creates.
+pub shareable service Records {
+    fn machine() -> str
+    /// A ULID that sorts after every earlier one of this process.
+    fn fresh_id() -> str fails { nf.contracts.NfError }
+}
+
+priv fn next_ulid(state: std.sync.Mutex<nf.domain.UlidClock>, ms: i64, random: [u8]) -> str {
+    state.with(|mut clock: nf.domain.UlidClock| -> str { clock.next(ms, random) })
+}
+
+pub layer Records.Live(machine_id: str): Records needs { std.sys.Clock, std.sys.Random } {
+    let state: std.sync.Mutex<nf.domain.UlidClock> = std.sync.Mutex.new<nf.domain.UlidClock>(nf.domain.UlidClock.new())
+    let own: str = machine_id.clone()
+    defer drop_ids(move state)
+    fn machine() -> str { own.clone() }
+    fn fresh_id() -> str fails { nf.contracts.NfError } {
+        let random = try { std.sys.Random.bytes(10)? } catch { e => fail rejection("store_failed", "$e") }
+        next_ulid(state, wall_ms(), random)
+    }
+}
+
+priv fn drop_ids(move state: std.sync.Mutex<nf.domain.UlidClock>) { let _ = std.sync.Mutex.into_inner(move state) }
+
+priv fn wall_ms() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000 }
+
+/// Now, as every timestamp of the store is written.
+priv fn now_text() -> str needs { std.sys.Clock } { nf.domain.iso_text(wall_ms()) }
+
+priv fn rejection(code: str, message: str) -> nf.contracts.NfError {
+    nf.contracts.NfError { code: code.clone(), message: message.clone() }
+}
+
+/// Runs `body` with the id of one write transaction; inside another one it is a savepoint of it.
+/// A block keeps the `Db` of the place it is written in, so `body` provides `sql.InTx(id)` itself.
+@inline
+pub fn transaction<T>(body: |u64| -> T from { body } fails E) -> T needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError, E } {
+    let id: u64 = begin_write()?
+    let done = false
+    defer {
+        if !done { let _ = (try sql.Db.rollback(id)).ok() }
+    }
+    let out = body(id)?
+    commit_write(id)?
+    done = true
+    out
+}
+
+priv fn begin_write() -> u64 needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let begun: Result<u64, sql.Error> = try sql.Db.begin(.Immediate)
+    match begun { .Ok(id) => id, .Err(e) => fail statement_error(e) }
+}
+
+priv fn commit_write(id: u64) needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let ended: Result<(), sql.Error> = try sql.Db.commit(id)
+    if ended is .Err(e) { fail statement_error(e) }
+}
