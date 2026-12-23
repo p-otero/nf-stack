@@ -1,0 +1,91 @@
+namespace nf.work
+
+/// The attempt whose result is accepted: the newest one that wrote code.
+pub fn accepted_attempt(attempts: Vec<nf.contracts.Attempt>) -> Option<nf.contracts.Attempt> {
+    let found: Option<nf.contracts.Attempt> = .None
+    for attempt in attempts {
+        if attempt.kind.is_writing() { found = .Some(attempt.clone()) }
+    }
+    if found is .None && attempts.len() > 0 { .Some(attempts[attempts.len() - 1].clone()) } else { found }
+}
+
+/// The last done close that checked the task's UI change. One that closed the task before it was
+/// marked `ui` recorded no verdict, so it approved no screen.
+priv fn last_approval(events: Vec<nf.contracts.TaskEvent>) -> Option<nf.contracts.TaskEvent> {
+    let found: Option<nf.contracts.TaskEvent> = .None
+    for event in events {
+        if event.kind == nf.domain.UI_CHANGE_EVENT && event.to_status == .Some("done") { found = .Some(event.clone()) }
+    }
+    found
+}
+
+priv fn started_since(attempts: Vec<nf.contracts.Attempt>, approval: Option<nf.contracts.TaskEvent>) -> Vec<nf.contracts.Attempt> {
+    let .Some(event) = approval else { return attempts.clone() }
+    let out: Vec<nf.contracts.Attempt> = []
+    for attempt in attempts {
+        if attempt.started_at >= event.created_at { out.push(attempt.clone()) }
+    }
+    out
+}
+
+/// One stretch of the task's change, from the shared range's base to its own head. A stretch that
+/// cannot be measured is a change a person approves, and says why.
+priv fn measure_stretch(root: str, subject: nf.contracts.Attempt, attempts: Vec<nf.contracts.Attempt>, review: nf.domain.UiReviewPolicy) -> nf.domain.UiChange needs { nf.sources.Git } {
+    let base = match task_change_base(root, subject, attempts) {
+        .Base { sha } => sha.clone(),
+        .Unresolved { detail } => return nf.domain.unmeasured_ui_change(detail),
+        .None => return nf.domain.unmeasured_ui_change("${subject.key}: no base commit to measure its change from"),
+    }
+    let head = match recorded_head_of(root, subject) {
+        .Resolved { sha } => sha.clone(),
+        .None => return nf.domain.unmeasured_ui_change("${subject.key}: no commit or branch to measure its change to"),
+        .Stale { detail } => return nf.domain.unmeasured_ui_change(detail),
+        .Unresolved { detail } => return nf.domain.unmeasured_ui_change(detail),
+    }
+    let .Some(files) = nf.sources.changed_files(root, base, head) else {
+        return nf.domain.unmeasured_ui_change("${subject.key}: git cannot diff $base..$head")
+    }
+    nf.domain.classify_ui_change(files, review)
+}
+
+/// The newest large stretch, else the small one with the most lines, then files.
+priv fn is_more_demanding(change: nf.domain.UiChange, than: nf.domain.UiChange) -> bool {
+    if than.size is .Large { return false }
+    change.size is .Large || change.lines > than.lines || (change.lines == than.lines && change.files > than.files)
+}
+
+/// The accepted attempt's change over `ui.review.paths`, and that of every earlier integration since
+/// the last approval, judged together. None without a review policy or an attempt: NF then has
+/// nothing to size, and a person approves the task.
+pub fn ui_change_of(root: str, all: Vec<nf.contracts.Attempt>, review: Option<nf.domain.UiReviewPolicy>, events: Vec<nf.contracts.TaskEvent>) -> Option<nf.domain.UiChange> needs { nf.sources.Git } {
+    let .Some(policy) = review else { return .None }
+    let .Some(attempt) = accepted_attempt(all) else { return .None }
+    let attempts = started_since(all, last_approval(events))
+    let worst: Option<nf.domain.UiChange> = .None
+    for subject in change_stretches(attempt, attempts) {
+        let change = measure_stretch(root, subject, attempts, policy)
+        let replaces = if worst is .Some(so_far) { is_more_demanding(change, so_far) } else { true }
+        if replaces { worst = .Some(change) }
+    }
+    worst
+}
+
+/// A running attempt that recorded no commit or branch yet has no change to size.
+priv fn nothing_recorded_yet(attempt: Option<nf.contracts.Attempt>) -> bool {
+    let .Some(found) = attempt else { return false }
+    found.status.is_live() && found.commits.len() == 0 && found.branch is .None
+}
+
+/// What `nf task show` and the board say about a `ui` task: its last approval while no writing
+/// attempt started since, else the size of its change.
+pub fn task_ui_change(root: str, attempts: Vec<nf.contracts.Attempt>, review: Option<nf.domain.UiReviewPolicy>, events: Vec<nf.contracts.TaskEvent>) -> Option<str> needs { nf.sources.Git } {
+    let approval = last_approval(events)
+    if approval is .Some(event) {
+        let wrote = false
+        for attempt in started_since(attempts, approval) { wrote = wrote || attempt.kind.is_writing() }
+        if !wrote { return event.note.clone() }
+    }
+    if nothing_recorded_yet(accepted_attempt(attempts)) { return .None }
+    let .Some(change) = ui_change_of(root, attempts, review, events) else { return .None }
+    .Some(change.text.clone())
+}

@@ -1,0 +1,7 @@
+namespace nf.work
+
+test "a key is named only as a whole word" {
+    assert names_attempt("Work on NF-056-A1.", "NF-056-A1")
+    assert !names_attempt("Work on NF-056-A10", "NF-056-A1")
+    assert names_attempt("NF-056-A10 and NF-056-A1", "NF-056-A1")
+}

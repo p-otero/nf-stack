@@ -1,0 +1,197 @@
+namespace nf.work
+
+/// The commit a ref names; none when git cannot resolve it.
+pub fn resolve_commit(root: str, ref_name: str) -> Option<str> needs { nf.sources.Git } {
+    let sha = nf.sources.Git.text_or_none(root, ["rev-parse", "--verify", "--quiet", "$ref_name^{commit}"]) ?? ""
+    if sha.len() == 0 { .None } else { .Some(sha) }
+}
+
+/// True when `ancestor` is `descendant` or lies in its history; false when git cannot tell.
+pub fn contains(root: str, ancestor: str, descendant: str) -> bool needs { nf.sources.Git } {
+    ancestor == descendant || nf.sources.Git.text_or_none(root, ["merge-base", ancestor.clone(), descendant.clone()]) == .Some(ancestor.clone())
+}
+
+priv fn index_of(attempt: nf.contracts.Attempt, attempts: Vec<nf.contracts.Attempt>) -> Option<u64> {
+    for i in 0..attempts.len() {
+        if attempts[i].key == attempt.key { return .Some(i) }
+    }
+    .None
+}
+
+priv fn earlier_attempts(attempt: nf.contracts.Attempt, attempts: Vec<nf.contracts.Attempt>) -> Vec<nf.contracts.Attempt> {
+    attempts[0..index_of(attempt, attempts) ?? 0].to_vec()
+}
+
+/// The attempt this one continued: its repair target, else the attempt of the thread it reused.
+priv fn continued_attempt(attempt: nf.contracts.Attempt, attempts: Vec<nf.contracts.Attempt>) -> Option<nf.contracts.Attempt> {
+    let reuses = attempt.repair_of is .None && attempt.context_mode is .Reuse && attempt.source_thread_id is .Some(_)
+    if attempt.repair_of is .None && !reuses { return .None }
+    let found: Option<nf.contracts.Attempt> = .None
+    for other in earlier_attempts(attempt, attempts) {
+        let continued = if reuses { other.thread_id == attempt.source_thread_id } else { attempt.repair_of == .Some(other.key.clone()) }
+        if continued { found = .Some(other.clone()) }
+    }
+    found
+}
+
+/// The attempt and every attempt it continued, newest first.
+pub fn attempt_chain(attempt: nf.contracts.Attempt, attempts: Vec<nf.contracts.Attempt>) -> Vec<nf.contracts.Attempt> {
+    let chain: Vec<nf.contracts.Attempt> = [attempt.clone()]
+    while continued_attempt(chain[chain.len() - 1], attempts) is .Some(continued) { chain.push(continued.clone()) }
+    chain
+}
+
+priv fn succeeded_integration(attempt: nf.contracts.Attempt) -> bool { attempt.kind is .Integration && attempt.status is .Succeeded }
+
+/// The earlier attempts since the last succeeded integration, which comes first when there is one:
+/// the work before it is already integrated.
+priv fn current_stretch(attempt: nf.contracts.Attempt, attempts: Vec<nf.contracts.Attempt>) -> Vec<nf.contracts.Attempt> {
+    let earlier = earlier_attempts(attempt, attempts)
+    let from: u64 = 0
+    for i in 0..earlier.len() {
+        if succeeded_integration(earlier[i]) { from = i }
+    }
+    earlier[from..].to_vec()
+}
+
+/// The attempt's own base, else the one it inherits from the attempts it continued in its stretch.
+/// A repair of the integration itself starts where that integration ended.
+pub fn starting_base(attempt: nf.contracts.Attempt, attempts: Vec<nf.contracts.Attempt>) -> Option<str> {
+    if attempt.base_commit is .Some(own) { return .Some(own.clone()) }
+    let stretch = current_stretch(attempt, attempts)
+    let chain = attempt_chain(attempt, attempts)
+    for i in 1..chain.len() {
+        let continued = chain[i].clone()
+        if index_of(continued, stretch) is .None { return .None }
+        if succeeded_integration(continued) { return last_text(continued.commits) }
+        if continued.base_commit is .Some(base) { return .Some(base.clone()) }
+    }
+    .None
+}
+
+/// The base the subject's change starts from, resolved, or why it cannot be known.
+@derive(Eq, Show)
+pub enum ChangeBase {
+    Base { sha: str },
+    None,
+    /// An earlier attempt's recorded base does not resolve, so the walk cannot tell what it covers.
+    Unresolved { detail: str },
+}
+
+priv fn unresolved_recorded_base(attempt: nf.contracts.Attempt, base: str, root: str) -> ChangeBase {
+    .Unresolved { detail: "${attempt.key} recorded base $base, which git cannot resolve in $root" }
+}
+
+/// The commit the subject starts its change from: its own or inherited base, then the base of an
+/// earlier attempt whose work the current base contains, every recorded commit resolved first. An
+/// explicit base skips this.
+pub fn task_change_base(root: str, attempt: nf.contracts.Attempt, attempts: Vec<nf.contracts.Attempt>) -> ChangeBase needs { nf.sources.Git } {
+    let .Some(start) = starting_base(attempt, attempts) else { return .None }
+    // The caller's diff still names the recorded ref, as before this walk existed.
+    let .Some(base) = resolve_commit(root, start) else { return .Base { sha: start } }
+    walk_back(root, attempt, attempts, base)
+}
+
+/// The earliest base the subject's change covers; an attempt whose work the base does not contain,
+/// that wrote nothing, or that a succeeded integration already integrated leaves it alone.
+priv fn walk_back(root: str, subject: nf.contracts.Attempt, attempts: Vec<nf.contracts.Attempt>, start: str) -> ChangeBase needs { nf.sources.Git } {
+    let chain = attempt_chain(subject, attempts)
+    let stretch = current_stretch(subject, attempts)
+    let base = start.clone()
+    for step in 0..stretch.len() {
+        let earlier = stretch[stretch.len() - 1 - step].clone()
+        if !nf.domain.delivers_task_change(earlier.kind, earlier.repair_of) { continue }
+        let recorded_commit = last_text(earlier.commits)
+        let in_chain = index_of(earlier, chain) is .Some(_)
+        let head: Option<str> = .None
+        let recorded_head = if recorded_commit is .Some(_) { recorded_commit.clone() } else { earlier.branch.clone() }
+        if recorded_head is .Some(name) { head = resolve_commit(root, name) }
+        let .Some(tip) = head else {
+            // A continued attempt without a record still started earlier than the base the subject took
+            // from it; seeing too much of the task's change is safer than too little.
+            if !in_chain { continue }
+            let .Some(recorded_base) = earlier.base_commit.clone() else { continue }
+            let .Some(earlier_base) = resolve_commit(root, recorded_base) else { return unresolved_recorded_base(earlier, recorded_base, root) }
+            if contains(root, earlier_base, base) { base = earlier_base }
+            continue
+        }
+        let contained = work_contained(root, tip, base, recorded_commit is .Some(_))
+        let .Some(base_ref) = starting_base(earlier, attempts) else {
+            // Its commits sit inside the base the subject starts from, so the walk cannot tell how much
+            // of the task's change they cover: asking for --base is safer than passing them as small.
+            if recorded_commit is .Some(commit) && contained { return .Unresolved { detail: "${earlier.key} recorded $commit but no base" } }
+            continue
+        }
+        let .Some(earlier_base) = resolve_commit(root, base_ref) else {
+            if contained || in_chain { return unresolved_recorded_base(earlier, base_ref, root) }
+            continue
+        }
+        // A head that is its own base wrote nothing; walking to it would pull in what the branch or
+        // the base gained in between, such as another task's commits on a newer main.
+        if tip == earlier_base || earlier_base == base || !contains(root, earlier_base, base) || !contained { continue }
+        base = earlier_base
+    }
+    .Base { sha: base }
+}
+
+/// Whether an earlier attempt's work sits inside the current base. A recorded commit is where the
+/// attempt ended; a recorded branch only says where it is now, so a branch that grew past the base
+/// still counts, and so does a base that lies inside the tip.
+priv fn work_contained(root: str, head: str, base: str, ends_at_commit: bool) -> bool needs { nf.sources.Git } {
+    contains(root, head, base) || (!ends_at_commit && contains(root, base, head))
+}
+
+/// The attempts whose change a UI approval covers, newest first: the attempt itself, then every
+/// earlier integration that may have landed. A succeeded integration stops the review range because
+/// its work was reviewed; it does not approve a screen, and its own range holds whatever it took in.
+/// One that failed after recording a commit may have landed it; one that recorded none only names the
+/// shared branch, which says nothing.
+pub fn change_stretches(attempt: nf.contracts.Attempt, attempts: Vec<nf.contracts.Attempt>) -> Vec<nf.contracts.Attempt> {
+    let out: Vec<nf.contracts.Attempt> = [attempt.clone()]
+    let earlier = earlier_attempts(attempt, attempts)
+    for step in 0..earlier.len() {
+        let other = earlier[earlier.len() - 1 - step].clone()
+        if succeeded_integration(other) || (other.kind is .Integration && other.commits.len() > 0) { out.push(other) }
+    }
+    out
+}
+
+/// What an attempt recorded as its head, and what lies ahead of it.
+@derive(Eq, Show)
+pub enum RecordedHead {
+    Resolved { sha: str },
+    /// A commit or branch tip it recorded lies ahead of the commit itself; the caller must ask.
+    Stale { detail: str },
+    Unresolved { detail: str },
+    None,
+}
+
+/// The attempt's last recorded commit, else its branch tip, and whether the branch tip or another
+/// commit it recorded is strictly ahead of that commit. No answer when it recorded neither.
+pub fn recorded_head_of(root: str, attempt: nf.contracts.Attempt) -> RecordedHead needs { nf.sources.Git } {
+    if last_text(attempt.commits) is .Some(last) {
+        let .Some(sha) = resolve_commit(root, last) else { return .Unresolved { detail: "cannot resolve commit $last recorded by ${attempt.key} in $root" } }
+        return if commit_ahead_of(root, attempt, last, sha) is .Some(detail) { .Stale { detail: detail.clone() } } else { .Resolved { sha } }
+    }
+    let .Some(branch) = attempt.branch.clone() else { return .None }
+    let .Some(tip) = resolve_commit(root, branch) else { return .Unresolved { detail: "cannot resolve branch $branch recorded by ${attempt.key} in $root" } }
+    .Resolved { sha: tip }
+}
+
+/// A commit strictly ahead of `sha` that the attempt also names, or none. A branch that is gone or
+/// does not contain the commit (rebased, or deleted after a squash merge) is no answer. An
+/// integration records the shared target branch, which grows with every other task, so only its own
+/// commits say where it ended.
+priv fn commit_ahead_of(root: str, attempt: nf.contracts.Attempt, last: str, sha: str) -> Option<str> needs { nf.sources.Git } {
+    if attempt.branch is .Some(branch) && !(attempt.kind is .Integration) {
+        if resolve_commit(root, branch) is .Some(tip) && tip != sha && contains(root, sha, tip) {
+            return .Some("${attempt.key} recorded $last but its branch $branch is at $tip")
+        }
+    }
+    for commit in attempt.commits {
+        if resolve_commit(root, commit) is .Some(other) && other != sha && contains(root, sha, other) {
+            return .Some("${attempt.key} recorded $last but also $commit, which is ahead of it")
+        }
+    }
+    .None
+}

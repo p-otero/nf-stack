@@ -1,0 +1,148 @@
+namespace nf.work
+
+/// The items whose proposed evidence a delivery confirms.
+@derive(Eq, Show)
+pub enum Pass {
+    /// Every unverified or stale item; any other result changes only by its number.
+    All,
+    Items { positions: Vec<i64> },
+}
+
+pub struct DeliverTaskInput {
+    /// The attempt to deliver; by default the live writing attempt, else the latest succeeded one.
+    pub attempt: Option<str> = .None,
+    pub pr_url: Option<str> = .None,
+    pub pass: Pass,
+    /// T3 Code's `statev2.sqlite`; read-only, and its absence never fails the delivery.
+    pub t3_state: str,
+    pub actor: nf.contracts.ActorRole = .Coordinator,
+}
+
+@derive(std.Json)
+pub struct DeliveredTask {
+    pub task: nf.contracts.Task,
+    pub attempt: nf.contracts.Attempt,
+    /// The items this delivery confirmed.
+    pub passed: Vec<i64>,
+}
+
+/// The live writing attempt, else the latest succeeded one.
+priv fn current_writer(attempts: Vec<nf.contracts.Attempt>) -> Option<nf.contracts.Attempt> {
+    let succeeded: Option<nf.contracts.Attempt> = .None
+    for attempt in attempts {
+        if !attempt.kind.is_writing() { continue }
+        if attempt.status.is_live() { return .Some(attempt.clone()) }
+        if attempt.status is .Succeeded { succeeded = .Some(attempt.clone()) }
+    }
+    succeeded
+}
+
+priv fn choose_attempt(task: nf.contracts.Task, attempts: Vec<nf.contracts.Attempt>, requested: Option<nf.contracts.Attempt>) -> nf.contracts.Attempt fails { nf.contracts.NfError } {
+    if requested is .Some(asked) && asked.task_id != task.id { fail nf_error("invalid_value", "${asked.key} belongs to ${asked.task_key}") }
+    let current = current_writer(attempts)
+    let picked = if requested is .Some(_) { requested.clone() } else { current.clone() }
+    let .Some(chosen) = picked else {
+        fail nf_error("nothing_to_deliver", "${task.key} has no live or succeeded implementation attempt to deliver")
+    }
+    let live = chosen.status.is_live()
+    if !live && !(chosen.status is .Succeeded) {
+        fail nf_error("illegal_state", "${chosen.key} is ${chosen.status.text()}; only a live or succeeded attempt is delivered")
+    }
+    if chosen.kind is .Integration {
+        fail nf_error("illegal_state", if live {
+            "${chosen.key} is an integration, which lands work already delivered; finish it with 'nf attempt finish ${chosen.key} --status succeeded'"
+        } else {
+            "${chosen.key} already integrated ${task.key}; close it with 'nf task accept ${task.key}'"
+        })
+    }
+    if !chosen.kind.is_writing() { fail nf_error("illegal_state", "${chosen.key} is a ${chosen.kind.text()} attempt; only an implementation is delivered") }
+    if current is .Some(own) && own.key != chosen.key {
+        fail nf_error("illegal_state", "${chosen.key} is not the current work of ${task.key}: ${own.key} is ${own.status.text()}")
+    }
+    chosen
+}
+
+priv fn current_attempt(project_id: str, task: nf.contracts.Task, wanted: Option<str>) -> nf.contracts.Attempt needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let requested: Option<nf.contracts.Attempt> = .None
+    if wanted is .Some(key) { requested = .Some(nf.store.get_attempt(project_id, key)?) }
+    choose_attempt(task, nf.store.list_attempts(project_id, task.key)?, requested)?
+}
+
+priv fn items_to_pass(task: nf.contracts.Task, pass: Pass) -> Vec<nf.contracts.AcceptanceItem> fails { nf.contracts.NfError } {
+    let items: Vec<nf.contracts.AcceptanceItem> = []
+    match pass {
+        .All => {
+            for item in task.acceptance {
+                if nf.domain.needs_check(item) { items.push(item.clone()) }
+            }
+        },
+        .Items { positions } => {
+            let seen: Set<i64> = Set.new()
+            for position in positions {
+                if seen.insert(position) { items.push(item_at(task, position)?) }
+            }
+        },
+    }
+    items
+}
+
+priv struct ConfirmedItem {
+    item: nf.contracts.AcceptanceItem,
+    evidence: str,
+}
+
+/// The proposed evidence behind each confirmed item, or the refusal naming the ones without any.
+priv fn confirmed_evidence(task: nf.contracts.Task, attempt: nf.contracts.Attempt, items: Vec<nf.contracts.AcceptanceItem>) -> Vec<ConfirmedItem> fails { nf.contracts.NfError } {
+    let confirmed: Vec<ConfirmedItem> = []
+    let missing: Vec<nf.contracts.AcceptanceItem> = []
+    let commands: Vec<str> = []
+    for item in items {
+        if nf.domain.proposed_evidence(attempt.checks, item.position, item.text) is .Some(evidence) {
+            confirmed.push(ConfirmedItem { item: item.clone(), evidence: evidence.clone() })
+        } else {
+            missing.push(item.clone())
+            commands.push("'${nf.domain.check_command(task.key, item.position, "pass")}'")
+        }
+    }
+    if missing.len() == 0 { return confirmed }
+    fail nf_error("evidence_missing", "${attempt.key} proposed no evidence for acceptance ${nf.domain.acceptance_refs(missing)}; verify it and run ${std.text.join(commands, " and ")}, then deliver again with --pass all or without that number")
+}
+
+/// Hands a task's work over to review in one transaction: the attempt succeeded, its pull request, the
+/// confirmed evidence and the task's move, each through the operation its own command runs. A refusal
+/// leaves the store as it was. Unverified or stale acceptance keeps the task in working, as a finish does.
+pub fn deliver_task(project_id: str, task_ref: str, input: DeliverTaskInput) -> DeliveredTask needs { nf.store.Store, T3State } fails { nf.contracts.NfError } {
+    let before = current_attempt(project_id, nf.store.get_task(project_id, task_ref)?, input.attempt)?
+    let binding = delegated_thread_binding(project_id, before, input.t3_state)?
+    nf.store.transaction { tx =>
+        provide { sql.InTx(tx) } {
+            let task = nf.store.get_task(project_id, task_ref)?
+            let attempt = current_attempt(project_id, task, input.attempt)?
+            let confirmed = confirmed_evidence(task, attempt, items_to_pass(task, input.pass)?)?
+            let patch = nf.store.AttemptPatch { actor: input.actor }
+            if attempt.key == before.key { bind_pending(mut patch, attempt, binding) }
+            if input.pr_url is .Some(url) && attempt.pr_url != .Some(input.pr_url.clone()) { patch.pr_url = .Some(.Some(url.clone())) }
+            let _ = nf.store.update_attempt(project_id, attempt.key, patch)?
+            let passed: Vec<i64> = []
+            for entry in confirmed {
+                passed.push(entry.item.position)
+                let already = nf.domain.is_passing(entry.item) && entry.item.evidence == .Some(entry.evidence.clone())
+                if !already { let _ = nf.store.check_item(project_id, task.key, entry.item.position, "pass", .Some(entry.evidence.clone()), input.actor)? }
+            }
+            if attempt.status.is_live() {
+                let _ = nf.store.finish_attempt(project_id, attempt.key, nf.store.FinishAttemptInput { status: "succeeded", actor: input.actor })?
+            }
+            let finished = nf.store.get_task(project_id, task.key)?
+            let unchecked = false
+            for item in finished.acceptance { unchecked = unchecked || nf.domain.needs_check(item) }
+            if !(finished.status is .Review) && !(finished.status is .Working && unchecked) {
+                let _ = nf.store.set_status(project_id, task.key, "review", nf.store.TransitionOptions { actor: input.actor })?
+            }
+            DeliveredTask {
+                task: nf.store.get_task(project_id, task.key)?,
+                attempt: nf.store.get_attempt(project_id, attempt.key)?,
+                passed,
+            }
+        }
+    }?
+}
