@@ -1,6 +1,6 @@
 // Runs the TS CLI and a Blood build over the same command lines and compares stdout, stderr and exit code
 // byte by byte. Neither run sees the real home: every one gets a temporary NF_HOME, HOME and USERPROFILE.
-// Usage: node blood/cli/fixtures/compare-cli.mjs <nf.exe> [filter]
+// Usage: node blood/cli/fixtures/compare-cli.mjs <nf.exe> [filter | part/parts]
 // The TS answers from its `main` in this process; one line in fifty also runs through its launcher.
 import { spawn, spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -11,7 +11,9 @@ import { fileURLToPath } from "node:url";
 import { cliImport } from "./blood-test.mjs";
 
 const exe = resolve(process.argv[2] ?? "");
-const filter = process.argv[3];
+const share = /^(\d+)\/(\d+)$/.exec(process.argv[3] ?? "");
+const [part, parts] = share === null ? [1, 1] : [Number(share[1]), Number(share[2])];
+const filter = share === null ? process.argv[3] : undefined;
 if (!existsSync(exe)) throw new Error(`no executable at ${exe}`);
 
 const root = fileURLToPath(new URL("../../../", import.meta.url));
@@ -140,7 +142,7 @@ add(["attempt", "report", attempt, "--kind", "checkpoint", "--actor", "x"], { in
 add(["attempt", "report", attempt, "--kind", "checkpoint", "--actor", "x"], { input: "ñandú 😀\n".repeat(20_000) });
 add(["question", "ask", "--thread", "t", "--title", "t", "--context", "-", "--actor", "x", "--nope"], { input: "x" });
 
-const wanted = cases.filter(({ args }) => filter === undefined || args.join(" ").includes(filter));
+const wanted = cases.filter(({ args }) => filter === undefined || args.join(" ").includes(filter)).filter((_, index) => index % parts === part - 1);
 
 spawnSync("git", ["init", "-q", "-b", "main"], { cwd: repo });
 for (const name of Object.keys(process.env)) if (kept[name] === undefined) delete process.env[name];
@@ -230,7 +232,7 @@ const old = (count) => (home) => {
   mkdirSync(join(home, "backups"));
   for (let day = 10; day < 10 + count; day += 1) writeFileSync(join(home, "backups", `nf-202501${day}T000000Z.db`), "x");
 };
-if (filter === undefined || "backup".includes(filter)) {
+if (part === parts && (filter === undefined || "backup".includes(filter))) {
   await inHome("new home", () => undefined, twice);
   await inHome("año 日本 home", () => undefined, twice);
   await inHome("forward slashes", (home) => ({ env: { NF_HOME: home.replaceAll("\\", "/") } }), [...twice, ["policy", "apply"]]);
