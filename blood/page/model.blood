@@ -64,11 +64,6 @@ pub fn is_ready(task: nf.contracts.TaskView) -> bool {
     true
 }
 
-pub fn needs_decision(task: nf.contracts.TaskView) -> bool {
-    if task.decisionNeeded is .Some(_) { return true }
-    task.status is .Proposed && task.analysisMode is .Some(.Review)
-}
-
 pub fn awaits_approval(task: nf.contracts.TaskView) -> bool { task.awaitingApproval is .Some(true) }
 
 pub fn in_project(task: nf.contracts.TaskView, project: Option<str>) -> bool {
@@ -118,42 +113,6 @@ pub fn matches(task: nf.contracts.TaskView, project: Option<str>, f: Filters) ->
     false
 }
 
-priv fn digits_from(text: str, at: u64) -> u64 {
-    let end = at
-    while end < text.len && text.byte(end) >= '0' && text.byte(end) <= '9' { end += 1u64 }
-    end
-}
-
-/// Case aside, and with runs of digits compared as numbers.
-pub fn natural_compare(a: str, b: str) -> Ordering {
-    let left = nf.domain.js_lower(a)
-    let right = nf.domain.js_lower(b)
-    let i: u64 = 0u64
-    let j: u64 = 0u64
-    while i < left.len && j < right.len {
-        let i_end = digits_from(left, i)
-        let j_end = digits_from(right, j)
-        if i_end > i && j_end > j {
-            while i + 1u64 < i_end && left.byte(i) == '0' { i += 1u64 }
-            while j + 1u64 < j_end && right.byte(j) == '0' { j += 1u64 }
-            let x = left[i..i_end]
-            let y = right[j..j_end]
-            if x.len != y.len { return x.len.cmp(y.len) }
-            if x != y { return x.cmp(y) }
-            i = i_end
-            j = j_end
-            continue
-        }
-        let i_next = i + std.text.decode_char(left, i).len
-        let j_next = j + std.text.decode_char(right, j).len
-        let step = nf.domain.locale_compare(left[i..i_next], right[j..j_next])
-        if !(step is .Equal) { return step }
-        i = i_next
-        j = j_next
-    }
-    (left.len - i).cmp(right.len - j)
-}
-
 priv fn push_new(mut out: Vec<str>, value: str) {
     for known in out { if known == value { return } }
     out.push("$value")
@@ -165,7 +124,7 @@ pub fn profiles(board: BoardData, project: Option<str>) -> Vec<str> {
         if !in_project(task, project) { continue }
         if task.profile is .Some(profile) { push_new(mut out, profile) }
     }
-    out.sort_by { a, b => natural_compare(a, b) }
+    out.sort_by { a, b => nf.view.compare_labels(a, b) }
     move out
 }
 
@@ -175,7 +134,7 @@ pub fn models(board: BoardData, project: Option<str>) -> Vec<str> {
         if !in_project(task, project) { continue }
         for attempt in task.attempts { push_new(mut out, agent_of(attempt).model) }
     }
-    out.sort_by { a, b => natural_compare(a, b) }
+    out.sort_by { a, b => nf.view.compare_labels(a, b) }
     move out
 }
 
@@ -336,7 +295,7 @@ pub fn summarize(board: BoardData, shown: Vec<u64>) -> Summary {
             rated += 1u64
             if first { accepted += 1u64 }
         }
-        if needs_decision(board.tasks[at]) { deciding += 1u64 }
+        if nf.view.needs_decision(board.tasks[at]) { deciding += 1u64 }
         if board.tasks[at].usage is .Some(_) || !board.tasks[at].attempts.is_empty() {
             costs.push(cost_of(board.tasks[at]))
         }
@@ -387,33 +346,8 @@ pub fn status_label(status: nf.contracts.TaskStatus) -> str {
     }
 }
 
-/// `Intl.RelativeTimeFormat("en", { numeric: "auto", style: "short" })` over the largest unit that fits.
-pub fn ago(at: str, now_ms: i64) -> str {
-    let .Some(then) = nf.domain.date_ms(at) else { return "$at" }
-    let diff = then - now_ms
-    let size = if diff < 0 { 0 - diff } else { diff }
-    let (unit, short, week_like): (i64, str, bool) = if size < 60_000 { (1_000, "sec.", false) }
-        else if size < 3_600_000 { (60_000, "min.", false) }
-        else if size < 86_400_000 { (3_600_000, "hr.", false) }
-        else if size < 604_800_000 { (86_400_000, "days", false) }
-        else if size < 2_592_000_000 { (604_800_000, "wk.", true) }
-        else if size < 31_536_000_000 { (2_592_000_000, "mo.", true) }
-        else { (31_536_000_000, "yr.", true) }
-    let past = diff < 0
-    let count = if past { (2 * size + unit - 1) / (2 * unit) } else { (2 * size + unit) / (2 * unit) }
-    if count == 0 {
-        return match short {
-            "sec." => "now",
-            "min." => "this minute",
-            "hr." => "this hour",
-            "days" => "today",
-            other => "this $other",
-        }
-    }
-    if count == 1 && short == "days" { return if past { "yesterday" } else { "tomorrow" } }
-    if count == 1 && week_like { return if past { "last $short" } else { "next $short" } }
-    if past { "$count $short ago" } else { "in $count $short" }
-}
+/// How long ago, in the short words of a card.
+pub fn ago(at: str, now_ms: i64) -> str { nf.view.format_ago(at, now_ms, .Short) }
 
 priv fn mixed(text: str) -> u32 {
     let hash: u32 = 0x811C9DC5u32

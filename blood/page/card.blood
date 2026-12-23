@@ -120,7 +120,7 @@ priv fn chips_of(s: nf.page.State, task: nf.contracts.TaskView, stages: Vec<nf.c
         })
         if task.dependsOn.len() > 1u64 { out.push(.More(task.dependsOn.len() - 1u64)) }
     }
-    if nf.page.model.needs_decision(task) { out.push(.Decision) }
+    if nf.view.needs_decision(task) { out.push(.Decision) }
     if active is .Some(at) {
         if task.attempts[at].blocker is .Some(blocker) {
             out.push(blocker_chip(blocker, s.now_ms, room - 2.0 * sp.chip_pad - 2.0 - 12.0 - sp.inline))
