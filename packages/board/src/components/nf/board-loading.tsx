@@ -5,7 +5,7 @@ const COLUMNS = ["todo", "active", "review"];
 
 function BoardLoading() {
   return (
-    <div aria-busy="true" className="flex flex-col gap-section">
+    <div aria-busy="true" className="flex flex-col gap-section p-inset-surface">
       <p className="sr-only">Loading the board…</p>
       <Skeleton className="h-control-sm w-52" />
       <div className="grid gap-group md:grid-cols-3">

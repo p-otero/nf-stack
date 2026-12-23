@@ -307,8 +307,8 @@ function GitTab({
 
   const counts = reads.changes.counts;
   const history = reads.history.query.isError ? (
-    <div className={cn("flex flex-col items-start gap-items", wide && "w-2/5 min-w-136 shrink-0")}>
-      {repoSelect}
+    <div className={cn("flex flex-col items-start gap-items", wide && "w-2/5 min-w-112 shrink-0")}>
+      {wide ? repoSelect : null}
       <GitReadError
         what="the history"
         error={reads.history.query.error}
@@ -318,7 +318,7 @@ function GitTab({
   ) : historyPending ? (
     <GitHistorySkeleton
       className={gitHistoryClass(wide)}
-      headerStart={headerStart}
+      headerStart={wide ? headerStart : undefined}
       label="Reading the history…"
     />
   ) : (
@@ -334,7 +334,7 @@ function GitTab({
           ? undefined
           : (next) => changeLocation({ branch: next, commit: null, worktree: worktreePath })
       }
-      headerStart={headerStart}
+      headerStart={wide ? headerStart : undefined}
       workingTree={
         counts !== null && counts.files > 0
           ? { staged: counts.staged, unstaged: counts.unstaged }
@@ -365,6 +365,9 @@ function GitTab({
       wide={wide}
       header={
         <>
+          {wide ? null : (
+            <div className="flex min-w-0 items-center px-(--item-padding-x)">{headerStart}</div>
+          )}
           {reads.history.query.isSuccess && ownCheckout ? (
             <CheckoutStatus repo={repo} branch={branch} commits={reads.history.rows.length} />
           ) : null}

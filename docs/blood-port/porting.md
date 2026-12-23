@@ -46,8 +46,23 @@ Las dependencias van solo en ese sentido. `nf.page` no puede depender de nada qu
 - **Semántica de JavaScript** (`toFixed`, `Date.parse`, `localeCompare`, `JSON.stringify`): vive una sola vez
   en `nf.domain` y se compara con resultados grabados de Node.
 
+## Lo que el compilador enseña
+
+Comprobado con `blood 0.0.19` en Windows:
+
+- `std.sys.Env.arg(0)` es el primer argumento del usuario, no el nombre del programa.
+- `std.num.parse_u64(s)`. Para escribir, `std.sys.Stdio.write_out(s)?`; no hay `println`. `eprintln` no falla.
+- Un `try` sobre algo con dos tipos de fallo necesita el tipo escrito: `let x: Option<T> = try …`.
+- Dentro de `==`, una llamada genérica lleva su tipo: `sql.scalar<i64>(…)`.
+- En `catch`, cada rama es `patrón => …` y `e => …` recoge el resto. Una rama inalcanzable no compila.
+- Los `caps` de una dependencia no pueden pasar de los del paquete.
+- Un patrón de `Batch` que no encuentra ningún fichero es un error.
+
 ## Página
 
+- La referencia es el tablero de React de esta rama, con la barra lateral y la superior de Eskais UI.
+- La página no usa unidades de alto de ventana (`vh`, `dvh`): la vista previa de T3 las rechaza. El alto se
+  mide y llega en `--shell-height`.
 - Una vista es una función de datos a un árbol de nodos. Ese árbol se convierte en HTML o en cambios del DOM.
 - Los nodos llevan clave: el refresco cada 5 s no puede perder foco, scroll, borradores ni diálogos.
 - Se emiten las mismas etiquetas, clases y atributos `data-*` y `aria-*` que hoy, porque el CSS es el mismo.

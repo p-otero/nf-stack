@@ -24,6 +24,8 @@ const ITEMS = [
   "@eskais/meter",
   "@eskais/stat",
   "@eskais/tabs",
+  "@eskais/shell",
+  "@eskais/page-header",
   "@eskais/attachments",
   "@eskais/lightbox",
   "@eskais/stage-track",
@@ -98,6 +100,18 @@ const taskDialogPath = join(board, "src/components/ui/task-detail-dialog.tsx");
 if (!readFileSync(taskDialogPath, "utf8").includes(bodyInset)) {
   throw new Error(`the task dialog body no longer reads ${bodyInset}: ${taskDialogPath}`);
 }
+
+/** T3's preview refuses a page with a viewport-height unit, so the board passes a measured height. */
+const viewportHeight = 'style={{ "--shell-height": "100dvh", ...style } as CSSProperties}';
+const shellPath = join(board, "src/components/ui/shell.tsx");
+const shell = readFileSync(shellPath, "utf8");
+if (!shell.includes(viewportHeight)) {
+  throw new Error(`the Shell no longer sets its height where the board replaces it: ${shellPath}`);
+}
+writeFileSync(
+  shellPath,
+  shell.replace(viewportHeight, "style={style}").replace("  type CSSProperties,\n", ""),
+);
 
 const manifest = readManifest();
 manifest.dependencies = { ...manifest.dependencies, ...PINNED };

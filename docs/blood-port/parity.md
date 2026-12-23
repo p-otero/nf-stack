@@ -42,6 +42,8 @@ Algunas reglas salen en más de una lista, así que los totales no se pueden sum
 | Se reparte entre varios subagentes Opus y se mide el tiempo real. Sin fecha límite | Pablo |
 | Si SQLite no se puede usar en Windows, el port se aplaza | Pablo |
 | El alcance es la paridad con la 0.7.1. La revisión guiada y la app nativa van aparte | Pablo |
+| El tablero estrena diseño antes del port: barra lateral y barra superior de Eskais UI (`Shell`). La versión de Blood sale ya así | Pablo |
+| La referencia visual es el tablero de React de esta rama con ese diseño, no el de la 0.7.1. Es solo referencia y no se empaqueta | Propuesta del port |
 | El tablero genera el mismo DOM con el mismo CSS, desde Blood compilado a WebAssembly, con un cargador JavaScript mínimo | Propuesta del port |
 | El store se escribe contra `sql.Db`: `winsqlite3` en Windows, `bsqlite` en macOS y Linux | Propuesta del port |
 | Las rarezas actuales se conservan, aunque parezcan errores, y se anotan | Propuesta del port |
@@ -62,7 +64,7 @@ ejecutarlo aquí.
 
 | # | Hueco | Efecto en NF | Qué se hace | Estado |
 |---|---|---|---|---|
-| 1 | `bsqlite` no comparte en Windows una base WAL abierta por otro proceso (`pkg/bsqlite/storage/snapshot_guard.blood:499`) | `nf.db` la usan a la vez el tablero y los comandos, y la base de T3 se lee mientras T3 la usa | Enlazar `winsqlite3.dll`, el SQLite que trae Windows. Es una biblioteca en C | Escrito en `blood/sqlite`, sin compilar. Falta probarlo |
+| 1 | `bsqlite` no comparte en Windows una base WAL abierta por otro proceso (`pkg/bsqlite/storage/snapshot_guard.blood:499`) | `nf.db` la usan a la vez el tablero y los comandos, y la base de T3 se lee mientras T3 la usa | Enlazar `winsqlite3.dll`, el SQLite que trae Windows. Es una biblioteca en C | Probado. 370 procesos de Blood escribiendo, de cuatro en cuatro, con el tablero, la CLI y otro proceso usando la base a la vez: 9326 filas de 9326, sin errores e integridad correcta |
 | 2 | No hay binario de Blood para Windows ([#187](https://github.com/anomalyco/blood/issues/187)) | Hay que compilar el compilador | Usar el que ya se compiló aquí el 2026-12-23 en otro proyecto (`blood 0.0.19`) | Resuelto en esta máquina |
 | 3 | Blood se ejecuta en el navegador como WebAssembly, pero necesita JavaScript para arrancar y llegar a la página. Su propio `ui.web` trae 122 KB sin comprimir y pinta la interfaz él mismo, sin el HTML ni el CSS de NF | El tablero necesita un cargador | Toda la lógica en Blood y un cargador JavaScript mínimo. Se anotará su tamaño | Leído |
 | 4 | `bsqlite` no admite subconsultas correlacionadas generales | Doce sentencias del store, solo en macOS y Linux | Reescribirlas como `JOIN` o bucle, con el mismo resultado | Leído |
@@ -81,14 +83,14 @@ Dos puntos no son huecos de Blood, pero cambian con un binario nativo:
 
 ## Tiempos
 
-Hora local del 2026-12-23. La espera obligatoria hasta las 09:00 se cuenta aparte.
+Hora local del 2026-12-23. La espera se cuenta aparte.
 
 | Fase | Inicio | Fin | Trabajo | Nota |
 |---|---|---|---|---|
 | Lectura de Blood e inventario | 01:40 | 02:00 | 20 min | Cinco subagentes para el inventario |
 | Código sin compilar: `nf.sqlite`, prueba y migraciones | 02:00 | 02:07 | 7 min | |
-| Espera hasta las 09:00 | 02:07 | 09:00 | | Máquina reservada para otras mediciones |
-| 0. Herramientas y prueba de SQLite | | | | |
+| Espera | 02:07 | 03:20 | | Pablo levanta la espera hasta las 09:00 |
+| 0. Herramientas, prueba de SQLite y rediseño | 03:20 | 03:49 | 29 min | Las dos cosas a la vez |
 | 1. Store y migraciones | | | | |
 | 2. CLI | | | | |
 | 3. Tablero | | | | |

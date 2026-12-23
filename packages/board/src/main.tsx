@@ -24,9 +24,7 @@ createRoot(root).render(
   <QueryClientProvider client={queryClient}>
     <Appearance appearance={appearance}>
       <ColorSchemeProvider appearance={appearance}>
-        <main className="flex flex-col gap-inset-surface bg-background p-inset-surface text-foreground">
-          <BoardPage session={session} appearance={appearance} />
-        </main>
+        <BoardPage session={session} appearance={appearance} />
       </ColorSchemeProvider>
     </Appearance>
   </QueryClientProvider>,

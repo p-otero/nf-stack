@@ -6,8 +6,8 @@ function PickProject() {
       <EmptyHeader>
         <EmptyTitle>Pick a project</EmptyTitle>
         <EmptyDescription>
-          The Git tab reads one project's workspace. Choose a project above; “All projects” spans
-          several and has no repositories of its own.
+          Git reads one project's workspace. Choose a project from the menu at the top of the
+          navigation; “All projects” spans several and has no repositories of its own.
         </EmptyDescription>
       </EmptyHeader>
     </Empty>

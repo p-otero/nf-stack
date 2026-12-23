@@ -293,12 +293,12 @@ describe("git tab", () => {
     const tab = document.querySelector<HTMLElement>('[data-slot="nf-git-tab"]');
     expect(tab?.getAttribute("aria-busy")).toBe("true");
     const columns = tab?.querySelector<HTMLElement>('[data-slot="git-tab-columns"]');
-    expect(columns?.className).toContain("h-200");
+    expect(columns?.className).toContain("min-h-120 flex-1");
     expect(columns?.children).toHaveLength(2);
     expect(columns?.children[1]?.className).toContain("flex-1");
     const history = tab?.querySelector<HTMLElement>('[data-slot="git-history-skeleton"]');
     expect(history?.className).toContain("w-2/5");
-    expect(history?.className).toContain("min-w-136");
+    expect(history?.className).toContain("min-w-112");
     expect(tab?.querySelector('[data-slot="git-worktree-picker-skeleton"]')).not.toBeNull();
     expect(tab?.querySelector('[data-slot="git-file-tree-skeleton"]')).not.toBeNull();
     expect(tab?.querySelector('[data-slot="git-diff-text-skeleton"]')).not.toBeNull();
@@ -314,7 +314,7 @@ describe("git tab", () => {
     expect(loadedColumns?.children[0]).toBe(loadedHistory);
     expect(loadedColumns?.children[1]?.className).toContain("flex-1");
     expect(loadedHistory?.className).toContain("w-2/5");
-    expect(loadedHistory?.className).toContain("min-w-136");
+    expect(loadedHistory?.className).toContain("min-w-112");
     expect(screen.getByRole("combobox", { name: "Worktree" })).toBeDefined();
     expect(loadedTab?.querySelector('[data-slot="git-history-skeleton"]')).toBeNull();
     expect(loadedTab?.querySelector('[data-slot="git-file-tree-skeleton"]')).toBeNull();

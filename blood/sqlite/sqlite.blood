@@ -139,7 +139,7 @@ priv fn conn_commit(c: Conn, tx_id: u64) needs { Sys } fails { sql.Error } {
 /// SQLite rolls back by itself on some errors, so an ended transaction is not a failure here.
 priv fn conn_rollback(c: Conn, tx_id: u64) needs { Sys } fails { sql.Error } {
     require_tx(c, tx_id)?
-    let out = if Sys.autocommit(c.db) == 0 { try run_script(c.db, "ROLLBACK") } else { .Ok(()) }
+    let out: Result<(), sql.Error> = if Sys.autocommit(c.db) == 0 { try run_script(c.db, "ROLLBACK") } else { .Ok(()) }
     end_tx(c)
     out?
 }

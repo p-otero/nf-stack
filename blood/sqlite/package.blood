@@ -4,7 +4,7 @@
 Package {
     name: "nf.sqlite"
     src: "."
-    caps: []
+    caps: [.Clock]
     test_caps: [.Env, .Fs, .Clock]
     deps: [
         Dep { name: "sql", source: .Blood, caps: [.Clock] }

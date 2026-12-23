@@ -1,7 +1,8 @@
 namespace nf.probe
 
 priv fn number(s: str, fallback: u64) -> u64 {
-    match (try std.u64.parse(s)) { .Ok(n) => n, .Err(_) => fallback }
+    let parsed: Option<u64> = try std.num.parse_u64(s)
+    parsed ?? fallback
 }
 
 priv fn write_rows(worker: str, n: u64) -> u64 needs { sql.Db, std.sys.Clock } fails { sql.Error } {
@@ -24,29 +25,29 @@ priv fn write_rows(worker: str, n: u64) -> u64 needs { sql.Db, std.sys.Clock } f
 priv fn work(mode: str, worker: str, n: u64) needs { sql.Db, nf.sqlite.Info, std.sys.Clock, std.sys.Stdio } fails { sql.Error, std.sys.IoError } {
     if mode == "init" {
         sql.exec_script("CREATE TABLE IF NOT EXISTS probe (id INTEGER PRIMARY KEY, worker TEXT NOT NULL, n INTEGER NOT NULL)")?
-        std.sys.Stdio.println("sqlite ${nf.sqlite.Info.library_version()}")?
+        std.sys.Stdio.write_out("sqlite ${nf.sqlite.Info.library_version()}\n")?
     } else if mode == "write" {
         let worst = write_rows(worker, n)?
-        std.sys.Stdio.println("$worker wrote $n worst_ms ${worst / 1_000_000}")?
+        std.sys.Stdio.write_out("$worker wrote $n worst_ms ${worst / 1_000_000}\n")?
     } else {
         let rows: i64 = sql.scalar("SELECT COUNT(*) FROM $worker", [])?
-        std.sys.Stdio.println("$worker rows $rows")?
+        std.sys.Stdio.write_out("$worker rows $rows\n")?
     }
 }
 
 /// `probe init|write|count DB [WORKER|TABLE] [N]`
-pub fn main() -> u8 needs { std.sys.Host } {
-    let mode = std.sys.Env.arg(1) ?? "count"
-    let path = std.sys.Env.arg(2) ?? "probe.db"
-    let worker = std.sys.Env.arg(3) ?? "probe"
-    let n = number(std.sys.Env.arg(4) ?? "1", 1)
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock } {
+    let mode = std.sys.Env.arg(0) ?? "count"
+    let path = std.sys.Env.arg(1) ?? "probe.db"
+    let worker = std.sys.Env.arg(2) ?? "probe"
+    let n = number(std.sys.Env.arg(3) ?? "1", 1)
     try {
         provide { nf.sqlite.Sys, nf.sqlite.Open(path, read_only: mode == "count") } {
-            work(mode, worker, n)?
+            let done: Option<()> = try work(mode, worker, n)
+            if done is .None { std.sys.Stdio.eprintln("sqlite says: ${nf.sqlite.Info.last_message()}") }
+            if done is .Some(_) { 0 } else { 1 }
         }
-        0
     } catch {
-        sql.Error e => { let _ = try std.sys.Stdio.eprintln("probe failed: ${e}"); 1 }
-        std.sys.IoError { .. } => 1
+        e => { std.sys.Stdio.eprintln("probe failed: ${e}"); 1 }
     }
 }

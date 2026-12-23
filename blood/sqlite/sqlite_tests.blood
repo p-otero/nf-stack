@@ -1,0 +1,41 @@
+namespace nf.sqlite
+
+priv fn count(table: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql.scalar("SELECT COUNT(*) FROM $table", [])?
+}
+
+test "values keep their type, including empty text and empty blobs" {
+    provide { Sys, Open(":memory:", journal_wal: false) } {
+        sql.exec_script("CREATE TABLE t (a, b, c, d, e, f)")?
+        let _ = sql.exec("INSERT INTO t VALUES (?, ?, ?, ?, ?, ?)", [sql.int(-7), sql.real(2.5), sql.text("año \u{1F600}"), sql.text(""), sql.null(), sql.bytes([0u8, 255u8])])?
+        assert sql.scalar<i64>("SELECT a FROM t", [])? == -7i64
+        assert sql.scalar<str>("SELECT c FROM t", [])? == "año \u{1F600}"
+        assert sql.scalar<str>("SELECT typeof(d) || length(d) || typeof(e) || typeof(f) || length(f) FROM t", [])? == "text0nullblob2"
+    }
+}
+
+test "a rolled back transaction leaves nothing and frees the connection" {
+    provide { Sys, Open(":memory:", journal_wal: false) } {
+        sql.exec_script("CREATE TABLE t (a INTEGER PRIMARY KEY)")?
+        let tx = sql.Db.begin(.Immediate)?
+        let _ = sql.Db.run(.In(tx), .Exec, "INSERT INTO t VALUES (1)", [], 0)?
+        sql.Db.rollback(tx)?
+        assert count("t")? == 0
+        let kept = sql.Db.begin(.Immediate)?
+        let _ = sql.Db.run(.In(kept), .Exec, "INSERT INTO t VALUES (1)", [], 0)?
+        sql.Db.commit(kept)?
+        assert count("t")? == 1
+        assert (try sql.Db.commit(kept)) is .Err(.Transaction)
+    }
+}
+
+test "constraint and syntax errors keep their kind" {
+    provide { Sys, Open(":memory:", journal_wal: false) } {
+        sql.exec_script("CREATE TABLE t (a TEXT UNIQUE NOT NULL)")?
+        let _ = sql.exec("INSERT INTO t VALUES ('x')", [])?
+        assert (try sql.exec("INSERT INTO t VALUES ('x')", [])) is .Err(.UniqueViolation)
+        assert Info.last_message() == "UNIQUE constraint failed: t.a"
+        assert (try sql.exec("INSERT INTO t VALUES (NULL)", [])) is .Err(.Constraint)
+        assert (try sql.exec("INSERT INT t VALUES (1)", [])) is .Err(.Syntax { .. })
+    }
+}
