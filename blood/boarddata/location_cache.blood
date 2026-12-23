@@ -1,0 +1,197 @@
+namespace nf.boarddata
+
+/// GitHub and git answers older than this are replaced, while the old ones keep answering.
+pub const LOCATION_TTL_MS: i64 = 300_000
+
+priv struct PullGeneration {
+    priv at: i64,
+    priv due: bool,
+    priv answers: std.sync.Shared<PullRequests>,
+    priv asks: Map<str, PullRequestAsk>,
+}
+
+priv struct GitGeneration {
+    priv root: str,
+    priv at: i64,
+    priv due: bool,
+    priv answers: std.sync.Shared<GitAnswers>,
+    priv asks: Map<str, GitAsk>,
+}
+
+priv struct Generations {
+    priv pulls: PullGeneration,
+    priv gits: Vec<GitGeneration>,
+    priv refreshing: bool,
+}
+
+/// The pull request facts and git answers the board derives from, kept between polls: a poll answers
+/// from what was already read and `refresh` replaces it afterwards. Every question is remembered, so
+/// the replacement is warm before anyone asks it.
+pub struct LocationCache {
+    priv ttl_ms: i64,
+    priv kept: std.sync.Shared<std.sync.Mutex<Generations>>,
+}
+
+priv fn now_ms() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000 }
+
+pub fn LocationCache.new(ttl_ms: i64) -> LocationCache needs { std.sys.Clock } {
+    let pulls = PullGeneration { at: now_ms(), due: false, answers: std.sync.Shared.new(PullRequests.new()), asks: Map.new() }
+    LocationCache { ttl_ms, kept: std.sync.Shared.new_mutex(Generations { pulls, gits: [], refreshing: false }) }
+}
+
+priv fn drop_pulls(move answers: std.sync.Shared<PullRequests>) {
+    std.sync.Shared.release_with(move answers, |move last: PullRequests| -> () { PullRequests.release(move last) })
+}
+
+priv fn drop_git(move answers: std.sync.Shared<GitAnswers>) {
+    std.sync.Shared.release_with(move answers, |move last: GitAnswers| -> () { GitAnswers.release(move last) })
+}
+
+priv fn drop_generations(move kept: Generations) {
+    let Generations { pulls, gits, .. } = move kept
+    let PullGeneration { answers, .. } = move pulls
+    drop_pulls(move answers)
+    for generation in move gits {
+        let GitGeneration { answers: own, .. } = move generation
+        drop_git(move own)
+    }
+}
+
+pub fn LocationCache.release(move cache: LocationCache) {
+    let LocationCache { kept, .. } = move cache
+    std.sync.Shared.release_mutex_with(move kept, |move last: Generations| -> () { drop_generations(move last) })
+}
+
+priv fn repository_key(repository: Option<nf.domain.GitHubRepository>) -> str {
+    if repository is .Some(it) { full_name(it) } else { "" }
+}
+
+priv fn pull_key(ask: PullRequestAsk) -> str {
+    match ask {
+        .Href { repository, href } => "href\u{0}${repository_key(repository)}\u{0}$href",
+        .Head { repository, branch } => "head\u{0}${repository_key(repository)}\u{0}$branch",
+    }
+}
+
+priv fn git_key(ask: GitAsk) -> str {
+    match ask {
+        .Ref { name } => "ref\u{0}$name",
+        .Contains { commit, ref_name } => "contains\u{0}$commit\u{0}$ref_name",
+        .Tags { pattern, commit } => "tags\u{0}$pattern\u{0}$commit",
+        .Text { args } => "text\u{0}${std.text.join(args, "\u{0}")}",
+    }
+}
+
+pub fn LocationCache.pull_request(cache: LocationCache, ask: PullRequestAsk) -> Option<PullRequestFact> needs { Gh, std.sys.Clock } {
+    let now = now_ms()
+    let answers = cache.kept.with_mutex(|mut kept: Generations| -> std.sync.Shared<PullRequests> {
+        kept.pulls.asks.insert(pull_key(ask), ask.clone())
+        if now - kept.pulls.at >= cache.ttl_ms { kept.pulls.due = true }
+        kept.pulls.answers.share()
+    })
+    let fact = answers.with(|pulls: PullRequests| -> Option<PullRequestFact> { pulls.answer(ask) })
+    drop_pulls(move answers)
+    fact
+}
+
+pub fn LocationCache.git(cache: LocationCache, root: str, ask: GitAsk) -> GitSays needs { nf.sources.Git, std.sys.Clock } {
+    let now = now_ms()
+    let answers = cache.kept.with_mutex(|mut kept: Generations| -> std.sync.Shared<GitAnswers> {
+        let at: u64 = 0
+        while at < kept.gits.len() && kept.gits[at].root != root { at += 1 }
+        if at == kept.gits.len() {
+            kept.gits.push(GitGeneration { root: root.clone(), at: now, due: false, answers: std.sync.Shared.new(GitAnswers.new(root)), asks: Map.new() })
+        }
+        kept.gits[at].asks.insert(git_key(ask), ask.clone())
+        if now - kept.gits[at].at >= cache.ttl_ms { kept.gits[at].due = true }
+        kept.gits[at].answers.share()
+    })
+    let says = answers.with(|git: GitAnswers| -> GitSays { git.answer(ask) })
+    drop_git(move answers)
+    says
+}
+
+/// The roots to read again, or none when nothing is due or another refresh runs.
+priv fn LocationCache.start_refresh(cache: LocationCache) -> Option<Vec<str>> {
+    cache.kept.with_mutex(|mut kept: Generations| -> Option<Vec<str>> {
+        let roots: Vec<str> = []
+        for generation in kept.gits { if generation.due { roots.push(generation.root.clone()) } }
+        if kept.refreshing || (!kept.pulls.due && roots.is_empty()) { return .None }
+        kept.refreshing = true
+        .Some(roots)
+    })
+}
+
+priv const WORKERS: [u64; 8] = [0, 1, 2, 3, 4, 5, 6, 7]
+
+priv fn warm_pulls(answers: PullRequests, asks: Vec<PullRequestAsk>) needs { Gh, std.tasks.Tasks } {
+    let next = std.sync.Atomic.new(0u64)
+    std.tasks.par_for(WORKERS, |_worker: u64| -> () {
+        loop {
+            let at = next.fetch_add(1, .AcqRel)
+            if at >= asks.len() { break }
+            let _ = answers.answer(asks[at])
+        }
+    })
+}
+
+priv fn warm_git(answers: GitAnswers, asks: Vec<GitAsk>) needs { nf.sources.Git, std.tasks.Tasks } {
+    let next = std.sync.Atomic.new(0u64)
+    std.tasks.par_for(WORKERS, |_worker: u64| -> () {
+        loop {
+            let at = next.fetch_add(1, .AcqRel)
+            if at >= asks.len() { break }
+            let _ = answers.answer(asks[at])
+        }
+    })
+}
+
+priv fn LocationCache.replace_pulls(cache: LocationCache) needs { Gh, std.sys.Clock, std.tasks.Tasks } {
+    let asks = cache.kept.with_mutex(|mut kept: Generations| -> Vec<PullRequestAsk> { [ask.clone() for ask in kept.pulls.asks.values_view()] })
+    let next = PullRequests.new()
+    warm_pulls(next, asks)
+    let fresh = std.sync.Shared.new(move next)
+    let at = now_ms()
+    let old = cache.kept.with_mutex(|mut kept: Generations| -> std.sync.Shared<PullRequests> {
+        let own = fresh.share()
+        let before = std.mem.replace(mut kept.pulls.answers, move own)
+        kept.pulls.at = at
+        kept.pulls.due = false
+        move before
+    })
+    drop_pulls(move fresh)
+    drop_pulls(move old)
+}
+
+priv fn LocationCache.replace_git(cache: LocationCache, root: str) needs { nf.sources.Git, std.sys.Clock, std.tasks.Tasks } {
+    let asks = cache.kept.with_mutex(|mut kept: Generations| -> Vec<GitAsk> {
+        for generation in kept.gits { if generation.root == root { return [ask.clone() for ask in generation.asks.values_view()] } }
+        []
+    })
+    let next = GitAnswers.new(root)
+    warm_git(next, asks)
+    let fresh = std.sync.Shared.new(move next)
+    let at = now_ms()
+    let old = cache.kept.with_mutex(|mut kept: Generations| -> std.sync.Shared<GitAnswers> {
+        for i in 0..kept.gits.len() {
+            if kept.gits[i].root != root { continue }
+            let own = fresh.share()
+            let before = std.mem.replace(mut kept.gits[i].answers, move own)
+            kept.gits[i].at = at
+            kept.gits[i].due = false
+            return move before
+        }
+        fresh.share()
+    })
+    drop_git(move fresh)
+    drop_git(move old)
+}
+
+/// Reads again what this cache answered with once it is old. A second call while one runs, or while
+/// everything is fresh, does nothing.
+pub fn LocationCache.refresh(cache: LocationCache) needs { Gh, nf.sources.Git, std.sys.Clock, std.tasks.Tasks } {
+    let .Some(roots) = cache.start_refresh() else { return }
+    cache.replace_pulls()
+    for root in roots { cache.replace_git(root) }
+    cache.kept.with_mutex(|mut kept: Generations| -> () { kept.refreshing = false })
+}

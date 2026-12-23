@@ -71,7 +71,6 @@ priv fn content(mut v: ui.View<nf.page.Msg>, s: nf.page.State, t: nf.page.theme.
 
 priv const PICK: str = "Git reads one project's workspace. Choose a project from the menu at the top of the navigation; “All projects” spans several and has no repositories of its own."
 priv const EMPTY_TEXT: f32 = 384.0
-priv const EMPTY_TITLE: nf.page.theme.Type = nf.page.theme.Type { size: 15.0, line: 15.0 }
 
 /// A panel that says why there is nothing to show.
 pub fn empty(mut v: ui.View<nf.page.Msg>, title: str, text: str, t: nf.page.theme.Theme, w: f32, free: f32) {
@@ -79,7 +78,7 @@ pub fn empty(mut v: ui.View<nf.page.Msg>, title: str, text: str, t: nf.page.them
     let kind = nf.page.theme.TEXT
     let most = (w - 2.0 * sp.surface_pad - 2.0).min(EMPTY_TEXT)
     let lines = nf.page.metrics.lines(text, kind.size, REGULAR, balanced(text, kind.size, most))
-    let least = 2.0 * sp.surface_pad + 2.0 + EMPTY_TITLE.line + sp.items + lines.len().to_f32() * kind.line
+    let least = 2.0 * sp.surface_pad + 2.0 + sp.title_small.line + sp.items + lines.len().to_f32() * kind.line
     let h = free.max(least)
     v.stack("empty", ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
         v.canvas("edge", ui.Size { w, h }) { mut c, _ => nf.page.drawing.dashed_frame(mut c, w, h, t.shape.surface_at(h), t.edge_on(t.page)) }
@@ -102,7 +101,7 @@ priv fn balanced(text: str, size: f32, room: f32) -> f32 {
 priv fn empty_words(mut v: ui.View<nf.page.Msg>, title: str, text: str, lines: Vec<nf.page.metrics.Span>, t: nf.page.theme.Theme, room: f32) {
     let sp = t.space
     v.col("words", ui.Box { w: .Fill, h: .Fill, gap: sp.items, align: .Center, justify: .Center }) { mut v =>
-        nf.page.controls.line(mut v, "title", title, EMPTY_TITLE.size, nf.page.metrics.SEMIBOLD, t.ink, EMPTY_TITLE.line)
+        nf.page.controls.line(mut v, "title", title, sp.title_small.size, nf.page.metrics.SEMIBOLD, t.ink, sp.title_small.line)
         v.col("text", ui.Box { w: .Fixed(room), h: .Hug, align: .Center }) { mut v =>
             nf.page.controls.hidden(mut v, "all", text)
             v.col("lines", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
@@ -349,7 +348,6 @@ priv fn pane(mut v: ui.View<nf.page.Msg>, s: nf.page.State, own: Sheet, t: nf.pa
 }
 
 priv const LOADING_ROWS: u64 = 5u64
-priv const TITLE: nf.page.theme.Type = nf.page.theme.Type { size: 15.0, line: 15.0 }
 priv const BODY: f32 = 768.0
 priv const FILES: f32 = 288.0
 priv const FILES_OVER: f32 = 256.0
@@ -426,7 +424,8 @@ priv fn about(mut v: ui.View<nf.page.Msg>, s: nf.page.State, own: nf.contracts.G
     let sp = t.space
     let room = w - 2.0 * sp.surface_pad - 2.0
     let f = nf.page.git_panes.facts_of(true, sp)
-    let title = nf.page.prose.height(own.commit.subject, TITLE, nf.page.metrics.SEMIBOLD, room)
+    let kind = nf.page.theme.Type { size: sp.title_small.size, line: sp.title_small.size }
+    let title = nf.page.prose.height(own.commit.subject, kind, nf.page.metrics.SEMIBOLD, room)
     let text = nf.domain.js_trim(own.commit.body)
     let body = nf.page.prose.height(text, nf.page.theme.TEXT, REGULAR, room.min(BODY))
     let h = 2.0 * sp.surface_pad + 2.0 + title + sp.group + (if body > 0.0 { body + sp.items } else { 0.0 }) + nf.page.git_panes.facts_height(own, f, s.now_ms, room, sp)
@@ -435,7 +434,7 @@ priv fn about(mut v: ui.View<nf.page.Msg>, s: nf.page.State, own: nf.contracts.G
         ..nf.page.history.RAISED
     })
     v.col("about", ui.Box { w: .Fixed(w), h: .Fixed(h), gap: sp.group, style }) { mut v =>
-        nf.page.prose.draw(mut v, "title", own.commit.subject, TITLE, nf.page.metrics.SEMIBOLD, t.ink, room)
+        nf.page.prose.draw(mut v, "title", own.commit.subject, kind, nf.page.metrics.SEMIBOLD, t.ink, room)
         v.col("says", ui.Box { w: .Fixed(room), h: .Hug, gap: sp.items }) { mut v =>
             if body > 0.0 { nf.page.prose.draw(mut v, "body", text, nf.page.theme.TEXT, REGULAR, t.quiet, room.min(BODY)) }
             nf.page.git_panes.facts(mut v, s, own, f, t, room, t.stat)

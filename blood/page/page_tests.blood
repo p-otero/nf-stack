@@ -44,7 +44,7 @@ priv fn columns() -> ui.Id { content().child("main").child("tasks").child("board
 priv fn card(column: str, id: str) -> ui.Id { nf.page.card_id(columns(), column, id) }
 
 /// How many controls a frame drawn from nothing tells about, and how many of them have no name.
-priv fn controls_in(s: nf.page.State, width: f32, height: f32) -> (u64, u64) {
+fn controls_in(s: nf.page.State, width: f32, height: f32) -> (u64, u64) {
     let w = ui.Scene.open<nf.page.Msg>(4096u64, width, height)
     let sh = ui.FakeShell {}
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, nf.page.draw)

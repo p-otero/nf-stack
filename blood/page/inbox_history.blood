@@ -1,0 +1,148 @@
+/// The questions that are over, newest first, with a search.
+namespace nf.page.inbox_history
+
+priv const TEXT: nf.page.theme.Type = nf.page.theme.TEXT
+priv const REGULAR: u8 = nf.page.metrics.REGULAR
+priv const WIDEST: f32 = 448.0
+priv const CLEAR: f32 = 24.0
+priv const LABEL: str = "Search answers"
+
+/// The rows of the page: what is above the cards, and then the cards of each line.
+priv struct Plan {
+    top: nf.page.inbox_top.Top
+    entries: Vec<nf.page.inbox_past.Entry>
+    ids: Vec<str>
+    across: u64
+    lines: Vec<f32>
+    room: f32
+    note: f32
+    head: f32
+}
+
+priv fn note(s: nf.page.State, room: f32, sp: nf.page.theme.Space) -> f32 {
+    if !s.inbox.live { return TEXT.line }
+    let own = s.inbox.search
+    let h = sp.control
+    if own.waiting && own.found is .None { h += sp.group + nf.page.inbox_parts.SPINNER }
+    if own.error is .Some(why) { h += sp.group + nf.page.prose.height(why, TEXT, REGULAR, room) }
+    if nobody(s) { h += sp.group + TEXT.line }
+    h
+}
+
+priv fn nobody(s: nf.page.State) -> bool { s.inbox.search.found is .Some(list) && list.is_empty() }
+
+priv fn plan(s: nf.page.State, board: nf.page.model.BoardData, room: f32, two: bool, sp: nf.page.theme.Space) -> Plan {
+    let across: u64 = if two { 2u64 } else { 1u64 }
+    let w = if two { (room - sp.items) / 2.0 } else { room }
+    let entries: Vec<nf.page.inbox_past.Entry> = []
+    let ids: Vec<str> = []
+    if s.inbox.live && s.inbox.search.found is .Some(list) {
+        for question in list {
+            entries.push(nf.page.inbox_past.entry(question, s.now_ms, w, sp))
+            ids.push("${question.id}")
+        }
+    }
+    let lines: Vec<f32> = []
+    for i in 0..entries.len() {
+        if i % across == 0u64 { lines.push(0.0) }
+        let last = lines.len() - 1u64
+        lines[last] = lines[last].max(entries[i].h)
+    }
+    let top = nf.page.inbox_top.plan(s, board, room, sp)
+    let note = note(s, room, sp)
+    let head = sp.surface_pad + top.h + sp.group + note + sp.group
+    Plan { top, entries: move entries, ids: move ids, across, lines: move lines, room, note, head }
+}
+
+/// Where the first row of the list hangs from, as `inbox_waiting.page_id` for what waits.
+priv fn page_id(screen: ui.Id) -> ui.Id { screen.child(nf.page.inbox.PAST).child("across").child("rows").child("page") }
+
+pub fn view_id(screen: ui.Id, past: bool) -> ui.Id { nf.page.inbox_top.view_id(page_id(screen), past) }
+
+pub fn field_id(screen: ui.Id) -> ui.Id { page_id(screen).child("search").child("find").child("field") }
+
+pub fn draw(mut v: ui.View<nf.page.Msg>, s: nf.page.State, board: nf.page.model.BoardData, t: nf.page.theme.Theme, w: f32, h: f32) {
+    let sp = t.space
+    let p = plan(s, board, w - 2.0 * sp.surface_pad, v.width() >= nf.page.WIDE, sp)
+    let heights: Vec<f32> = [p.head]
+    for line in p.lines { heights.push(line + sp.items) }
+    heights.push(sp.surface_pad)
+    let rows = nf.page.scroller.Rows.of(heights)
+    let area = nf.page.scroller.Area { name: "${nf.page.inbox.PAST}", label: "History", w, h, inner_w: w, inner_h: rows.height() }
+    let g = nf.page.inbox_parts.Sight { area: area.clone(), from: area.at(s), top: nf.page.band(mut v, sp).top }
+    let screen = v.scope_id()
+    nf.page.scroller.list(mut v, s, area, t, rows) { mut v, i =>
+        if i == 0u64 { start(mut v, s, p, g, screen, t) } else if i <= p.lines.len() { line(mut v, p, i - 1u64, t) } else { v.spacer("end", .Fill, .Fixed(sp.surface_pad)) }
+    }
+}
+
+priv fn start(mut v: ui.View<nf.page.Msg>, s: nf.page.State, p: Plan, g: nf.page.inbox_parts.Sight, screen: ui.Id, t: nf.page.theme.Theme) {
+    let sp = t.space
+    let there = nf.page.inbox_top.view_id(nf.page.inbox_waiting.page_id(screen, nf.page.inbox.PAGE), false)
+    v.col("page", ui.Box { w: .Fill, h: .Fixed(p.head), gap: sp.group, style: v.style(ui.Style { pad: ui.Insets.all(sp.surface_pad) }) }) { mut v =>
+        nf.page.inbox_top.draw(mut v, s, p.top, g, there, t)
+        if !s.inbox.live { nf.page.controls.line(mut v, "snapshot", nf.view.HISTORY_NEEDS_LIVE_TEXT, TEXT.size, REGULAR, t.quiet, TEXT.line); return }
+        search(mut v, s, p.room.min(WIDEST), g, t)
+        if s.inbox.search.waiting && s.inbox.search.found is .None { loading(mut v, t) }
+        if s.inbox.search.error is .Some(why) { nf.page.prose.draw(mut v, "error", why, TEXT, REGULAR, t.tint(.Destructive).solid, p.room) }
+        if nobody(s) {
+            nf.page.controls.line(mut v, "nobody", nf.view.NO_HISTORY_TITLE, TEXT.size, nf.page.metrics.MEDIUM, t.ink, TEXT.line)
+        }
+    }
+}
+
+priv fn loading(mut v: ui.View<nf.page.Msg>, t: nf.page.theme.Theme) {
+    v.row("loading", ui.Box { w: .Hug, h: .Fixed(nf.page.inbox_parts.SPINNER) }) { mut v =>
+        nf.page.inbox_parts.spinner(mut v, "spinner", nf.page.inbox_parts.SPINNER, t.page, t.ink)
+        nf.page.controls.hidden(mut v, "name", "Loading history")
+    }
+}
+
+/// `controls.search` with two keys of its own: Enter searches and Escape empties it.
+priv fn search(mut v: ui.View<nf.page.Msg>, s: nf.page.State, w: f32, g: nf.page.inbox_parts.Sight, t: nf.page.theme.Theme) {
+    let sp = t.space
+    let text = s.inbox.search.text.clone()
+    let kind = nf.page.theme.entry(v.width() < nf.page.WIDE)
+    let field = v.scope_id().child("search").child("find").child("field")
+    let end = if text == "" { 0.0 } else { CLEAR + sp.inline }
+    let side = sp.control_pad + 1.0
+    v.stack("search", ui.Box { w: .Fixed(w), h: .Fixed(sp.control) }) { mut v =>
+        v.rect("frame", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(t.field), border_w: 1.0, border: .Some(t.input), radius: t.shape.control_at(sp.control) }) })
+        v.decorative()
+        v.row("find", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+            nf.page.controls.gap_w(mut v, "lead", side)
+            nf.page.controls.glyph(mut v, "icon", nf.page.icon.SEARCH, 16.0, t.quiet)
+            nf.page.controls.gap_w(mut v, "gap", sp.inline)
+            let room = w - 2.0 * side - 16.0 - sp.inline - end + (if end > 0.0 { (CLEAR - 16.0) / 2.0 } else { 0.0 })
+            let ink = if text == "" { t.quiet } else { t.ink }
+            if s.overlay is .None {
+                let style = v.style(ui.Style { font: ui.Font.sized(kind.size, REGULAR), color: .Some(ink), bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() })
+                v.field("field", LABEL, text, ui.FieldSpec { w: .Fixed(room), h: .Fixed(std.num.min(sp.control - 4.0, 28.0)), style }) { move own => .Inbox(.Search(move own)) }
+                v.on_key(.Enter, ui.Mods {}, .Inbox(.Find))
+                if text != "" { v.on_key(.Escape, ui.Mods {}, .Inbox(.Forget(field))) }
+            } else {
+                nf.page.controls.line(mut v, "words", if text == "" { LABEL } else { text }, kind.size, REGULAR, ink, kind.line)
+            }
+            if text != "" { clear(mut v, field, g, t) }
+        }
+    }
+}
+
+priv fn clear(mut v: ui.View<nf.page.Msg>, field: ui.Id, g: nf.page.inbox_parts.Sight, t: nf.page.theme.Theme) {
+    nf.page.controls.gap_w(mut v, "apart", t.space.inline)
+    let skin = nf.page.controls.Skin.ghost(t, t.field, nf.page.theme.circle(CLEAR))
+    nf.page.inbox_parts.press(mut v, g, nf.page.inbox_parts.Press { key: "clear", name: "Clear search", w: CLEAR, h: CLEAR, skin, msg: .Inbox(.Forget(field)) }) { mut v =>
+        nf.page.controls.gap_w(mut v, "lead", (CLEAR - 16.0) / 2.0)
+        nf.page.controls.glyph(mut v, "icon", nf.page.icon.X, 16.0, t.quiet)
+    }
+}
+
+priv fn line(mut v: ui.View<nf.page.Msg>, p: Plan, at: u64, t: nf.page.theme.Theme) {
+    let sp = t.space
+    let pad = v.style(ui.Style { pad: ui.Insets { left: sp.surface_pad, right: sp.surface_pad, top: 0.0, bottom: 0.0 } })
+    v.row(p.ids[at * p.across], ui.Box { w: .Fill, h: .Fixed(p.lines[at] + sp.items), gap: sp.items, style: pad }) { mut v =>
+        for i in at * p.across..std.num.min((at + 1u64) * p.across, p.entries.len()) {
+            nf.page.inbox_past.draw_entry(mut v, p.ids[i], p.entries[i], p.lines[at], t)
+        }
+    }
+}

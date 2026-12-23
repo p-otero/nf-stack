@@ -1,0 +1,105 @@
+namespace nf.sqlite
+
+/// A refused call with SQLite's own text for it, read before another task's call replaces it.
+@derive(Eq, Show)
+pub struct Refusal {
+    pub error: sql.Error,
+    pub message: str,
+}
+
+/// One connection for the tasks of a process. Each of them reaches it as a `sql.Db` with `Through`.
+pub shareable service SharedDb {
+    /// Opens the file; an open connection stays as it is. One task at a time may call it.
+    fn connect() fails { sql.Error }
+    /// Closes what `connect` opened, so the next `connect` opens the file again.
+    fn disconnect()
+    fn run(tx: sql.TxScope, kind: sql.BatchKind, s: str, params: [sql.Val]) -> sql.BatchOut fails { Refusal }
+    fn exec_script(s: str) fails { Refusal }
+    fn begin(mode: sql.TxMode) -> u64 fails { Refusal }
+    fn commit(tx_id: u64) fails { Refusal }
+    fn rollback(tx_id: u64) fails { Refusal }
+}
+
+priv fn refusal(c: Conn, error: sql.Error) -> Refusal needs { Sys } { Refusal { error, message: conn_message(c) } }
+
+/// The handle for one call outside a transaction.
+priv fn taken(c: Conn) -> u64 fails { Refusal } {
+    let got: Result<u64, sql.Error> = try take(c)
+    match got { .Ok(db) => db, .Err(e) => fail Refusal { error: e, message: "" } }
+}
+
+priv fn shared_run(c: Conn, tx: sql.TxScope, kind: sql.BatchKind, s: str, params: [sql.Val]) -> sql.BatchOut needs { Sys } fails { Refusal } {
+    match tx {
+        .Auto => {
+            let db = taken(c)?
+            let out = try run_statement(db, kind, s, params)
+            let why: Option<Refusal> = if out is .Err(e) { .Some(refusal(c, e)) } else { .None }
+            give(c)
+            match move out { .Ok(v) => move v, .Err(e) => fail why ?? Refusal { error: e, message: "" } }
+        }
+        .In(tx_id) => {
+            let out = try conn_run(c, .In(tx_id), kind, s, params)
+            match move out { .Ok(v) => move v, .Err(e) => fail refusal(c, e) }
+        }
+    }
+}
+
+priv fn shared_script(c: Conn, script: str) needs { Sys } fails { Refusal } {
+    let db = taken(c)?
+    let out = try run_script(db, script)
+    let why: Option<Refusal> = if out is .Err(e) { .Some(refusal(c, e)) } else { .None }
+    give(c)
+    if why is .Some(it) { fail it.clone() }
+}
+
+priv fn shared_begin(c: Conn, mode: sql.TxMode) -> u64 needs { Sys } fails { Refusal } {
+    let begun: Result<u64, sql.Error> = try conn_begin(c, mode)
+    match begun { .Ok(id) => id, .Err(e) => fail Refusal { error: e, message: "" } }
+}
+
+priv fn shared_end(c: Conn, ended: Result<(), sql.Error>) needs { Sys } fails { Refusal } {
+    if ended is .Err(e) { fail refusal(c, e) }
+}
+
+pub layer SharedDb.File(path: str, options: Options): SharedDb needs { Sys } {
+    let conn: Conn = conn_closed(options)
+    defer conn_close(move conn)
+
+    fn connect() fails { sql.Error } { conn_connect(conn, path, options)? }
+    fn disconnect() { conn_disconnect(conn) }
+    fn run(tx: sql.TxScope, kind: sql.BatchKind, s: str, params: [sql.Val]) -> sql.BatchOut fails { Refusal } { shared_run(conn, tx, kind, s, params)? }
+    fn exec_script(s: str) fails { Refusal } { shared_script(conn, s)? }
+    fn begin(mode: sql.TxMode) -> u64 fails { Refusal } { shared_begin(conn, mode)? }
+    fn commit(tx_id: u64) fails { Refusal } { shared_end(conn, try conn_commit(conn, tx_id))? }
+    fn rollback(tx_id: u64) fails { Refusal } { shared_end(conn, try conn_rollback(conn, tx_id))? }
+}
+
+/// The text of the refusal goes to the task that got it, whatever others do meanwhile.
+priv fn heard<T: ?Discard>(last: std.sync.Shared<std.sync.Mutex<str>>, move out: Result<T, Refusal>) -> T fails { sql.Error } {
+    match move out {
+        .Ok(value) => move value,
+        .Err(why) => {
+            last.with_mutex(|mut text: str| -> () { text = why.message.clone() })
+            fail why.error
+        }
+    }
+}
+
+priv fn no_text() -> std.sync.Shared<std.sync.Mutex<str>> { std.sync.Shared.new_mutex<str>("") }
+
+priv fn drop_text(move last: std.sync.Shared<std.sync.Mutex<str>>) { std.sync.Shared.release_mutex(move last) }
+
+/// The shared connection as one task uses it.
+pub layer Through: sql.Db, Info needs { SharedDb, Sys } {
+    let last: std.sync.Shared<std.sync.Mutex<str>> = no_text()
+    defer drop_text(move last)
+
+    fn dialect() -> sql.Dialect { .Sqlite }
+    fn run(tx: sql.TxScope, kind: sql.BatchKind, s: str, params: [sql.Val], _stmt_id: u64) -> sql.BatchOut fails { sql.Error } { heard<sql.BatchOut>(last, try SharedDb.run(tx, kind, s, params))? }
+    fn exec_script(s: str) fails { sql.Error } { heard<()>(last, try SharedDb.exec_script(s))? }
+    fn begin(mode: sql.TxMode) -> u64 fails { sql.Error } { heard<u64>(last, try SharedDb.begin(mode))? }
+    fn commit(tx_id: u64) fails { sql.Error } { heard<()>(last, try SharedDb.commit(tx_id))? }
+    fn rollback(tx_id: u64) fails { sql.Error } { heard<()>(last, try SharedDb.rollback(tx_id))? }
+    fn library_version() -> str { library_version() }
+    fn last_message() -> str { last.with_mutex(|mut text: str| -> str { text.clone() }) }
+}

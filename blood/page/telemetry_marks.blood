@@ -1,0 +1,142 @@
+/// The small pieces of Telemetry: whose model a name is, sample badges, shares of a total.
+namespace nf.page.telemetry_marks
+
+priv const SMALL: nf.page.theme.Type = nf.page.theme.SMALL
+priv const REGULAR: u8 = nf.page.metrics.REGULAR
+
+/// The colour an entity has in every chart; the one without a colour of its own is quiet.
+pub fn entity_ink(t: nf.page.theme.Theme, color: Option<i64>) -> ui.Color {
+    if color is .Some(slot) { t.chart(std.num.max(slot - 1, 0).to_u64()) } else { t.quiet }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Vendor { Claude, DeepSeek, Zai, OpenAi }
+
+priv const BREAKS: str = "/._-"
+
+priv fn breaks(name: str, at: u64) -> bool { at >= name.len || BREAKS.contains(name[at..at + 1u64]) }
+
+/// Whether `word` is in `name` from the start of one of its parts, and to its end when `whole`.
+priv fn has_part(name: str, word: str, whole: bool) -> bool {
+    let at: u64 = 0u64
+    while at + word.len <= name.len {
+        if name[at..name.len].starts_with(word) && (at == 0u64 || breaks(name, at - 1u64)) && (!whole || breaks(name, at + word.len)) { return true }
+        at += std.text.decode_char(name, at).len
+    }
+    false
+}
+
+/// Who makes the model called `id`.
+pub fn vendor_of(id: str) -> Option<Vendor> {
+    let name = nf.domain.js_lower(id)
+    if name.contains("claude") { return .Some(.Claude) }
+    if name.contains("deepseek") { return .Some(.DeepSeek) }
+    for word in ["zai", "z-ai", "glm"] { if has_part(name, word, false) { return .Some(.Zai) } }
+    for word in ["openai", "gpt", "codex"] { if has_part(name, word, true) { return .Some(.OpenAi) } }
+    .None
+}
+
+priv fn rgb(value: u32) -> ui.Color { ui.Color.from_rgb(value, 1.0) }
+
+pub fn logo(mut v: ui.View<nf.page.Msg>, key: str, vendor: Vendor, size: f32, t: nf.page.theme.Theme) {
+    let light = rgb(0xF5F5F5u32)
+    let (mark, ink): (str, ui.Color) = match vendor {
+        .Claude => (nf.page.icon.LOGO_CLAUDE, rgb(0xD97757u32)),
+        .DeepSeek => (nf.page.icon.LOGO_DEEPSEEK, rgb(0x4D6BFEu32)),
+        .Zai => (nf.page.icon.LOGO_ZAI, if t.dark { light } else { rgb(0u32) }),
+        .OpenAi => (nf.page.icon.LOGO_OPENAI, if t.dark { light } else { rgb(0x0F0F0Fu32) }),
+    }
+    nf.page.controls.glyph(mut v, key, mark, size, ink)
+}
+
+pub const TAG: f32 = nf.page.marks.PILL
+
+pub fn tag_width(text: str, sp: nf.page.theme.Space) -> f32 { nf.page.metrics.width(text, SMALL.size, REGULAR) + 2.0 * sp.chip_pad + 2.0 }
+
+/// A tinted pill that keeps the weight of the text around it.
+pub fn tag(mut v: ui.View<nf.page.Msg>, key: str, text: str, tint: nf.page.theme.Tint, t: nf.page.theme.Theme, sp: nf.page.theme.Space) {
+    let style = v.style(ui.Style { bg: .Some(tint.soft), border_w: 1.0, border: .Some(tint.edge), radius: t.shape.control_at(TAG) })
+    v.row(key, ui.Box { w: .Fixed(tag_width(text, sp)), h: .Fixed(TAG), align: .Center, justify: .Center, style }) { mut v =>
+        nf.page.controls.line(mut v, "text", text, SMALL.size, REGULAR, tint.ink, SMALL.line)
+    }
+}
+
+/// How few tasks a rate comes from. Its words are for assistive tools; the pointer gets them from the row.
+pub fn sample(mut v: ui.View<nf.page.Msg>, badge: nf.view.SampleBadge, t: nf.page.theme.Theme, sp: nf.page.theme.Space) {
+    let plain = nf.page.theme.Tint { solid: t.quiet, soft: t.muted, ink: if t.dark { t.ink } else { t.primary }, edge: t.muted }
+    v.row("sample", ui.Box { w: .Hug, h: .Hug }) { mut v =>
+        v.stack("mark", ui.Box { w: .Hug, h: .Hug }) { mut v =>
+            v.decorative()
+            tag(mut v, "tag", badge.text, if badge.level is .Indicative { t.tint(.Warning) } else { plain }, t, sp)
+        }
+        nf.page.controls.hidden(mut v, "hint", badge.hint)
+    }
+}
+
+priv const TRACK: f32 = 56.0
+priv const THICK: f32 = 6.0
+priv const APART: f32 = 8.0
+
+pub fn share_width(share: nf.view.ShareText) -> f32 { TRACK + APART + nf.page.metrics.width(share.text, SMALL.size, REGULAR) }
+
+/// A part of a total: the bar is an ornament, the percentage is the value.
+pub fn share(mut v: ui.View<nf.page.Msg>, own: nf.view.ShareText, ink: ui.Color, t: nf.page.theme.Theme) {
+    v.row("share", ui.Box { w: .Hug, h: .Fixed(SMALL.line), align: .Center, gap: APART }) { mut v =>
+        track(mut v, TRACK, THICK, [(own.width, ink)], t)
+        nf.page.controls.line(mut v, "text", own.text, SMALL.size, REGULAR, t.quiet, SMALL.line)
+    }
+}
+
+/// A round track `w` wide with its parts, as percentages of it, one after the other.
+pub fn track(mut v: ui.View<nf.page.Msg>, w: f32, h: f32, parts: Vec<(f64, ui.Color)>, t: nf.page.theme.Theme) {
+    let round = nf.page.theme.circle(h)
+    let style = v.style(ui.Style { bg: .Some(t.muted), radius: round, clip_children: true })
+    v.row("track", ui.Box { w: .Fixed(w), h: .Fixed(h), style }) { mut v =>
+        v.decorative()
+        for i in 0..parts.len() {
+            let wide = (parts[i].0 / 100.0).to_f32() * w
+            if wide <= 0.0 { continue }
+            let radii = if parts.len() == 1u64 { ui.CornerRadii.new(round, round, round, round) } else { ui.CornerRadii.new(0.0, 0.0, 0.0, 0.0) }
+            v.rect("part$i", ui.Box { w: .Fixed(wide), h: .Fill, style: v.style(ui.Style { bg: .Some(parts[i].1), radii: .Some(radii) }) })
+        }
+    }
+}
+
+/// How long the dashes of an outline are, with their gaps.
+priv const DASH: f32 = 6.0
+
+/// An outline of dashes. The corners are arcs, and none of it hears the pointer.
+pub fn dashed(mut v: ui.View<nf.page.Msg>, key: str, size: ui.Size, radius: f32, ink: ui.Color) {
+    v.canvas_static(key, size) { mut c =>
+        let r = radius.max(0.5)
+        let (l, u, e, d) = (0.5f32, 0.5f32, size.w - 0.5, size.h - 0.5)
+        let pen = nf.page.drawing.Pen { ink, width: 1.0, dash: DASH }
+        nf.page.drawing.line(mut c, nf.page.drawing.at(r, u), nf.page.drawing.at(size.w - r, u), pen)
+        nf.page.drawing.line(mut c, nf.page.drawing.at(r, d), nf.page.drawing.at(size.w - r, d), pen)
+        nf.page.drawing.line(mut c, nf.page.drawing.at(l, r), nf.page.drawing.at(l, size.h - r), pen)
+        nf.page.drawing.line(mut c, nf.page.drawing.at(e, r), nf.page.drawing.at(e, size.h - r), pen)
+        if radius <= 1.0 { return }
+        let bend = ui.canvas.StrokeStyle { width: 1.0, ink, caps: ui.CAP_DASH, dash_period: DASH, dash_duty: 0.5 }
+        let quarter = std.f32.PI / 2.0
+        c.arc(nf.page.drawing.at(r, r), r - 0.5, 2.0 * quarter, 3.0 * quarter, bend)
+        c.arc(nf.page.drawing.at(size.w - r, r), r - 0.5, 3.0 * quarter, 4.0 * quarter, bend)
+        c.arc(nf.page.drawing.at(size.w - r, size.h - r), r - 0.5, 0.0, quarter, bend)
+        c.arc(nf.page.drawing.at(r, size.h - r), r - 0.5, quarter, 2.0 * quarter, bend)
+    }
+    v.decorative()
+}
+
+/// How much of its ink the ring under a spinner has.
+priv const TRAIL: f32 = 0.25
+
+/// A quarter of a ring that turns once a second over the whole of it.
+pub fn spinner(mut v: ui.View<nf.page.Msg>, key: str, size: f32, ink: ui.Color, base: ui.Color) {
+    v.canvas_static(key, ui.Size { w: size, h: size }) { mut c =>
+        let center = nf.page.drawing.at(size / 2.0, size / 2.0)
+        let thick = size * 2.5 / 24.0
+        nf.page.drawing.dot(mut c, center, size * 0.375 + thick / 2.0, nf.page.theme.over(base, ink, TRAIL), .Some(thick))
+        let turn = ui.canvas.StrokeStyle { width: thick, ink, caps: ui.CAP_ROUND, drift: .Spin { rad_per_s: std.f32.TAU } }
+        c.arc(center, size * 0.375, 0.0 - std.f32.PI / 2.0, 0.0, turn)
+    }
+    v.decorative()
+}

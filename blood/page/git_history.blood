@@ -317,7 +317,7 @@ priv fn line(mut v: ui.View<nf.page.Msg>, h: State, own: nf.view.CommitRow, w: f
             }
             if own.unpushed { nf.page.controls.glyph(mut v, "unpushed", nf.page.icon.CLOUD_UPLOAD, MARK, t.quiet) }
             let pending = own.node is .Pending
-            nf.page.controls.line(mut v, "when", own.when, sp.caption.size, if pending { MEDIUM } else { REGULAR }, if pending { t.link() } else { t.quiet }, sp.caption.line)
+            nf.page.controls.line(mut v, "when", own.when, sp.caption.size, if pending { MEDIUM } else { REGULAR }, if pending { t.link } else { t.quiet }, sp.caption.line)
             nf.page.controls.gap_w(mut v, "trail", sp.item_pad_x - sp.items)
         }
     }
@@ -351,7 +351,7 @@ priv fn heard(h: State, own: nf.view.CommitRow, all: Walked, i: u64, at: u64, ro
     }
 }
 
-priv fn lane_ink(tag: i64, t: nf.page.theme.Theme) -> ui.Color { if tag >= 1 && tag <= 5 { t.chart((tag - 1).to_u64()) } else { t.link() } }
+priv fn lane_ink(tag: i64, t: nf.page.theme.Theme) -> ui.Color { if tag >= 1 && tag <= 5 { t.chart((tag - 1).to_u64()) } else { t.link } }
 
 priv fn center(lane: u64) -> f32 { (lane.to_f32() + 0.5) * LANE }
 

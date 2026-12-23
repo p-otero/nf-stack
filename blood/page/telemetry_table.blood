@@ -1,0 +1,141 @@
+/// The figures of Telemetry entity by entity.
+namespace nf.page.telemetry_table
+
+pub const NAME: str = "telemetry-table"
+
+pub const COLUMNS: [(nf.view.TelemetryColumn, str); 9] = [
+    (.Entity, "entity"), (.Tasks, "tasks"), (.FirstPass, "firstPass"), (.Cost, "cost"), (.Repairs, "repairs"), (.Tokens, "tokens")
+    (.Cache, "cache"), (.Spawns, "spawns"), (.Share, "share")
+]
+
+priv const TEXT: nf.page.theme.Type = nf.page.theme.TEXT
+priv const REGULAR: u8 = nf.page.metrics.REGULAR
+
+/// Between a name and what goes with it.
+priv const APART: f32 = 8.0
+priv const SQUARE: f32 = 10.0
+priv const LOGO: f32 = 14.0
+priv const COORDINATION: str = "coordination"
+
+priv fn first_sort() -> nf.page.table.Sort { nf.page.table.Sort { column: "cost", direction: .Descending } }
+
+priv fn is_model(row: nf.view.TelemetryTableRow) -> bool { row.kind is .Model || row.kind is .Coordinator }
+
+/// What the mark before a name takes: a model without a known maker has none.
+priv fn mark_width(row: nf.view.TelemetryTableRow) -> f32 {
+    if !is_model(row) { return SQUARE + APART }
+    if nf.page.telemetry_marks.vendor_of(row.key) is .Some(_) { LOGO + APART } else { 0.0 }
+}
+
+priv fn words(row: nf.view.TelemetryTableRow, column: nf.view.TelemetryColumn) -> str {
+    match column {
+        .Entity => row.label.clone(),
+        .Tasks => row.tasks.clone(),
+        .FirstPass => row.first_pass.clone(),
+        .Cost => row.cost.text.clone(),
+        .Repairs => row.repairs.clone(),
+        .Tokens => row.tokens.text.clone(),
+        .Cache => row.cache.clone(),
+        .Spawns => row.spawns.clone(),
+        .Share => row.share.text.clone(),
+    }
+}
+
+priv const NOTHING: str = ""
+
+/// What the pointer reads on a cell.
+priv fn hint(row: nf.view.TelemetryTableRow, column: nf.view.TelemetryColumn) -> str {
+    match column {
+        .FirstPass => if row.sample is .Some(badge) { badge.hint.clone() } else { NOTHING },
+        .Cost => "${row.cost.title ?? ""}",
+        .Tokens => "${row.tokens.title ?? ""}",
+        .Cache => row.cache_title.clone(),
+        .Share => row.share.title.clone(),
+        _ => NOTHING,
+    }
+}
+
+priv fn cell_width(row: nf.view.TelemetryTableRow, column: nf.view.TelemetryColumn, sp: nf.page.theme.Space) -> f32 {
+    let text = nf.page.metrics.width(words(row, column), TEXT.size, REGULAR)
+    match column {
+        .Entity => mark_width(row) + text + (if row.kind is .Coordination { APART + nf.page.telemetry_marks.tag_width(COORDINATION, sp) } else { 0.0 }),
+        .FirstPass => text + (if row.sample is .Some(badge) { APART + nf.page.telemetry_marks.tag_width(badge.text, sp) } else { 0.0 }),
+        .Share => nf.page.telemetry_marks.share_width(row.share),
+        _ => text,
+    }
+}
+
+priv fn ordered(s: nf.page.State, view: nf.contracts.TelemetryView) -> Vec<nf.view.TelemetryTableRow> {
+    let sort = nf.page.table.sort_of(s, NAME, first_sort())
+    let by: nf.view.TelemetryColumn = .Cost
+    for (column, id) in COLUMNS { if id == sort.column { by = column } }
+    nf.view.telemetry_table(view, by, sort.direction)
+}
+
+/// The widest a cell asks for, as in the React board.
+priv const MOST: f32 = 320.0
+
+pub fn draw(mut v: ui.View<nf.page.Msg>, s: nf.page.State, view: nf.contracts.TelemetryView, t: nf.page.theme.Theme, room: f32, tall: f32) {
+    let sp = t.space
+    let rows = ordered(s, view)
+    let columns: Vec<nf.page.table.Column> = []
+    for (column, id) in COLUMNS {
+        let natural: f32 = 0.0
+        for row in rows { natural = natural.max(cell_width(row, column, sp)) }
+        columns.push(nf.page.table.Column { id: "$id", title: column.title(), natural: (natural + 0.5).min(MOST - 2.0 * sp.item_pad_x), end: !(column is .Entity), sorts: true })
+    }
+    let own = nf.page.table.Table {
+        name: NAME, label: "Telemetry per entity", columns, rows: [nf.page.table.Row { id: row.key.clone(), name: row.label.clone(), msg: .All([]) } for row in rows]
+        row: nf.page.table.row_height(sp, nf.page.telemetry_marks.TAG), empty: "", sort: first_sort()
+        loud: true, tips: [[hint(row, column) for (column, _) in COLUMNS] for row in rows]
+    }
+    nf.page.table.draw(mut v, s, own, t, sp, room, tall) { mut v, i, j, w => cell(mut v, rows[i], COLUMNS[j].0, t, w) }
+}
+
+priv fn text(mut v: ui.View<nf.page.Msg>, own: str, ink: ui.Color) { nf.page.controls.line(mut v, "text", own, TEXT.size, REGULAR, ink, TEXT.line) }
+
+/// An amount as it is written, and as it is said when that is not the same.
+priv fn quantity(mut v: ui.View<nf.page.Msg>, own: nf.view.QuantityText, t: nf.page.theme.Theme) {
+    v.row("amount", ui.Box { w: .Hug, h: .Hug }) { mut v =>
+        text(mut v, own.text, if own.quality is .Unknown { t.quiet } else { t.ink })
+        if own.spoken != own.text {
+            v.decorative()
+            nf.page.controls.hidden(mut v, "spoken", own.spoken)
+        }
+    }
+}
+
+priv fn cell(mut v: ui.View<nf.page.Msg>, row: nf.view.TelemetryTableRow, column: nf.view.TelemetryColumn, t: nf.page.theme.Theme, room: f32) {
+    match column {
+        .Entity => entity(mut v, row, t, room),
+        .FirstPass => {
+            text(mut v, row.first_pass, t.ink)
+            if row.sample is .Some(badge) {
+                nf.page.controls.gap_w(mut v, "gap", APART)
+                nf.page.telemetry_marks.sample(mut v, badge, t, t.space)
+            }
+        }
+        .Cost => quantity(mut v, row.cost, t),
+        .Tokens => quantity(mut v, row.tokens, t),
+        .Cache => text(mut v, row.cache, t.quiet),
+        .Share => nf.page.telemetry_marks.share(mut v, row.share, nf.page.telemetry_marks.entity_ink(t, row.color), t),
+        _ => text(mut v, words(row, column), t.ink),
+    }
+}
+
+priv fn entity(mut v: ui.View<nf.page.Msg>, row: nf.view.TelemetryTableRow, t: nf.page.theme.Theme, room: f32) {
+    let sp = t.space
+    if !is_model(row) {
+        nf.page.chart.swatch(mut v, "mark", nf.page.telemetry_marks.entity_ink(t, row.color), t)
+        nf.page.controls.gap_w(mut v, "gap", APART)
+    } else if nf.page.telemetry_marks.vendor_of(row.key) is .Some(vendor) {
+        nf.page.telemetry_marks.logo(mut v, "mark", vendor, LOGO, t)
+        nf.page.controls.gap_w(mut v, "gap", APART)
+    }
+    let badge = if row.kind is .Coordination { APART + nf.page.telemetry_marks.tag_width(COORDINATION, sp) } else { 0.0 }
+    nf.page.controls.clipped(mut v, "text", row.label, TEXT.size, REGULAR, t.ink, TEXT.line, room - mark_width(row) - badge)
+    if badge > 0.0 {
+        nf.page.controls.gap_w(mut v, "apart", APART)
+        nf.page.telemetry_marks.tag(mut v, "badge", COORDINATION, t.tint(.Info), t, sp)
+    }
+}

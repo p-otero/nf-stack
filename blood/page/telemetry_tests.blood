@@ -1,0 +1,383 @@
+/// Telemetry on the invented board of the fixtures: its sync, its charts by mouse and by keys, its table.
+namespace nf.page.tests
+
+priv const FIXTURE: str = "blood/page/fixtures/board.json"
+
+priv fn Desk.telemetry(width: f32, height: f32) -> Desk needs { std.sys.Fs } {
+    let d = Desk.open(width, height)
+    if (try std.sys.Fs.read(FIXTURE)).ok() is .Some(bytes) { d.send(.Load(std.text.from_utf8_lossy(bytes))) }
+    d.send(.Go(.Telemetry))
+    move d
+}
+
+/// What assistive tools read at `at`: its name and its value.
+priv fn Desk.read(d: Desk, at: u64) -> (str, str) {
+    let own = d.w.a11y.curr.nodes[at]
+    let bytes = d.w.a11y.curr.bytes
+    let from = own.label_at.to_u64()
+    let value = own.value_at.to_u64()
+    (std.text.from_utf8_lossy(bytes[from..from + own.label_len.to_u64()]), std.text.from_utf8_lossy(bytes[value..value + own.value_len.to_u64()]))
+}
+
+/// The `nth` control or words called `name`.
+priv fn Desk.called(d: Desk, name: str, nth: u64 = 0u64) -> ui.Id {
+    let left = nth
+    for at in 0..d.w.a11y.curr.nodes.len() {
+        if d.read(at).0 != name { continue }
+        if left == 0u64 { return d.w.a11y.curr.nodes[at].id }
+        left -= 1u64
+    }
+    ui.Id.none()
+}
+
+priv fn Desk.says(d: Desk, words: str) -> bool { !d.called(words).is_none() }
+
+priv fn Desk.value(d: Desk, name: str) -> str {
+    for at in 0..d.w.a11y.curr.nodes.len() {
+        let (own, value) = d.read(at)
+        if own == name { return value }
+    }
+    "nothing called $name"
+}
+
+/// Draws again after a change that no message made.
+priv fn Desk.again(mut d: Desk) { d.send(.Telemetry(.Group(d.s.telemetry.group))) }
+
+priv fn Desk.change(mut d: Desk, how: |mut nf.contracts.TelemetryView| -> ()) {
+    if d.s.board is .Some(board) {
+        let next = board.clone()
+        if next.telemetry is .Some(all) {
+            let own = all.clone()
+            how(mut own.strategy)
+            how(mut own.model)
+            how(mut own.coordinator)
+            next.telemetry = .Some(own)
+        }
+        d.s.board = .Some(next)
+    }
+    d.again()
+}
+
+priv fn Desk.sync(mut d: Desk, own: nf.contracts.SyncView) {
+    if d.s.board is .Some(board) { d.s.board = .Some(nf.page.model.BoardData { sync: .Some(own.clone()), ..board.clone() }) }
+    d.again()
+}
+
+priv const COST: str = "Cost to acceptance per strategy"
+priv const POINTS: str = "Cost per accepted task against first-pass rate per strategy"
+priv const DAYS: str = "Cost per day, workers and coordination apart"
+priv const REFRESH: str = "Refresh telemetry"
+
+test "the header says when the telemetry synced, that it is syncing, that it never did and why not" {
+    provide { std.sys.SystemFs } {
+        let d = Desk.telemetry(1440.0, 2060.0)
+        assert d.says("38 seconds ago")
+        let never = nf.contracts.SyncView { lastRunAt: .None, running: false, error: .None, skipped: .None }
+        d.sync(never)
+        assert d.says("Not synced yet")
+        d.sync(nf.contracts.SyncView { skipped: .Some("The sync is off on this machine"), ..never.clone() })
+        assert d.says("The sync is off on this machine")
+        d.sync(nf.contracts.SyncView { running: true, ..never.clone() })
+        assert d.says("Syncing…")
+        assert d.says("Syncing telemetry")
+        assert d.click(d.called(REFRESH))
+        assert d.s.take_asks().is_empty()
+        d.sync(nf.contracts.SyncView { error: .Some("The usage database is locked"), ..never.clone() })
+        assert d.says("The telemetry sync failed")
+        assert d.says("The usage database is locked")
+    }
+}
+
+test "Refresh asks the server once, says why it failed and loads the board again when it worked" {
+    provide { std.sys.SystemFs } {
+        let d = Desk.telemetry(1440.0, 2060.0)
+        let _ = d.s.take_effects()
+        d.send(.Focus(d.called(REFRESH)))
+        d.key(.Enter, ui.Mods {})
+        assert d.says("Syncing…")
+        assert d.w.focused() == d.called(REFRESH)
+        d.key(.Enter, ui.Mods {})
+        let asks = d.s.take_asks()
+        assert asks == [nf.page.Ask.Call { key: "telemetry:sync", method: "POST", path: "/api/sync", body: "" }]
+        d.send(.Answered("telemetry:sync", 500, "{\"error\":\"The prices could not be read\"}"))
+        assert d.says("The telemetry sync failed")
+        assert d.says("The prices could not be read")
+        assert d.says("38 seconds ago")
+        assert d.s.take_effects().is_empty()
+        assert d.click(d.called(REFRESH))
+        assert !d.says("The telemetry sync failed")
+        d.send(.Answered("telemetry:sync", 200, "{}"))
+        assert d.s.take_effects() == [nf.page.Effect.Reload]
+        assert d.says("38 seconds ago")
+    }
+}
+
+test "a page saved as a file shows the last sync and nothing to press" {
+    provide { std.sys.SystemFs } {
+        let d = Desk.telemetry(1440.0, 2060.0)
+        d.s.telemetry.live = false
+        d.again()
+        assert d.says("38 seconds ago")
+        assert !d.says(REFRESH)
+        d.send(.Telemetry(.Refresh))
+        assert d.s.take_asks().is_empty()
+    }
+}
+
+test "both task charts, the figures and the table change their grouping together, and the cache on its own" {
+    provide { std.sys.SystemFs } {
+        let d = Desk.telemetry(1440.0, 2060.0)
+        assert d.says("Group by strategy")
+        assert d.says(COST)
+        assert d.click(d.called("Model", 1u64))
+        assert d.s.telemetry.group == .Model
+        assert d.says("Cost to acceptance per model")
+        assert d.says("Cost per accepted task against first-pass rate per model")
+        assert d.says("Cache read share per context mode")
+        assert d.click(d.called("Model", 2u64))
+        assert d.says("Cache read share per model")
+        assert d.s.telemetry.group == .Model
+        assert d.click(d.called("Coordinator"))
+        assert d.says("Cost to acceptance per coordinator")
+        d.send(.Go(.Tasks))
+        d.send(.Go(.Telemetry))
+        assert d.says(COST)
+        assert d.says("Cache read share per context mode")
+    }
+}
+
+test "the arrows walk a chart, Enter hides its tooltip and leaving it too" {
+    provide { std.sys.SystemFs } {
+        let d = Desk.telemetry(1440.0, 2060.0)
+        let days = d.called(DAYS)
+        d.send(.Focus(days))
+        assert d.value(DAYS) == "Dec 10: workers $$0.00, coordination $$2.02"
+        d.key(.Left, ui.Mods {})
+        assert d.value(DAYS).starts_with("Dec 10")
+        d.key(.Right, ui.Mods {})
+        assert d.value(DAYS).starts_with("Dec 11")
+        d.key(.Right, ui.Mods { ctrl: true })
+        assert d.value(DAYS).starts_with("Dec 11")
+        d.key(.Enter, ui.Mods {})
+        assert d.value(DAYS) == ""
+        d.key(.Enter, ui.Mods {})
+        assert d.value(DAYS).starts_with("Dec 11")
+        for _ in 0..30 { d.key(.Right, ui.Mods {}) }
+        assert d.value(DAYS).starts_with("Dec 23")
+        d.send(.Focus(d.called(REFRESH)))
+        assert d.value(DAYS) == ""
+        d.send(.Focus(days))
+        assert d.value(DAYS) == ""
+        d.key(.Left, ui.Mods {})
+        assert d.value(DAYS).starts_with("Dec 22")
+    }
+}
+
+test "in a chart of lying bars Left goes down, as in the React board" {
+    provide { std.sys.SystemFs } {
+        let d = Desk.telemetry(1440.0, 2060.0)
+        d.send(.Focus(d.called(COST)))
+        assert d.value(COST) == "review: base $$8.76, repairs $$0.00"
+        d.key(.Right, ui.Mods {})
+        assert d.value(COST).starts_with("review")
+        d.key(.Left, ui.Mods {})
+        assert d.value(COST).starts_with("direct")
+    }
+}
+
+test "Tab reaches a chart and its ring shows round it" {
+    provide { std.sys.SystemFs } {
+        let d = Desk.telemetry(1440.0, 2060.0)
+        let chart = d.called(COST)
+        d.send(.Focus(d.called("Coordinator")))
+        d.key(.Tab, ui.Mods {})
+        assert d.w.focused() == chart
+        let at = d.w.slab.shown.focus_anchor
+        assert at != ui.NO_NODE
+        assert d.w.rect_of(chart) == Option<ui.Rect>.Some(d.w.slab.shown.presented[at.to_u64()])
+    }
+}
+
+test "the pointer names what is under it and the keyboard's tooltip waits" {
+    provide { std.sys.SystemFs } {
+        let d = Desk.telemetry(1440.0, 2060.0)
+        d.send(.Focus(d.called(COST)))
+        let .Some(r) = d.w.rect_of(d.called(COST)) else { assert false; return }
+        let row = (r.h - 46.0) / 5.0
+        d.act(.Move { x: r.x + 200.0, y: r.y + 8.0 + 2.5 * row })
+        assert d.value(COST).starts_with("plan")
+        d.act(.Move { x: r.x + 20.0, y: r.y + 8.0 + 2.5 * row })
+        assert d.value(COST) == ""
+        d.act(.Move { x: r.x + 200.0, y: r.y + 8.0 + 3.5 * row })
+        assert d.value(COST).starts_with("cheap")
+        d.act(.Move { x: 5.0, y: 5.0 })
+        assert d.value(COST) == ""
+        let .Some(p) = d.w.rect_of(d.called(POINTS)) else { assert false; return }
+        d.act(.Move { x: p.x + 173.0, y: p.y + 16.0 })
+        assert d.value(POINTS) == "direct: $$2.25 per accepted task, 100% accepted first pass, 4 tasks"
+        d.act(.Move { x: p.x + 200.0, y: p.y + 60.0 })
+        assert d.value(POINTS) == ""
+    }
+}
+
+test "every chart has its numbers as words" {
+    provide { std.sys.SystemFs } {
+        let d = Desk.telemetry(1440.0, 2060.0)
+        assert d.says("Cost to acceptance per strategy, as a table")
+        assert d.says("review: base $$8.76, repairs $$0.00")
+        assert d.says("Cost per accepted task and first pass per strategy, as a table")
+        assert d.says("Cache read share per context mode, as a table")
+        assert d.says("fresh: cache read share 96%")
+        assert d.says("Cost per day, as a table")
+        assert d.says("Dec 23: workers $$9.41, coordination $$1.74")
+    }
+}
+
+test "a wheel over a chart scrolls the page, and over a long one the chart first" {
+    provide { std.sys.SystemFs } {
+        let d = Desk.telemetry(1440.0, 900.0)
+        let main = content().child("main")
+        let .Some(r) = d.w.rect_of(d.called(COST)) else { assert false; return }
+        d.act(.Wheel { x: r.x + 200.0, y: r.y + 100.0, dy: 60.0 })
+        assert d.w.scroll_of(main) > 0.0
+        let l = Desk.telemetry(1440.0, 900.0)
+        l.change(more_rows)
+        let .Some(c) = l.w.rect_of(l.called(COST)) else { assert false; return }
+        l.act(.Wheel { x: c.x + 200.0, y: c.y + 100.0, dy: 60.0 })
+        assert l.w.scroll_of(main) == 0.0
+        assert l.s.pieces.offset("telemetry-cost-scroll").y == 60.0
+    }
+}
+
+priv fn more_rows(mut view: nf.contracts.TelemetryView) {
+    let first = view.rows[1].clone()
+    for i in 0..30 {
+        let next = first.clone()
+        next.entity.id = "more-$i"
+        next.entity.label = "more $i"
+        view.rows.push(next)
+    }
+}
+
+priv fn long_range(mut view: nf.contracts.TelemetryView) {
+    let own = view.daily[13].clone()
+    view.daily = [nf.contracts.TelemetryDay { date: "2026-${if i / 28 < 9 { "0" } else { "" }}${i / 28 + 1}-${if i % 28 < 9 { "0" } else { "" }}${i % 28 + 1}", ..own.clone() } for i in 0..336]
+}
+
+test "a year of days and many entities stay within what the page can hold" {
+    provide { std.sys.SystemFs } {
+        let d = Desk.telemetry(1440.0, 6000.0)
+        d.change(long_range)
+        d.change(more_rows)
+        assert d.w.draft.decl.len() < 4096u64
+        d.send(.Focus(d.called(DAYS)))
+        assert d.value(DAYS).starts_with("Jan 1:")
+        for _ in 0..40 { d.key(.Right, ui.Mods {}) }
+        assert d.value(DAYS).starts_with("Feb 13:")
+    }
+}
+
+test "each part without data says so" {
+    provide { std.sys.SystemFs } {
+        let d = Desk.telemetry(1440.0, 2060.0)
+        d.change(|mut view| {
+            view.rows = [row.clone() for row in view.rows if row.entity.kind is .Coordination]
+            view.cache.contexts = []
+            view.cache.models = []
+            view.daily = []
+        })
+        assert d.says("No task cost recorded for this grouping.")
+        assert d.says("No accepted task has both a price and a first-pass verdict yet.")
+        assert d.says("No cached input recorded yet.")
+        assert d.says("No attempt recorded a context transfer yet.")
+        assert d.says("No day has usage yet.")
+        assert d.says("Telemetry per entity") || d.says("Sort by Entity")
+        d.change(|mut view| view.rows = [])
+        assert d.says("No telemetry yet")
+        assert !d.says("Sort by Entity")
+        assert d.says(REFRESH)
+    }
+}
+
+test "a board without telemetry has the header and the empty note" {
+    let d = Desk.open(1440.0, 900.0)
+    d.send(.Go(.Telemetry))
+    assert d.says("No telemetry yet")
+    assert d.says("Not synced yet")
+    assert d.says(REFRESH)
+}
+
+priv fn Desk.entities(d: Desk) -> Vec<str> {
+    let rows = nf.page.table.rows_id(content().child("main").child("telemetry").child("body"), nf.page.telemetry_table.NAME)
+    let found: Vec<(f32, str)> = []
+    for id in ["coordination", "review", "direct", "plan", "cheap", "none"] {
+        if d.w.rect_of(rows.child(id).child("hit")) is .Some(r) { found.push((r.y, "$id")) }
+    }
+    let out: Vec<str> = []
+    while !found.is_empty() {
+        let first: u64 = 0u64
+        for i in 0..found.len() { if found[i].0 < found[first].0 { first = i } }
+        out.push(found[first].1.clone())
+        found = [found[i].clone() for i in 0..found.len() if i != first]
+    }
+    move out
+}
+
+test "the table opens by cost, the dearest first, and sorts by the column pressed" {
+    provide { std.sys.SystemFs } {
+        let d = Desk.telemetry(1440.0, 2060.0)
+        assert d.entities() == ["coordination", "review", "direct", "plan", "cheap", "none"]
+        assert d.says("Sort by Cost, descending")
+        assert d.click(d.called("Sort by Tasks"))
+        assert d.says("Sort by Tasks, ascending")
+        assert d.entities()[0] == "coordination"
+        assert d.entities()[5] == "plan"
+        d.key(.Enter, ui.Mods {})
+        assert d.says("Sort by Tasks, descending")
+        assert d.entities()[0] == "plan"
+    }
+}
+
+test "a cell explains itself to the pointer" {
+    provide { std.sys.SystemFs } {
+        let d = Desk.telemetry(1440.0, 2060.0)
+        let rows = nf.page.table.rows_id(content().child("main").child("telemetry").child("body"), nf.page.telemetry_table.NAME)
+        let .Some(r) = d.w.rect_of(rows.child("review").child("hit")) else { assert false; return }
+        let .Some(head) = d.w.rect_of(d.called("Sort by First pass")) else { assert false; return }
+        d.act(.Move { x: head.x + head.w - 10.0, y: r.y + 15.0 })
+        d.wait(1000u64)
+        assert d.s.pieces.tip.shown
+        assert d.s.pieces.tip.text != ""
+        d.act(.Move { x: r.x + 5.0, y: r.y + 15.0 })
+        assert !d.s.pieces.tip.shown
+    }
+}
+
+test "every control of Telemetry has a name, wide and narrow" {
+    provide { std.sys.SystemFs } {
+        for width in [1440.0f32, 390.0f32] {
+            let d = Desk.telemetry(width, 3400.0)
+            let (all, nameless) = controls_in(d.s, width, 3400.0)
+            assert all > 20u64
+            assert nameless == 0u64
+            for name in ["Tasks", "Accepted first pass", "Cost to acceptance", "Tokens", "Cost vs first pass", "Cache and thread reuse", "Cost per day"] { assert d.says(name) }
+        }
+    }
+}
+
+test "a model's maker is read from its name" {
+    let names: [(str, Option<nf.page.telemetry_marks.Vendor>); 9] = [
+        ("claude-opus-5-5", .Some(.Claude)), ("anthropic/Claude", .Some(.Claude)), ("opencode-go/deepseek-v4.1-flash", .Some(.DeepSeek))
+        ("zai/glm-5.3", .Some(.Zai)), ("GLM-5-air", .Some(.Zai)), ("gpt-6-sol", .Some(.OpenAi)), ("openai/o9", .Some(.OpenAi)), ("chatgpts", .None), ("nautilus-7b", .None)
+    ]
+    for (name, vendor) in names { assert nf.page.telemetry_marks.vendor_of(name) == vendor }
+}
+
+test "a value whose words do not fit has no line either" {
+    let ticks: Vec<nf.view.Tick> = [nf.view.Tick { value: i.to_f64(), at: 20.0 + i.to_f64() * 34.0, text: "${i * 25}%" } for i in 0..5]
+    let few = nf.page.chart.across(ticks, 180.0)
+    assert few.len() < 5u64
+    assert few[0] == 20.0
+    let wide: Vec<nf.view.Tick> = [nf.view.Tick { at: tick.at * 3.0, ..tick.clone() } for tick in ticks]
+    assert nf.page.chart.across(wide, 540.0).len() == 5u64
+}

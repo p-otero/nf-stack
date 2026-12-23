@@ -41,8 +41,6 @@ pub fn Theme.removed(t: Theme) -> Change {
     if t.dark { change(0x271616u32, 0x4A2423u32, 0x381D1Cu32, 0xF9C1BCu32) } else { change(0xFDEEECu32, 0xFAD9D4u32, 0xFCE3E0u32, 0xB31319u32) }
 }
 
-pub fn Theme.link(t: Theme) -> ui.Color { hex(if t.dark { 0x5AA7FFu32 } else { 0x0559D2u32 }) }
-
 /// The type of dense lists: code, files, commits.
 pub fn Space.dense(s: Space) -> Type { if s.control < ROOMY.control { Type { size: 12.0, line: 16.0 } } else { Type { size: 13.0, line: 18.0 } } }
 

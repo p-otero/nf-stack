@@ -1,28 +1,248 @@
 /// The Inbox screen: its state, its messages and its drawing. `State` hangs from the page's.
 namespace nf.page.inbox
 
-pub struct State {}
+pub struct State {
+    /// A host with a server answers questions; a snapshot only shows them.
+    pub live: bool = true
+    pub past: bool = false
+    pub own: nf.view.InboxState = nf.view.InboxState {}
+    pub drafts: nf.view.AnswerDrafts = nf.view.AnswerDrafts {}
+    /// The questions whose context is unfolded.
+    pub open: Vec<str> = []
+    /// The messages being sent again, and why the last try of others failed.
+    pub again: Vec<str> = []
+    pub failures: Vec<(str, str)> = []
+    pub search: Search = Search {}
+}
+
+/// The history's search. `asked` numbers its calls: only the last one's answer counts.
+pub struct Search {
+    pub text: str = ""
+    pub sent: str = ""
+    pub asked: u64 = 0u64
+    pub waiting: bool = false
+    pub error: Option<str> = .None
+    pub found: Option<Vec<nf.contracts.QuestionView>> = .None
+}
 
 @derive(Eq, Show)
 pub enum Msg {
     /// The person came to this screen.
     Opened
+    /// Another board arrived.
+    Loaded
+    /// Another project was picked.
+    Scoped
+    /// Waiting or History, and the control that keeps the keyboard.
+    Show(bool, ui.Id)
+    Pick(str, str)
+    Clear(str, ui.Id)
+    Unfold(str)
+    Send
+    Again(str)
+    Search(str)
+    Find
+    Forget(ui.Id)
     /// The server's answer to an `Ask.Call` whose key began with `inbox:`, without that start.
     Answered(str, i64, str)
 }
 
-pub fn on(mut s: nf.page.State, move msg: Msg, mut cmds: ui.Cmds<nf.page.Msg>) {
-    let _ = (s.screen, cmds.len())
-    match move msg {
-        .Opened => {},
-        .Answered(_, _, _) => {},
+priv const API: str = "/api/board"
+priv const ANSWERS: str = "answers"
+priv const RETRY: str = "retry:"
+priv const HISTORY: str = "history:"
+priv const NO_ANSWER: str = "The board's server did not answer."
+
+pub fn State.failure(s: State, message: str) -> Option<str> {
+    for (own, why) in s.failures { if own == message { return .Some("$why") } }
+    .None
+}
+
+/// The inbox of the project in view.
+pub fn scoped(board: nf.page.model.BoardData, project: Option<str>) -> nf.contracts.InboxView {
+    let .Some(prefix) = project else { return board.inbox.clone() }
+    nf.contracts.InboxView {
+        questions: [question.clone() for question in board.inbox.questions if question.project == prefix]
+        messages: board.inbox.messages.clone(), coordinators: board.inbox.coordinators.clone(), waiting: board.inbox.waiting.clone()
     }
 }
 
+pub fn groups(s: nf.page.State) -> Vec<nf.view.CoordinatorGroup> {
+    let .Some(board) = s.board else { return [] }
+    s.inbox.own.groups(scoped(board, s.project))
+}
+
+priv fn look(mut s: nf.page.State) {
+    let .Some(board) = s.board else { return }
+    let seen = scoped(board, s.project)
+    s.inbox.own.look(seen)
+}
+
+priv fn keep(mut s: nf.page.State) { s.asks.push(.Keep { key: "${nf.view.ANSWER_DRAFTS_KEY}", value: s.inbox.drafts.json() }) }
+
+/// Takes back the answers that an earlier visit left unsent.
+pub fn restore(mut s: nf.page.State, kept: str) {
+    s.inbox.drafts = nf.view.AnswerDrafts.parse(.Some("$kept"))
+    let drafts = s.inbox.drafts.clone()
+    for i in 0..drafts.questions.len() { s.pieces.write(nf.page.inbox_card.field_name(drafts.questions[i]), drafts.drafts[i].text) }
+}
+
+/// Keeps what was written in the text area called `name`, when it is one of this screen's.
+pub fn wrote(mut s: nf.page.State, name: str) {
+    if !name.starts_with(nf.page.inbox_card.FIELD) { return }
+    let question = "${name[nf.page.inbox_card.FIELD.len..name.len]}"
+    let option: Option<str> = match s.inbox.drafts.get(question) { .Some(draft) => draft.option.clone(), .None => .None }
+    s.inbox.drafts.set(question, nf.view.AnswerDraft { text: s.pieces.written(name), option })
+    keep(mut s)
+}
+
+/// Blanks the text areas of the questions that no longer have a draft.
+priv fn blank(mut s: nf.page.State, before: nf.view.AnswerDrafts) {
+    for question in before.questions {
+        if s.inbox.drafts.get(question) is .None { s.pieces.write(nf.page.inbox_card.field_name(question), "") }
+    }
+}
+
+priv fn ask_history(mut s: nf.page.State) {
+    if !s.inbox.live { return }
+    s.inbox.search.asked += 1u64
+    s.inbox.search.waiting = true
+    s.inbox.search.error = .None
+    let path = nf.view.questions_request(API, s.project, s.inbox.search.sent)
+    s.asks.push(.Call { key: "inbox:$HISTORY${s.inbox.search.asked}", method: "GET", path, body: "" })
+}
+
+/// Starts again, unless answers are on their way: theirs would find nothing to settle.
+priv fn opened(mut s: nf.page.State) {
+    if !s.inbox.own.sending { s.inbox.own = nf.view.InboxState {} }
+    s.inbox.past = false
+    s.inbox.open = []
+    s.inbox.failures = []
+    s.inbox.search = Search { asked: s.inbox.search.asked }
+    s.pieces.scroll(PAGE, nf.page.scroller.Offset {})
+    s.pieces.scroll(PAST, nf.page.scroller.Offset {})
+    look(mut s)
+}
+
+priv fn show(mut s: nf.page.State, past: bool) {
+    if past == s.inbox.past { return }
+    s.inbox.past = past
+    s.pieces.scroll(if past { PAST } else { PAGE }, nf.page.scroller.Offset {})
+    if past { s.inbox.search.text = "${s.inbox.search.sent}"; ask_history(mut s) }
+}
+
+priv fn send(mut s: nf.page.State) {
+    if s.inbox.own.sending || !s.inbox.live { return }
+    let answers = nf.view.ready_answers(groups(s), s.inbox.drafts)
+    if answers.is_empty() { return }
+    s.inbox.own.start_sending()
+    let request = nf.view.answers_request(API, answers)
+    s.asks.push(.Call { key: "inbox:$ANSWERS", method: "POST", path: "${request.href}", body: "${request.body}" })
+}
+
+priv fn again(mut s: nf.page.State, message: str) {
+    if s.inbox.again.contains(message) || !s.inbox.live { return }
+    s.inbox.again.push("$message")
+    s.inbox.failures = [("$own", "$why") for (own, why) in s.inbox.failures if own != message]
+    let request = nf.view.message_retry_request(API, message)
+    s.asks.push(.Call { key: "inbox:$RETRY$message", method: "POST", path: "${request.href}", body: "${request.body}" })
+}
+
+/// A call that never got to the server has no status, and its body says why.
+priv fn unreached(body: str) -> str { if body == "" { "$NO_ANSWER" } else { "$body" } }
+
+priv fn sent(mut s: nf.page.State, status: i64, body: str) {
+    if status == 0 { s.inbox.own.send_failed(unreached(body)); return }
+    let before = s.inbox.drafts.clone()
+    let own = s.inbox.own.clone()
+    let drafts = before.clone()
+    let good = own.answered(mut drafts, status, body)
+    s.inbox.own = move own
+    s.inbox.drafts = move drafts
+    if !good { return }
+    blank(mut s, before)
+    keep(mut s)
+    s.effects.push(.Reload)
+}
+
+priv fn retried(mut s: nf.page.State, message: str, status: i64, body: str) {
+    s.inbox.again = ["$own" for own in s.inbox.again if own != message]
+    if status == 0 { s.inbox.failures.push(("$message", unreached(body))); return }
+    match nf.view.message_retry_outcome(status, body) {
+        .Failed(why) => s.inbox.failures.push(("$message", "$why")),
+        _ => s.effects.push(.Reload),
+    }
+}
+
+priv fn found(mut s: nf.page.State, asked: str, status: i64, body: str) {
+    if asked != "${s.inbox.search.asked}" { return }
+    s.inbox.search.waiting = false
+    if status == 0 { s.inbox.search.error = .Some(unreached(body)); return }
+    let answer = nf.view.questions_answer(status, body)
+    s.inbox.search.error = answer.error.clone()
+    if answer.data is .Some(list) { s.inbox.search.found = .Some(list.clone()) }
+}
+
+priv fn answered(mut s: nf.page.State, key: str, status: i64, body: str) {
+    if key == ANSWERS { sent(mut s, status, body) }
+    if key.starts_with(RETRY) { retried(mut s, "${key[RETRY.len..key.len]}", status, body) }
+    if key.starts_with(HISTORY) { found(mut s, "${key[HISTORY.len..key.len]}", status, body) }
+}
+
+pub fn on(mut s: nf.page.State, move msg: Msg, mut cmds: ui.Cmds<nf.page.Msg>) {
+    match move msg {
+        .Opened => opened(mut s),
+        .Loaded => look(mut s),
+        .Scoped => {
+            look(mut s)
+            s.inbox.search.found = .None
+            if s.inbox.past { ask_history(mut s) }
+        }
+        .Show(past, tab) => {
+            show(mut s, past)
+            cmds.focus(tab)
+        }
+        .Pick(question, option) => {
+            let text = match s.inbox.drafts.get(question) { .Some(draft) => draft.text.clone(), .None => "" }
+            s.inbox.drafts.set(question, nf.view.AnswerDraft { text, option: .Some(move option) })
+            keep(mut s)
+        }
+        .Clear(question, landing) => {
+            s.inbox.drafts.clear(["$question"])
+            s.pieces.write(nf.page.inbox_card.field_name(question), "")
+            keep(mut s)
+            cmds.focus(landing)
+        }
+        .Unfold(question) => {
+            let kept: Vec<str> = ["$own" for own in s.inbox.open if own != question]
+            if kept.len() == s.inbox.open.len() { kept.push(move question) }
+            s.inbox.open = move kept
+        }
+        .Send => send(mut s),
+        .Again(message) => again(mut s, message),
+        .Search(text) => s.inbox.search.text = move text,
+        .Find => {
+            if s.inbox.search.text != s.inbox.search.sent { s.inbox.search.found = .None }
+            s.inbox.search.sent = "${s.inbox.search.text}"
+            ask_history(mut s)
+        }
+        .Forget(field) => {
+            s.inbox.search.text = ""
+            cmds.focus(field)
+        }
+        .Answered(key, status, body) => answered(mut s, key, status, body),
+    }
+}
+
+/// The scroll areas of what waits and of the history.
+pub const PAGE: str = "inbox-waiting"
+pub const PAST: str = "inbox-history"
+
 /// Draws the screen in the `w` by `h` left by the shell.
 pub fn draw(mut v: ui.View<nf.page.Msg>, s: nf.page.State, board: nf.page.model.BoardData, t: nf.page.theme.Theme, w: f32, h: f32) {
-    let _ = (board.tasks.len(), w, h)
-    nf.page.unported(mut v, t, nf.page.screen_label(s.screen))
+    v.stack("inbox", ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
+        if s.inbox.past { nf.page.inbox_history.draw(mut v, s, board, t, w, h) } else { nf.page.inbox_waiting.draw(mut v, s, board, t, w, h) }
+    }
 }
 
 /// What `Overlay.Screen` shows over this screen.

@@ -199,6 +199,7 @@ priv fn keep(mut s: State, key: str, value: str) { s.asks.push(.Keep { key: "$ke
 
 /// Takes back a kept choice; a name it does not know changes nothing.
 priv fn choose(mut s: State, key: str, value: str) {
+    if key == nf.view.ANSWER_DRAFTS_KEY { inbox.restore(mut s, value) }
     if key == SCHEME_KEY { for (own, name) in SCHEMES { if name == value { s.scheme = own } } }
     if key == DENSITY_KEY { for (own, name) in DENSITIES { if name == value { s.density = own } } }
     if key == RADIUS_KEY { for (own, name) in RADII { if name == value { s.corners = own } } }
@@ -328,6 +329,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                     s.now_ms = nf.domain.date_ms(board.generatedAt) ?? 0
                     s.board = .Some(move board)
                     s.load = .Ready
+                    inbox.on(mut s, .Loaded, mut cmds)
                 }
                 .None => s.load = .Failed("The board's answer is not in a form this page reads."),
             }
@@ -338,8 +340,10 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.effects.push(.Reload)
         }
         .Go(screen) => {
+            let came = s.screen != screen
             s.screen = screen
             if !(s.overlay is .None) { close(mut s, mut cmds) }
+            if !came { return }
             match screen {
                 .Inbox => inbox.on(mut s, .Opened, mut cmds),
                 .Git => git.on(mut s, .Opened, mut cmds),
@@ -351,6 +355,8 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.project = move project
             s.pan = 0.0
             if !(s.overlay is .None) { close(mut s, mut cmds) }
+            inbox.on(mut s, .Scoped, mut cmds)
+            if s.screen is .Git { git.on(mut s, .Opened, mut cmds) }
         }
         .Rail => s.rail = !s.rail,
         .Open(overlay, opener, landing) => {
@@ -405,7 +411,11 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Move(step) => move_card(mut s, step, mut cmds),
         .Pan(to) => s.pan = to.max(0.0),
-        .Piece(act) => pieces.on(mut s, move act, mut cmds),
+        .Piece(act) => {
+            let written = pieces.written_by(act)
+            pieces.on(mut s, move act, mut cmds)
+            if written is .Some(name) { inbox.wrote(mut s, name) }
+        }
         .All(list) => for own in list { on(mut s, own.clone(), mut cmds) },
         .Choose(key, value) => choose(mut s, key, value),
         .Answered(key, status, body) => answered(mut s, key, status, body, mut cmds),
