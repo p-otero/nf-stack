@@ -47,6 +47,14 @@
   @media (forced-colors: active) {
     .words ::selection { color: HighlightText; background: Highlight }
   }
+  /* Paper gets what the screen shows, as wide as the paper. */
+  @media print {
+    @page { margin: 10mm }
+    :root { background: none !important }
+    #surface { position: static; print-color-adjust: exact; -webkit-print-color-adjust: exact }
+    #surface > :not(canvas) { display: none }
+    #surface canvas { width: 100% !important; height: auto !important }
+  }
   #error:not([hidden]) { position: fixed; inset: auto 24px 24px; font: 14px Geist, sans-serif }
 </style>
 </head>
