@@ -1,0 +1,5 @@
+namespace nf.usage
+
+test "a cost without events is unknown, never zero" {
+    assert CostTally {}.summary().value is .None
+}

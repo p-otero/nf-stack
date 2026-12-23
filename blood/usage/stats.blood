@@ -1,0 +1,272 @@
+namespace nf.usage
+
+/// The project a view covers, or every one.
+@derive(Eq, Show)
+pub struct StatsOptions {
+    pub project_id: Option<str> = .None,
+    pub all_projects: bool = false,
+}
+
+priv fn no_project() -> nf.contracts.NfError {
+    nf.contracts.NfError { code: "no_project", message: "stats need a project or --all-projects" }
+}
+
+/// The project the options name, or none for every project.
+priv fn stats_project(options: StatsOptions) -> Option<nf.contracts.ProjectRef> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    if options.all_projects { return .None }
+    let .Some(id) = options.project_id else { fail no_project() }
+    if id.len() == 0 { fail no_project() }
+    let project = nf.store.get_project(id)?
+    .Some(nf.contracts.ProjectRef { id: project.id.clone(), name: project.name.clone() })
+}
+
+priv fn scope_of(project: Option<nf.contracts.ProjectRef>) -> nf.store.Scope {
+    if project is .Some(it) { .Project { id: it.id.clone() } } else { .All }
+}
+
+priv fn coordinators_of(project: Option<nf.contracts.ProjectRef>) -> Vec<str> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    if project is .Some(it) { nf.store.list_coordinator_threads(it.id)? } else { [] }
+}
+
+priv fn group_key(row: nf.store.StatsEventRow, by: nf.contracts.UsageGroup) -> str {
+    let bucket = nf.contracts.Literal.text(row.bucket.value)
+    match by {
+        .Task => row.task_key.clone() ?? bucket,
+        .Attempt => row.attempt_key.clone() ?? bucket,
+        .Model => row.model.clone() ?? "(unknown)",
+        .Profile => row.profile.clone() ?? if row.attempt_id is .Some(_) || row.parent_attempt_id is .Some(_) { "(no profile)" } else { bucket },
+        .Month => nf.domain.utf16_slice(row.ts, 0, 7),
+    }
+}
+
+/// Work first, then the coordinator's own usage, then what nothing owns.
+priv fn row_priority(key: str) -> i64 {
+    if key == nf.contracts.Literal.text(nf.contracts.UsageBucket.Coordination) { return 1 }
+    if key == nf.contracts.Literal.text(nf.contracts.UsageBucket.Unattributed) { return 2 }
+    0
+}
+
+struct UsageGroupTally {
+    priv key: str,
+    priv tally: UsageTally = UsageTally {},
+    priv attempts: Set<str>,
+    priv tasks: Set<str>,
+}
+
+priv fn note(mut seen: Set<str>, id: str) { if !seen.contains(id) { let _ = seen.insert(id.clone()) } }
+
+/// Groups of a view by key, in first-appearance order.
+struct UsageGroups {
+    priv list: Vec<UsageGroupTally>,
+    priv places: Map<str, u64>,
+}
+
+fn UsageGroups.new() -> UsageGroups { UsageGroups { list: [], places: Map.new() } }
+
+fn UsageGroups.place(mut groups: UsageGroups, key: str) -> u64 {
+    if groups.places.lookup(key) is .Some(at) { return at }
+    let at = groups.list.len()
+    groups.places.insert(key.clone(), at)
+    groups.list.push(UsageGroupTally { key: key.clone(), attempts: Set.new(), tasks: Set.new() })
+    at
+}
+
+fn UsageGroups.add(mut groups: UsageGroups, key: str, row: nf.store.StatsEventRow) {
+    let at = groups.place(key)
+    groups.list[at].tally.add(row)
+    if row.attempt_id is .Some(id) {
+        note(mut groups.list[at].attempts, id)
+    } else if row.parent_attempt_id is .Some(id) {
+        note(mut groups.list[at].attempts, id)
+    }
+    if row.task_id is .Some(id) { note(mut groups.list[at].tasks, id) }
+}
+
+/// The wall time of the tasks the events belong to.
+priv fn task_wall_times(rows: Vec<nf.store.StatsEventRow>) -> Map<str, WallTime> needs { sql.Db, nf.sqlite.Info, std.sys.Clock } fails { nf.contracts.NfError } {
+    let ids: Set<str> = Set.new()
+    for row in rows { if row.task_id is .Some(id) { note(mut ids, id) } }
+    let times: Map<str, WallTime> = Map.new()
+    if ids.len() == 0 { return times }
+    let list = ids.items()
+    let places: Map<str, u64> = Map.new()
+    let spans: Vec<Vec<AttemptSpan>> = []
+    for id in list {
+        places.insert(id.clone(), spans.len())
+        spans.push([])
+    }
+    for row in nf.store.select_task_attempt_windows(list)? {
+        let at = places.lookup(row.task_id) ?? continue
+        spans[at].push(AttemptSpan {
+            started_at: row.started_at.clone(),
+            ended_at: row.ended_at.clone(),
+            routes: attempt_routes(row.provider_instance_id, row.model, row.executed_model, stored_fallbacks(row.fallbacks)),
+        })
+    }
+    let acceptances = nf.store.select_task_acceptances(list)?
+    let blocks = nf.store.list_route_blocks()?
+    let now_ms = wall_ms()
+    for at in 0..list.len() {
+        times.insert(list[at].clone(), task_wall_time(spans[at], acceptances.lookup(list[at]), blocks, now_ms))
+    }
+    times
+}
+
+/// Spawns per model as the view names it, the ones of an unknown model apart.
+priv fn aliased_spawns(raw: Map<str, i64>, aliases: Map<str, str>) -> Map<str, i64> {
+    let out: Map<str, i64> = Map.new()
+    for (model, count) in raw.entries() {
+        let key = if model == "(unknown)" { model.clone() } else { aliases.lookup(model) ?? model.clone() }
+        let total = (out.lookup(key) ?? 0) + count
+        out.insert(key, total)
+    }
+    out
+}
+
+priv fn view_aliases(rows: Vec<nf.store.StatsEventRow>, spawns: Map<str, i64>) -> Map<str, str> {
+    let seen: Set<str> = Set.new()
+    for row in rows { if row.model is .Some(model) { note(mut seen, model) } }
+    for (model, _) in spawns.entries() { note(mut seen, model) }
+    nf.domain.model_aliases(seen.items())
+}
+
+/// Aggregate stored usage by task, attempt, model, profile or month.
+pub fn usage_stats(by: str, options: StatsOptions) -> nf.contracts.UsageStats needs { sql.Db, nf.sqlite.Info, std.sys.Clock } fails { nf.contracts.NfError } {
+    let named: Option<nf.contracts.UsageGroup> = nf.contracts.parse(by)
+    let .Some(group) = named else {
+        let groups = nf.contracts.texts<nf.contracts.UsageGroup>()
+        fail nf.contracts.NfError { code: "invalid_value", message: "invalid group '$by' (one of ${std.text.join(groups, "|")})" }
+    }
+    let project = stats_project(options)?
+    let coordinator_threads = coordinators_of(project)?
+    let by_model = group is .Model
+    let rows = if project is .Some(it) {
+        nf.store.select_stats_events(.Project { id: it.id.clone(), coordinator_threads: coordinator_threads.clone() })?
+    } else {
+        nf.store.select_stats_events(.All)?
+    }
+    let raw: Map<str, i64> = Map.new()
+    if by_model {
+        raw = if project is .Some(it) {
+            nf.store.select_spawn_counts_by_model(.Project { id: it.id.clone(), coordinator_threads: coordinator_threads.clone() })?
+        } else {
+            nf.store.select_spawn_counts_by_model(.All)?
+        }
+    }
+    let aliases = if by_model { view_aliases(rows, raw) } else { Map.new() }
+    let groups = UsageGroups.new()
+    let all = UsageTally {}
+    let layers = PriceLayers.new()
+    for row in rows {
+        let key = group_key(row, group)
+        if by_model && row.model is .Some(_) { key = aliases.lookup(key) ?? key.clone() }
+        groups.add(key, row)
+        all.add(row)
+        layers.add(row.cost_usd, row.price_source)
+    }
+    let spawns = if by_model { aliased_spawns(raw, aliases) } else { nf.store.select_spawn_counts_by_attempt(scope_of(project))? }
+    // A model used only for provider-native subagents has no priced events of its own.
+    if by_model { for (model, _) in spawns.entries() { let _ = groups.place(model) } }
+    let times: Map<str, WallTime> = if group is .Task { task_wall_times(rows)? } else { Map.new() }
+    let out = [usage_row(it, by_model, spawns, times) for it in groups.list]
+    out.sort_by { a, b =>
+        let first = row_priority(a.key)
+        let second = row_priority(b.key)
+        if first == second { nf.domain.locale_compare(a.key, b.key) } else { first.cmp(second) }
+    }
+    let spawned: i64 = 0
+    for (_, count) in spawns.entries() { spawned += count }
+    nf.contracts.UsageStats {
+        by: group,
+        all_projects: options.all_projects,
+        project,
+        rows: out,
+        totals: all.totals(),
+        spawns: spawned,
+        price_sources: layers.list(),
+    }
+}
+
+/// A `by: task` group belongs to one task only; a merged all-projects group stays without a span.
+priv fn usage_row(group: UsageGroupTally, by_model: bool, spawns: Map<str, i64>, times: Map<str, WallTime>) -> nf.contracts.UsageRow {
+    let spawned: i64 = 0
+    if by_model {
+        spawned = spawns.lookup(group.key) ?? 0
+    } else {
+        for id in group.attempts.items() { spawned += spawns.lookup(id) ?? 0 }
+    }
+    let row = nf.contracts.UsageRow { key: group.key.clone(), spawns: spawned, usage: group.tally.totals() }
+    let tasks = group.tasks.items()
+    if tasks.len() != 1 { return row }
+    let .Some(time) = times.lookup(tasks[0]) else { return row }
+    row.wall_ms = .Some(time.wall_ms)
+    row.blocked_on_route_ms = .Some(time.blocked_on_route_ms)
+    row.wall_ms_excluding_blocks = .Some(time.wall_ms_excluding_blocks)
+    row
+}
+
+/// Spawns of one attempt, with the usage of the app-owned child threads they started.
+priv fn attempt_subagents(attempt_id: str, spawns: Vec<nf.store.SpawnGroupRow>, children: Map<str, nf.store.ChildSpawnRow>, rows: Vec<nf.store.StatsEventRow>) -> nf.contracts.AttemptSubagents {
+    let groups: Vec<nf.contracts.SubagentUsageGroup> = []
+    let count: i64 = 0
+    let parent: Option<str> = .Some(attempt_id.clone())
+    for spawn in spawns {
+        if spawn.attempt_id != attempt_id { continue }
+        let tally = UsageTally {}
+        for row in rows {
+            if row.parent_attempt_id != parent { continue }
+            let .Some(thread) = row.t3_thread_id else { continue }
+            let .Some(child) = children.get_view(thread) else { continue }
+            if child.attempt_id == attempt_id && child.kind.value == spawn.kind.value && child.model == spawn.model { tally.add(row) }
+        }
+        count += spawn.count
+        groups.push(nf.contracts.SubagentUsageGroup { kind: spawn.kind.value, model: spawn.model.clone(), count: spawn.count, usage: tally.totals() })
+    }
+    nf.contracts.AttemptSubagents { count, groups }
+}
+
+/// Per-attempt usage of one task, with the cost of every attempt that led to acceptance.
+pub fn task_usage(project_id: str, task_ref: str) -> nf.contracts.TaskUsage needs { sql.Db, nf.sqlite.Info, std.sys.Clock } fails { nf.contracts.NfError } {
+    let task = nf.store.get_task(project_id, task_ref)?
+    let attempts = nf.store.list_attempts(project_id, task.key)?
+    let ids = [it.id.clone() for it in attempts]
+    let rows = nf.store.select_stats_events(.Attempts { ids: ids.clone() })?
+    let spawns = nf.store.select_spawn_groups(ids)?
+    let children: Map<str, nf.store.ChildSpawnRow> = Map.new()
+    for child in nf.store.select_child_spawns(ids)? { children.insert(child.child_t3_thread_id.clone(), child.clone()) }
+    let accepted_at = nf.store.select_task_acceptances([task.id.clone()])?.lookup(task.id)
+    let wall = task_wall_time([attempt_span(it) for it in attempts], accepted_at, nf.store.list_route_blocks()?, wall_ms())
+    let list: Vec<nf.contracts.AttemptUsage> = []
+    for attempt in attempts {
+        let own = UsageTally {}
+        let id: Option<str> = .Some(attempt.id.clone())
+        for row in rows { if row.attempt_id == id { own.add(row) } }
+        list.push(nf.contracts.AttemptUsage {
+            key: attempt.key.clone(),
+            kind: attempt.kind.text(),
+            status: attempt.status,
+            started_at: attempt.started_at.clone(),
+            ended_at: attempt.ended_at.clone(),
+            usage: own.totals(),
+            subagents: attempt_subagents(attempt.id, spawns, children, rows),
+        })
+    }
+    let all = UsageTally {}
+    let layers = PriceLayers.new()
+    for row in rows {
+        all.add(row)
+        layers.add(row.cost_usd, row.price_source)
+    }
+    let totals = all.totals()
+    nf.contracts.TaskUsage {
+        task: nf.contracts.TaskUsageRef { key: task.key.clone(), title: task.title.clone(), status: task.status },
+        done: task.status is .Done,
+        wall_ms: wall.wall_ms,
+        blocked_on_route_ms: wall.blocked_on_route_ms,
+        wall_ms_excluding_blocks: wall.wall_ms_excluding_blocks,
+        attempts: list,
+        cost_to_acceptance: totals.cost,
+        totals,
+        price_sources: layers.list(),
+    }
+}

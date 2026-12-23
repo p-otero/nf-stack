@@ -1,0 +1,157 @@
+namespace nf.usage
+
+/// One attempt's span and every route it was configured with, executed on, or fell back to.
+@derive(Eq, Show)
+pub struct AttemptSpan {
+    pub started_at: str,
+    pub ended_at: Option<str>,
+    pub routes: Vec<nf.contracts.RouteRef>,
+}
+
+@derive(Eq, Copy, Show)
+pub struct WallTime {
+    pub wall_ms: Option<i64> = .None,
+    pub blocked_on_route_ms: Option<i64> = .None,
+    pub wall_ms_excluding_blocks: Option<i64> = .None,
+}
+
+@derive(Eq, Copy, Show)
+struct Span {
+    priv start: i64,
+    priv end: i64,
+}
+
+priv fn earlier(a: i64, b: i64) -> i64 { if a < b { a } else { b } }
+
+priv fn later(a: i64, b: i64) -> i64 { if a > b { a } else { b } }
+
+priv fn effort_shape() -> nf.contracts.Shape {
+    .Fields([nf.contracts.required("name", .Text), nf.contracts.required("value", .Text)])
+}
+
+priv fn agent_shape() -> nf.contracts.Shape {
+    .Fields([
+        nf.contracts.required("provider", .Text),
+        nf.contracts.required("model", .Text),
+        nf.contracts.optional("effort", effort_shape()),
+        nf.contracts.optional("environment", .Text),
+        nf.contracts.optional("label", .Text),
+    ])
+}
+
+/// The routes a fallback list names; a malformed entry is left out, as the board leaves it out.
+pub fn fallback_routes(fallbacks: Vec<std.json.Value>) -> Vec<nf.contracts.RouteRef> {
+    let routes: Vec<nf.contracts.RouteRef> = []
+    if fallbacks.len() == 0 { return routes }
+    let shape: nf.contracts.Shape = .Fields([nf.contracts.required("agent", agent_shape())])
+    for entry in fallbacks {
+        if shape.check(entry) is .Some(_) { continue }
+        let .Some(agent) = nf.domain.object_field(entry, "agent") else { continue }
+        routes.push(nf.contracts.RouteRef {
+            provider: nf.domain.text_field(agent, "provider") ?? "",
+            model: nf.domain.text_field(agent, "model") ?? "",
+        })
+    }
+    routes
+}
+
+priv fn stored_fallbacks(text: Option<str>) -> Vec<nf.contracts.RouteRef> {
+    let .Some(json) = text else { return [] }
+    let .Some(value) = nf.contracts.parse_json(json) else { return [] }
+    if !value.is_array() { return [] }
+    let entries: Vec<std.json.Value> = []
+    for at in 0..value.len() { if value.at_view(at) is .Some(entry) { entries.push(entry.to_owned()) } }
+    fallback_routes(entries)
+}
+
+/// The routes an attempt was configured with and executed on, then `others`.
+priv fn attempt_routes(provider: Option<str>, model: Option<str>, executed: Option<str>, others: Vec<nf.contracts.RouteRef>) -> Vec<nf.contracts.RouteRef> {
+    let routes: Vec<nf.contracts.RouteRef> = []
+    if provider is .Some(instance) {
+        for id in [model.clone(), executed.clone()] {
+            if id is .Some(it) { routes.push(nf.contracts.RouteRef { provider: instance.clone(), model: it.clone() }) }
+        }
+    }
+    for route in others { routes.push(route.clone()) }
+    routes
+}
+
+/// An attempt as wall time sees it: its span and the routes it used or resolved to.
+pub fn attempt_span(attempt: nf.contracts.Attempt) -> AttemptSpan {
+    AttemptSpan {
+        started_at: attempt.started_at.clone(),
+        ended_at: attempt.ended_at.clone(),
+        routes: attempt_routes(attempt.provider_instance_id, attempt.model, attempt.executed_model, fallback_routes(attempt.fallbacks)),
+    }
+}
+
+/// The time the spans cover together.
+priv fn covered(spans: Vec<Span>) -> i64 {
+    let sorted = spans.clone()
+    sorted.sort_by { a, b => a.start.cmp(b.start) }
+    let total: i64 = 0
+    let open: Option<Span> = .None
+    for span in sorted {
+        if open is .Some(current) {
+            if span.start <= current.end {
+                open = .Some(Span { start: current.start, end: later(current.end, span.end) })
+                continue
+            }
+            total += current.end - current.start
+        }
+        open = .Some(span)
+    }
+    if open is .Some(last) { total + last.end - last.start } else { total }
+}
+
+priv fn canonical_key(provider: str, model: str, known: Set<str>) -> str {
+    "$provider\u{0}${nf.domain.canonical_model_id(model, known)}"
+}
+
+/// The parts of `window` in which one of `routes` was blocked.
+priv fn blocked_spans(window: Span, routes: Vec<nf.contracts.RouteRef>, blocks: Vec<nf.contracts.RouteBlock>) -> Vec<Span> needs { std.sys.Clock } {
+    let known: Set<str> = Set.new()
+    for route in routes { known.insert(route.model.clone()) }
+    for block in blocks { known.insert(block.model.clone()) }
+    let keys: Set<str> = Set.new()
+    for route in routes { keys.insert(canonical_key(route.provider, route.model, known)) }
+    let out: Vec<Span> = []
+    for block in blocks {
+        if !keys.contains(canonical_key(block.provider_instance_id, block.model, known)) { continue }
+        let .Some(from) = instant_ms(block.blocked_at) else { continue }
+        let to = window.end
+        if block.ends_at is .Some(ends_at) { to = instant_ms(ends_at) ?? continue }
+        let start = later(window.start, from)
+        let end = earlier(window.end, to)
+        if end > start { out.push(Span { start, end }) }
+    }
+    out
+}
+
+/// A task's wall time runs from its first attempt's start to its acceptance, or to its last end
+/// (a live attempt counts to now). Blocked time is the union of matching route-block periods clipped
+/// to that window; a task with an attempt on an unknown route has unknown blocked time, never zero.
+pub fn task_wall_time(attempts: Vec<AttemptSpan>, accepted_at: Option<str>, blocks: Vec<nf.contracts.RouteBlock>, now_ms: i64) -> WallTime needs { std.sys.Clock } {
+    let window: Option<Span> = .None
+    let routes: Vec<nf.contracts.RouteRef> = []
+    let routed = true
+    for attempt in attempts {
+        let .Some(start) = instant_ms(attempt.started_at) else { continue }
+        let end = now_ms
+        if attempt.ended_at is .Some(ended_at) { end = instant_ms(ended_at) ?? continue }
+        window = if window is .Some(open) {
+            .Some(Span { start: earlier(open.start, start), end: later(open.end, end) })
+        } else {
+            .Some(Span { start, end })
+        }
+        if attempt.routes.len() == 0 { routed = false }
+        for route in attempt.routes { routes.push(route.clone()) }
+    }
+    let .Some(span) = window else { return WallTime {} }
+    if accepted_at is .Some(at) && instant_ms(at) is .Some(accepted) { span.end = later(span.end, accepted) }
+    if span.end < span.start { return WallTime {} }
+    let wall = span.end - span.start
+    if !routed { return WallTime { wall_ms: .Some(wall) } }
+    let blocked = covered(blocked_spans(span, routes, blocks))
+    WallTime { wall_ms: .Some(wall), blocked_on_route_ms: .Some(blocked), wall_ms_excluding_blocks: .Some(wall - blocked) }
+}

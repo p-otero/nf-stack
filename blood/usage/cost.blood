@@ -1,0 +1,116 @@
+namespace nf.usage
+
+/// The cost of the events of one view, added in the order they are read.
+@derive(Eq, Copy, Show)
+pub struct CostTally {
+    priv value: f64 = 0.0,
+    priv priced: bool = false,
+    priv reported: i64 = 0,
+    priv estimated: i64 = 0,
+    priv unknown: i64 = 0,
+}
+
+pub fn CostTally.add(mut tally: CostTally, cost: Option<f64>, quality: nf.contracts.CostQuality) {
+    let .Some(amount) = cost else {
+        tally.unknown += 1
+        return
+    }
+    tally.value += amount
+    tally.priced = true
+    match quality {
+        .Reported => tally.reported += 1,
+        .Estimated => tally.estimated += 1,
+        .Unknown => tally.unknown += 1,
+    }
+}
+
+/// Priced total with its quality rules, shared with every view that reports cost.
+pub fn CostTally.summary(tally: CostTally) -> nf.contracts.CostSummary {
+    nf.contracts.CostSummary {
+        value: if tally.priced { .Some(nf.domain.round_to(tally.value, 12)) } else { .None },
+        quality: if !tally.priced {
+            .Unknown
+        } else if tally.estimated > 0 || tally.unknown > 0 {
+            .Estimated
+        } else {
+            .Reported
+        },
+        reported_events: tally.reported,
+        estimated_events: tally.estimated,
+        unknown_events: tally.unknown,
+    }
+}
+
+/// The layers behind the priced events of a view, as `nf stats` notes them.
+struct PriceLayers {
+    priv seen: Set<str>,
+}
+
+fn PriceLayers.new() -> PriceLayers { PriceLayers { seen: Set.new() } }
+
+fn PriceLayers.add(mut layers: PriceLayers, cost: Option<f64>, source: Option<str>) {
+    if cost is .None { return }
+    if source is .Some(layer) && !layers.seen.contains(layer) { let _ = layers.seen.insert(layer.clone()) }
+}
+
+fn PriceLayers.list(layers: PriceLayers) -> Vec<str> { nf.domain.sorted_units(layers.seen.items()) }
+
+/// Adds a token count; the total stays unknown until one is known.
+priv fn plus(total: Option<i64>, count: Option<i64>) -> Option<i64> {
+    let .Some(more) = count else { return total }
+    .Some((total ?? 0) + more)
+}
+
+/// The totals of the events of one view. T3's aggregate rows carry no cache split, so their tokens
+/// stay apart from the others.
+@derive(Eq, Show)
+struct UsageTally {
+    priv events: i64 = 0,
+    priv subagent_events: i64 = 0,
+    priv aggregates: i64 = 0,
+    priv aggregate_input: Option<i64> = .None,
+    priv aggregate_output: Option<i64> = .None,
+    priv input: Option<i64> = .None,
+    priv output: Option<i64> = .None,
+    priv cache_read: Option<i64> = .None,
+    priv cache_write: Option<i64> = .None,
+    priv reasoning: Option<i64> = .None,
+    priv cost: CostTally = CostTally {},
+}
+
+fn UsageTally.add(mut tally: UsageTally, row: nf.store.StatsEventRow) {
+    tally.events += 1
+    if row.is_subagent == 1 { tally.subagent_events += 1 }
+    tally.cost.add(row.cost_usd, row.cost_quality.value)
+    if nf.domain.is_aggregate_source_key(row.source_key) {
+        tally.aggregates += 1
+        tally.aggregate_input = plus(tally.aggregate_input, row.input_tokens)
+        tally.aggregate_output = plus(tally.aggregate_output, row.output_tokens)
+        return
+    }
+    tally.input = plus(tally.input, row.input_tokens)
+    tally.output = plus(tally.output, row.output_tokens)
+    tally.cache_read = plus(tally.cache_read, row.cache_read_tokens)
+    tally.cache_write = plus(tally.cache_write, row.cache_write_tokens)
+    tally.reasoning = plus(tally.reasoning, row.reasoning_tokens)
+}
+
+fn UsageTally.totals(tally: UsageTally) -> nf.contracts.UsageTotals {
+    nf.contracts.UsageTotals {
+        events: tally.events,
+        subagent_events: tally.subagent_events,
+        aggregate: nf.contracts.AggregateTotals {
+            events: tally.aggregates,
+            input_tokens: tally.aggregate_input,
+            output_tokens: tally.aggregate_output,
+        },
+        tokens: nf.contracts.TokenFields {
+            input_tokens: tally.input,
+            output_tokens: tally.output,
+            cache_read_tokens: tally.cache_read,
+            cache_write_tokens: tally.cache_write,
+            reasoning_tokens: tally.reasoning,
+        },
+        cost: tally.cost.summary(),
+    }
+}

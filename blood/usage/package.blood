@@ -1,0 +1,19 @@
+/// Usage sync, its views, telemetry, the routing policy and route blocks.
+Package {
+    name: "nf.usage"
+    src: "."
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    ffi: Ffi { symbols: [] }
+    deps: [
+        Dep { name: "sql", source: .Blood, caps: [.Clock] }
+        Dep { name: "nf.sqlite", source: .Path { path: "../sqlite" }, allow_ffi: true, caps: [.Clock] }
+        Dep { name: "nf.store", source: .Path { path: "../store" }, allow_ffi: true, caps: [.Clock, .Fs, .Random, .Stdio] }
+        Dep { name: "nf.sources", source: .Path { path: "../sources" }, allow_ffi: true, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+        Dep { name: "nf.contracts", source: .Path { path: "../contracts" }, caps: [] }
+        Dep { name: "nf.domain", source: .Path { path: "../domain" }, caps: [] }
+    ]
+    batches: [
+        Batch { name: "nf.usage", include: ["blood/usage/*.blood"], exclude: ["blood/usage/*_tests.blood"] }
+        Batch { name: "tests", marks: [.Test, .Leaf], include: ["blood/usage/*_tests.blood"] }
+    ]
+}
