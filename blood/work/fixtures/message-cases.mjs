@@ -162,6 +162,8 @@ describe("sending", () => {
     { stderr: "", exitCode: 255 },
     { stderr: "  \n ", exitCode: 3 },
     { stdout: JSON.stringify(TAKEN.json), stderr: "", exitCode: 1 },
+    { stderr: "x".repeat(100_000), exitCode: 1 },
+    { stderr: `first\n${"x".repeat(100_000)}\nThread X-1 is archived`, exitCode: 1 },
   ];
   const answers = [
     "",
@@ -183,6 +185,8 @@ describe("sending", () => {
     'warning\n{"threadId":"t","messageId":"m"}',
     '\uFEFF{"threadId":"t","messageId":"m"}',
     `{"threadId":"t","messageId":"${"m".repeat(30_000)}"}`,
+    "y".repeat(100_000),
+    `{"threadId":"t","messageId":"${"m".repeat(100_000)}"}`,
   ];
   for (const [name, results] of [["every failure text", failures], ["every answer", answers.map((stdout) => ({ stdout }))]])
     test(name, async () => {
