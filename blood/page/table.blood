@@ -58,12 +58,18 @@ pub fn row_height(sp: nf.page.theme.Space, content: f32) -> f32 { content + 2.0 
 /// The order in use: the one chosen, or the one the table opens with.
 pub fn sort_of(s: nf.page.State, name: str, first: Sort) -> Sort { s.pieces.sort(name) ?? first.clone() }
 
+/// The air after the words of a column. One that ends in numbers keeps more of it from the next.
+priv fn trail(columns: Vec<Column>, i: u64, sp: nf.page.theme.Space) -> f32 {
+    if columns[i].end && i + 1u64 < columns.len() { sp.section } else { sp.item_pad_x }
+}
+
 /// Each column's width: what it needs, and its share of the room that is left, as a browser does.
 pub fn widths(columns: Vec<Column>, room: f32, sp: nf.page.theme.Space) -> Vec<f32> {
     let out: Vec<f32> = []
     let total: f32 = 0.0
-    for column in columns {
-        let w = column.natural.max(head_width(column.title, column.sorts, sp)) + 2.0 * sp.item_pad_x
+    for i in 0..columns.len() {
+        let column = columns[i]
+        let w = column.natural.max(head_width(column.title, column.sorts, sp)) + sp.item_pad_x + trail(columns, i, sp)
         out.push(w)
         total += w
     }
@@ -179,7 +185,7 @@ priv fn title(mut v: ui.View<nf.page.Msg>, own: Table, i: u64, w: f32, sort: Sor
         } else {
             nf.page.controls.line(mut v, "text", column.title, HEAD.size, nf.page.metrics.MEDIUM, t.quiet, HEAD.line)
         }
-        if column.end { nf.page.controls.gap_w(mut v, "trail", if column.sorts { sp.item_pad_x - sp.chip_pad } else { sp.item_pad_x }) }
+        if column.end { nf.page.controls.gap_w(mut v, "trail", trail(own.columns, i, sp) - (if column.sorts { sp.chip_pad } else { 0.0 })) }
     }
 }
 
@@ -194,9 +200,15 @@ priv fn sorter(mut v: ui.View<nf.page.Msg>, column: Column, sorted: bool, rising
     let name = if !sorted { "Sort by ${column.title}" } else if rising { "Sort by ${column.title}, ascending" } else { "Sort by ${column.title}, descending" }
     nf.page.controls.pressable(mut v, "sort", name, w, h, skin, move msg, flags) { mut v =>
         nf.page.controls.gap_w(mut v, "lead", sp.chip_pad)
+        if column.end {
+            nf.page.controls.glyph(mut v, "icon", mark, MARK, ink)
+            nf.page.controls.gap_w(mut v, "gap", sp.inline)
+        }
         nf.page.controls.line(mut v, "text", column.title, HEAD.size, nf.page.metrics.MEDIUM, ink, HEAD.line)
-        nf.page.controls.gap_w(mut v, "gap", sp.inline)
-        nf.page.controls.glyph(mut v, "icon", mark, MARK, ink)
+        if !column.end {
+            nf.page.controls.gap_w(mut v, "gap", sp.inline)
+            nf.page.controls.glyph(mut v, "icon", mark, MARK, ink)
+        }
     }
 }
 
@@ -221,9 +233,10 @@ priv fn cells(
     cell: |mut ui.View<nf.page.Msg>, u64, u64, f32| -> (),
 ) {
     for j in 0..own.columns.len() {
-        let pad = v.style(ui.Style { pad: ui.Insets { left: sp.item_pad_x, right: sp.item_pad_x, top: 0.0, bottom: 0.0 } })
+        let after = trail(own.columns, j, sp)
+        let pad = v.style(ui.Style { pad: ui.Insets { left: sp.item_pad_x, right: after, top: 0.0, bottom: 0.0 } })
         v.row_at("cell", j, ui.Box { w: .Fixed(widths[j]), h: .Fill, align: .Center, justify: if own.columns[j].end { .End } else { .Start }, style: pad }) { mut v =>
-            cell(mut v, i, j, widths[j] - 2.0 * sp.item_pad_x)
+            cell(mut v, i, j, widths[j] - sp.item_pad_x - after)
         }
     }
 }
