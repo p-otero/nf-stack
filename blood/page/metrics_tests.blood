@@ -1,0 +1,19 @@
+namespace nf.page.metrics
+
+priv fn near(a: f32, b: f32) -> bool { (a - b).abs() < 0.05 }
+
+test "widths match the browser's" {
+    assert near(width("Waiting list for full weekends", 14.0, MEDIUM), 190.53)
+    assert near(width("Backlog", 14.0, REGULAR), 53.48) || near(width("Backlog", 14.0, MEDIUM), 53.48)
+    assert near(width("TDW-010", 12.0, MONO), 50.4)
+}
+
+test "a long title wraps at spaces and ends in an ellipsis" {
+    let lines = wrap("Waiting list for full weekends", 14.0, MEDIUM, 190.0, 2u64)
+    assert lines.len() == 2u64
+    assert lines[0u64] == "Waiting list for full"
+    assert lines[1u64] == "weekends"
+    let short = fit("Berth calendar with prices", 12.0, MEDIUM, 80.0)
+    assert short.ends_with("…")
+    assert width(short, 12.0, MEDIUM) <= 80.0
+}

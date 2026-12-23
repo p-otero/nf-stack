@@ -1,0 +1,361 @@
+/// The page's state, its messages and `on`. Hosts load data with `Msg.Load` and carry out `effects`.
+namespace nf.page
+
+@derive(Copy, Eq, Show)
+pub enum Screen { Tasks, Inbox, Git, Telemetry }
+
+@derive(Copy, Eq, Show)
+pub enum TasksView { Board, Table, Backlog }
+
+@derive(Copy, Eq, Show)
+pub enum Scheme { System, Light, Dark }
+
+@derive(Copy, Eq, Show)
+pub enum Density { Comfortable, Compact }
+
+@derive(Copy, Eq, Show)
+pub enum Overlay { None, Projects, Palette, Appearance, Drawer, Profile, Model }
+
+@derive(Copy, Eq, Show)
+pub enum Way { Up, Down, Left, Right, First, Last, BoardFirst, BoardLast }
+
+/// What a host does for the page.
+@derive(Eq, Show)
+pub enum Effect {
+    Reload
+    OpenTask(str)
+    OpenLink(str)
+    Approve(str)
+    Reject(str)
+    NotifyAgain(str)
+}
+
+@derive(Eq, Show)
+pub enum Load { Waiting, Failed(str), Ready }
+
+/// `board` is the scope the cards hang from and `room` the width they show in, both known to `draw`.
+@derive(Eq, Show)
+pub struct Step {
+    pub task: str
+    pub way: Way
+    pub board: ui.Id
+    pub room: f32
+    pub column: f32
+    pub gap: f32
+}
+
+@derive(Eq, Show)
+pub enum Msg {
+    Load(str)
+    Fail(str)
+    Retry
+    Go(Screen)
+    Project(Option<str>)
+    Rail
+    Open(Overlay, ui.Id, ui.Id)
+    Focus(ui.Id)
+    Close
+    Paint(Scheme)
+    SystemDark(bool)
+    Pack(Density)
+    Tasks(TasksView)
+    Query(str)
+    Profile(Option<str>)
+    Model(Option<str>)
+    Stage(str)
+    ClearFilters
+    Fold(str)
+    Task(str)
+    Approve(str)
+    Reject(str)
+    Link(str)
+    NotifyAgain(str)
+    Find(str)
+    Pick(i64)
+    Run(u64)
+    Move(Step)
+    Pan(f32)
+}
+
+pub struct State {
+    pub load: Load = .Waiting
+    pub board: Option<model.BoardData> = .None
+    pub now_ms: i64 = 0
+    pub screen: Screen = .Tasks
+    pub project: Option<str> = .None
+    pub rail: bool = false
+    pub overlay: Overlay = .None
+    pub opener: ui.Id = ui.Id.none()
+    pub scheme: Scheme = .System
+    pub system_dark: bool = false
+    pub density: Density = .Comfortable
+    pub tasks_view: TasksView = .Board
+    pub filters: model.Filters = model.Filters {}
+    pub folded: Vec<str> = []
+    pub find: str = ""
+    pub picked: u64 = 0u64
+    pub pan: f32 = 0.0
+    pub effects: Vec<Effect> = []
+}
+
+pub fn State.open(project: Option<str>) -> State { State { project: project.clone() } }
+
+pub fn State.dark(s: State) -> bool {
+    match s.scheme {
+        .System => s.system_dark,
+        .Light => false,
+        .Dark => true,
+    }
+}
+
+pub fn State.project_name(s: State) -> Option<str> {
+    match s.board {
+        .Some(board) => model.name_of(board, s.project),
+        .None => .None,
+    }
+}
+
+pub fn State.waiting(s: State) -> u64 {
+    match s.board {
+        .Some(board) => model.waiting_questions(board, s.project),
+        .None => 0u64,
+    }
+}
+
+pub fn State.title(s: State) -> str {
+    let waiting = s.waiting()
+    if waiting > 0u64 { "($waiting) NF board" } else { "NF board" }
+}
+
+pub fn State.is_folded(s: State, column: str) -> bool {
+    for id in s.folded { if id == column { return true } }
+    false
+}
+
+pub fn State.take_effects(mut s: State) -> Vec<Effect> {
+    let out = move s.effects
+    s.effects = []
+    move out
+}
+
+priv fn toggle(mut list: Vec<str>, value: str) {
+    for i in 0..list.len() {
+        if list[i] == value {
+            let _ = try list.remove(i)
+            return
+        }
+    }
+    list.push("$value")
+}
+
+priv fn close(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    s.overlay = .None
+    s.find = ""
+    s.picked = 0u64
+    if !s.opener.is_none() { cmds.focus(s.opener) }
+    s.opener = ui.Id.none()
+}
+
+/// The palette's field, which takes the keyboard when it opens.
+pub fn palette_field() -> ui.Id {
+    ui.key("nf").child("overlay").child("place").child("line").child("palette").child("input").child("query").child("find").child("field")
+}
+
+/// The board's cards in reading order: one list per open column.
+priv fn lanes(s: State) -> Vec<(str, Vec<u64>)> {
+    let out: Vec<(str, Vec<u64>)> = []
+    let .Some(board) = s.board else { return move out }
+    let project = model.name_of(board, s.project)
+    for column in model.columns(board, model.shown(board, project, s.filters)) {
+        let tasks: Vec<u64> = []
+        if !s.is_folded(column.id) {
+            for group in column.groups { for at in group.tasks { tasks.push(at) } }
+        }
+        out.push(("${column.id}", move tasks))
+    }
+    move out
+}
+
+pub fn card_id(board: ui.Id, column: str, task: str) -> ui.Id {
+    board.child(column).child("inside").child("cards").child(task).child("open")
+}
+
+pub const FOLDED_WIDTH: f32 = 42.0
+
+/// Where an arrow key goes from a card: the lane and the place in it.
+priv fn landing(lanes: Vec<(str, Vec<u64>)>, lane: u64, row: u64, way: Way) -> Option<(u64, u64)> {
+    let last = lanes[lane].1.len() - 1u64
+    match way {
+        .Up => if row > 0u64 { .Some((lane, row - 1u64)) } else { .None },
+        .Down => if row < last { .Some((lane, row + 1u64)) } else { .None },
+        .First => .Some((lane, 0u64)),
+        .Last => .Some((lane, last)),
+        .Left => {
+            for back in 1u64..lane + 1u64 {
+                let at = lane - back
+                if !lanes[at].1.is_empty() { return .Some((at, std.num.min(row, lanes[at].1.len() - 1u64))) }
+            }
+            .None
+        }
+        .Right => {
+            for at in lane + 1u64..lanes.len() {
+                if !lanes[at].1.is_empty() { return .Some((at, std.num.min(row, lanes[at].1.len() - 1u64))) }
+            }
+            .None
+        }
+        .BoardFirst => {
+            for at in 0u64..lanes.len() { if !lanes[at].1.is_empty() { return .Some((at, 0u64)) } }
+            .None
+        }
+        .BoardLast => {
+            for back in 1u64..lanes.len() + 1u64 {
+                let at = lanes.len() - back
+                if !lanes[at].1.is_empty() { return .Some((at, lanes[at].1.len() - 1u64)) }
+            }
+            .None
+        }
+    }
+}
+
+priv fn move_card(mut s: State, step: Step, mut cmds: ui.Cmds<Msg>) {
+    let lanes = lanes(s)
+    let from: Option<(u64, u64)> = .None
+    let ids: Vec<str> = []
+    if s.board is .Some(board) { for task in board.tasks { ids.push("${task.id}") } }
+    for lane in 0..lanes.len() {
+        for row in 0..lanes[lane].1.len() {
+            if ids[lanes[lane].1[row]] == step.task { from = .Some((lane, row)) }
+        }
+    }
+    let .Some((lane, row)) = from else { return }
+    let .Some((to_lane, to_row)) = landing(lanes, lane, row, step.way) else { return }
+    cmds.focus(card_id(step.board, lanes[to_lane].0, ids[lanes[to_lane].1[to_row]]))
+    let left: f32 = 0.0
+    for at in 0..to_lane {
+        left += (if s.is_folded(lanes[at].0) { FOLDED_WIDTH } else { step.column }) + step.gap
+    }
+    if left < s.pan { s.pan = left }
+    if left + step.column > s.pan + step.room { s.pan = (left + step.column - step.room).max(0.0) }
+}
+
+pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match move msg {
+        .Load(text) => {
+            match (try std.json.decode<model.BoardData>(text)).ok() {
+                .Some(board) => {
+                    s.now_ms = nf.domain.date_ms(board.generatedAt) ?? 0
+                    s.board = .Some(move board)
+                    s.load = .Ready
+                }
+                .None => s.load = .Failed("The board's answer is not in a form this page reads."),
+            }
+        }
+        .Fail(why) => s.load = .Failed(move why),
+        .Retry => {
+            s.load = .Waiting
+            s.effects.push(.Reload)
+        }
+        .Go(screen) => {
+            s.screen = screen
+            if !(s.overlay is .None) { close(mut s, mut cmds) }
+        }
+        .Project(project) => {
+            s.project = move project
+            s.pan = 0.0
+            if !(s.overlay is .None) { close(mut s, mut cmds) }
+        }
+        .Rail => s.rail = !s.rail,
+        .Open(overlay, opener, landing) => {
+            if s.overlay == overlay { close(mut s, mut cmds); return }
+            if s.overlay is .None { s.opener = opener }
+            s.overlay = overlay
+            s.find = ""
+            s.picked = 0u64
+            if !landing.is_none() { cmds.focus(landing) }
+        }
+        .Focus(id) => cmds.focus(id),
+        .Close => close(mut s, mut cmds),
+        .Paint(scheme) => s.scheme = scheme,
+        .SystemDark(dark) => s.system_dark = dark,
+        .Pack(density) => s.density = density,
+        .Tasks(view) => s.tasks_view = view,
+        .Query(text) => { s.filters.query = move text; s.pan = 0.0 }
+        .Profile(value) => { s.filters.profile = move value; s.pan = 0.0; close(mut s, mut cmds) }
+        .Model(value) => { s.filters.model = move value; s.pan = 0.0; close(mut s, mut cmds) }
+        .Stage(id) => { toggle(mut s.filters.stages, id); s.pan = 0.0 }
+        .ClearFilters => { s.filters = model.Filters {}; s.pan = 0.0 }
+        .Fold(column) => toggle(mut s.folded, column),
+        .Task(id) => s.effects.push(.OpenTask(move id)),
+        .Approve(id) => s.effects.push(.Approve(move id)),
+        .Reject(id) => s.effects.push(.Reject(move id)),
+        .Link(href) => s.effects.push(.OpenLink(move href)),
+        .NotifyAgain(id) => s.effects.push(.NotifyAgain(move id)),
+        .Find(text) => { s.find = move text; s.picked = 0u64 }
+        .Pick(by) => {
+            let count = commands(s).len().to_i64()
+            if count > 0 { s.picked = ((s.picked.to_i64() + by + count) % count).to_u64() }
+        }
+        .Run(at) => {
+            let list = commands(s)
+            if at < list.len() { on(mut s, list[at].msg.clone(), mut cmds) }
+        }
+        .Move(step) => move_card(mut s, step, mut cmds),
+        .Pan(to) => s.pan = to.max(0.0),
+    }
+}
+
+/// One line of the command palette.
+@derive(Eq, Show)
+pub struct Command {
+    pub group: str
+    pub label: str
+    pub icon: str
+    pub msg: Msg
+    pub current: bool
+}
+
+priv const VIEWS: [(Screen, str, str, str); 4] = [
+    (.Tasks, "Tasks", icon.KANBAN, "board table backlog"),
+    (.Inbox, "Inbox", icon.INBOX, "questions answers"),
+    (.Git, "Git", icon.GIT_BRANCH, "history commits branches worktrees changes"),
+    (.Telemetry, "Telemetry", icon.CHART, "cost tokens cache"),
+]
+
+pub fn screen_label(screen: Screen) -> str {
+    for (own, label, _, _) in VIEWS { if own == screen { return label.clone() } }
+    ""
+}
+
+pub fn screen_icon(screen: Screen) -> str {
+    for (own, _, mark, _) in VIEWS { if own == screen { return mark.clone() } }
+    ""
+}
+
+priv fn fits(wanted: str, label: str, words: str) -> bool {
+    wanted == "" || nf.domain.js_lower(label).contains(wanted) || nf.domain.js_lower(words).contains(wanted)
+}
+
+pub fn commands(s: State) -> Vec<Command> {
+    let wanted = nf.domain.js_lower(nf.domain.js_trim(s.find))
+    let out: Vec<Command> = []
+    for (screen, label, mark, words) in VIEWS {
+        if fits(wanted, label, words) {
+            out.push(Command { group: "Go to", label: "$label", icon: "$mark", msg: .Go(screen), current: s.screen == screen })
+        }
+    }
+    let .Some(board) = s.board else { return move out }
+    if fits(wanted, "All projects", "project") {
+        out.push(Command {
+            group: "Switch project", label: "All projects", icon: icon.FOLDER, msg: .Project(.None), current: s.project is .None
+        })
+    }
+    for project in board.projects {
+        if !fits(wanted, project.name, "${project.prefix} project") { continue }
+        out.push(Command {
+            group: "Switch project", label: "${project.name}", icon: icon.FOLDER
+            msg: .Project(.Some("${project.prefix}"))
+            current: s.project is .Some(own) && own == project.prefix
+        })
+    }
+    move out
+}

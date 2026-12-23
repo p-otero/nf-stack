@@ -1,0 +1,458 @@
+/// Tasks: the title, the filters, the summary and the columns of cards.
+namespace nf.page
+
+priv const COMPACT_BELOW: f32 = 1200.0
+priv const NARROW_COLUMN: f32 = 220.8
+priv const FOLDED_TITLE: f32 = 14.0
+
+/// How far the board's track can move, for the wheel that `on_input` answers.
+@derive(Copy)
+priv struct Track {
+    width: f32
+    room: f32
+}
+
+pub fn space_of(s: State, room: f32) -> theme.Space {
+    if room > COMPACT_BELOW && s.density is .Comfortable { theme.ROOMY } else { theme.TIGHT }
+}
+
+priv fn label(mut v: ui.View<Msg>, key: str, text: str, t: theme.Theme) {
+    controls.line(mut v, key, text, 14.0, metrics.MEDIUM, t.ink, 20.0)
+}
+
+priv const VIEW_NAMES: [(TasksView, str); 3] = [(.Board, "Board"), (.Table, "Table"), (.Backlog, "Backlog")]
+
+priv fn title_row(mut v: ui.View<Msg>, s: State, t: theme.Theme, sp: theme.Space) {
+    let views: Vec<controls.Segment> = []
+    for (view, name) in VIEW_NAMES { views.push(controls.Segment { label: "$name", picked: s.tasks_view == view, msg: .Tasks(view) }) }
+    v.row("heading", ui.Box { w: .Fill, h: .Fixed(sp.control) }) { mut v =>
+        v.col("words", ui.Box { w: .Hug, h: .Fixed(sp.control) }) { mut v =>
+            controls.gap_h(mut v, "lift", 4.0)
+            controls.line(mut v, "title", screen_label(.Tasks), 24.0, metrics.DISPLAY, t.ink, 28.0)
+        }
+        v.spacer("rest", .Fill, .Fixed(1.0))
+        controls.segmented(mut v, "view", t, t.page, sp.control, sp.control_pad, .None, views)
+    }
+}
+
+/// Which select a menu belongs to, with its choices.
+priv struct Choice {
+    name: str
+    anyone: str
+    value: Option<str>
+    options: Vec<str>
+    overlay: Overlay
+}
+
+priv fn choice_msg(overlay: Overlay, value: Option<str>) -> Msg {
+    if overlay is .Profile { .Profile(value.clone()) } else { .Model(value.clone()) }
+}
+
+priv fn option_row(mut v: ui.View<Msg>, row: controls.Row, t: theme.Theme, text: str, picked: bool, w: f32, move msg: Msg) {
+    let flags = ui.SELECTABLE | (if picked { ui.SELECTED } else { 0u8 })
+    controls.menu_row(mut v, "item${row.at}", text, w, 28.0, controls.Skin.ghost(t, t.popover, 14.0), move msg, flags, .Some(row)) { mut v =>
+        controls.gap_w(mut v, "lead", 8.0)
+        controls.clipped(mut v, "text", text, 14.0, metrics.REGULAR, t.ink, 20.0, w - 40.0)
+        v.spacer("rest", .Fill, .Fixed(1.0))
+        if picked { controls.glyph(mut v, "check", icon.CHECK, 16.0, t.ink) }
+        controls.gap_w(mut v, "trail", 8.0)
+    }
+}
+
+/// A labelled select; its menu hangs from the trigger, above everything else.
+priv fn choice(mut v: ui.View<Msg>, s: State, c: Choice, t: theme.Theme, sp: theme.Space, w: f32, size: f32) {
+    let open = s.overlay == c.overlay
+    let count = c.options.len() + 1u64
+    v.col(c.name, ui.Box { w: .Fixed(w), h: .Hug, gap: sp.inline }) { mut v =>
+        label(mut v, "label", c.name, t)
+        v.stack("select", ui.Box { w: .Fixed(w), h: .Fixed(sp.control) }) { mut v =>
+            let menu = v.scope_id().child("drop").child("menu")
+            let picked: u64 = 0u64
+            for i in 0..c.options.len() { if c.value is .Some(own) && own == c.options[i] { picked = i + 1u64 } }
+            controls.trigger(mut v, "trigger", c.name, c.value ?? c.anyone, w, sp.control, sp.control_pad, size, t, open, c.overlay, item_id(menu, picked))
+            if !open { return }
+            v.col("drop", ui.Box { w: .Fixed(w), h: .Hug }) { mut v =>
+                controls.gap_h(mut v, "below", sp.control + 4.0)
+                floating(mut v, "menu", t, w, 10.0 + 28.0 * count.to_f32(), 4.0, 0.0) { mut v =>
+                    v.describe(ui.EXPANDED, c.name)
+                    v.key(.Escape, ui.Mods {}, .Close)
+                    option_row(mut v, controls.Row { menu, at: 0u64, count }, t, c.anyone, picked == 0u64, w - 10.0, choice_msg(c.overlay, .None))
+                    for i in 0..c.options.len() {
+                        let row = controls.Row { menu, at: i + 1u64, count }
+                        option_row(mut v, row, t, c.options[i], picked == i + 1u64, w - 10.0, choice_msg(c.overlay, .Some("${c.options[i]}")))
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn stages_row(mut v: ui.View<Msg>, s: State, list: Vec<model.StageChoice>, t: theme.Theme, sp: theme.Space, room: f32) {
+    let lines: Vec<Vec<u64>> = [[]]
+    let used: f32 = 0.0
+    let widths: Vec<f32> = []
+    for i in 0..list.len() {
+        let w = 2.0 + 2.0 * sp.control_pad + 8.0 + 2.0 * sp.inline + metrics.width(list[i].label, 14.0, metrics.MEDIUM) + metrics.width("${list[i].count}", 12.0, metrics.REGULAR)
+        widths.push(w)
+        if used > 0.0 && used + w > room + 0.01 {
+            lines.push([])
+            used = 0.0
+        }
+        used += w + sp.inline
+        lines[lines.len() - 1u64].push(i)
+    }
+    v.col("stages", ui.Box { w: .Fill, h: .Hug, gap: sp.inline }) { mut v =>
+        for at in 0..lines.len() {
+            v.row_at("line", at, ui.Box { w: .Fill, h: .Fixed(sp.control_small), gap: sp.inline }) { mut v =>
+                for i in lines[at] {
+                    let picked = is_picked(s, list[i].id)
+                    let round = sp.control_small / 2.0
+                    let skin = if picked { controls.Skin.primary(t, round) } else { controls.Skin.outline(t, t.page, round) }
+                    let ink = if picked { t.primary_ink } else { t.ink }
+                    let name = "${list[i].label}, ${list[i].count}"
+                    let flags = ui.SELECTABLE | (if picked { ui.SELECTED } else { 0u8 })
+                    controls.pressable(mut v, list[i].id, name, widths[i], sp.control_small, skin, .Stage("${list[i].id}"), flags) { mut v =>
+                        controls.gap_w(mut v, "lead", sp.control_pad + 1.0)
+                        if list[i].id == model.NO_STAGE {
+                            controls.ring(mut v, "dot", 8.0, if picked { ink } else { t.quiet })
+                        } else {
+                            controls.dot(mut v, "dot", 8.0, t.tint(list[i].tone).solid)
+                        }
+                        controls.gap_w(mut v, "gap", sp.inline)
+                        controls.line(mut v, "text", list[i].label, 14.0, metrics.MEDIUM, ink, 20.0)
+                        controls.gap_w(mut v, "gap-2", sp.inline)
+                        controls.line(mut v, "count", "${list[i].count}", 12.0, metrics.REGULAR, if picked { ink } else { t.quiet }, 16.0)
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn is_picked(s: State, stage: str) -> bool {
+    for own in s.filters.stages { if own == stage { return true } }
+    false
+}
+
+priv fn filters_row(mut v: ui.View<Msg>, s: State, board: model.BoardData, t: theme.Theme, sp: theme.Space, room: f32, size: f32) {
+    let project = model.name_of(board, s.project)
+    let choices: Vec<Choice> = []
+    let profiles = model.profiles(board, project)
+    let models = model.models(board, project)
+    if !profiles.is_empty() {
+        choices.push(Choice { name: "Profile", anyone: "Any profile", value: s.filters.profile.clone(), options: move profiles, overlay: .Profile })
+    }
+    if !models.is_empty() {
+        choices.push(Choice { name: "Model", anyone: "Any model", value: s.filters.model.clone(), options: move models, overlay: .Model })
+    }
+    let count = choices.len().to_f32()
+    let clear = if s.filters.active() { controls.text_button_width("Clear filters", sp.control_pad) } else { 0.0 }
+    let extra = if clear > 0.0 { clear + sp.items } else { 0.0 }
+    let together = 224.0 + count * (160.0 + sp.items) + extra <= room
+    let share = if together { (room - extra - count * sp.items) / (2.0 + count) } else { (room - (count - 1.0).max(0.0) * sp.items) / count.max(1.0) }
+    let search_w = if together { 2.0 * share } else { room }
+    if together {
+        v.row("filters", ui.Box { w: .Fill, h: .Hug, gap: sp.items, align: .End }) { mut v =>
+            query(mut v, s, t, sp, search_w, size)
+            for own in choices { choice(mut v, s, own, t, sp, share, size) }
+            clear_button(mut v, t, sp, clear)
+        }
+    } else {
+        v.col("filters", ui.Box { w: .Fill, h: .Hug, gap: sp.items }) { mut v =>
+            query(mut v, s, t, sp, search_w, size)
+            v.row("choices", ui.Box { w: .Fill, h: .Hug, gap: sp.items }) { mut v =>
+                for own in choices { choice(mut v, s, own, t, sp, share, size) }
+            }
+            clear_button(mut v, t, sp, clear)
+        }
+    }
+}
+
+priv fn query(mut v: ui.View<Msg>, s: State, t: theme.Theme, sp: theme.Space, w: f32, size: f32) {
+    v.row("query", ui.Box { w: .Fixed(w), h: .Fixed(sp.control) }) { mut v =>
+        v.stack("box", ui.Box { w: .Fixed(w), h: .Fixed(sp.control) }) { mut v =>
+            let used = if s.filters.query == "" { 0.0 } else { 24.0 }
+            controls.search(mut v, "search", "Search tasks", "Search by ID, title or goal", s.filters.query, w, sp.control, sp.control_pad, size, t, true, used) { move text => .Query(move text) }
+            if used > 0.0 {
+                v.row("end", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+                    v.spacer("rest", .Fill, .Fixed(1.0))
+                    controls.icon_button(mut v, "clear", "Clear search", icon.X, 24.0, t.quiet, controls.Skin.ghost(t, t.field, 12.0), .Query(""))
+                    controls.gap_w(mut v, "trail", (sp.control - 24.0) / 2.0)
+                }
+            }
+        }
+    }
+}
+
+priv fn clear_button(mut v: ui.View<Msg>, t: theme.Theme, sp: theme.Space, w: f32) {
+    if w == 0.0 { return }
+    controls.text_button(mut v, "clear", "Clear filters", "Clear filters", sp.control, sp.control_pad, t.ink, controls.Skin.ghost(t, t.page, sp.control / 2.0), .ClearFilters)
+}
+
+priv fn stat(mut v: ui.View<Msg>, key: str, value: str, sentence: bool, w: f32, t: theme.Theme, sp: theme.Space) {
+    let box = v.style(ui.Style {
+        bg: .Some(t.stat), border_w: 1.0, border: .Some(t.edge_on(t.page)), radius: theme.SURFACE_RADIUS
+        pad: ui.Insets.all(sp.surface_pad + 1.0)
+    })
+    v.col(key, ui.Box { w: .Fixed(w), h: .Fixed(2.0 * sp.surface_pad + 46.0 + sp.inline), gap: sp.inline, style: box }) { mut v =>
+        controls.clipped(mut v, "label", key, 14.0, metrics.REGULAR, t.quiet, 20.0, w - 2.0 * sp.surface_pad - 2.0)
+        if sentence {
+            controls.line(mut v, "value", value, 18.0, metrics.SEMIBOLD, t.ink, 24.0)
+        } else {
+            controls.line(mut v, "value", value, 24.0, metrics.DISPLAY, t.ink, 24.0)
+        }
+    }
+}
+
+priv fn summary(mut v: ui.View<Msg>, sum: model.Summary, t: theme.Theme, sp: theme.Space, room: f32) {
+    let across: u64 = if room >= 4.0 * 160.0 + 3.0 * sp.section { 4u64 } else if room >= 2.0 * 160.0 + sp.section { 2u64 } else { 1u64 }
+    let w = (room - (across - 1u64).to_f32() * sp.section) / across.to_f32()
+    let rated = if sum.rated == 0u64 { "—" } else { "${sum.accepted} of ${sum.rated}" }
+    let items: [(str, str, bool); 4] = [
+        ("Tasks", "${sum.total}", false), ("Accepted first pass", move rated, sum.rated > 0u64)
+        ("Estimated cost", "${sum.cost}", false), ("Awaiting a decision", "${sum.deciding}", false)
+    ]
+    v.col("summary", ui.Box { w: .Fill, h: .Hug, gap: sp.section }) { mut v =>
+        for line in 0..4u64 / across {
+            v.row_at("line", line, ui.Box { w: .Fill, h: .Hug, gap: sp.section }) { mut v =>
+                for i in 0..across {
+                    let (key, value, sentence) = items[line * across + i].clone()
+                    stat(mut v, key, value, sentence, w, t, sp)
+                }
+            }
+        }
+    }
+}
+
+/// A column ready to paint: its cards measured, its own height known.
+priv struct Lane {
+    column: model.Column
+    plans: Vec<Vec<card.Plan>>
+    w: f32
+    h: f32
+    folded: bool
+}
+
+priv const EMPTY_COLUMN: f32 = 20.0
+
+priv fn folded_height(column: model.Column, sp: theme.Space) -> f32 {
+    2.0 + sp.inline + sp.control + sp.inline + 8.0 + sp.inline + metrics.width(column.title, FOLDED_TITLE, metrics.SEMIBOLD) + sp.inline + 22.0 + sp.inline + sp.items + 1.0
+}
+
+priv fn lanes_of(s: State, board: model.BoardData, columns: Vec<model.Column>, sp: theme.Space, w: f32) -> Vec<Lane> {
+    let out: Vec<Lane> = []
+    for column in columns {
+        if s.is_folded(column.id) {
+            out.push(Lane { column: column.clone(), plans: [], w: FOLDED_WIDTH, h: folded_height(column, sp), folded: true })
+            continue
+        }
+        let plans: Vec<Vec<card.Plan>> = []
+        let h = 2.0 + sp.inline + sp.control + sp.inline + 1.0
+        let items: u64 = 0u64
+        for group in column.groups {
+            let own: Vec<card.Plan> = []
+            if group.title != "" { h += sp.inline + 22.0 + sp.items }
+            for at in group.tasks {
+                let plan = card.plan(s, board, at, w - 2.0 - 2.0 * sp.items, sp)
+                h += plan.h + sp.items
+                items += 1u64
+                own.push(move plan)
+            }
+            plans.push(move own)
+        }
+        if items == 0u64 { h += EMPTY_COLUMN + 2.0 * sp.surface_pad + sp.items }
+        out.push(Lane { column: column.clone(), plans: move plans, w, h, folded: false })
+    }
+    move out
+}
+
+/// The column's box: a rounded surface, its tone washing down from a two point edge.
+priv fn lane_surface(mut v: ui.View<Msg>, lane: Lane, t: theme.Theme, sp: theme.Space) {
+    let tone = t.tint(lane.column.tone).solid
+    let radius = theme.SURFACE_RADIUS
+    let edge = t.edge_on(t.page)
+    let shell = v.style(ui.Style { bg: .Some(t.column), border_w: 1.0, border: .Some(edge), radius })
+    v.rect("shell", ui.Box { w: .Fill, h: .Fill, style: shell })
+    v.decorative()
+    let clip = v.style(ui.Style { clip_children: true })
+    v.stack("rim", ui.Box { w: .Fill, h: .Fixed(8.0), style: clip }) { mut v =>
+        v.decorative()
+        let arc = v.style(ui.Style { bg: .Some(t.column), border_w: 2.0, border: .Some(tone), radius })
+        v.rect("arc", ui.Box { w: .Fill, h: .Fixed(lane.h), style: arc })
+        v.decorative()
+    }
+    v.row("wash", ui.Box { w: .Fill, h: .Fixed(sp.wash + 2.0) }) { mut v =>
+        v.decorative()
+        controls.gap_w(mut v, "side", 1.0)
+        let top = theme.over(t.column, tone, 0.09)
+        let fade = v.style(ui.Style {
+            bg: .Some(top), gradient: .Some(ui.Gradient { from: top, to: t.column, vertical: true })
+            radii: .Some(ui.CornerRadii { tl: radius - 1.0, tr: radius - 1.0 })
+        })
+        v.col("under", ui.Box { w: .Fixed(lane.w - 2.0), h: .Fill }) { mut v =>
+            controls.gap_h(mut v, "edge", 2.0)
+            v.rect("fade", ui.Box { w: .Fill, h: .Fixed(sp.wash), style: fade })
+            v.decorative()
+        }
+    }
+}
+
+priv fn fold_button(mut v: ui.View<Msg>, lane: Lane, t: theme.Theme, h: f32, shown: bool) {
+    let name = if lane.folded { "Expand ${lane.column.title}" } else { "Collapse ${lane.column.title}" }
+    let mark = if lane.folded { icon.CIRCLE_PLUS } else { icon.CIRCLE_MINUS }
+    let skin = controls.Skin { fill: ui.Color.clear(), hover: theme.over(t.column, t.ink, 0.06), radius: 14.0 }
+    let flags = if lane.folded { 0u8 } else { ui.EXPANDED }
+    controls.pressable(mut v, "fold", name, 28.0, h, skin, .Fold("${lane.column.id}"), flags) { mut v =>
+        controls.gap_w(mut v, "lead", 6.0)
+        controls.glyph(mut v, "icon", mark, 16.0, if shown { t.quiet } else { ui.Color.clear() })
+    }
+}
+
+priv fn folded_lane(mut v: ui.View<Msg>, lane: Lane, t: theme.Theme, sp: theme.Space) {
+    v.col("head", ui.Box { w: .Fill, h: .Fill, align: .Center, gap: sp.inline }) { mut v =>
+        controls.gap_h(mut v, "edge", 2.0)
+        fold_button(mut v, lane, t, sp.control, true)
+        controls.dot(mut v, "dot", 8.0, t.tint(lane.column.tone).solid)
+        let length = metrics.width(lane.column.title, FOLDED_TITLE, metrics.SEMIBOLD)
+        v.stack("title", ui.Box { w: .Fixed(20.0), h: .Fixed(length) }) { mut v =>
+            let at: f32 = 0.0
+            for i in 0..lane.column.title.len {
+                let letter = lane.column.title[i..i + 1u64]
+                let advance = metrics.width(letter, FOLDED_TITLE, metrics.SEMIBOLD)
+                let turned = std.text.from_scalar(0xF000u32 + lane.column.title.byte(i).to_u32())
+                if letter != " " {
+                    let _ = v.paint_text(turned, ui.PaintText {
+                        at: ui.Rect { x: 3.0, y: at, w: FOLDED_TITLE, h: advance }
+                        color: t.ink, font: ui.Font.sized(FOLDED_TITLE, metrics.ICONS)
+                    })
+                }
+                at += advance
+            }
+            let clear = v.style(controls.ink_style(1.0, metrics.REGULAR, ui.Color.clear()))
+            v.text_box("name", lane.column.title, .Fixed(1.0), .Fixed(1.0), clear)
+        }
+        controls.badge(mut v, "count", t, lane.column.count, sp.chip_pad)
+    }
+}
+
+priv fn lane_head(mut v: ui.View<Msg>, lane: Lane, t: theme.Theme, sp: theme.Space, touch: bool) {
+    v.row("head", ui.Box { w: .Fill, h: .Fixed(sp.control), align: .Center, gap: sp.inline }) { mut v =>
+        let shown = touch || v.hover_within(v.scope_id())
+        controls.gap_w(mut v, "lead", sp.card_pad_x + 1.0 - sp.inline)
+        controls.dot(mut v, "dot", 8.0, t.tint(lane.column.tone).solid)
+        controls.line(mut v, "title", lane.column.title, 14.0, metrics.SEMIBOLD, t.ink, 20.0)
+        v.spacer("rest", .Fill, .Fixed(1.0))
+        controls.badge(mut v, "count", t, lane.column.count, sp.chip_pad)
+        fold_button(mut v, lane, t, sp.control, shown)
+        controls.gap_w(mut v, "trail", sp.card_pad_x + 1.0 - sp.inline)
+    }
+}
+
+priv fn draw_lane(mut v: ui.View<Msg>, s: State, board: model.BoardData, lane: Lane, t: theme.Theme, sp: theme.Space, touch: bool, reach: card.Reach) {
+    v.stack(lane.column.id, ui.Box { w: .Fixed(lane.w), h: .Fixed(lane.h) }) { mut v =>
+        lane_surface(mut v, lane, t, sp)
+        if lane.folded { folded_lane(mut v, lane, t, sp); return }
+        let inner = lane.w - 2.0 - 2.0 * sp.items
+        v.col("inside", ui.Box { w: .Fill, h: .Fill, gap: sp.inline }) { mut v =>
+            controls.gap_h(mut v, "edge", 2.0)
+            lane_head(mut v, lane, t, sp, touch)
+            let side = v.style(ui.Style { pad: ui.Insets { left: sp.items + 1.0, right: sp.items + 1.0, top: 0.0, bottom: 0.0 } })
+            v.col("cards", ui.Box { w: .Fill, h: .Fill, gap: sp.items, style: side }) { mut v =>
+                if lane.column.count == 0u64 {
+                    v.col("empty", ui.Box { w: .Fill, h: .Fixed(EMPTY_COLUMN + 2.0 * sp.surface_pad), align: .Center, justify: .Center }) { mut v =>
+                        controls.line(mut v, "text", "Nothing here.", 14.0, metrics.REGULAR, t.quiet, 20.0)
+                    }
+                }
+                for at in 0..lane.column.groups.len() {
+                    let group = lane.column.groups[at].clone()
+                    if group.title != "" {
+                        v.col_at("group", at, ui.Box { w: .Fill, h: .Fixed(sp.inline + 22.0) }) { mut v =>
+                            controls.gap_h(mut v, "lift", sp.inline)
+                            v.row("line", ui.Box { w: .Fill, h: .Fixed(22.0), align: .Center }) { mut v =>
+                                controls.gap_w(mut v, "lead", sp.inline)
+                                controls.line(mut v, "title", group.title, 12.0, metrics.MEDIUM, t.quiet, 16.0)
+                                v.spacer("rest", .Fill, .Fixed(1.0))
+                                controls.badge(mut v, "count", t, group.tasks.len(), sp.chip_pad)
+                                controls.gap_w(mut v, "trail", sp.inline)
+                            }
+                        }
+                    }
+                    for i in 0..group.tasks.len() {
+                        card.draw(mut v, s, board.tasks[group.tasks[i]], lane.plans[at][i], inner, t, sp, reach)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A sideways wheel, or a wheel with Shift, moves the board; the rest moves the page.
+priv fn slide(track: Track, pan: f32, event: ui.InputEvent) -> ui.Reply<Msg> {
+    match event.kind {
+        .Wheel { dx, dy, .. } => {
+            let last = (track.width - track.room).max(0.0)
+            let by = if event.mods.shift && dx == 0.0 { dy } else { dx }
+            if by == 0.0 || last == 0.0 { return .Pass }
+            .Send(.Pan((pan + by).max(0.0).min(last)))
+        }
+        _ => .Pass,
+    }
+}
+
+priv fn columns(mut v: ui.View<Msg>, s: State, board: model.BoardData, shown: Vec<u64>, t: theme.Theme, sp: theme.Space, room: f32, narrow: bool) {
+    let w = if narrow { NARROW_COLUMN } else { sp.column }
+    let lanes = lanes_of(s, board, model.columns(board, shown), sp, w)
+    let width = sp.section * (lanes.len() - 1u64).to_f32()
+    let tall: f32 = 0.0
+    for lane in lanes {
+        width += lane.w
+        tall = tall.max(lane.h)
+    }
+    let track = Track { width, room }
+    let pan = s.pan.min((width - room).max(0.0))
+    let clip = v.style(ui.Style { clip_children: true })
+    v.stack("board", ui.Box { w: .Fixed(room), h: .Fixed(tall), style: clip }) { mut v =>
+        v.describe(0u8, "Board")
+        v.row("track", ui.Box { w: .Fixed(if width > room { width - pan } else { room }), h: .Fill, justify: if width > room { .End } else { .Start } }) { mut v =>
+            v.row("columns", ui.Box { w: .Fixed(width), h: .Fill, gap: sp.section }) { mut v =>
+                let reach = card.Reach { board: v.scope_id(), room, column: w, gap: sp.section }
+                for lane in lanes { draw_lane(mut v, s, board, lane, t, sp, narrow, reach) }
+            }
+        }
+    }
+    v.on_input { move event => slide(track, pan, event) }
+}
+
+priv fn nothing(mut v: ui.View<Msg>, t: theme.Theme, filtered: bool, room: f32) {
+    v.col("empty", ui.Box { w: .Fixed(room), h: .Hug, align: .Center, gap: 16.0, style: v.style(ui.Style { pad: ui.Insets.all(24.0) }) }) { mut v =>
+        let words = if filtered { "No tasks match these filters." } else { "No tasks yet." }
+        controls.line(mut v, "text", words, 14.0, metrics.REGULAR, t.quiet, 20.0)
+        if filtered {
+            controls.text_button(mut v, "clear", "Clear filters", "Clear filters", 36.0, 15.0, t.ink, controls.Skin.outline(t, t.page, 18.0), .ClearFilters)
+        }
+    }
+}
+
+pub fn tasks_page(mut v: ui.View<Msg>, s: State, board: model.BoardData, t: theme.Theme, w: f32) {
+    let room = w - 48.0
+    let sp = space_of(s, room)
+    let narrow = v.width() < WIDE
+    let project = model.name_of(board, s.project)
+    let shown = model.shown(board, project, s.filters)
+    let pad = v.style(ui.Style { pad: ui.Insets.all(24.0) })
+    v.col("tasks", ui.Box { w: .Fixed(w), h: .Hug, gap: sp.section, style: pad }) { mut v =>
+        v.col("toolbar", ui.Box { w: .Fill, h: .Hug, gap: sp.items }) { mut v =>
+            title_row(mut v, s, t, sp)
+            filters_row(mut v, s, board, t, sp, room, if narrow { 16.0 } else { 14.0 })
+            stages_row(mut v, s, model.stage_choices(board, project, s.filters), t, sp, room)
+        }
+        summary(mut v, model.summarize(board, shown), t, sp, room)
+        if !(s.tasks_view is .Board) {
+            controls.line(mut v, "later", "This view is not in Blood yet.", 14.0, metrics.REGULAR, t.quiet, 20.0)
+        } else if shown.is_empty() {
+            nothing(mut v, t, s.filters.active(), room)
+        } else {
+            columns(mut v, s, board, shown, t, sp, room, narrow)
+        }
+    }
+}
