@@ -270,7 +270,7 @@ test "numbers print and round like Node" {
 
 priv struct DateCase { text: str, parsed: Option<ParsedDate>, iso: str }
 
-priv const DATES: [DateCase; 57] = [
+priv const DATES: [DateCase; 62] = [
     DateCase { text: "2026-01-02", parsed: .Some(.Utc(1767312000000)), iso: "2026-01-02T00:00:00.000Z" },
     DateCase { text: "2026-01-02T03:04", parsed: .Some(.Local(1767323040000)), iso: "2026-01-02T03:04:00.000Z" },
     DateCase { text: "2026-01-02T03:04:05", parsed: .Some(.Local(1767323045000)), iso: "2026-01-02T03:04:05.000Z" },
@@ -328,6 +328,11 @@ priv const DATES: [DateCase; 57] = [
     DateCase { text: "x2026-01-02", parsed: .None, iso: "" },
     DateCase { text: "2026-01-02T3:04:05Z", parsed: .None, iso: "" },
     DateCase { text: "1900-02-29T00:00:00Z", parsed: .Some(.Utc(-2203891200000)), iso: "1900-03-01T00:00:00.000Z" },
+    DateCase { text: " 2026-01-02T03:04:05Z", parsed: .None, iso: "" },
+    DateCase { text: "2026-01-02T03:04:05Z ", parsed: .None, iso: "" },
+    DateCase { text: "2026-01-02T03:04:05+02:00 ", parsed: .None, iso: "" },
+    DateCase { text: " 2026-01-02 03:04:05Z", parsed: .Some(.Utc(1767323045000)), iso: "2026-01-02T03:04:05.000Z" },
+    DateCase { text: "2026-01-02 03:04:05Z ", parsed: .Some(.Utc(1767323045000)), iso: "2026-01-02T03:04:05.000Z" },
 ]
 
 test "dates parse and print like Node" {

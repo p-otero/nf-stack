@@ -6,6 +6,7 @@ Package {
     caps: [.Env, .Fs, .Clock, .Process, .Random, .Stdio, .Scheduler]
     ffi: Ffi { symbols: [] }
     deps: [
+        Dep { name: "nf.sqlite", source: .Path { path: "../../sqlite" }, allow_ffi: true, caps: [.Clock] }
         Dep { name: "nf.contracts", source: .Path { path: "../../contracts" }, caps: [] }
         Dep { name: "nf.domain", source: .Path { path: "../../domain" }, caps: [] }
         Dep { name: "nf.sources", source: .Path { path: ".." }, allow_ffi: true, caps: [.Env, .Fs, .Clock, .Process, .Random, .Stdio] }

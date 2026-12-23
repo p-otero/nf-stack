@@ -16,9 +16,13 @@ export const shown = async (effect) => {
   }
 };
 
+/** `$HIDE` keeps the text of a real source out of the output. */
+const hidden = process.env.HIDE !== undefined;
+
 const firstDifference = (left, right) => {
   let at = 0;
   while (at < left.length && left[at] === right[at]) at += 1;
+  if (hidden) return `at ${at} of ${left.length}/${right.length}`;
   return `at ${at} of ${left.length}/${right.length}\n  ts    ${left.slice(Math.max(0, at - 80), at + 80)}\n  blood ${right.slice(Math.max(0, at - 80), at + 80)}`;
 };
 
@@ -55,7 +59,7 @@ export const compare = async (probe, name, asked, answer, env = {}, normal = (te
     // The source can move between both reads, so a difference counts only when it stays.
     const same = expected[at] === blood || normal(await answer(words)) === blood;
     if (same) equal += 1;
-    else console.log(`DIFFERENT ${words.join(" ").slice(0, 300)}\n  ${firstDifference(expected[at] ?? "", blood)}`);
+    else console.log(`DIFFERENT ${hidden ? words[0] : words.join(" ").slice(0, 300)}\n  ${firstDifference(expected[at] ?? "", blood)}`);
   }
   const size = expected.reduce((sum, text) => sum + text.length, 0);
   if (!quiet) console.log(`${name}: ${equal} of ${questions.length} equal, ${size} characters, ts ${Math.round(ms)} ms, blood ${Math.round(got.ms)} ms`);

@@ -1,0 +1,132 @@
+namespace nf.sources
+
+priv const CATALOG: str = "{\"data\":[{\"id\":\"z-ai/glm-5.3-flash\",\"pricing\":{\"prompt\":\"0.0000000399\",\"completion\":\"0.0000000784\"}},{\"id\":\"z-ai/glm-5.3\",\"pricing\":{\"prompt\":\"0.0000000699\",\"completion\":\"0.0000014\"}},{\"id\":\"z-ai/glm-5.3:batch\",\"pricing\":{\"prompt\":\"0\",\"completion\":\"0\"}}]}"
+priv const TRAITS: str = "version: 1\nprofiles: [bounded, review]\nlimit: 6\nmodels:\n  - pattern: '*/glm-5.3-flash'\n    family: flash\n    openrouter: z-ai/glm-5.3-flash\n    reasoning: true\n    reasoning_options: [thinking]\n    context_window: null\n    profiles:\n      bounded: { rank: 1, options: { thinking: max } }\n"
+priv const NOW: i64 = 1_794_823_200_000
+priv const DAY: i64 = 86_400_000
+
+priv fn input(home: str, offline: bool) -> PricesInput fails { nf.contracts.NfError } {
+    let manual: Map<str, nf.contracts.ManualPrice> = Map.new()
+    manual.insert("pi/acme/local", nf.contracts.ManualPrice { input_per_m: 3.0, output_per_m: 4.0 })
+    PricesInput { home: home.clone(), litellm_file: child(home, "rates.json"), manual, traits: parse_model_traits(TRAITS, "t")?, now_ms: NOW, offline }
+}
+
+priv fn source_of(book: PriceBook, model: str) -> str {
+    if book.rates(model) is .Some(rates) { rates.source.text() } else { "none" }
+}
+
+/// Answers the catalog, dated when it was asked.
+priv layer Answering: OpenRouter {
+    fn models(fetched_at_ms: i64) -> OpenRouterCatalog fails { nf.contracts.NfError } { parse_openrouter_models(CATALOG, fetched_at_ms)? }
+}
+
+priv fn fetched_at(file: str) -> str needs { std.sys.Fs } {
+    if read_openrouter_cache(file) is .Some(catalog) { catalog.fetched_at.clone() } else { "" }
+}
+
+test "the catalog drops batch variants and rejects another payload" {
+    let catalog = parse_openrouter_models(CATALOG, NOW)?
+    assert catalog.models.len() == 2
+    assert catalog.models.lookup("z-ai/glm-5.3") == .Some(OpenRouterRates { input: 6.99e-8, output: 1.4e-6 })
+    assert refused(try parse_openrouter_models("{}", NOW)) == "bad_price_catalog: https://openrouter.ai/api/v1/models: not the models JSON nf expects"
+}
+
+test "LiteLLM answers first, then OpenRouter, then the policy" {
+    provide { std.sys.Host, OpenRouter.Unreachable("HTTP 503") } {
+        let dir = std.r#test.TempDir.with_prefix("nf-prices")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let home = dir.path()
+        write_file(child(home, "rates.json"), "{\"fetchedAtMs\":1767225600000,\"document\":{\"m\":{\"input_cost_per_token\":1e-6,\"output_cost_per_token\":2e-6},\"half\":{\"input_cost_per_token\":1}}}")?
+        write_openrouter_cache(openrouter_cache_path(home), parse_openrouter_models(CATALOG, NOW - DAY)?)?
+        let book = load_prices(input(home, true)?)?
+        assert [source_of(book, model) for model in ["x/M[1m]", "go/glm-5.3-flash", "pi/acme/local", "half", "zai/glm-5.3"]] == ["litellm", "openrouter", "manual", "none", "none"]
+        assert nf.domain.price_source_text(book.sources) == "litellm 2026-01-01 · openrouter 2026-11-15 · manual"
+        assert book.warnings == []
+        let tokens = nf.domain.empty_tokens()
+        tokens.input_tokens = .Some(1_000_000)
+        assert book.cost(.Some("m"), tokens).cost_usd is .None
+        tokens.output_tokens = .Some(1_000_000)
+        assert book.cost(.Some("m"), tokens).cost_usd == .Some(3.0)
+        std.sys.Fs.remove(child(home, "rates.json"))?
+        let without = load_prices(input(home, true)?)?
+        assert without.warnings == ["price file not readable: ${child(home, "rates.json")}"]
+        assert without.date is .None
+        assert source_of(without, "go/glm-5.3-flash") == "openrouter"
+    }
+}
+
+test "the catalog is fetched when missing or a week old, and never offline" {
+    provide { std.sys.Host, Answering } {
+        let dir = std.r#test.TempDir.with_prefix("nf-catalog")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let file = openrouter_cache_path(child(dir.path(), "home"))
+        let nothing = load_openrouter_catalog(file, NOW, true)?
+        assert nothing.warnings == ["openrouter prices unavailable: $file not cached and NF_OFFLINE is set"]
+        assert load_openrouter_catalog(file, NOW, false)?.catalog is .Some(_)
+        assert read_openrouter_cache(file) == .Some(parse_openrouter_models(CATALOG, NOW)?)
+        let _ = load_openrouter_catalog(file, NOW + 6 * DAY, false)?
+        assert fetched_at(file) == nf.domain.iso_text(NOW)
+        let _ = load_openrouter_catalog(file, NOW + 7 * DAY, false)?
+        assert fetched_at(file) == nf.domain.iso_text(NOW + 7 * DAY)
+    }
+}
+
+test "a failed refresh keeps the old catalog and says so" {
+    provide { std.sys.Host, OpenRouter.Unreachable("HTTP 503") } {
+        let dir = std.r#test.TempDir.with_prefix("nf-stale")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let file = openrouter_cache_path(dir.path())
+        assert load_openrouter_catalog(file, NOW, false)?.warnings == ["openrouter prices unavailable: OpenRouter catalog: HTTP 503"]
+        write_openrouter_cache(file, parse_openrouter_models(CATALOG, NOW - 30 * DAY)?)?
+        let kept = load_openrouter_catalog(file, NOW, false)?
+        assert kept.catalog is .Some(_)
+        assert kept.warnings == ["openrouter prices stale (2026-10-17T10:00:00.000Z): OpenRouter catalog: HTTP 503"]
+    }
+}
+
+test "a traits table names what is wrong with it" {
+    assert refused(try parse_model_traits(TRAITS.replace("limit: 6", "limit: 0"), "t")) == "invalid_traits: invalid model traits t:\n  limit: must be 1 or more"
+    assert refused(try parse_model_traits(TRAITS.replace("[thinking]", "[]"), "t")) == "invalid_traits: invalid model traits t:\n  models[0].profiles.bounded: option 'thinking' is not in reasoning_options"
+    assert refused(try parse_model_traits(TRAITS.replace("rank: 1", "rank: 1.5"), "t")) == "invalid_traits: invalid model traits t:\n  models[0].profiles.bounded.rank: Expected an integer"
+    let traits = parse_model_traits(TRAITS, "t")?
+    assert match_trait(traits, "GO/GLM-5.3-Flash") is .Some(_)
+    assert match_trait(traits, "glm-5.3-flash") is .None
+}
+
+test "a wildcard stands for any run of characters" {
+    let table: Vec<(str, str, bool)> = [("a*c", "abbc", true), ("a*c", "ac", true), ("a*c", "a", false), ("*a*b*", "xaxbx", true), ("*a*b*", "bxa", false), ("a.c", "abc", false), ("*", "", true), ("ab*ba", "aba", false)]
+    for (pattern, text, expected) in table { assert wildcard_matches(pattern, text) == expected }
+}
+
+test "capabilities keep what routing needs" {
+    let read = decode_capabilities("{\"providers\":[{\"providerInstanceId\":\"a\",\"constraints\":[\"Is DISABLED\"],\"models\":[{\"id\":\"m\",\"options\":[{\"id\":\"o\",\"values\":[\"x\",true,2]}]}]}],\"features\":1}", "stdin")?
+    assert read[0].disabled && !read[0].can_run_child_task && read[0].display_name is .None
+    assert read[0].models[0].options[0].values == [nf.contracts.OptionScalar.Text("x"), .Flag(true), .Number(2.0)]
+    assert refused(try decode_capabilities("{", "stdin")) == "invalid_catalog: stdin is not valid JSON; pipe the orchestrator_capabilities result to 'nf policy check'"
+    assert refused(try decode_capabilities("{\"providers\":[{}]}", "stdin")) == "invalid_catalog: invalid catalog from stdin:\n  providers[0].providerInstanceId: Missing key"
+}
+
+priv fn pi_entry(id: str, response: str) -> str {
+    "{\"type\":\"message\",\"id\":\"$id\",\"timestamp\":\"2026-01-01T10:00:00Z\",\"message\":{\"role\":\"assistant\",\"model\":\"m\",\"responseId\":\"$response\",\"usage\":{\"input\":5,\"output\":2,\"cacheRead\":0,\"cacheWrite\":0,\"cost\":{\"total\":0.5}}}}"
+}
+
+test "a fork's replayed entries count for its parent" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("nf-pi")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = child(dir.path(), "proj")
+        std.sys.Fs.make_dir_all(root)?
+        let parent = child(root, "z.jsonl")
+        write_file(parent, "{\"id\":\"old\"}\n${pi_entry("e1", "r1")}\n{\n5\n\n")?
+        write_file(child(root, "a.jsonl"), "{\"id\":\"new\",\"parentSession\":\"${parent.replace("\\", "/")}\"}\n${pi_entry("e1", "r1")}\n${pi_entry("e2", "r2")}\n${pi_entry("e3", "r3").replace("2026-01-01T10:00:00Z", "soon")}")?
+        let threads: Map<str, PiThread> = Map.new()
+        threads.insert("a.jsonl", PiThread { thread_id: "t", is_subagent: true })
+        let read = read_pi(dir.path(), no_prices(), threads)?
+        assert read.events.map({ event => (event.source_key.clone(), event.native_session_id.clone()) }) == [("pi:r:r1", .Some("old")), ("pi:r:r2", .Some("new"))]
+        assert (read.events[1].t3_thread_id.clone(), read.events[1].is_subagent) == (.Some("t"), true)
+        assert (read.events[0].cost_usd, read.events[0].cost_quality) == (.Some(0.5), nf.contracts.CostQuality.Reported)
+        assert read.duplicates == 1
+        assert read.warnings == ["Pi: 1 malformed entries were skipped", "Pi: 1 assistant entries without a timestamp were skipped"]
+        assert refused(try read_pi(parent, no_prices(), Map.new())) == "source_missing: Pi sessions directory not found: $parent"
+    }
+}

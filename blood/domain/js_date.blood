@@ -146,10 +146,11 @@ pub fn parse_date(text: str) -> Option<ParsedDate> {
     let date = day_ms(year, month, day)
     if r.done() { return if strict { utc(date) } else { local(date) } }
     let spaced = r.peek() == ' '
+    if padded && !spaced { return .None }
     if !r.accept('T') && !r.accept('t') && !r.accept(' ') { return .None }
     let .Some(time) = r.time() else { return .None }
     if r.done() { return local(date + time) }
-    if spaced || padded { let _ = r.accept(' ') }
+    if spaced { let _ = r.accept(' ') }
     let .Some(offset) = r.zone() else { return .None }
     if !r.done() { return .None }
     utc(date + time - offset * 60_000)

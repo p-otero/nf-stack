@@ -1,0 +1,104 @@
+namespace nf.sources
+
+priv const BUSY_RETRIES: u64 = 3
+priv const BUSY_WAIT_MS: i64 = 100
+priv const SOURCE_BUSY: str = "store_busy"
+
+/// A column whose value matters only when it is text; anything else is unknown.
+@derive(Eq, Show)
+priv struct Cell {
+    priv text: Option<str>,
+}
+
+impl sql.FromVal for Cell {
+    fn from_val(v: sql.Val) -> Cell fails { sql.Error } {
+        match v { .Text(s) => Cell { text: .Some(s.clone()) }, _ => Cell { text: .None } }
+    }
+}
+
+/// A column whose value matters only when it is a number.
+@derive(Copy, Eq, Show)
+priv struct NumberCell {
+    priv number: Option<i64>,
+}
+
+impl sql.FromVal for NumberCell {
+    fn from_val(v: sql.Val) -> NumberCell fails { sql.Error } {
+        match v { .Int(n) => NumberCell { number: .Some(n) }, .Real(x) => NumberCell { number: .Some(x.to_i64()) }, _ => NumberCell { number: .None } }
+    }
+}
+
+priv fn id_of(c: Cell) -> Option<str> { nf.domain.text_id(c.text) }
+
+priv fn time_of(c: Cell) -> Option<str> { nf.domain.utc_timestamp(c.text) }
+
+priv fn object_of(c: Cell) -> Option<std.json.Value> { nf.domain.parse_json_object(c.text) }
+
+/// The error of the statement that just failed, in SQLite's own words.
+priv fn source_error(e: sql.Error) -> nf.contracts.NfError needs { nf.sqlite.Info } {
+    let text = nf.sqlite.Info.last_message()
+    let known = nf.store.sql_error(e)
+    if e is .Busy { return nf_error(SOURCE_BUSY, known.message) }
+    if text.is_empty() || text == "not an error" { known } else { nf_error(known.code, text) }
+}
+
+priv fn source_rows<T: sql.Row>(q: sql.Query) -> Vec<T> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let found: Result<Vec<T>, sql.Error> = try q.query_as<T>()
+    match move found { .Ok(rows) => move rows, .Err(e) => fail source_error(e) }
+}
+
+priv fn has_table(name: str) -> bool needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let found: Result<i64, sql.Error> = try sql"SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = $name".scalar<i64>()
+    match found { .Ok(n) => n > 0, .Err(e) => fail source_error(e) }
+}
+
+priv fn begin_snapshot() -> u64 needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let set: Result<(), sql.Error> = try sql.Db.exec_script("PRAGMA query_only = ON")
+    if set is .Err(e) { fail source_error(e) }
+    let begun: Result<u64, sql.Error> = try sql.Db.begin(.Deferred)
+    match begun { .Ok(id) => id, .Err(e) => fail source_error(e) }
+}
+
+priv fn end_snapshot(id: u64) needs { sql.Db } {
+    let _ = (try sql.Db.rollback(id)).ok()
+}
+
+/// One snapshot of the wrapped connection, which every statement inside reads.
+priv layer Snapshot: sql.Db needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let id: u64 = begin_snapshot()?
+    defer end_snapshot(id)
+
+    fn run(_tx: sql.TxScope, kind: sql.BatchKind, s: str, params: [sql.Val], stmt_id: u64) -> sql.BatchOut fails { sql.Error } {
+        sql.Db.run(.In(id), kind, s, params, stmt_id)?
+    }
+    ..
+}
+
+priv fn open_source() -> nf.sqlite.Options { nf.sqlite.Options { read_only: true, journal_wal: false } }
+
+/// The database could not even be opened, so there is no connection to ask why.
+priv fn open_error(e: sql.Error) -> nf.contracts.NfError { nf.store.sql_error(e) }
+
+/// Reads a live application database read-only inside one short snapshot: `body` opens it with
+/// `open_source` and `Snapshot`. The source is never written, copied or checkpointed; a busy writer is
+/// retried with backoff instead.
+@inline
+priv fn read_source<T>(
+    file: str,
+    body: || -> Result<T, nf.contracts.NfError> from { body } fails E,
+) -> T needs { std.sys.Fs, std.sys.Clock } fails { nf.contracts.NfError, E } {
+    if !path_exists(file) { fail nf_error("source_missing", "source database not found: $file") }
+    let tries: u64 = 0
+    let wait = BUSY_WAIT_MS
+    loop {
+        match move body()? {
+            .Ok(read) => break read,
+            .Err(e) => {
+                if e.code != SOURCE_BUSY || tries >= BUSY_RETRIES { fail e }
+                tries += 1
+                std.sys.Clock.sleep(std.time.millis(wait))
+                wait *= 2
+            }
+        }
+    }
+}

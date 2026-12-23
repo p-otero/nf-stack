@@ -1,0 +1,160 @@
+namespace nf.sources
+
+@derive(Copy, Eq, Show)
+pub struct ModelRates {
+    pub input: Option<f64>,
+    pub output: Option<f64>,
+    pub cache_read: Option<f64> = .None,
+    pub cache_write: Option<f64> = .None,
+}
+
+/// T3's cached LiteLLM rates.
+priv struct LitellmLayer {
+    priv date: Option<str>,
+    priv error: Option<str>,
+    priv models: Map<str, ModelRates>,
+}
+
+/// The price layers of this machine, in lookup order.
+pub struct PriceBook {
+    /// UTC date of the LiteLLM rates (`fetchedAtMs`), else the file modification date.
+    pub date: Option<str>,
+    /// Conditions that only cost accuracy: an unreadable rate file, a failed OpenRouter refresh.
+    pub warnings: Vec<str>,
+    /// Price layers that can answer here, in lookup order.
+    pub sources: Vec<nf.contracts.PriceSourceStatus>,
+    priv litellm: Map<str, ModelRates>,
+    priv openrouter: Map<str, OpenRouterRates>,
+    priv manual: Map<str, ModelRates>,
+    priv traits: ModelTraits,
+}
+
+pub struct PricesInput {
+    /// `$NF_HOME`, where the OpenRouter catalog is cached.
+    pub home: str,
+    /// T3's cached LiteLLM rates.
+    pub litellm_file: str,
+    /// The `prices` map of `policy.yaml`.
+    pub manual: Map<str, nf.contracts.ManualPrice>,
+    /// The traits table's `openrouter` ids map model ids to the public catalog.
+    pub traits: ModelTraits,
+    pub now_ms: i64,
+    /// `NF_OFFLINE`: read the cache, never the network.
+    pub offline: bool,
+}
+
+priv fn read_rates(entry: std.json.Value) -> Option<ModelRates> {
+    if !entry.is_object() { return .None }
+    let rates = ModelRates {
+        input: nf.domain.money(entry, "input_cost_per_token"),
+        output: nf.domain.money(entry, "output_cost_per_token"),
+        cache_read: nf.domain.money(entry, "cache_read_input_token_cost"),
+        cache_write: nf.domain.money(entry, "cache_creation_input_token_cost"),
+    }
+    if rates.input is .None && rates.output is .None { .None } else { .Some(rates) }
+}
+
+priv fn rate_table(root: std.json.Value) -> Map<str, ModelRates> {
+    let models: Map<str, ModelRates> = Map.new()
+    let .Object { keys, values } = root.get_view("document") ?? root else { return models }
+    for i in 0..keys.len() {
+        if read_rates(values[i]) is .Some(rates) { models.insert(keys[i].clone(), rates) }
+    }
+    models
+}
+
+priv fn day_of(ms: i64) -> str { nf.domain.iso_text(ms)[0..10].clone() }
+
+priv fn file_day(file: str) -> Option<str> needs { std.sys.Fs } {
+    let found: Option<std.sys.Stat> = try std.sys.Fs.stat(file)
+    let .Some(stat) = found else { return .None }
+    .Some(day_of(stat.modified.ns / 1_000_000))
+}
+
+priv fn no_litellm(error: str) -> LitellmLayer { LitellmLayer { date: .None, error: .Some(error.clone()), models: Map.new() } }
+
+/// A missing or unreadable file only disables that layer.
+priv fn load_litellm(file: str) -> LitellmLayer needs { std.sys.Fs } {
+    let read: Option<str> = try read_file(file)
+    let .Some(text) = read else { return no_litellm("price file not readable: $file") }
+    let .Some(root) = nf.contracts.parse_json(text) else { return no_litellm("price file is not valid JSON: $file") }
+    let date: Option<str> = .None
+    if root.is_object() && root.get_view("fetchedAtMs") is .Some(at) && at.as_f64() is .Some(ms) { date = .Some(day_of(ms.to_i64())) }
+    if date is .None { date = file_day(file) }
+    LitellmLayer { date, error: .None, models: rate_table(root) }
+}
+
+/// A layer only answers a price when both the input and the output rate are known.
+priv fn priced(found: Option<ModelRates>, source: nf.contracts.PriceSource) -> Option<nf.domain.PricedRates> {
+    let .Some(rates) = found else { return .None }
+    if rates.input is .None || rates.output is .None { return .None }
+    .Some(nf.domain.PricedRates { input: rates.input, output: rates.output, cache_read: rates.cache_read, cache_write: rates.cache_write, source })
+}
+
+/// Manual overrides in `policy.yaml`, in USD per million, indexed by every model id they name.
+priv fn manual_index(manual: Map<str, nf.contracts.ManualPrice>) -> Map<str, ModelRates> {
+    let index: Map<str, ModelRates> = Map.new()
+    let names: Vec<str> = []
+    for (name, _) in manual.entries() { names.push(name.clone()) }
+    for name in nf.domain.sorted_units(names) {
+        let .Some(entry) = manual.lookup(name) else { continue }
+        for alias in nf.domain.price_keys(name) {
+            if index.contains(alias) { continue }
+            index.insert(alias.clone(), ModelRates { input: .Some(entry.input_per_m / 1_000_000.0), output: .Some(entry.output_per_m / 1_000_000.0) })
+        }
+    }
+    index
+}
+
+priv fn first_of(rates: Map<str, ModelRates>, model: str) -> Option<ModelRates> {
+    for key in nf.domain.price_keys(model) {
+        if rates.lookup(key) is .Some(found) { return .Some(found) }
+    }
+    .None
+}
+
+/// OpenRouter rates for a catalog model id, through the traits entry's `openrouter` id.
+priv fn openrouter_rates(book: PriceBook, model: str) -> Option<ModelRates> {
+    if book.openrouter.len() == 0 { return .None }
+    let .Some(found) = match_trait(book.traits, model) else { return .None }
+    let .Some(id) = found.openrouter else { return .None }
+    let .Some(rates) = book.openrouter.lookup(id) else { return .None }
+    .Some(ModelRates { input: .Some(rates.input), output: .Some(rates.output) })
+}
+
+/// The API-equivalent rates for a provider model id, each with the layer it came from.
+pub fn PriceBook.rates(book: PriceBook, model: str) -> Option<nf.domain.PricedRates> {
+    let known = priced(first_of(book.litellm, model), .Litellm)
+    if known is .Some(_) { return known }
+    known = priced(openrouter_rates(book, model), .Openrouter)
+    if known is .Some(_) { return known }
+    priced(first_of(book.manual, model), .Manual)
+}
+
+pub fn PriceBook.cost(book: PriceBook, model: Option<str>, tokens: nf.contracts.TokenFields) -> nf.domain.CostEstimate {
+    let .Some(id) = model else { return nf.domain.unknown_cost() }
+    nf.domain.estimate_cost(book.rates(id), book.sources, tokens)
+}
+
+/// The price chain every cost and cap goes through: LiteLLM, then OpenRouter's public catalog, then the
+/// manual overrides in `policy.yaml`.
+pub fn load_prices(input: PricesInput) -> PriceBook needs { std.sys.Fs, OpenRouter } fails { nf.contracts.NfError } {
+    let litellm = load_litellm(input.litellm_file)
+    let openrouter = load_openrouter_catalog(openrouter_cache_path(input.home), input.now_ms, input.offline)?
+    let manual = manual_index(input.manual)
+    let sources: Vec<nf.contracts.PriceSourceStatus> = []
+    let warnings: Vec<str> = []
+    if litellm.error is .Some(error) {
+        warnings.push(error.clone())
+    } else {
+        sources.push(nf.contracts.PriceSourceStatus { source: .Litellm, date: litellm.date.clone() })
+    }
+    let models: Map<str, OpenRouterRates> = Map.new()
+    if openrouter.catalog is .Some(catalog) {
+        sources.push(nf.contracts.PriceSourceStatus { source: .Openrouter, date: some_text(nf.domain.utf16_slice(catalog.fetched_at, 0, 10)) })
+        models = catalog.models.clone()
+    }
+    if manual.len() > 0 { sources.push(nf.contracts.PriceSourceStatus { source: .Manual, date: .None }) }
+    add_lines(mut warnings, openrouter.warnings)
+    PriceBook { date: litellm.date.clone(), warnings, sources, litellm: litellm.models.clone(), openrouter: models, manual, traits: input.traits.clone() }
+}

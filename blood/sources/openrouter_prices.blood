@@ -1,0 +1,122 @@
+namespace nf.sources
+
+pub const OPENROUTER_MODELS_URL: str = "https://openrouter.ai/api/v1/models"
+
+/// A week keeps the public catalog current without polling it on every command.
+pub const OPENROUTER_MAX_AGE_MS: i64 = 7 * 24 * 60 * 60 * 1000
+
+/// USD per token, as OpenRouter's `pricing.prompt` and `pricing.completion` report them.
+@derive(std.Json, Copy, Eq, Show)
+pub struct OpenRouterRates {
+    pub input: f64,
+    pub output: f64,
+}
+
+/// The cache in `$NF_HOME`: when it was fetched, and the rates of every listed model id.
+@derive(std.Json, Eq, Show)
+pub struct OpenRouterCatalog {
+    pub fetched_at: str,
+    pub models: Map<str, OpenRouterRates>,
+}
+
+/// Where the public catalog comes from: public, unauthenticated, and told nothing about this machine.
+pub service OpenRouter {
+    fn models(fetched_at_ms: i64) -> OpenRouterCatalog fails { nf.contracts.NfError }
+}
+
+/// A source that never answers, for a run that must not touch the network.
+pub layer OpenRouter.Unreachable(reason: str): OpenRouter {
+    fn models(_fetched_at_ms: i64) -> OpenRouterCatalog fails { nf.contracts.NfError } { fail refresh_failed(reason) }
+}
+
+priv fn response_shape() -> nf.contracts.Shape {
+    let pricing: nf.contracts.Shape = .Fields([nf.contracts.required("prompt", .Text), nf.contracts.required("completion", .Text)])
+    let model: nf.contracts.Shape = .Fields([nf.contracts.required("id", .Text), nf.contracts.required("pricing", pricing)])
+    .Fields([nf.contracts.required("data", .List([model]))])
+}
+
+priv fn cache_shape() -> nf.contracts.Shape {
+    let rates: nf.contracts.Shape = .Fields([nf.contracts.required("input", .Number), nf.contracts.required("output", .Number)])
+    .Fields([nf.contracts.required("fetched_at", .Text), nf.contracts.required("models", .Record([rates]))])
+}
+
+pub fn openrouter_cache_path(home: str) -> str { child(home, "openrouter-models.json") }
+
+priv fn refresh_failed(detail: str) -> nf.contracts.NfError { nf_error("price_catalog_unavailable", "OpenRouter catalog: $detail") }
+
+priv fn finite_field(record: std.json.Value, key: str) -> Option<f64> {
+    let .Some(n) = js_number(nf.domain.text_field(record, key) ?? return .None) else { return .None }
+    if n.is_finite() { .Some(n) } else { .None }
+}
+
+priv fn response_models(text: str) -> Option<Map<str, OpenRouterRates>> {
+    let .Some(body) = nf.contracts.parse_json(text) else { return .None }
+    if response_shape().check(body) is .Some(_) { return .None }
+    let .Some(data) = body.get_view("data") else { return .None }
+    let models: Map<str, OpenRouterRates> = Map.new()
+    for i in 0..data.len() {
+        let .Some(item) = data.at_view(i) else { break }
+        let .Some(id) = nf.domain.text_field(item, "id") else { return .None }
+        let .Some(pricing) = nf.domain.object_field(item, "pricing") else { return .None }
+        let .Some(input) = finite_field(pricing, "prompt") else { return .None }
+        let .Some(output) = finite_field(pricing, "completion") else { return .None }
+        if !id.contains(":batch") { models.insert(id, OpenRouterRates { input, output }) }
+    }
+    .Some(models)
+}
+
+/// Turn the API body into the cache document. OpenRouter serves batch variants of the same model at a
+/// discount; they are never priced here.
+pub fn parse_openrouter_models(text: str, fetched_at_ms: i64) -> OpenRouterCatalog fails { nf.contracts.NfError } {
+    let .Some(models) = response_models(text) else {
+        fail nf_error("bad_price_catalog", "$OPENROUTER_MODELS_URL: not the models JSON nf expects")
+    }
+    OpenRouterCatalog { fetched_at: nf.domain.iso_text(fetched_at_ms), models }
+}
+
+/// The cached catalog, or none when the file is missing or unreadable.
+pub fn read_openrouter_cache(file: str) -> Option<OpenRouterCatalog> needs { std.sys.Fs } {
+    let read: Option<str> = try read_file(file)
+    let .Some(text) = read else { return .None }
+    let .Some(value) = nf.contracts.parse_json(text) else { return .None }
+    let catalog: Option<OpenRouterCatalog> = try nf.contracts.decode_value<OpenRouterCatalog>(cache_shape(), value)
+    catalog
+}
+
+pub fn write_openrouter_cache(file: str, catalog: OpenRouterCatalog) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(parent_folder(file))?
+    replace_file(file, "${nf.contracts.encode(catalog)}\n")?
+}
+
+pub fn catalog_is_fresh(catalog: OpenRouterCatalog, now_ms: i64) -> bool {
+    let .Some(fetched) = nf.domain.date_ms(catalog.fetched_at) else { return false }
+    now_ms - fetched < OPENROUTER_MAX_AGE_MS
+}
+
+pub struct OpenRouterLoad {
+    pub catalog: Option<OpenRouterCatalog>,
+    pub warnings: Vec<str>,
+}
+
+priv fn unavailable_note(cached: Option<OpenRouterCatalog>, reason: str) -> str {
+    if cached is .Some(catalog) { "openrouter prices stale (${catalog.fetched_at}): $reason" } else { "openrouter prices unavailable: $reason" }
+}
+
+/// The cached catalog, refreshed when it is missing or older than a week and this is online. `offline`
+/// (`NF_OFFLINE`) never touches the network: it uses the cache or goes without prices.
+pub fn load_openrouter_catalog(file: str, now_ms: i64, offline: bool) -> OpenRouterLoad needs { std.sys.Fs, OpenRouter } fails { nf.contracts.NfError } {
+    let cached = read_openrouter_cache(file)
+    if cached is .Some(catalog) && catalog_is_fresh(catalog, now_ms) { return OpenRouterLoad { catalog: cached, warnings: [] } }
+    if offline {
+        let warnings: Vec<str> = if cached is .None { ["openrouter prices unavailable: $file not cached and NF_OFFLINE is set"] } else { [] }
+        return OpenRouterLoad { catalog: cached, warnings }
+    }
+    let fetched = try { OpenRouter.models(now_ms)? } catch {
+        e => {
+            let note = unavailable_note(cached, e.message)
+            return OpenRouterLoad { catalog: cached, warnings: [note] }
+        }
+    }
+    try { write_openrouter_cache(file, fetched)? } catch { e => fail nf_error("price_cache_failed", open_failure(e, file)) }
+    OpenRouterLoad { catalog: .Some(fetched), warnings: [] }
+}

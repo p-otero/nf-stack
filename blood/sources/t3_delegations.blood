@@ -1,0 +1,174 @@
+namespace nf.sources
+
+/// One `delegate_task` dispatch as T3 recorded it in the thread that commanded it.
+@derive(std.Json, Eq, Show)
+pub struct DelegatedThread {
+    pub thread_id: str,
+    pub parent_thread_id: str,
+    /// The client request id T3 derived the thread id from, none when the id does not decode.
+    pub client_request_id: Option<str>,
+    /// The brief T3 delivered to the child thread.
+    pub prompt: str,
+}
+
+@derive(Eq, Show)
+pub struct DelegationQuery {
+    /// Client request ids a dispatch may carry; T3 embeds them in the thread id it derives.
+    pub client_request_ids: Vec<str>,
+    /// Threads that command dispatches; T3 projects each child and its brief under them.
+    pub parent_thread_ids: Vec<str>,
+}
+
+pub struct DelegationRead {
+    /// Exact client request id to the thread T3 derived from it.
+    pub threads: Map<str, str>,
+    /// The dispatches T3 projected for the queried threads.
+    pub delegated: Vec<DelegatedThread>,
+    /// False when T3 has no subagent projection, so only an exact client request id can bind.
+    pub subagent_projection: bool,
+}
+
+/// The conversation and run T3 created for one `t3_thread_send`.
+@derive(std.Json, Eq, Show)
+pub struct SentRun {
+    pub thread_id: str,
+    pub run_id: str,
+}
+
+@derive(sql.Row)
+priv struct ThreadIdRow {
+    priv thread_id: Cell,
+    priv deleted_at: Cell,
+}
+
+@derive(sql.Row)
+priv struct DelegationRow {
+    priv thread_id: Cell,
+    priv child_thread_id: Cell,
+    priv payload_json: Cell,
+}
+
+@derive(sql.Row)
+priv struct SentRow {
+    priv message_id: Cell,
+    priv thread_id: Cell,
+    priv run_id: Cell,
+}
+
+priv struct ExactThread {
+    priv thread_id: str,
+    priv deleted: bool,
+}
+
+priv const DELEGATED_THREAD_PREFIX: str = "thread:delegated-task:"
+priv const DELEGATED_TASK_MARKER: str = ":delegate-task:"
+priv const SENT_MESSAGE_MARKER: str = ":thread-send:"
+
+/// The client request id T3 embedded in a delegated thread id. T3 keeps that id only in the id's
+/// encoded `delegate-task:<client request id>` suffix, never in a column or `payload_json`.
+priv fn client_request_id_of(thread_id: str) -> Option<str> {
+    let .Some(decoded) = nf.domain.decode_uri_component(thread_id) else { return .None }
+    let at = decoded.find(DELEGATED_TASK_MARKER) ?? return .None
+    .Some(decoded[at + DELEGATED_TASK_MARKER.len()..].clone())
+}
+
+/// The decoded client request id in a `t3_thread_send` message id's suffix; T3 records it nowhere else,
+/// and an undecodable one names no send.
+priv fn sent_client_request_id(message_id: str) -> Option<str> {
+    let at = message_id.rfind(SENT_MESSAGE_MARKER) ?? return .None
+    nf.domain.decode_uri_component(message_id[at + SENT_MESSAGE_MARKER.len()..])
+}
+
+priv fn exact_threads(wanted: Vec<str>) -> Map<str, str> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let exact: Map<str, ExactThread> = Map.new()
+    let threads: Map<str, str> = Map.new()
+    if !has_table("orchestration_v2_projection_threads")? { return threads }
+    let rows: Vec<ThreadIdRow> = source_rows(sql"SELECT thread_id, deleted_at FROM orchestration_v2_projection_threads WHERE thread_id LIKE '%delegate-task%'")?
+    for row in rows {
+        let .Some(id) = row.thread_id.text else { continue }
+        let .Some(request) = client_request_id_of(id) else { continue }
+        if !wanted.contains(request) { continue }
+        let deleted = time_of(row.deleted_at) is .Some(_)
+        let better = if exact.lookup(request) is .Some(chosen) { chosen.deleted && !deleted } else { true }
+        if better { exact.insert(request, ExactThread { thread_id: id.clone(), deleted }) }
+    }
+    for (request, chosen) in exact.entries() { threads.insert(request.clone(), chosen.thread_id.clone()) }
+    threads
+}
+
+priv fn delegated_threads(parents: Vec<str>) -> Vec<DelegatedThread> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let delegated: Vec<DelegatedThread> = []
+    let rows: Vec<DelegationRow> = source_rows(sql"SELECT thread_id, child_thread_id, payload_json FROM orchestration_v2_projection_subagents WHERE thread_id IN ${sql.list(parents)}")?
+    for row in rows {
+        let .Some(parent) = row.thread_id.text else { continue }
+        let .Some(child) = id_of(row.child_thread_id) else { continue }
+        if !child.starts_with(DELEGATED_THREAD_PREFIX) { continue }
+        let prompt: Option<str> = .None
+        if object_of(row.payload_json) is .Some(payload) { prompt = nf.domain.text_id(nf.domain.text_field(payload, "prompt")) }
+        delegated.push(DelegatedThread {
+            client_request_id: client_request_id_of(child),
+            thread_id: child,
+            parent_thread_id: parent.clone(),
+            prompt: prompt ?? "",
+        })
+    }
+    delegated
+}
+
+priv fn delegation_rows(query: DelegationQuery) -> DelegationRead needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let parents = unique(query.parent_thread_ids)
+    let read = DelegationRead { threads: Map.new(), delegated: [], subagent_projection: false }
+    if query.client_request_ids.len() == 0 && parents.len() == 0 { return read }
+    read.threads = exact_threads(query.client_request_ids)?
+    if parents.len() == 0 { return read }
+    read.subagent_projection = has_table("orchestration_v2_projection_subagents")?
+    if read.subagent_projection { read.delegated = delegated_threads(parents)? }
+    read
+}
+
+/// Matching ids in the primary key index first scans the ids alone, not every message row.
+priv fn sent_rows(wanted: Vec<str>) -> Map<str, SentRun> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let runs: Map<str, SentRun> = Map.new()
+    if wanted.len() == 0 || !has_table("orchestration_v2_projection_messages")? { return runs }
+    let rows: Vec<SentRow> = source_rows(sql"""
+        SELECT message_id, thread_id, run_id
+        FROM orchestration_v2_projection_messages WHERE message_id IN (SELECT message_id
+          FROM orchestration_v2_projection_messages WHERE message_id LIKE ${"%$SENT_MESSAGE_MARKER%"}) ORDER BY created_at
+    """)?
+    for row in rows {
+        let .Some(message) = row.message_id.text else { continue }
+        let .Some(thread) = row.thread_id.text else { continue }
+        let .Some(run) = id_of(row.run_id) else { continue }
+        let .Some(request) = sent_client_request_id(message) else { continue }
+        if !wanted.contains(request) || runs.contains(request) { continue }
+        runs.insert(request, SentRun { thread_id: thread.clone(), run_id: run })
+    }
+    runs
+}
+
+/// What T3 projected for `delegate_task`, read-only: the thread each client request id derived, and for
+/// the queried threads, each dispatch's child thread and brief. The subagent projection is optional:
+/// without it only the exact client request id can bind, so the caller is told whether it was there.
+pub fn read_delegations(file: str, query: DelegationQuery) -> DelegationRead needs { std.sys.Fs, std.sys.Clock, nf.sqlite.Sys } fails { nf.contracts.NfError } {
+    read_source(file) {
+        try {
+            provide { nf.sqlite.Open(file, open_source()), Snapshot } { .Ok(delegation_rows(query)?) }
+        } catch {
+            nf.contracts.NfError { code, message } => .Err(nf_error(code, message)),
+            e => .Err(open_error(e)),
+        }
+    }?
+}
+
+/// The conversation and run T3 created for each `t3_thread_send`, by its client request id; the oldest
+/// send wins, and a T3 without the message projection binds nothing.
+pub fn read_sent_runs(file: str, client_request_ids: Vec<str>) -> Map<str, SentRun> needs { std.sys.Fs, std.sys.Clock, nf.sqlite.Sys } fails { nf.contracts.NfError } {
+    read_source(file) {
+        try {
+            provide { nf.sqlite.Open(file, open_source()), Snapshot } { .Ok(sent_rows(client_request_ids)?) }
+        } catch {
+            nf.contracts.NfError { code, message } => .Err(nf_error(code, message)),
+            e => .Err(open_error(e)),
+        }
+    }?
+}

@@ -1,0 +1,187 @@
+namespace nf.sources
+
+priv const T3_TABLES: [str; 8] = [
+    "CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, title TEXT, created_at TEXT, deleted_at TEXT, archived_at TEXT)",
+    "CREATE TABLE orchestration_v2_projection_runs (run_id TEXT PRIMARY KEY, thread_id TEXT, ordinal INTEGER, status TEXT, requested_at TEXT, completed_at TEXT)",
+    "CREATE TABLE orchestration_v2_projection_turn_items (turn_item_id TEXT, thread_id TEXT, run_id TEXT, type TEXT, updated_at TEXT, payload_json TEXT)",
+    "CREATE TABLE orchestration_v2_projection_messages (message_id TEXT, thread_id TEXT, run_id TEXT, role TEXT, created_at TEXT, updated_at TEXT, payload_json TEXT)",
+    "CREATE TABLE orchestration_v2_projection_subagents (subagent_id TEXT, thread_id TEXT, run_id TEXT, provider TEXT, child_thread_id TEXT, origin TEXT, started_at TEXT, completed_at TEXT, payload_json TEXT)",
+    "CREATE TABLE orchestration_v2_projection_provider_threads (provider_thread_id TEXT, thread_id TEXT, provider TEXT, payload_json TEXT)",
+    "CREATE TABLE orchestration_v2_projection_provider_turns (provider_turn_id TEXT, thread_id TEXT, provider_thread_id TEXT, node_id TEXT, run_attempt_id TEXT, started_at TEXT, completed_at TEXT, payload_json TEXT)",
+    "CREATE TABLE projection_projects (workspace_root TEXT, deleted_at TEXT)",
+]
+
+/// A T3 database in `dir` with the rows of `statements`.
+priv fn t3_state(dir: str, statements: Vec<str>) -> str needs { nf.sqlite.Sys } fails { sql.Error } {
+    let file = child(dir, "statev2.sqlite")
+    provide { nf.sqlite.Open(file, nf.sqlite.Options {}) } {
+        for statement in T3_TABLES { let _ = sql.exec(statement, [])? }
+        for statement in statements { let _ = sql.exec(statement, [])? }
+    }
+    file
+}
+
+priv fn no_prices() -> PriceBook {
+    PriceBook { date: .None, warnings: [], sources: [], litellm: Map.new(), openrouter: Map.new(), manual: Map.new(), traits: ModelTraits { version: 1, profiles: [], limit: 6, models: [] } }
+}
+
+priv fn refused<T>(read: Result<T, nf.contracts.NfError>) -> str {
+    match read { .Ok(_) => "", .Err(e) => "${e.code}: ${e.message}" }
+}
+
+test "a missing, foreign or incomplete source fails with its own code" {
+    provide { std.sys.Host, nf.sqlite.Sys } {
+        let dir = std.r#test.TempDir.with_prefix("nf-source")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let missing = child(dir.path(), "none.sqlite")
+        assert refused(try read_thread_activity(missing, [])) == "source_missing: source database not found: $missing"
+        assert t3_workspace_roots(missing) == []
+        let text = child(dir.path(), "text.sqlite")
+        write_file(text, "not a database, only a line of text\n".repeat(40))?
+        assert refused(try read_thread_titles(text, ["a"])) == "store_failed: file is not a database"
+        assert t3_workspace_roots(text) == []
+        let empty = child(dir.path(), "empty.sqlite")
+        write_file(empty, "")?
+        assert refused(try read_thread_activity(empty, ["a"])) == "source_schema: $empty has no orchestration_v2_projection_threads table"
+        assert refused(try read_t3(empty, true, no_prices())) == "source_schema: $empty has no orchestration_v2_projection_provider_threads table"
+        assert read_thread_titles(empty, ["a"])?.len() == 0
+    }
+}
+
+test "the source is read while another connection writes, and never written" {
+    provide { std.sys.Host, nf.sqlite.Sys } {
+        let dir = std.r#test.TempDir.with_prefix("nf-live")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let file = t3_state(dir.path(), ["INSERT INTO projection_projects VALUES ('C:\\work\\a', NULL), ('C:\\work\\b', '2026-01-01')"])?
+        let before = std.sys.Fs.read(file)?
+        provide { nf.sqlite.Open(file, nf.sqlite.Options { journal_wal: false }) } {
+            sql.tx_write { tx =>
+                let _ = tx.exec(sql"DELETE FROM projection_projects")?
+                assert t3_workspace_roots(file) == ["C:\\work\\a"]
+            }?
+        }
+        assert t3_workspace_roots(file) == []
+        assert std.sys.Fs.read(file)?.len() == before.len()
+        provide { nf.sqlite.Open(file, open_source()), Snapshot } {
+            assert (try sql.exec("INSERT INTO projection_projects VALUES ('x', NULL)", [])) is .Err(_)
+        }
+    }
+}
+
+test "a source locked by its writer is retried before it is reported busy" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, nf.sqlite.Sys } {
+        let dir = std.r#test.TempDir.with_prefix("nf-busy")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let file = child(dir.path(), "x.sqlite")
+        write_file(file, "")?
+        let tries: i64 = 0
+        let from = std.sys.Clock.now()
+        let read: Result<i64, nf.contracts.NfError> = try read_source(file) {
+            tries += 1
+            if tries < 3 { .Err(nf.contracts.NfError { code: SOURCE_BUSY, message: "database is locked" }) } else { .Ok(7i64) }
+        }
+        assert read == .Ok(7i64)
+        assert tries == 3
+        assert std.sys.Clock.now() - from >= 300_000_000
+        tries = 0
+        let never: Result<i64, nf.contracts.NfError> = try read_source(file) {
+            tries += 1
+            .Err(nf.contracts.NfError { code: SOURCE_BUSY, message: "database is locked" })
+        }
+        assert refused(never) == "store_busy: database is locked"
+        assert tries == 4
+    }
+}
+
+test "the newest activity and the newest error of a run win" {
+    provide { std.sys.Host, nf.sqlite.Sys } {
+        let dir = std.r#test.TempDir.with_prefix("nf-activity")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let file = t3_state(dir.path(), [
+            "INSERT INTO orchestration_v2_projection_threads (thread_id, deleted_at) VALUES ('t1', NULL), ('t2', '2026-01-01T00:00:00Z')",
+            "INSERT INTO orchestration_v2_projection_runs VALUES ('r2', 't1', 2, 'failed', '2026-01-01T11:00:00Z', '2026-01-01T12:00:00Z'), ('r1', 't1', 1, ' ', '2026-01-01T10:00:00Z', NULL), ('r3', 't1', 3, 'running', 'soon', NULL)",
+            "INSERT INTO orchestration_v2_projection_turn_items VALUES ('i1', 't1', 'r2', 'error', '2026-01-01T11:10:00Z', '{\"failure\":{\"class\":\"old\"}}'), ('i2', 't1', 'r2', 'error', '2026-01-01T11:20:00Z', '{\"failure\":{\"class\":\"quota\",\"message\":\" limit \"}}')",
+            "INSERT INTO orchestration_v2_projection_messages VALUES ('m1', 't1', 'r2', 'user', '', '2026-01-01T11:30:00Z', '{}')",
+        ])?
+        let read = read_thread_activity(file, ["t1", "t2", "t1", "gone"])?
+        assert read.threads.len() == 2
+        assert read.warnings == [
+            "T3 provider turn or node projection is missing; stall detection is coarser",
+            "T3 runtime request projection is missing; waiting attempts cannot be told",
+            "T3: 1 malformed liveness rows were skipped",
+        ]
+        let .Some(thread) = read.threads.lookup("t1") else { assert false; return }
+        assert thread.runs.map({ run => run.run_id.clone() }) == ["r1", "r2"]
+        assert (thread.runs[0].status.clone(), thread.runs[0].last_activity_at.clone()) == ("unknown", .None)
+        assert thread.runs[1].last_activity_at == .Some("2026-01-01T11:30:00.000Z")
+        assert thread.runs[1].last_activity_source == .Some("message")
+        assert thread.runs[1].failure == .Some(nf.domain.RunError { class: .Some("quota"), message: .Some("limit") })
+    }
+}
+
+test "sends and dispatches are found by the request id inside T3's own ids" {
+    provide { std.sys.Host, nf.sqlite.Sys } {
+        let dir = std.r#test.TempDir.with_prefix("nf-bind")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let derived = "thread:delegated-task:command%3Ax%3Adelegate-task%3AT-001-A1"
+        let file = t3_state(dir.path(), [
+            "INSERT INTO orchestration_v2_projection_threads (thread_id, deleted_at) VALUES ('$derived-', NULL), ('$derived', '2026-01-01'), ('x:$derived', NULL)",
+            "INSERT INTO orchestration_v2_projection_subagents (subagent_id, thread_id, child_thread_id, payload_json) VALUES ('s1', 'lead', '$derived', '{\"prompt\":\"do this\"}'), ('s2', 'lead', 'thread:other', '{}')",
+            "INSERT INTO orchestration_v2_projection_messages VALUES ('m:thread-send:T-001%2DA1', 't1', 'late', 'user', '2026-01-02', '', '{}'), ('n:thread-send:T-001-A1', 't1', 'early', 'user', '2026-01-01', '', '{}'), ('n:thread-send:bad%ZZ', 't1', 'r', 'user', '2026-01-01', '', '{}')",
+        ])?
+        let found = read_delegations(file, DelegationQuery { client_request_ids: ["T-001-A1"], parent_thread_ids: ["lead"] })?
+        assert found.threads.lookup("T-001-A1") == .Some("x:$derived")
+        assert found.delegated == [DelegatedThread { thread_id: derived, parent_thread_id: "lead", client_request_id: .Some("T-001-A1"), prompt: "do this" }]
+        assert found.subagent_projection
+        let runs = read_sent_runs(file, ["T-001-A1", "bad%ZZ"])?
+        assert runs.len() == 1
+        assert runs.lookup("T-001-A1") == .Some(SentRun { thread_id: "t1", run_id: "early" })
+    }
+}
+
+test "a landed message is the user's, not older than the notice and exactly its text" {
+    provide { std.sys.Host, nf.sqlite.Sys } {
+        let dir = std.r#test.TempDir.with_prefix("nf-landed")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let file = t3_state(dir.path(), [
+            "INSERT INTO orchestration_v2_projection_messages VALUES ('m1', 't', 'r1', 'user', '2026-01-01', '', '{\"text\":\"go\"}'), ('m2', 't', 'r2', 'assistant', '2026-01-02', '', '{\"text\":\"go\"}'), ('m3', 't', 'r3', 'user', '2026-01-02', '', '{\"text\":\"go \"}'), ('m4', 't', ' ', 'user', '2026-01-03', '', '{\"text\":\"go\"}')",
+        ])?
+        assert find_landed_message(file, LandedQuery { thread_id: "t", text: "go", since: "2026-01-02" })? == .Some(LandedMessage { message_id: "m4", run_id: .None })
+        assert find_landed_message(file, LandedQuery { thread_id: "t", text: "go", since: "2026-01-01" })? == .Some(LandedMessage { message_id: "m1", run_id: .Some("r1") })
+        assert find_landed_message(file, LandedQuery { thread_id: "u", text: "go", since: "" })? is .None
+    }
+}
+
+priv fn usage_value(text: str) -> std.json.Value { nf.contracts.parse_json(text) ?? .Null }
+
+test "uncached input leaves the cache out and never goes below zero" {
+    let whole = t3_tokens(usage_value("{\"inputTokens\":1000,\"outputTokens\":100,\"cachedInputTokens\":200,\"cacheCreationTokens\":50,\"reasoningTokens\":10}"))
+    assert whole.tokens == nf.contracts.TokenFields { input_tokens: .Some(750), output_tokens: .Some(100), cache_read_tokens: .Some(200), cache_write_tokens: .Some(50), reasoning_tokens: .Some(10) }
+    let clamped = t3_tokens(usage_value("{\"inputTokens\":100,\"cachedInputTokens\":400}"))
+    assert clamped.clamped
+    assert clamped.tokens.input_tokens == .Some(0)
+    assert clamped.tokens.output_tokens is .None
+    let unknown = t3_tokens(usage_value("{\"cachedInputTokens\":4}"))
+    assert (unknown.tokens.input_tokens, unknown.tokens.cache_read_tokens, unknown.tokens.cache_write_tokens) == (Option<i64>.None, .Some(4i64), Option<i64>.None)
+    let huge = t3_tokens(usage_value("{\"inputTokens\":1,\"cachedInputTokens\":1e21,\"cacheCreationTokens\":1e21}"))
+    assert huge.clamped
+}
+
+test "turns become events, Pi and local commands do not, and other usage stays unpriced" {
+    provide { std.sys.Host, nf.sqlite.Sys } {
+        let dir = std.r#test.TempDir.with_prefix("nf-turns")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let file = t3_state(dir.path(), [
+            "INSERT INTO orchestration_v2_projection_provider_threads VALUES ('p1', 'a', 'claude', '{\"nativeThreadRef\":{\"nativeId\":\"n1\"}}'), ('p2', 'b', 'Pi', '{\"nativeThreadRef\":{\"nativeId\":\"C:/s/File.jsonl\"}}')",
+            "INSERT INTO orchestration_v2_projection_subagents VALUES ('s1', 'a', NULL, 'pi', 'b', 'app_owned', '2026-01-01', NULL, '{}'), ('s2', 'a', NULL, 'pi', NULL, 'app_owned', '2026-01-01', NULL, '{}')",
+            "INSERT INTO orchestration_v2_projection_provider_turns VALUES ('t1', 'a', 'p1', '', NULL, NULL, '2026-01-01', '{\"model\":\"m\",\"turnTokenUsage\":{\"inputTokens\":5,\"outputTokens\":2,\"otherUsage\":{\"inputTokens\":9}}}'), ('t2', 'b', 'p2', '', NULL, NULL, '2026-01-01', '{}'), ('t3', 'a', 'p1', '', NULL, NULL, '2026-01-01', '{\"turnTokenUsage\":{\"localCommand\":true}}'), ('t4', 'a', 'p1', '', NULL, NULL, NULL, '{'), (NULL, 'a', 'p1', '', NULL, NULL, NULL, '{}')",
+        ])?
+        let read = read_t3(file, true, no_prices())?
+        assert read.events.map({ event => event.source_key.clone() }) == ["t3:turn:t1", "t3:sub:t1"]
+        assert read.events[1].is_subagent && read.events[1].cost_usd is .None && read.events[1].tokens.output_tokens is .None
+        assert read.pi_files.lookup("file.jsonl") == .Some(PiThread { thread_id: "b", is_subagent: true })
+        assert read.spawns.len() == 1
+        assert read.warnings == ["T3: 1 malformed subagent rows were skipped", "T3: 1 unparseable turn payloads", "T3: 1 turns without a timestamp were skipped", "T3: 1 malformed rows were skipped"]
+        assert read_t3(file, false, no_prices())?.events.len() == 0
+    }
+}

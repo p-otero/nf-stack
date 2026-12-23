@@ -1,0 +1,266 @@
+namespace nf.sources
+
+pub struct T3ActivityRead {
+    /// Threads T3 knows, by thread id; a requested id that is absent was never projected.
+    pub threads: Map<str, nf.domain.ThreadActivity>,
+    pub warnings: Vec<str>,
+    /// False when the caller chose to continue without the source: nothing can be judged.
+    pub available: bool,
+}
+
+@derive(sql.Row)
+priv struct LiveThreadRow {
+    priv thread_id: Cell,
+    priv deleted_at: Cell,
+    priv archived_at: Cell,
+}
+
+@derive(sql.Row)
+priv struct RunRow {
+    priv run_id: Cell,
+    priv thread_id: Cell,
+    priv ordinal: NumberCell,
+    priv status: Cell,
+    priv requested_at: Cell,
+    priv completed_at: Cell,
+}
+
+@derive(sql.Row)
+priv struct ActivityRow {
+    priv thread_id: Cell,
+    priv run_id: Cell,
+    priv ts: Cell,
+}
+
+@derive(sql.Row)
+priv struct RequestRow {
+    priv runtime_request_id: Cell,
+    priv thread_id: Cell,
+    priv run_id: Cell,
+    priv kind: Cell,
+    priv created_at: Cell,
+}
+
+@derive(sql.Row)
+priv struct FailureRow {
+    priv thread_id: Cell,
+    priv run_id: Cell,
+    priv payload_json: Cell,
+}
+
+priv struct Activity {
+    priv ts: str,
+    priv source: str,
+}
+
+priv fn require_table(file: str, table: str) needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    if !has_table(table)? { fail nf_error("source_schema", "$file has no $table table") }
+}
+
+priv fn run_key(thread: str, run: str) -> str { "$thread\0$run" }
+
+priv fn known_threads(ids: Vec<str>, mut malformed: i64) -> Vec<nf.domain.ThreadActivity> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let threads: Vec<nf.domain.ThreadActivity> = []
+    let rows: Vec<LiveThreadRow> = source_rows(sql"SELECT thread_id, deleted_at, archived_at FROM orchestration_v2_projection_threads WHERE thread_id IN ${sql.list(ids)}")?
+    for row in rows {
+        let .Some(id) = row.thread_id.text else { malformed += 1; continue }
+        threads.push(nf.domain.ThreadActivity {
+            thread_id: id.clone(),
+            deleted_at: time_of(row.deleted_at),
+            archived_at: time_of(row.archived_at),
+            runs: [],
+            waiting_input: .None,
+        })
+    }
+    threads
+}
+
+/// The runs of each thread, oldest first.
+priv fn thread_runs(ids: Vec<str>, mut malformed: i64) -> Map<str, Vec<nf.domain.RunActivity>> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let by_thread: Map<str, Vec<nf.domain.RunActivity>> = Map.new()
+    let rows: Vec<RunRow> = source_rows(sql"""
+        SELECT run_id, thread_id, ordinal, status, requested_at, completed_at
+        FROM orchestration_v2_projection_runs
+        WHERE thread_id IN ${sql.list(ids)} ORDER BY requested_at, ordinal
+    """)?
+    for row in rows {
+        let .Some(run) = row.run_id.text else { malformed += 1; continue }
+        let .Some(thread) = row.thread_id.text else { malformed += 1; continue }
+        let .Some(requested) = time_of(row.requested_at) else { malformed += 1; continue }
+        let list = by_thread.remove(thread) ?? []
+        list.push(nf.domain.RunActivity {
+            run_id: run.clone(),
+            ordinal: row.ordinal.number,
+            status: id_of(row.status) ?? "unknown",
+            requested_at: requested,
+            completed_at: time_of(row.completed_at),
+            last_activity_at: .None,
+            last_activity_source: .None,
+            failure: .None,
+        })
+        by_thread.insert(thread.clone(), list)
+    }
+    by_thread
+}
+
+/// Newest known activity per run; a run without any falls back to its request.
+priv fn collect(mut into: Map<str, Activity>, source: str, q: sql.Query, mut malformed: i64) needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    for row in source_rows<ActivityRow>(q)? {
+        let .Some(thread) = row.thread_id.text else { malformed += 1; continue }
+        let .Some(run) = id_of(row.run_id) else { continue }
+        let .Some(ts) = time_of(row.ts) else { continue }
+        let key = run_key(thread, run)
+        let newer = if into.lookup(key) is .Some(current) { ts > current.ts } else { true }
+        if newer { into.insert(key, Activity { ts, source: source.clone() }) }
+    }
+}
+
+/// Filtering the provider turns by thread too keeps the join on the node key instead of a scan of every
+/// turn: a turn and its node are projected for the same thread.
+priv fn provider_turns(ids: Vec<str>) -> sql.Query {
+    sql"""
+        SELECT n.thread_id AS thread_id, n.run_id AS run_id,
+          MAX(COALESCE(pt.completed_at, pt.started_at)) AS ts
+        FROM orchestration_v2_projection_provider_turns pt
+        JOIN orchestration_v2_projection_nodes n ON n.node_id = pt.node_id
+        WHERE n.thread_id IN ${sql.list(ids)} AND n.run_id IS NOT NULL
+          AND pt.thread_id IN ${sql.list(ids)}
+        GROUP BY n.thread_id, n.run_id
+    """
+}
+
+priv fn run_activity(ids: Vec<str>, mut warnings: Vec<str>, mut malformed: i64) -> Map<str, Activity> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let activity: Map<str, Activity> = Map.new()
+    if has_table("orchestration_v2_projection_turn_items")? {
+        collect(mut activity, "turn item", sql"""
+            SELECT thread_id, run_id, MAX(updated_at) AS ts
+            FROM orchestration_v2_projection_turn_items
+            WHERE thread_id IN ${sql.list(ids)} AND run_id IS NOT NULL GROUP BY thread_id, run_id
+        """, mut malformed)?
+    } else {
+        warnings.push("T3 turn item projection is missing; stall detection is coarser")
+    }
+    if has_table("orchestration_v2_projection_provider_turns")? && has_table("orchestration_v2_projection_nodes")? {
+        collect(mut activity, "provider turn", provider_turns(ids), mut malformed)?
+    } else {
+        warnings.push("T3 provider turn or node projection is missing; stall detection is coarser")
+    }
+    if has_table("orchestration_v2_projection_messages")? {
+        collect(mut activity, "message", sql"""
+            SELECT thread_id, run_id, MAX(updated_at) AS ts
+            FROM orchestration_v2_projection_messages
+            WHERE thread_id IN ${sql.list(ids)} AND run_id IS NOT NULL GROUP BY thread_id, run_id
+        """, mut malformed)?
+    }
+    activity
+}
+
+priv fn open_requests(ids: Vec<str>, joins_nodes: bool) -> sql.Query {
+    if joins_nodes {
+        return sql"""
+            SELECT rr.runtime_request_id AS runtime_request_id, rr.thread_id AS thread_id, n.run_id AS run_id, rr.kind AS kind, rr.created_at AS created_at
+            FROM orchestration_v2_projection_runtime_requests rr
+            LEFT JOIN orchestration_v2_projection_nodes n ON n.node_id = rr.node_id
+            WHERE rr.thread_id IN ${sql.list(ids)} AND rr.resolved_at IS NULL ORDER BY rr.created_at
+        """
+    }
+    sql"""
+        SELECT rr.runtime_request_id AS runtime_request_id, rr.thread_id AS thread_id, NULL AS run_id, rr.kind AS kind, rr.created_at AS created_at
+        FROM orchestration_v2_projection_runtime_requests rr
+        WHERE rr.thread_id IN ${sql.list(ids)} AND rr.resolved_at IS NULL ORDER BY rr.created_at
+    """
+}
+
+/// The oldest unresolved request of each thread.
+priv fn waiting_requests(ids: Vec<str>, mut warnings: Vec<str>, mut malformed: i64) -> Map<str, nf.domain.InputRequest> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let by_thread: Map<str, nf.domain.InputRequest> = Map.new()
+    if !has_table("orchestration_v2_projection_runtime_requests")? {
+        warnings.push("T3 runtime request projection is missing; waiting attempts cannot be told")
+        return by_thread
+    }
+    let joins_nodes = has_table("orchestration_v2_projection_nodes")?
+    for row in source_rows<RequestRow>(open_requests(ids, joins_nodes))? {
+        let .Some(id) = row.runtime_request_id.text else { malformed += 1; continue }
+        let .Some(thread) = row.thread_id.text else { malformed += 1; continue }
+        let .Some(created) = time_of(row.created_at) else { continue }
+        if by_thread.contains(thread) { continue }
+        by_thread.insert(thread.clone(), nf.domain.InputRequest {
+            runtime_request_id: id.clone(),
+            kind: id_of(row.kind) ?? "request",
+            created_at: created,
+            run_id: id_of(row.run_id),
+        })
+    }
+    by_thread
+}
+
+/// The newest error of each run.
+priv fn run_failures(ids: Vec<str>, mut malformed: i64) -> Map<str, nf.domain.RunError> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let failures: Map<str, nf.domain.RunError> = Map.new()
+    if !has_table("orchestration_v2_projection_turn_items")? { return failures }
+    let rows: Vec<FailureRow> = source_rows(sql"""
+        SELECT thread_id, run_id, payload_json
+        FROM orchestration_v2_projection_turn_items
+        WHERE type = 'error' AND thread_id IN ${sql.list(ids)}
+        ORDER BY updated_at DESC
+    """)?
+    for row in rows {
+        let .Some(thread) = row.thread_id.text else { malformed += 1; continue }
+        let .Some(run) = id_of(row.run_id) else { continue }
+        let key = run_key(thread, run)
+        if failures.contains(key) { continue }
+        let error = nf.domain.RunError { class: .None, message: .None }
+        if object_of(row.payload_json) is .Some(payload) && nf.domain.object_field(payload, "failure") is .Some(failure) {
+            error.class = nf.domain.text_id(nf.domain.text_field(failure, "class"))
+            error.message = nf.domain.text_id(nf.domain.text_field(failure, "message"))
+        }
+        failures.insert(key, error)
+    }
+    failures
+}
+
+priv fn activity_rows(file: str, ids: Vec<str>) -> T3ActivityRead needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    require_table(file, "orchestration_v2_projection_threads")?
+    require_table(file, "orchestration_v2_projection_runs")?
+    let read = T3ActivityRead { threads: Map.new(), warnings: [], available: true }
+    if ids.len() == 0 { return read }
+    let malformed: i64 = 0
+    let threads = known_threads(ids, mut malformed)?
+    let runs = thread_runs(ids, mut malformed)?
+    let activity = run_activity(ids, mut read.warnings, mut malformed)?
+    let waiting = waiting_requests(ids, mut read.warnings, mut malformed)?
+    let failures = run_failures(ids, mut malformed)?
+    for thread in threads {
+        let own: Vec<nf.domain.RunActivity> = []
+        for run in runs.lookup(thread.thread_id) ?? [] {
+            let key = run_key(thread.thread_id, run.run_id)
+            let shown = run.clone()
+            shown.failure = failures.lookup(key)
+            if activity.lookup(key) is .Some(last) {
+                shown.last_activity_at = .Some(last.ts.clone())
+                shown.last_activity_source = .Some(last.source.clone())
+            }
+            own.push(shown)
+        }
+        let whole = thread.clone()
+        whole.runs = own
+        whole.waiting_input = waiting.lookup(thread.thread_id)
+        read.threads.insert(thread.thread_id.clone(), whole)
+    }
+    if malformed > 0 { read.warnings.push("T3: $malformed malformed liveness rows were skipped") }
+    read
+}
+
+/// The liveness projections of T3 Code's `statev2.sqlite` for a set of threads, read-only. Threads and
+/// runs are required (without them no attempt can be judged); the activity, request and error projections
+/// are optional and only narrow the evidence, as T3 may roll them out later.
+pub fn read_thread_activity(file: str, thread_ids: Vec<str>) -> T3ActivityRead needs { std.sys.Fs, std.sys.Clock, nf.sqlite.Sys } fails { nf.contracts.NfError } {
+    read_source(file) {
+        try {
+            provide { nf.sqlite.Open(file, open_source()), Snapshot } { .Ok(activity_rows(file, unique(thread_ids))?) }
+        } catch {
+            nf.contracts.NfError { code, message } => .Err(nf_error(code, message)),
+            e => .Err(open_error(e)),
+        }
+    }?
+}

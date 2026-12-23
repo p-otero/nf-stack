@@ -1,0 +1,199 @@
+namespace nf.sources
+
+/// The first line of a session has to fit here to be read.
+priv const HEADER_BYTES: u64 = 65_536
+
+priv struct PiHeader {
+    priv file: str,
+    priv id: Option<str>,
+    priv parent: Option<str>,
+    priv depth: u64,
+}
+
+pub struct PiRead {
+    pub events: Vec<nf.contracts.UsageEventInput>,
+    pub duplicates: i64,
+    pub warnings: Vec<str>,
+}
+
+priv struct PiState {
+    priv events: Vec<nf.contracts.UsageEventInput>,
+    priv seen: Set<str>,
+    priv duplicates: i64,
+    priv malformed: i64,
+    priv undated: i64,
+}
+
+priv fn norm_path(path: str) -> str { nf.domain.js_lower(forward_slashes(path)) }
+
+priv fn jsonl_files(root: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let folders: Vec<str> = [root.clone()]
+    let at: u64 = 0
+    while at < folders.len() {
+        let folder = folders[at].clone()
+        at += 1
+        let listed: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(folder)
+        for entry in listed ?? [] {
+            if entry.kind is .Dir { folders.push(child(folder, entry.name)) }
+            if entry.kind is .File && entry.name.ends_with(".jsonl") { out.push(child(folder, entry.name)) }
+        }
+    }
+    nf.domain.sorted_units(out)
+}
+
+priv fn first_line(file: str) -> Option<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(file, .Read)?
+    let bytes = std.bytes.Bytes.with_capacity(HEADER_BYTES)
+    let read: Option<u64> = try std.sys.Fs.read_at(fd, 0, HEADER_BYTES, mut bytes)
+    let _ = (try std.sys.Fs.close(move fd)).ok()
+    if read is .None { return .None }
+    let text = std.text.from_utf8_lossy(bytes.view_of())
+    let end = text.find("\n") ?? return .Some(text)
+    .Some(text[0..end].clone())
+}
+
+priv fn read_header(file: str) -> PiHeader needs { std.sys.Fs } fails { std.sys.IoError } {
+    let head = nf.domain.parse_json_object(first_line(file)?)
+    PiHeader { file: file.clone(), id: payload_text(head, "id"), parent: payload_text(head, "parentSession"), depth: 0 }
+}
+
+/// How many sessions `header` descends from; a loop stops where it closes.
+priv fn depth_of(header: PiHeader, parents: Map<str, Option<str>>) -> u64 {
+    let depth: u64 = 0
+    let seen: Set<str> = Set.new()
+    let key = norm_path(header.file)
+    let parent = header.parent.clone()
+    while parent is .Some(path) {
+        if seen.contains(key) { return depth }
+        seen.insert(key.clone())
+        depth += 1
+        let next = norm_path(path)
+        let .Some(above) = parents.lookup(next) else { return depth }
+        key = next
+        parent = above
+    }
+    depth
+}
+
+/// Session headers ordered parents first, so a fork's replayed entries count for the parent.
+priv fn read_headers(paths: Vec<str>) -> Vec<PiHeader> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let headers: Vec<PiHeader> = []
+    let parents: Map<str, Option<str>> = Map.new()
+    for file in paths {
+        let header = read_header(file)?
+        parents.insert(norm_path(file), header.parent.clone())
+        headers.push(header)
+    }
+    for i in 0..headers.len() {
+        let depth = depth_of(headers[i], parents)
+        headers[i].depth = depth
+    }
+    headers.sort_by { a, b =>
+        if a.depth != b.depth { if a.depth < b.depth { .Less } else { .Greater } } else { nf.domain.locale_compare(nf.domain.js_lower(a.file), nf.domain.js_lower(b.file)) }
+    }
+    headers
+}
+
+/// Pi entries already use the normalized shape: totalTokens = input + output + cacheRead + cacheWrite,
+/// input excludes cache and output includes reasoning.
+priv fn pi_tokens(usage: Option<std.json.Value>) -> nf.contracts.TokenFields {
+    let .Some(given) = usage else { return nf.domain.empty_tokens() }
+    nf.contracts.TokenFields {
+        input_tokens: nf.domain.token_count(given, "input"),
+        output_tokens: nf.domain.token_count(given, "output"),
+        cache_read_tokens: nf.domain.token_count(given, "cacheRead"),
+        cache_write_tokens: nf.domain.token_count(given, "cacheWrite"),
+        reasoning_tokens: nf.domain.token_count(given, "reasoning"),
+    }
+}
+
+priv fn reported_cost(usage: Option<std.json.Value>) -> Option<f64> {
+    let .Some(given) = usage else { return .None }
+    let .Some(cost) = nf.domain.object_field(given, "cost") else { return .None }
+    let .Some(total) = nf.domain.money(cost, "total") else { return .None }
+    if total > 0.0 { .Some(total) } else { .None }
+}
+
+priv fn pi_cost(usage: Option<std.json.Value>, status: nf.contracts.UsageStatus, model: Option<str>, tokens: nf.contracts.TokenFields, prices: PriceBook) -> nf.domain.CostEstimate {
+    if reported_cost(usage) is .Some(total) {
+        return nf.domain.CostEstimate { cost_usd: .Some(total), cost_quality: .Reported, price_source: .Some("pi"), price_date: .None }
+    }
+    if status is .Unavailable { nf.domain.unknown_cost() } else { prices.cost(model, tokens) }
+}
+
+priv fn pi_key(message: std.json.Value, entry_id: Option<str>, ts: str) -> Option<str> {
+    if payload_text(.Some(message.clone()), "responseId") is .Some(response) { return .Some("pi:r:$response") }
+    let .Some(id) = entry_id else { return .None }
+    .Some("pi:e:$id:$ts")
+}
+
+/// A line that is not JSON, or an assistant entry with no stable key, is skipped and counted.
+priv fn add_entry(line: str, header: PiHeader, thread: Option<PiThread>, prices: PriceBook, mut state: PiState) {
+    if nf.domain.js_trim(line).len() == 0 { return }
+    let .Some(entry) = nf.contracts.parse_json(line) else { state.malformed += 1; return }
+    if !entry.is_object() || nf.domain.text_field(entry, "type") != .Some("message") { return }
+    let .Some(message) = nf.domain.object_field(entry, "message") else { return }
+    if nf.domain.text_field(message, "role") != .Some("assistant") { return }
+    let .Some(ts) = nf.domain.utc_timestamp(nf.domain.text_field(entry, "timestamp")) else { state.undated += 1; return }
+    let entry_id = payload_text(.Some(entry), "id")
+    let .Some(key) = pi_key(message, entry_id, ts) else { state.malformed += 1; return }
+    if state.seen.contains(key) { state.duplicates += 1; return }
+    state.seen.insert(key.clone())
+    let usage = nf.domain.object_field(message, "usage")
+    let tokens = pi_tokens(usage)
+    let status: nf.contracts.UsageStatus = if usage is .None { .Unavailable } else { nf.domain.usage_status(tokens, .None) }
+    let provider = payload_text(.Some(message.clone()), "provider")
+    let model = payload_text(.Some(message), "model")
+    let cost = pi_cost(usage, status, model, tokens, prices)
+    let thread_id: Option<str> = .None
+    let is_subagent = false
+    if thread is .Some(known) {
+        thread_id = .Some(known.thread_id.clone())
+        is_subagent = known.is_subagent
+    }
+    state.events.push(nf.contracts.UsageEventInput {
+        tokens,
+        source: .Pi,
+        source_key: key,
+        t3_thread_id: thread_id,
+        native_session_id: header.id.clone(),
+        run_id: .None,
+        turn_id: entry_id,
+        provider,
+        model,
+        ts,
+        usage_status: status,
+        is_subagent,
+        cost_usd: cost.cost_usd,
+        cost_quality: cost.cost_quality,
+        price_source: cost.price_source.clone(),
+        price_date: cost.price_date.clone(),
+    })
+}
+
+priv fn read_session(header: PiHeader, threads: Map<str, PiThread>, prices: PriceBook, mut state: PiState) needs { std.sys.Fs } {
+    let read: Option<str> = try read_file(header.file)
+    let .Some(text) = read else { state.malformed += 1; return }
+    let thread: Option<PiThread> = if header.id is .Some(id) { threads.lookup(id) } else { .None }
+    for line in std.text.split(text, "\n") { add_entry(line, header, thread, prices, mut state) }
+}
+
+/// Assistant usage from every Pi session under `root`, read-only. `pi_files` are the T3 threads by
+/// session file name, as `read_t3` found them.
+pub fn read_pi(root: str, prices: PriceBook, pi_files: Map<str, PiThread>) -> PiRead needs { std.sys.Fs } fails { nf.contracts.NfError } {
+    let found: Option<std.sys.Stat> = try std.sys.Fs.stat(root)
+    let is_dir = if found is .Some(stat) { stat.kind is .Dir } else { false }
+    if !is_dir { fail nf_error("source_missing", "Pi sessions directory not found: $root") }
+    let headers = try { read_headers(jsonl_files(root))? } catch { e => fail nf_error("source_unavailable", open_failure(e, e.path)) }
+    let threads: Map<str, PiThread> = Map.new()
+    for header in headers {
+        if header.id is .Some(id) && pi_files.lookup(nf.domain.js_lower(file_name(header.file))) is .Some(thread) { threads.insert(id.clone(), thread) }
+    }
+    let state = PiState { events: [], seen: Set.new(), duplicates: 0, malformed: 0, undated: 0 }
+    for header in headers { read_session(header, threads, prices, mut state) }
+    let warnings: Vec<str> = []
+    if state.malformed > 0 { warnings.push("Pi: ${state.malformed} malformed entries were skipped") }
+    if state.undated > 0 { warnings.push("Pi: ${state.undated} assistant entries without a timestamp were skipped") }
+    PiRead { events: state.events.clone(), duplicates: state.duplicates, warnings }
+}
