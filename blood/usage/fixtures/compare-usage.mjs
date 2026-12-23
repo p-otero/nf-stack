@@ -365,12 +365,14 @@ for (const [at, line] of asked.entries()) {
   const answer = await shown(own);
   const took = performance.now() - from;
   fixed = null;
-  const total = totals.get(line[1]) ?? { asked: 0, equal: 0, refused: 0, ts: 0, blood: 0, kinds: new Set() };
+  const total = totals.get(line[1]) ?? { asked: 0, equal: 0, refused: 0, ts: 0, blood: 0, slowestTs: 0, slowestBlood: 0, kinds: new Set() };
   totals.set(line[1], total);
   const [micros, ...rest] = (blood[at] ?? "").split("\t");
   total.asked += 1;
   total.ts += took;
   total.blood += Number(micros) / 1000;
+  total.slowestTs = Math.max(total.slowestTs, took);
+  total.slowestBlood = Math.max(total.slowestBlood, Number(micros) / 1000);
   const expected = normal(answer, sides.ts);
   total.kinds.add(expected);
   if (expected.startsWith('{"code":')) total.refused += 1;
@@ -442,7 +444,7 @@ for (const name of Object.keys(POLICIES))
     else console.log(`FILE ${name}/${leaf} ${one?.length} ${two?.length}`);
   }
 
-for (const [name, total] of totals) console.log(`${name.padEnd(16)} ${total.equal} of ${total.asked} equal, ${total.refused} refused, ${total.kinds.size} different answers, ts ${total.ts.toFixed(0)} ms, blood ${total.blood.toFixed(0)} ms`);
+for (const [name, total] of totals) console.log(`${name.padEnd(16)} ${total.equal} of ${total.asked} equal, ${total.refused} refused, ${total.kinds.size} different answers, ts ${total.ts.toFixed(0)} ms, blood ${total.blood.toFixed(0)} ms, slowest ${total.slowestTs.toFixed(0)} and ${total.slowestBlood.toFixed(0)} ms`);
 for (const defect of hidden ? [] : defects) console.log(`ts defect ${defect}`);
 const equal = [...totals.values()].reduce((sum, total) => sum + total.equal, 0);
 console.log(`seed ${seed}: ${equal} of ${asked.length} answers equal, ${rowsEqual} of ${Math.max(left.length, right.length)} rows equal, ${filesEqual} of ${files} files equal, blood ran ${bloodMs.toFixed(0)} ms`);
