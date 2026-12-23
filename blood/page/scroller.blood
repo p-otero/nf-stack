@@ -44,7 +44,7 @@ pub const STEP: f32 = 80.0
 
 priv const BAR: f32 = 8.0
 priv const THUMB: f32 = 4.0
-priv const LEAST_THUMB: f32 = 24.0
+priv const LEAST_THUMB: f32 = 16.0
 
 pub fn Area.last(a: Area) -> Offset { Offset { x: (a.inner_w - a.w).max(0.0), y: (a.inner_h - a.h).max(0.0) } }
 

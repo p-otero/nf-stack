@@ -68,7 +68,7 @@ priv fn Stat.draw(own: Stat, mut out: nf.page.detail_sheet.Sheet, x: f32, y: f32
         out.glyph("$key-mark", x, under + (TEXT.line - STATUS) / 2.0, nf.page.marks.status_mark(status), STATUS, nf.page.marks.status_ink(t, status))
         at = x + STATUS + t.space.inline
     }
-    let _ = out.line("$key-value", at, under, own.value, TEXT, own.face, t.ink)
+    let _ = out.line("$key-value", at, under, own.value, TEXT, own.face, if own.face == MEDIUM && own.value == nf.view.UNKNOWN_TEXT { t.quiet } else { t.ink })
 }
 
 pub const ACCEPTANCE: str = "acceptance"

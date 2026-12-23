@@ -69,6 +69,7 @@ pub fn Feed.see(mut f: Feed, seen: bool) {
         f.told_ms = .None
         f.hurry()
     }
+    if f.hidden == seen { f.news.push(.Seen(seen)) }
     f.hidden = !seen
 }
 

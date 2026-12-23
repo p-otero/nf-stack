@@ -137,7 +137,7 @@ pub fn draw(mut v: ui.View<nf.page.Msg>, s: nf.page.State, t: nf.page.theme.Them
     let sp = t.space
     let w = v.width()
     let room = nf.page.dialog.room(w, nf.page.dialog.MEDIUM, sp)
-    let kind = nf.page.theme.entry(w < nf.page.WIDE)
+    let kind = sp.entry()
     let text = nf.page.theme.TEXT
     let wrong = s.reject.desk.error ?? ""
     let spec = nf.page.area.Spec {

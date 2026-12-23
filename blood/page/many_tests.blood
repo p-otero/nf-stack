@@ -36,6 +36,21 @@ test "a board draws what a screenful costs, however many cards it has" {
     }
 }
 
+test "the cards out of view leave their words to the browser, unless there are too many" {
+    for (count, left) in [(400u64, true), (1200u64, false)] {
+        let d = Desk.crowd(1440.0, 900.0, count)
+        let list = columns().child("done").child("inside").child("cards").child("down").child("list")
+        let last = column_of("done", count).len() - 1u64
+        let tall = d.done_height()
+        assert d.w.rect_of(list.child("away$last")) is .None
+        d.s.findable = true
+        d.w.invalidate()
+        d.show()
+        assert (d.w.rect_of(list.child("away$last")) is .Some(_)) == left
+        assert d.done_height() == tall
+    }
+}
+
 /// How tall the cards of Done are, seen or not.
 fn Desk.done_height(d: Desk) -> f32 {
     let .Some(list) = d.w.rect_of(columns().child("done").child("inside").child("cards").child("down").child("list")) else { return 0.0 }

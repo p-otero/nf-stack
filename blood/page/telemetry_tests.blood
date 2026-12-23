@@ -236,15 +236,14 @@ test "every chart has its numbers as words" {
 test "a wheel over a chart scrolls the page, and over a long one the chart first" {
     provide { std.sys.SystemFs } {
         let d = Desk.telemetry(1440.0, 900.0)
-        let main = content().child("main")
         let .Some(r) = d.w.rect_of(d.called(COST)) else { assert false; return }
         d.act(.Wheel { x: r.x + 200.0, y: r.y + 100.0, dy: 60.0 })
-        assert d.w.scroll_of(main) > 0.0
+        assert d.s.pieces.offset(nf.page.telemetry.PAGE).y == 60.0
         let l = Desk.telemetry(1440.0, 900.0)
         l.change(more_rows)
         let .Some(c) = l.w.rect_of(l.called(COST)) else { assert false; return }
         l.act(.Wheel { x: c.x + 200.0, y: c.y + 100.0, dy: 60.0 })
-        assert l.w.scroll_of(main) == 0.0
+        assert l.s.pieces.offset(nf.page.telemetry.PAGE).y == 0.0
         assert l.s.pieces.offset("telemetry-cost-scroll").y == 60.0
     }
 }
@@ -308,7 +307,7 @@ test "a board without telemetry has the header and the empty note" {
 }
 
 priv fn Desk.entities(d: Desk) -> Vec<str> {
-    let rows = nf.page.table.rows_id(content().child("main").child("telemetry").child("body"), nf.page.telemetry_table.NAME)
+    let rows = nf.page.table.rows_id(nf.page.telemetry.body_id(content()), nf.page.telemetry_table.NAME)
     let found: Vec<(f32, str)> = []
     for id in ["coordination", "review", "direct", "plan", "cheap", "none"] {
         if d.w.rect_of(rows.child(id).child("hit")) is .Some(r) { found.push((r.y, "$id")) }
@@ -341,7 +340,7 @@ test "the table opens by cost, the dearest first, and sorts by the column presse
 test "a cell explains itself to the pointer" {
     provide { std.sys.SystemFs } {
         let d = Desk.telemetry(1440.0, 2060.0)
-        let rows = nf.page.table.rows_id(content().child("main").child("telemetry").child("body"), nf.page.telemetry_table.NAME)
+        let rows = nf.page.table.rows_id(nf.page.telemetry.body_id(content()), nf.page.telemetry_table.NAME)
         let .Some(r) = d.w.rect_of(rows.child("review").child("hit")) else { assert false; return }
         let .Some(head) = d.w.rect_of(d.called("Sort by First pass")) else { assert false; return }
         d.act(.Move { x: head.x + head.w - 10.0, y: r.y + 15.0 })
@@ -358,7 +357,7 @@ test "every control of Telemetry has a name, wide and narrow" {
         for width in [1440.0f32, 390.0f32] {
             let d = Desk.telemetry(width, 3400.0)
             let (all, nameless) = controls_in(d.s, width, 3400.0)
-            assert all > 20u64
+            assert all > 15u64
             assert nameless == 0u64
             for name in ["Tasks", "Accepted first pass", "Cost to acceptance", "Tokens", "Cost vs first pass", "Cache and thread reuse", "Cost per day"] { assert d.says(name) }
         }

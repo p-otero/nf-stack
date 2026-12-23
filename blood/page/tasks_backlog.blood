@@ -120,14 +120,14 @@ pub fn ready(s: nf.page.State, board: nf.page.model.BoardData, shown: Vec<u64>, 
         plans.push(move own)
     }
     tops.push(h)
-    if groups.is_empty() { h = LINE + 2.0 * sp.surface_pad }
+    if groups.is_empty() { h = LINE + 2.0 * (sp.surface_pad + 1.0) }
     Ready { h, groups: move groups, plans: move plans, names: move names, tops: move tops }
 }
 
 /// Draws the rows between `top` and `bottom`, from the list's own corner, and the ones around the one that has the keyboard.
 pub fn draw(mut v: ui.View<nf.page.Msg>, s: nf.page.State, board: nf.page.model.BoardData, own: Ready, t: nf.page.theme.Theme, sp: nf.page.theme.Space, room: f32, top: f32, bottom: f32) {
     if own.groups.is_empty() {
-        v.col("backlog-empty", ui.Box { w: .Fixed(room), h: .Fixed(own.h), align: .Center, justify: .Center }) { mut v =>
+        nf.page.boxed(mut v, "backlog-empty", room, own.h, t.page, t) { mut v =>
             nf.page.controls.line(mut v, "text", "Nothing in the backlog.", nf.page.theme.TEXT.size, REGULAR, t.quiet, LINE)
         }
         return
@@ -158,6 +158,11 @@ pub fn draw(mut v: ui.View<nf.page.Msg>, s: nf.page.State, board: nf.page.model.
                         return
                     }
                     row(mut v, s, board, plan, i, walk, room - 2.0 - 2.0 * sp.inline, t, base, sp)
+                } else if s.finds(board) {
+                    if skipped > 0.0 { nf.page.controls.gap_h(mut v, "skip$i", skipped); skipped = 0.0 }
+                    let lines: Vec<str> = ["${board.tasks[plan.task].id}"]
+                    for line in plan.title { lines.push("$line") }
+                    nf.page.controls.away(mut v, "away$i", room - 2.0 - 2.0 * sp.inline, plan.h, nf.page.drawing.at(sp.item_pad_x, 0.0), lines, sp.body.line, t)
                 } else {
                     skipped += plan.h
                 }

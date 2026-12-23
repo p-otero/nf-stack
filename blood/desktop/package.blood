@@ -15,7 +15,7 @@ Package {
         Dep { name: "ui.tokens", source: .Blood }
     ]
     ffi: Ffi {
-        symbols: ["RegGetValueW", "FindWindowExW", "GetWindowThreadProcessId", "IsIconic", "ShellExecuteW", "ucal_*"]
+        symbols: ["RegGetValueW", "FindWindowExW", "GetWindowThreadProcessId", "IsIconic", "SystemParametersInfoW", "ShellExecuteW", "ucal_*"]
         windows: Link { libs: ["advapi32", "icu", "shell32", "user32"] }
     }
 }

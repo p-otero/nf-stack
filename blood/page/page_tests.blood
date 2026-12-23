@@ -126,6 +126,31 @@ test "search, stage and Clear filters narrow the board and open it again" {
     assert d.w.rect_of(card("done", "TDW-001")) is .None
     d.send(.ClearFilters)
     assert d.w.rect_of(card("todo", "TDW-010")) is .Some(_)
+    d.act(.Commit { text: "berth" })
+    d.key(.Escape, ui.Mods {})
+    assert d.s.filters.query == "" && d.w.focused() == choices().child("query").child("box").child("search").child("find").child("field")
+}
+
+test "the view and the filters of Tasks stay while the person looks at another screen" {
+    let d = Desk.open(1440.0, 900.0)
+    d.send(.Query("berth"))
+    d.send(.Tasks(.Table))
+    d.send(.Go(.Inbox))
+    d.send(.Go(.Tasks))
+    assert d.s.filters.query == "berth" && d.s.tasks_view is .Table
+}
+
+test "a column folds to a strip with its name, and opens again" {
+    let d = Desk.open(1440.0, 900.0)
+    let lane = columns().child("todo")
+    d.send(.Fold("todo"))
+    let .Some(strip) = d.w.rect_of(lane) else { assert false; return }
+    assert strip.w < 60.0 && d.w.rect_of(card("todo", "TDW-010")) is .None
+    let named = false
+    for i in 0u64..d.w.slab.v.decl.id.len() { if d.name(d.w.slab.v.decl.id[i]) == "Expand To do" { named = true } }
+    assert named
+    d.send(.Fold("todo"))
+    assert d.w.rect_of(card("todo", "TDW-010")) is .Some(_)
 }
 
 test "arrows walk the cards and Enter opens one" {
@@ -139,6 +164,33 @@ test "arrows walk the cards and Enter opens one" {
     assert d.w.focused() == card("done", "TDW-001")
     d.key(.Enter, ui.Mods {})
     assert d.s.take_effects() == [nf.page.Effect.OpenTask("TDW-001")]
+}
+
+test "the columns share the room, no narrower than their least and no wider than their most" {
+    for (w, query, column) in [(1440.0f32, "", 240.0f32), (1440.0, "TDW-010", 214.4), (390.0, "", 220.8), (1920.0, "", 352.0)] {
+        let d = Desk.open(w, 900.0)
+        let long = "A title that is much longer than what one line of a card can hold"
+        d.send(.Load(board_of([task("TDW-010", long, "todo", ""), task("TDW-006", long, "working", ""), task("TDW-005", long, "review", ""), task("TDW-007", long, "blocked", ""), task("TDW-001", long, "done", "")])))
+        d.send(.Query(query.clone()))
+        let .Some(todo) = d.w.rect_of(columns().child("todo")) else { assert false; return }
+        assert (todo.w - column).abs() < 0.1
+    }
+}
+
+test "the fold button of a column shows its mark to the keyboard" {
+    let d = Desk.open(1440.0, 900.0)
+    let own = columns().child("todo").child("inside").child("head").child("fold").child("hit")
+    for (focus, seen) in [(ui.Id.none(), false), (own, true)] {
+        d.w.invalidate()
+        let _ = d.w.step_with(d.s, mut d.sh, ui.OutlineText {}) { s, mut v => nf.page.draw(s, mut v); nf.page.ring(mut v, focus) }
+        let .Some(hit) = d.w.slab.v.decl.find(own) else { assert false; return }
+        let shown = false
+        for i in hit.to_u64()..hit.to_u64() + 4u64 {
+            let style = d.w.slab.v.decl.styles[d.w.slab.v.decl.style[i].to_u64()]
+            if style.hover_color is .Some(ink) && style.color == .Some(ink) { shown = true }
+        }
+        assert shown == seen
+    }
 }
 
 test "an arrow past the edge of a narrow board brings its column into view" {
@@ -181,4 +233,26 @@ test "a click outside an open select only closes it" {
     assert d.click(card("todo", "TDW-010"))
     assert d.s.overlay is .None
     assert d.s.take_effects().is_empty()
+}
+
+test "letters go to an option of a select" {
+    let d = Desk.open(1440.0, 900.0)
+    assert d.click(select("Profile").child("trigger").child("hit"))
+    d.key(.Char { ch: 'i' }, ui.Mods {})
+    assert d.w.focused() == nf.page.item_id(select("Profile").child("drop").child("menu"), 2u64)
+}
+
+test "a button gets the ring of the keyboard, and only the one that has it" {
+    let d = Desk.open(1440.0, 900.0)
+    let own = bar().child("appearance").child("hit")
+    d.w.invalidate()
+    let _ = d.w.step_with(d.s, mut d.sh, ui.OutlineText {}) { s, mut v => nf.page.draw(s, mut v); nf.page.ring(mut v, own) }
+    let ringed: Vec<ui.Id> = []
+    for i in 0u64..d.w.slab.v.decl.style.len() {
+        if d.w.slab.v.decl.styles[d.w.slab.v.decl.style[i].to_u64()].focus_for == own { ringed.push(d.w.slab.v.decl.id[i]) }
+    }
+    assert ringed == [own]
+    let .Some(node) = d.w.slab.v.decl.find(own) else { assert false; return }
+    let style = d.w.slab.v.decl.styles[d.w.slab.v.decl.style[node.to_u64()].to_u64()]
+    assert style.pressed_bg == style.bg && style.pressed_bg != style.hover_bg
 }

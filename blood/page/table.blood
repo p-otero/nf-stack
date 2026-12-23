@@ -18,12 +18,12 @@ pub struct Column {
     pub sorts: bool = false
 }
 
-/// `name` is what pressing it does, as "Open TDW-005 Harbour map".
+/// `name` is what pressing it does, as "Open TDW-005 Harbour map", or what a row without that is.
 @derive(Eq, Show)
 pub struct Row {
     pub id: str
     pub name: str
-    pub msg: nf.page.Msg
+    pub msg: Option<nf.page.Msg> = .None
 }
 
 /// `name` is where `pieces` keeps its order and its place, so it is one per table of the page.
@@ -42,7 +42,7 @@ pub struct Table {
     pub tall: f32 = 0.0
     /// What each cell of a row says when the pointer rests on it, or nothing for a table without that.
     pub tips: Vec<Vec<str>> = []
-    /// Whether every title has the ink of the text, and not only the one the rows are ordered by.
+    /// Every title has the ink of the text, and not only the one the rows are ordered by, and one of numbers has its arrow before it.
     pub loud: bool = false
 }
 
@@ -246,12 +246,12 @@ priv fn sorter(mut v: ui.View<nf.page.Msg>, column: Column, sorted: bool, rising
     let name = if !sorted { "Sort by ${column.title}" } else if rising { "Sort by ${column.title}, ascending" } else { "Sort by ${column.title}, descending" }
     nf.page.controls.pressable(mut v, "sort", name, w, h, skin, move msg, flags) { mut v =>
         nf.page.controls.gap_w(mut v, "lead", sp.chip_pad)
-        if column.end {
+        if column.end && loud {
             nf.page.controls.glyph(mut v, "icon", mark, MARK, ink)
             nf.page.controls.gap_w(mut v, "gap", sp.inline)
         }
         nf.page.controls.line(mut v, "text", column.title, HEAD.size, nf.page.metrics.MEDIUM, ink, HEAD.line)
-        if !column.end {
+        if !(column.end && loud) {
             nf.page.controls.gap_w(mut v, "gap", sp.inline)
             nf.page.controls.glyph(mut v, "icon", mark, MARK, ink)
         }
@@ -264,8 +264,7 @@ priv fn line(
 ) {
     let row = own.rows[i].clone()
     v.stack(row.id, ui.Box { w: .Fill, h: .Fixed(own.row) }) { mut v =>
-        let skin = nf.page.controls.Skin { fill: t.page, hover: nf.page.theme.over(t.page, t.muted, 0.5) }
-        v.button_box("hit", row.name, .Fill, .Fill, v.style(skin.style()), row.msg.clone())
+        ground(mut v, row, t)
         let under = v.is_hovered(v.last_id())
         v.on_input { move event => if i < own.tips.len() && (event.kind is .Move || event.kind is .Leave) { hint(own, i, widths, event) } else { nf.page.rows.answer(walk, i, event, under) } }
         v.col("face", ui.Box { w: .Fill, h: .Fill }) { mut v =>
@@ -273,6 +272,17 @@ priv fn line(
             if i + 1u64 < own.rows.len() { edge(mut v, "under", t) }
         }
     }
+}
+
+/// What hears the pointer and the keyboard for the whole row: a button only when pressing it does something.
+priv fn ground(mut v: ui.View<nf.page.Msg>, row: Row, t: nf.page.theme.Theme) {
+    let hover = nf.page.theme.over(t.page, t.muted, 0.5)
+    if row.msg is .Some(msg) {
+        v.button_box("hit", row.name, .Fill, .Fill, v.style(nf.page.controls.Skin { fill: t.page, hover }.style()), msg.clone())
+        return
+    }
+    v.stack("hit", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(t.page), hover_bg: .Some(hover) }) }) { mut _v => }
+    v.describe(0u8, row.name)
 }
 
 /// The tooltip of the cell under the pointer: the row hears for all of them.

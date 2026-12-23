@@ -292,7 +292,7 @@ priv const SCOPE_BARS: [f32; 3] = [128.0, 96.0, 80.0]
 priv const COUNT_BAR: f32 = 64.0
 
 pub fn history_bones_height(sp: nf.page.theme.Space) -> f32 {
-    around(sp).1 + sp.control_small + sp.items + HISTORY_BARS.len().to_f32() * nf.page.history.LINE
+    around(sp).1 + sp.control_small + sp.items + HISTORY_BARS.len().to_f32() * nf.page.history.line_height(sp)
 }
 
 /// The card of a history that is being read. `choices` is whether its choices are on their way too.
@@ -313,9 +313,9 @@ pub fn history_bones(mut v: ui.View<nf.page.Msg>, t: nf.page.theme.Theme, w: f32
     }
     let y = top + sp.control_small + sp.items
     for bar in HISTORY_BARS {
-        if y + nf.page.history.LINE > h - top + 0.5 { break }
-        list.push(ui.Rect.new(left, y + (nf.page.history.LINE - small) / 2.0, room * bar, small))
-        y += nf.page.history.LINE
+        if y + nf.page.history.line_height(sp) > h - top + 0.5 { break }
+        list.push(ui.Rect.new(left, y + (nf.page.history.line_height(sp) - small) / 2.0, room * bar, small))
+        y += nf.page.history.line_height(sp)
     }
     let style = nf.page.history.card(t, h)
     style.pad = ui.Insets.zero()

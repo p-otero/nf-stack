@@ -7,8 +7,6 @@ priv const REGULAR: u8 = nf.page.metrics.REGULAR
 priv const MEDIUM: u8 = nf.page.metrics.MEDIUM
 priv const ADVANCE: f32 = 0.6
 priv const TAB: u64 = 4u64
-/// Read by the copy and by a screen reader, and seen through the painted pieces.
-priv const UNSEEN: f32 = 0.001
 /// Past this many characters a line is painted where it is in view, and copied up to here.
 priv const LONGEST: u64 = 2000u64
 priv const BAR: f32 = 3.0
@@ -448,13 +446,25 @@ priv fn run(
 
 /// The same line as text, for the pointer to select and for a copy.
 priv fn words(mut v: ui.View<nf.page.Msg>, text: str, parts: Vec<(u64, u64)>, p: Plan, t: nf.page.theme.Theme) {
-    let ink = ui.Color { r: t.ink.r, g: t.ink.g, b: t.ink.b, a: UNSEEN }
-    let style = v.style(nf.page.controls.ink_style(p.kind.size, MONO, ink))
+    let style = v.style(nf.page.controls.ink_style(p.kind.size, MONO, nf.page.controls.faint(t.ink)))
     for n in 0..parts.len() {
         let (start, end) = parts[n]
         if end == start { continue }
-        let stop = start_of_char(text, std.num.min(end, start + LONGEST))
-        v.text_box("code$n", text[start..stop], .Fixed((stop - start).to_f32() * p.ch + p.pad / 2.0), .Fixed(p.kind.line), style)
+        if end - start <= LONGEST {
+            v.text_box("code$n", text[start..end], .Fixed((end - start).to_f32() * p.ch + p.pad / 2.0), .Fixed(p.kind.line), style)
+            continue
+        }
+        v.row("code$n", ui.Box { w: .Hug, h: .Fixed(p.kind.line) }) { mut v => long(mut v, text[start..end], p, style) }
+    }
+}
+
+/// A very long line in pieces that follow each other, for no text takes all of it.
+priv fn long(mut v: ui.View<nf.page.Msg>, text: str, p: Plan, style: ui.StyleId) {
+    let start: u64 = 0u64
+    while start < text.len() {
+        let stop = if start + LONGEST >= text.len() { text.len() } else { start_of_char(text, start + LONGEST) }
+        v.text_box("from$start", text[start..stop], .Fixed((stop - start).to_f32() * p.ch), .Fixed(p.kind.line), style)
+        start = stop
     }
 }
 

@@ -1,0 +1,39 @@
+/// Letters typed in a list that opened over the page: they go to the option that begins with them.
+namespace nf.page.typing
+
+/// How long the letters add up.
+pub const PAUSE_MS: i64 = 750
+
+/// What has been typed with this event, or none if it types nothing.
+pub fn heard(typed: str, event: ui.InputEvent) -> Option<str> {
+    if event.mods.cmd || event.mods.ctrl || event.mods.opt { return .None }
+    let more = ""
+    match event.kind {
+        .Text { text } => more = "$text",
+        .Key { key, .. } => if key is .Char { ch } { more.push_char(std.text.Char(ch)) },
+        _ => {},
+    }
+    if more == "" { return .None }
+    if more == " " && typed == "" { return .None }
+    .Some("$typed$more")
+}
+
+/// The option after `at` that begins with `typed`. One letter again and again goes from one to the next.
+pub fn target(names: Vec<str>, at: u64, typed: str) -> Option<u64> {
+    let want = std.text.lower(typed)
+    let first = ""
+    let again = true
+    for letter in std.text.chars(want) {
+        let own = ""
+        own.push_char(letter)
+        if first == "" { first = own.clone() }
+        again = again && own == first
+    }
+    let start = if again { at + 1u64 } else { at }
+    let wanted = if again { first } else { want }
+    for i in 0..names.len() {
+        let next = (start + i) % names.len()
+        if std.text.lower(names[next]).starts_with(wanted) { return .Some(next) }
+    }
+    .None
+}

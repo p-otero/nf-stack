@@ -3,8 +3,10 @@ import { EV } from './abi.js'
 import { contrasted, onContrast } from './contrast.js'
 import { boardServer } from './server.js'
 import { address } from './address.js'
+import { onPaper } from './print.js'
 import { shapes } from './shapes.js'
 import { textLayer } from './text.js'
+import { touches } from './touch.js'
 import { localZone } from './zone.js'
 
 const RELAY = '\uE800'
@@ -96,7 +98,7 @@ export async function openWindow(bytes, width, height, reduced) {
   const { exports: blood, handle } = ui
   const surface = document.getElementById('surface')
   const pending = []
-  const dark = matchMedia('(prefers-color-scheme: dark)'), still = matchMedia('(prefers-reduced-motion: reduce)')
+  const dark = matchMedia('(prefers-color-scheme: dark)'), still = matchMedia('(prefers-reduced-motion: reduce)'), finger = matchMedia('(pointer: coarse)')
   const room = size => ({ ptr: blood.blood_alloc(size, 16) >>> 0, size })
   const server = boardServer()
   const pictures = new Map()
@@ -220,9 +222,15 @@ export async function openWindow(bytes, width, height, reduced) {
     blood.prefer_reduced(handle, still.matches)
     relay()
   })
+  finger.addEventListener('change', () => {
+    blood.touch_page(handle, finger.matches)
+    relay()
+  })
   onContrast(() => relay())
+  onPaper(() => relay())
   surface.addEventListener('pointermove', e => { if (e.isTrusted) pointer = e.pointerType === 'touch' ? [-16, -16] : [e.clientX, e.clientY] }, { capture: true })
   surface.addEventListener('pointerleave', () => { pointer = [-16, -16] })
+  touches(surface, words.controls)
   selectByPointer(surface, () => blood.owns_drag(handle) !== 0)
   document.addEventListener('visibilitychange', () => {
     blood.see_page(handle, !document.hidden)
@@ -239,6 +247,7 @@ export async function openWindow(bytes, width, height, reduced) {
     relay()
   })
   blood.system_dark(handle, dark.matches)
+  blood.touch_page(handle, finger.matches)
   withText(JSON.stringify(localZone()), (ptr, len) => blood.zone_page(handle, ptr, len))
   choose(kept())
   place.visit()

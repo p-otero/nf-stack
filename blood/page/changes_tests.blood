@@ -203,6 +203,17 @@ test "it reads again while the detail is open and stops when it closes" {
     assert b.s.git.task.task == ""
 }
 
+test "nobody asks while the page is out of view, and what it shows is read again when it comes back" {
+    let b = Slip.whole()
+    b.send(.Seen(false))
+    b.send(.Git(.Task(.Poll(1u64))))
+    b.serve()
+    assert b.asked.is_empty()
+    b.send(.Seen(true))
+    b.serve()
+    assert b.asked.len() == 3u64
+}
+
 test "a branch that cannot be read says why and can be read again" {
     let b = Slip.open(ROOM, 900.0, "null", ["/branch"], [])
     assert b.reads("Couldn't read git: git is locked")

@@ -166,6 +166,8 @@ priv fn verdict(mut out: nf.page.detail_sheet.Sheet, s: nf.page.State, task: str
     h
 }
 
+priv const COPY_MARK: f32 = 14.0
+
 priv fn commands(mut out: nf.page.detail_sheet.Sheet, s: nf.page.State, task: str, at: nf.page.detail_sheet.Slot, t: nf.page.theme.Theme, base: ui.Color) -> f32 {
     let sp = t.space
     let kind = nf.page.theme.META
@@ -187,7 +189,7 @@ priv fn commands(mut out: nf.page.detail_sheet.Sheet, s: nf.page.State, task: st
         out.add("command$i", at.x + at.w - side, at.y + y + (h - side) / 2.0, side, side, .Press(nf.page.detail_sheet.Press {
             name: "$word ${list[i]}", skin: nf.page.controls.Skin.outline(t, base, t.shape.control_at(side)), msg: .Piece(.Copy("${list[i]}"))
         }))
-        out.glyph("command$i-mark", at.x + at.w - side + (side - 16.0) / 2.0, at.y + y + (h - 16.0) / 2.0, if done { nf.page.icon.CHECK } else { nf.page.icon.COPY }, 16.0, t.ink)
+        out.glyph("command$i-mark", at.x + at.w - side + (side - COPY_MARK) / 2.0, at.y + y + (h - COPY_MARK) / 2.0, if done { nf.page.icon.CHECK } else { nf.page.icon.COPY }, COPY_MARK, if done { t.tint(.Success).solid } else { t.ink })
         y += h
     }
     y

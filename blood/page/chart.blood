@@ -105,7 +105,7 @@ pub fn surface(
         let clear = v.style(ui.Style { font: ui.Font.sized(NAMED, nf.page.metrics.REGULAR), color: .Some(ui.Color.clear()), skip_text_measure: true })
         v.text_box("hit", own.label, .Fill, .Fill, clear)
         v.describe(0u8, said)
-        v.on_input { move event => answer(own, f, event, hit) }
+        v.on_input { move event => in_place(t.place, event, answer(own, f, event, hit)) }
     }
 }
 
@@ -116,6 +116,16 @@ priv fn ring(mut v: ui.View<nf.page.Msg>, id: ui.Id, inset: f32, radius: f32) {
     v.row("frame", ui.Box { w: .Fill, h: .Fill, style: frame }) { mut v =>
         v.rect("ring", ui.Box { w: .Fill, h: .Fill, style: edge })
         v.decorative()
+    }
+}
+
+/// The page brings a chart that takes the keyboard into view, and gets the wheel that moved nothing in it.
+priv fn in_place(place: nf.page.place.Place, event: ui.InputEvent, move own: ui.Reply<nf.page.Msg>) -> ui.Reply<nf.page.Msg> {
+    match (move own, place.answer(event, false)) {
+        (.Send(msg), .Send(look)) => if event.kind is .Focus { .Send(.All([msg, look])) } else { .Send(msg) },
+        (.Send(msg), _) => .Send(msg),
+        (_, .Send(look)) => .Send(look),
+        _ => .Pass,
     }
 }
 

@@ -182,7 +182,7 @@ pub fn totals(mut v: ui.View<nf.page.Msg>, key: str, own: nf.view.PatchTotals, k
 /// Something on its way, with the words that say what.
 pub fn wait(mut v: ui.View<nf.page.Msg>, key: str, text: str, size: f32, t: nf.page.theme.Theme) {
     v.stack(key, ui.Box { w: .Fixed(size), h: .Fixed(size) }) { mut v =>
-        nf.page.controls.glyph(mut v, "mark", nf.page.icon.LOADER, size, t.ink)
+        nf.page.marks.spinner(mut v, "mark", size, t.ink, t.page, t)
         nf.page.controls.hidden(mut v, "said", text)
     }
 }

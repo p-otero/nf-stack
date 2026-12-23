@@ -84,13 +84,13 @@ test "corners and spacing are the stylesheet's, whichever are put together" {
                 for own in declared(css, density) { vars.push(own.clone()) }
                 if value != "" { for own in declared(css, "[data-radius=\"$value\"]") { vars.push(own.clone()) } }
                 let shape = Shape.of(corners, sp)
-                let ours: [(str, f32); 32] = [
+                let ours: [(str, f32); 33] = [
                     ("--radius", shape.card), ("--control-radius", shape.control), ("--choice-radius", shape.choice)
                     ("--surface-radius", shape.surface), ("--floating-radius", shape.floating), ("--gap-inline", sp.inline)
                     ("--gap-items", sp.items), ("--gap-group", sp.group), ("--gap-section", sp.section)
                     ("--control-height", sp.control), ("--control-height-sm", sp.control_small), ("--control-height-lg", sp.control_large)
                     ("--control-padding", sp.control_pad), ("--surface-padding", sp.surface_pad), ("--chip-padding-x", sp.chip_pad)
-                    ("--item-padding-x", sp.item_pad_x), ("--item-padding-y", sp.item_pad_y), ("--board-column-max-width", sp.column)
+                    ("--item-padding-x", sp.item_pad_x), ("--item-padding-y", sp.item_pad_y), ("--board-column-max-width", sp.column), ("--board-column-min-width", sp.column_least)
                     ("--sidebar-width", sp.sidebar), ("--floating-offset", sp.floating_offset), ("--type-caption-size", sp.caption.size)
                     ("--type-caption-leading", sp.caption.line), ("--type-body-size", sp.body.size), ("--type-body-leading", sp.body.line)
                     ("--type-title-sm-size", sp.title_small.size), ("--type-title-sm-leading", sp.title_small.line)

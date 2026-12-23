@@ -238,10 +238,10 @@ pub fn on(mut s: nf.page.State, move msg: Msg, mut cmds: ui.Cmds<nf.page.Msg>) {
 pub const PAGE: str = "inbox-waiting"
 pub const PAST: str = "inbox-history"
 
-/// Draws the screen in the `w` by `h` left by the shell.
-pub fn draw(mut v: ui.View<nf.page.Msg>, s: nf.page.State, board: nf.page.model.BoardData, t: nf.page.theme.Theme, w: f32, h: f32) {
-    v.stack("inbox", ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
-        if s.inbox.past { nf.page.inbox_history.draw(mut v, s, board, t, w, h) } else { nf.page.inbox_waiting.draw(mut v, s, board, t, w, h) }
+/// Draws the screen in the box `at` of the window.
+pub fn draw(mut v: ui.View<nf.page.Msg>, s: nf.page.State, board: nf.page.model.BoardData, t: nf.page.theme.Theme, at: ui.Rect) {
+    v.stack("inbox", ui.Box { w: .Fixed(at.w), h: .Fixed(at.h) }) { mut v =>
+        if s.inbox.past { nf.page.inbox_history.draw(mut v, s, board, t, at) } else { nf.page.inbox_waiting.draw(mut v, s, board, t, at) }
     }
 }
 

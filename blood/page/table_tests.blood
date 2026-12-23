@@ -144,10 +144,14 @@ test "the backlog keeps proposals and what is not ready, walks them and copies t
     assert d.name(copy) == "Copy nf task approve TDW-014"
 }
 
-test "an empty backlog and a table with no match say so" {
+test "an empty backlog and a view with no match say so" {
     let d = Desk.open(1440.0, 900.0)
     d.send(.Tasks(.Backlog))
     assert d.w.rect_of(view().child("backlog-empty")) is .Some(_)
+    d.send(.Query("zzz"))
+    assert d.w.rect_of(view().child("backlog-empty")) is .None
+    assert d.w.rect_of(view().child("empty")) is .Some(_)
+    d.send(.ClearFilters)
     d.send(.Tasks(.Table))
     d.send(.Query("zzz"))
     assert d.w.rect_of(view().child("empty")) is .Some(_)

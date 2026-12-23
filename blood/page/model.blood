@@ -372,16 +372,6 @@ priv fn mixed(text: str) -> u32 {
 /// The colour slot the React board gives a label or provider.
 pub fn colour_index(text: str, slots: u64) -> u64 { mixed(text).to_u64() % slots }
 
-pub fn waiting_questions(board: BoardData, prefix: Option<str>) -> u64 {
-    let count: u64 = 0u64
-    for question in board.inbox.questions {
-        if !(question.state is .Waiting) { continue }
-        if prefix is .Some(own) { if question.project != own { continue } }
-        count += 1u64
-    }
-    count
-}
-
 pub fn name_of(board: BoardData, prefix: Option<str>) -> Option<str> {
     let .Some(wanted) = prefix else { return .None }
     for project in board.projects { if project.prefix == wanted { return .Some("${project.name}") } }

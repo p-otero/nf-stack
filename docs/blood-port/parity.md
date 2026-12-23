@@ -15,7 +15,7 @@ con la versión TS. Las cifras son casillas marcadas / totales.
 | CLI `nf` | [parity/cli.md](parity/cli.md) | 0 / 424 |
 | T3, consumo, política, git y sistema | [parity/integrations.md](parity/integrations.md) | 0 / 504 |
 | Servidor del tablero | [parity/server.md](parity/server.md) | 0 / 528 |
-| UI del tablero | [parity/ui.md](parity/ui.md) | 0 / 358 |
+| UI del tablero | [parity/ui.md](parity/ui.md) | 266 / 358. Otras 58 no aplican |
 | Skills, npm y CI | esta página | 0 / 11 |
 
 Algunas reglas salen en más de una lista, así que los totales no se pueden sumar como trabajo distinto.
@@ -75,7 +75,7 @@ ejecutarlo aquí.
 | 3 | En el navegador, `pkg/ui` necesita JavaScript para arrancar y pinta en un lienzo. Los controles y los campos llevan HTML por encima, pero el resto del texto no es HTML | Seleccionar y copiar texto, buscar en la página, contraste alto e impresión | Usar `ui.web` y su JavaScript. Medir su tamaño y probar cada efecto | Leído |
 | 4 | `bsqlite` no admite subconsultas correlacionadas generales | Doce sentencias del store, solo en macOS y Linux | Reescribirlas como `JOIN` o bucle, con el mismo resultado | Leído |
 | 5 | No hay equivalente a `Intl` ni a `localeCompare` en lo revisado | Fechas, plurales y orden alfabético | En el navegador, `Intl` a través del cargador. En la CLI, reglas propias | Leído |
-| 6 | `pkg/syntax` no es lezer, y no tiene CSS, HTML ni Markdown | Colores del código en los diffs: TypeScript y JavaScript coinciden en el 97 % de los caracteres, JSON en todos. CSS, HTML y Markdown salen sin color | Aceptarlo por ahora. Escribir esos tres lectores o pedirlos a Blood, por decidir | Probado |
+| 6 | `pkg/syntax` no es lezer, y no tiene CSS, HTML ni Markdown | Colores del código en los diffs: TypeScript y JavaScript coinciden en el 97 % de los caracteres; JSON, en todos; CSS, HTML y Markdown, en casi todos | `nf.view` tiene sus propios lectores de CSS, HTML y Markdown | Resuelto |
 | 7 | `pkg/image` no aplica la rotación EXIF, y su JPEG no sale igual byte a byte que el de `sharp` | Miniaturas de las capturas | Leer la orientación aparte y aceptar igualdad visual, no de bytes | Leído |
 | 8 | TLS en alfa temprana y sin auditar, según Blood. Solo TLS 1.3, IPv4 y respuestas de hasta 8 MiB | Precios de OpenRouter, que se piden por HTTPS | Usarlo solo para ese catálogo público. Nunca con credenciales | Probado: verifica el certificado y lee los 394 modelos |
 | 9 | `pkg/yaml` descarta los comentarios y no da la posición de cada nodo (`pkg/yaml/parse/state.blood:135`) | `nf policy apply` conserva los de `policy.yaml` | `yaml_spans.blood` edita el texto por tramos. Un fichero que no se puede editar sin riesgo da `policy_not_editable` y no se toca | Probado |
@@ -93,7 +93,7 @@ ejecutarlo aquí.
 | 21 | `ui.web` pinta el texto en un lienzo | En el navegador no se puede seleccionar, copiar ni buscar texto, y un lector de pantalla solo ve botones y campos | Blood da a la página cada texto con su orden e identidad, y `blood/web/page/text.js` pone texto HTML transparente encima. En la ventana nativa sigue sin haber selección con el ratón: Ctrl+C copia el texto bajo el puntero y Ctrl+Mayús+C amplía | Resuelto en el navegador |
 | 22 | `ui.web` solo pinta rectángulos y texto: ni líneas, ni triángulos, ni imágenes | Gráficas, grafo de commits y capturas adjuntas en el navegador | `blood/web/page/shapes.js` pinta trazos, triángulos e imágenes. Las vistas usan `nf.page.drawing` | Resuelto |
 | 23 | El anfitrión de `ui.web` no pasa atajos con Ctrl, flechas, Inicio, Fin ni desplazamiento táctil | Teclado y móvil | `blood/web/window.js` los reenvía, y `build.mjs` corrige cuatro ficheros JavaScript de Blood. Se para con un error si cambian | Probado |
-| 24 | `ui.web` no atiende al alto contraste ni a la impresión | Accesibilidad e impresión en el navegador | Alto contraste y colores forzados, resueltos en `contrast.js`. La impresión sigue pendiente | Resuelto en parte |
+| 24 | `ui.web` no atiende al alto contraste ni a la impresión | Accesibilidad e impresión en el navegador | Alto contraste y colores forzados, en `contrast.js`. Al imprimir, `print.js` pinta el texto de los campos vacíos. La página no se parte | Resuelto en parte |
 | 25 | En Windows, `pkg/ui` no informa del tema claro u oscuro del sistema | «System» siempre sale claro en la ventana nativa | La ventana lee el registro de Windows por FFI dos veces por segundo | Resuelto |
 | 26 | `pkg/ui` solo carga fuentes nativas desde un fichero | El ejecutable necesita sus fuentes al lado, o escribirlas en una carpeta al arrancar | El ejecutable lleva las fuentes y las escribe en `%LOCALAPPDATA%\nf-stack\fonts` | Resuelto |
 | 27 | El efecto de cristal solo existe en macOS | La opción «Liquid» de Appearance no está | Quitarla en Windows y en el navegador | Leído |
@@ -103,15 +103,15 @@ ejecutarlo aquí.
 | 31 | Sin `Intl`, el front no sabe el idioma del navegador | Las fechas de los commits y el orden salen siempre con reglas inglesas. La TS usa ahí el idioma del navegador | Aceptarlo: el resto del tablero ya está en inglés | Probado |
 | 32 | Un código de salida mayor que 255 se recorta a un byte (`std.sys.Exit` es `u8`) | Solo el texto `t3 exited with N`, si T3 no explica el fallo | Aceptarlo | Probado |
 | 33 | La ventana de Windows dibuja hasta 4.096 cajas y 32.768 letras, y quita el resto sin avisar | Un tablero con unas 170 tarjetas las pasaba | Se dibuja solo lo visible. Una ventana de más de unos 14.000 px de alto avisa en Backlog de que no cabe todo | Resuelto |
-| 34 | `pkg/ui` no desplaza la vista hasta un control con el foco que queda fuera, ni deja mover un área desde el programa | Teclado: no se llegaba a las tarjetas de más abajo | `nf.page.place` mueve nuestras vistas. Falta usarlo en Inbox y Telemetry | Resuelto en Tasks y diálogos |
+| 34 | `pkg/ui` no desplaza la vista hasta un control con el foco que queda fuera, ni deja mover un área desde el programa | Teclado: no se llegaba a las tarjetas de más abajo | `nf.page.place` mueve nuestras vistas | Resuelto |
 | 35 | `pkg/ui` no tiene papeles de accesibilidad para tablas, filas, pestañas ni orden ([#352](https://github.com/anomalyco/blood/issues/352)) | Un lector de pantalla no anuncia la tabla como tabla | En el navegador, por ver con la capa de texto | Probado |
 | 36 | `pkg/ui` ignora el botón derecho en Windows | Menús del botón derecho en la ventana. En el navegador sale el del navegador | Por ver. Los enlaces, que tampoco abre, los abren nuestros dos anfitriones | Resuelto en parte |
 | 37 | La ventana nativa mezcla los colores translúcidos en luz lineal; el navegador, en sRGB | Fondos de diálogos, sombras y áreas de gráficas de distinta fuerza | El tema mezcla los colores antes. En el negro corrige la opacidad (`State.linear`). En oscuro el fondo de los diálogos queda algo distinto | Resuelto |
 | 38 | `pkg/image` rechaza un PNG con la suma de comprobación mal o con datos detrás del final | Miniaturas de capturas dañadas | Los datos de detrás se cortan antes. Un PNG dañado se ve sin miniatura | Resuelto en parte |
 | 39 | Pasar a Windows un `Option` de una estructura transparente manda un valor equivocado | Ninguno | Usar `u64` | Probado |
 | 40 | `pkg/ui` no tiene papeles de accesibilidad de opción, aviso, estado ni grupo | Un lector de pantalla no anuncia los errores ni las opciones de Inbox como tales | En el navegador, por ver con la capa de texto | Probado |
-| 41 | El foco que mueve el programa se pinta como si fuera del teclado | Una pestaña queda algo más clara después de pulsarla | Por ver en el repaso final | Probado |
-| 42 | `pkg/ui` no pinta bordes discontinuos ni el brillo superior de las tarjetas | Tarjetas de aviso con borde continuo | Aceptarlo, o dibujar el borde con `nf.page.drawing` | Probado |
+| 41 | El foco que mueve el programa se pinta como si fuera del teclado | El control con el teclado se pintaba como pulsado: una pestaña quedaba algo más clara | `nf.page.ring` le deja su color y le pone el anillo | Resuelto |
+| 42 | `pkg/ui` no pinta bordes discontinuos ni el brillo superior de las tarjetas | Tarjetas de aviso con borde continuo | Los bordes discontinuos se dibujan con `nf.page.drawing`. Falta el brillo superior de las tarjetas | Resuelto en parte |
 | 43 | Las sombras no tienen expansión: la de Eskais UI no se puede copiar tal cual | Sombras de tarjetas y diálogos | Dos sombras ajustadas a las de React (`Theme.raised` y `Theme.floating`): unos 10 grises de diferencia como mucho junto al borde | Resuelto |
 | 44 | `pkg/ui` no tiene cifras de ancho fijo ni separación entre letras | Columnas de números de Telemetry algo menos alineadas | Aceptarlo | Probado |
 | 45 | Los atajos de `v.key` valen para toda la ventana mientras el nodo exista | Uno puesto en un botón se come la tecla en todas partes | `v.on_key`, que es del nodo | Resuelto |
@@ -188,24 +188,21 @@ Hora local del 2026-12-23. La espera se cuenta aparte.
 
 ## Repaso final del front
 
-- La instantánea (`nf board`) enseña Git y las flechas de cambio de proyecto; React los oculta.
-- Con dedo, React da 44 px de alto mínimo a los controles y Blood no.
-- La cuenta de Inbox en la instantánea sale 2 y en React 3.
-- Pestaña con foco tras pulsarla y bordes discontinuos (huecos 41 y 42).
-- En la ventana, el foco del teclado en los botones no lleva el anillo de React.
-- `nf board` enseña Approve y Reject y no envían nada: comprobar qué hace React ahí.
-- Al imprimir falta el texto que aparece en los campos vacíos.
-- Git, estrecho: la vista completa apila los ficheros, y la cabecera acorta «not pushed».
-- Git: sin colores de sintaxis en Markdown, CSS y HTML; los menús no buscan al escribir; una línea copiada se corta a 2.000 caracteres.
-- Git sigue preguntando con la página oculta, y pierde el foco mientras carga la historia de otra rama.
+Hecho el 2026-12-23, comparando cada estado con React a 1440 y 390 px, en claro y en oscuro. Lo que falta está
+sin marcar en [parity/ui.md](parity/ui.md), con su razón. Aquí queda lo que se nota al usarlo:
+
+- Ctrl+F en el navegador llega a las tarjetas fuera de la vista en tableros de hasta 1.000 tareas. Con más, el
+  desplazamiento pierde fluidez: con 2.000, de 33 a 42 ms por paso. En tablas de más de 100 filas, en la historia
+  de Git y en los diffs solo encuentra lo dibujado.
+- Git, estrecho: la vista completa de un commit apila los ficheros sobre el diff. En React van al lado y dejan
+  unos 50 px para el código.
+- Al imprimir sale lo que hay en pantalla, sin partir la página: es un lienzo.
+- Con el teclado, cada tarjeta y cada fila es una parada del tabulador. En React, el tablero entero es una.
+  `pkg/ui` no saca un nodo de ese orden.
+- Diálogos, menús y secciones se abren sin animación, y el punto de «Running» no late.
+- Sin fondos translúcidos: `pkg/ui` no desenfoca fuera de macOS.
 - Git conserva el sitio al salir y volver, y Atrás y Adelante lo recorren. React no hace ninguna de las dos. Se queda así.
-- Los indicadores de carga no giran.
 - Location del detalle enseña todas las etapas. En React no sale por un fallo: `nf` no le pasa las etapas. Se queda así.
-- Las filas de la tabla de Telemetry se anuncian como botones y no hacen nada.
-- Inbox y Telemetry no llevan a la vista el control con el foco: falta usar `place.on_page`.
-- Ctrl+F en el navegador solo encuentra las tarjetas dibujadas. En React, todas.
-- El tablero no tiene barra de desplazamiento lateral debajo. En React sí.
-- En la tabla de Tasks, el icono de orden de las columnas de números va antes del título. En React, detrás.
 
 ## Mediciones frente a la 0.7.1
 
