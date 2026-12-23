@@ -1,0 +1,113 @@
+namespace nf.board
+
+bundle Machine = { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.SystemProcess }
+
+priv fn text_at(home: str, name: str) -> str needs { std.sys.Fs } { read_file(child_path(state_dir(home), name)) ?? "<missing>" }
+
+test "the state files keep the format a TypeScript server writes" {
+    provide { Machine } {
+        let dir = std.r#test.TempDir.with_prefix("nf-state-jardín-")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let home = dir.path()
+        prepare_state(home)?
+        assert recorded_port(home) == 4646
+        write_record(home, ServerRecord { port: 5151, pid: 42, version: "0.8.0" })?
+        assert text_at(home, "server.json") == r##"{"port":5151,"pid":42,"version":"0.8.0"}"##
+        write_private(home, PrivateRecord { host: "box.example.ts.net", port: 5151 })?
+        assert text_at(home, "private.json") == r##"{"host":"box.example.ts.net","port":5151}"##
+        write_published_port(home, 5151)?
+        assert text_at(home, "tailnet.json") == r##"{"port":5151}"##
+        write_private_retry(home, PrivateRetryRecord { port: 5151, reason: "slow" })?
+        assert text_at(home, "private-retry.json") == r##"{"port":5151,"reason":"slow"}"##
+        assert read_record(home) == .Some(ServerRecord { port: 5151, pid: 42, version: "0.8.0" })
+        assert read_private(home) == .Some(PrivateRecord { host: "box.example.ts.net", port: 5151 })
+        assert read_published_port(home) == .Some(5151)
+        assert read_private_retry(home) == .Some(PrivateRetryRecord { port: 5151, reason: "slow" })
+        assert recorded_port(home) == 5151
+        for _again in 0..2 {
+            clear_private(home)?
+            clear_published_port(home)?
+            clear_private_retry(home)?
+        }
+        assert read_private(home) is .None
+        assert read_published_port(home) is .None
+        assert read_private_retry(home) is .None
+    }
+}
+
+test "a record that is not one reads as none, and a half-written one still names this process" {
+    provide { Machine } {
+        let dir = std.r#test.TempDir.with_prefix("nf-state-")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let home = dir.path()
+        prepare_state(home)?
+        assert !names_this_process(home)
+        for text in ["", "{", r##"{"port":1,"pid":2}"##, r##"{"port":"1","pid":2,"version":"x"}"##, r##"{"port":1.5,"pid":2,"version":"x"}"##, "null"] {
+            write_file(state_file(home, .Server), text)?
+            assert read_record(home) is .None
+            assert names_this_process(home)
+        }
+        write_file(state_file(home, .Server), r##"{ "version": "x", "pid": 2, "port": 1, "later": true }"##)?
+        assert read_record(home) == .Some(ServerRecord { port: 1, pid: 2, version: "x" })
+        assert !names_this_process(home)
+        write_record(home, ServerRecord { port: 1, pid: own_pid(), version: "x" })?
+        assert names_this_process(home)
+    }
+}
+
+test "the start claim is retried two minutes after a launcher that never finished" {
+    provide { Machine } {
+        let dir = std.r#test.TempDir.with_prefix("nf-claim-jardín-ñ-")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let home = dir.path()
+        prepare_state(home)?
+        assert claim_start(home)? is .First
+        assert claim_start(home)? is .Busy
+        let old = std.time.Timestamp { ns: std.sys.Clock.wall().ns - 3 * 60_000_000_000 }
+        std.sys.Fs.set_times(state_file(home, .Starting), .At { value: old }, .At { value: old })?
+        assert claim_start(home)? is .Retry
+        assert claim_start(home)? is .Busy
+        end_start(home)?
+        assert !exists(state_file(home, .Starting))
+        end_start(home)?
+        assert claim_start(home)? is .First
+    }
+}
+
+test "stopping leaves a mark until the next start" {
+    provide { Machine } {
+        let dir = std.r#test.TempDir.with_prefix("nf-stopped-")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let home = dir.path()
+        prepare_state(home)?
+        assert !is_stopped(home)
+        set_stopped(home, true)?
+        assert is_stopped(home)
+        set_stopped(home, false)?
+        set_stopped(home, false)?
+        assert !is_stopped(home)
+    }
+}
+
+test "the log keeps whole lines of its newest half" {
+    provide { Machine } {
+        let dir = std.r#test.TempDir.with_prefix("nf-log-")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let home = dir.path()
+        log_line(home, "before the folder exists")
+        assert last_log_line(home) == ""
+        prepare_state(home)?
+        log_line(home, "one\n\n")
+        log_line(home, "two  ")
+        assert last_log_line(home).ends_with("Z two")
+        assert read_log(home).split("\n").len() == 3
+        let old = ""
+        for i in 0..3000 { old.push("line $i with some words to fill the log quickly\n") }
+        write_file(log_file(home), old)?
+        trim_log(home)
+        let kept = read_log(home)
+        assert kept.len() <= 64 * 1024 && kept.len() > 64 * 1024 - 100
+        assert kept.starts_with("line ")
+        assert kept.ends_with("line 2999 with some words to fill the log quickly\n")
+    }
+}
