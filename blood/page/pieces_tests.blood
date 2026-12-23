@@ -127,6 +127,6 @@ test "the look's choices are kept, and a next visit takes them back" {
     assert next.s.density is .Compact
     assert next.s.corners is .Medium
     assert next.s.take_asks().is_empty()
-    next.send(.Choose("nf-board.radius", "liquid"))
+    next.send(.Choose("nf-board.radius", "oval"))
     assert next.s.corners is .Medium
 }
