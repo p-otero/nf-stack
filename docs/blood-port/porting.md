@@ -81,6 +81,14 @@ Comprobado con `blood 0.0.19` en Windows:
 - Los nombres de primer nivel son comunes a todo el paquete, tests incluidos. Un método `priv` solo se ve en su fichero; una función `priv`, en todo el paquete.
 - `check` y `lint` a la vez en el mismo workspace se cancelan. Varios `test --dev` a la vez, no.
 - `**/` en un patrón no incluye los ficheros de la propia carpeta.
+- Los permisos de una dependencia de otra dependencia (`grants`) solo se aceptan en `workspace.blood`.
+- `Channel`, `Shared`, `Fd` y `Task` son lineales: pon su `defer` de cierre nada más crearlos. `Task.join` devuelve un `Result`.
+- Abre `SignalWatcher` en la misma tarea que lo espera.
+- Una capa no puede tomar prestado un `Mutex` local: tiene que ser suya, con `Shared`.
+- Una lista literal es un array fijo si no se anota `Vec<T>`.
+- `try` solo da un `Result` con un único tipo de fallo; con más, `catch`.
+- En un texto, `$` se escribe `$$`. `"${method}"` da `Get`: usa `http.method_name`.
+- En Windows, quita del entorno las entradas que empiezan por `=` antes de `Command.env`.
 - `blood test --dev` compila más rápido. Úsalo mientras trabajas, desde una ruta corta.
 
 ## Front
@@ -96,6 +104,12 @@ Comprobado con `blood 0.0.19` en Windows:
 - Cada nodo lleva una clave estable: el refresco cada 5 s no puede perder foco, scroll ni borradores.
 - Las listas largas van con `v.list`.
 - Todo control tiene nombre accesible y se maneja con el teclado.
+
+## Seguridad de la máquina
+
+- El tablero real usa el 4646, el puerto por defecto. Una prueba de `nf serve` lleva siempre `NF_HOME` temporal
+  **y** puerto explícito: sin puerto, las comprobaciones de salud llaman al tablero real.
+- Tailscale, siempre el falso de los tests.
 
 ## Comprobar
 

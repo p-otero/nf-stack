@@ -83,12 +83,16 @@ ejecutarlo aquí.
 | 15 | `std` no tiene el orden de `Intl.Collator` por idioma | En este PC Node ordena con `es-ES`, que coloca la `ñ` de otra forma | Orden raíz fijo, igual en todas las máquinas | Probado |
 | 16 | No se puede incluir un fichero dentro del programa | Fuentes, `model-traits.yaml` y skills | Guardarlos como constantes generadas en el código | Leído en Vein |
 | 17 | `ld_flags` no deja crear un `.exe` sin consola ([#353](https://github.com/anomalyco/blood/issues/353)) | La ventana de NF abriría una consola | Cambiar el tipo de programa después de compilar, como hace Vein | Leído en Vein |
+| 18 | `pkg/http` fija el máximo de cabeceras en 8 KiB y 32 líneas, sin ajuste | El servidor TS admite 16 KiB. Las cookies de `localhost` se comparten entre puertos: con muchas, el tablero respondería 431 | Por decidir: pedir el ajuste a Blood o cambiar el paquete | Probado |
+| 19 | `pkg/http` contesta en texto plano y sin las cabeceras del tablero a peticiones mal formadas | Rutas con `%2F` o `\\`, sin `Host` o con cuerpos troceados de más de 64 KiB. Se rechazan igual, con otro texto o código | Aceptar la diferencia | Probado |
+| 20 | Un fallo interno de Blood en un proceso sin consola no se escribe en ningún sitio | `serve.log` no guardaría la causa de una caída | Por buscar | Probado |
 
 Dos puntos no son huecos de Blood, pero cambian con un binario nativo:
 
 - **npm:** hoy el lanzador es JavaScript. Hay que ver si `bin` puede apuntar al ejecutable de cada plataforma.
 - **Convivencia:** el servidor TS y el de Blood comparten `server.json` y comparan versiones. Uno de Blood con
   versión igual o menor reutilizaría el antiguo en vez de sustituirlo ([parity/server.md](parity/server.md), 1.9).
+  La primera versión publicada en Blood tiene que llevar un número mayor que la última TS.
 
 ## Tiempos
 
@@ -107,7 +111,8 @@ Hora local del 2026-12-23. La espera se cuenta aparte.
 | 1d. Git, T3, política y sistema | 07:00 | | | Un subagente Opus |
 | 2a. Base de la CLI: argumentos, ayuda y textos | 07:05 | 07:43 | 38 min | Un subagente Opus. Los comandos que necesitan datos se conectan después |
 | 2b. Comandos con datos | | | | |
-| 3a. Servidor HTTP del tablero | 07:05 | | | Un subagente Opus |
+| 3a. Servidor HTTP del tablero | 07:06 | 07:59 | 53 min | Un subagente Opus. Los datos del tablero se conectan después |
+| 3a2. Lógica del front sin pantalla | 08:05 | | | Un subagente Opus |
 | 3b. Front: marco y Tasks | 07:00 | | | Un subagente Opus |
 | 3c. Datos del tablero y demás pantallas | | | | |
 | 4. Tests y mediciones | | | | |
