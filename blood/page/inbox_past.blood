@@ -1,0 +1,171 @@
+/// What is over in the Inbox: answers on their way or not delivered, questions closed before they
+/// were answered, and the history.
+namespace nf.page.inbox_past
+
+priv const TEXT: nf.page.theme.Type = nf.page.theme.TEXT
+priv const REGULAR: u8 = nf.page.metrics.REGULAR
+priv const AGAIN: str = "Notify again"
+
+priv fn tall(text: str, room: f32) -> f32 { nf.page.prose.height(text, TEXT, REGULAR, room) }
+
+priv fn prose(mut v: ui.View<nf.page.Msg>, key: str, text: str, ink: ui.Color, room: f32) { nf.page.prose.draw(mut v, key, text, TEXT, REGULAR, ink, room) }
+
+/// Answers sent together, and whether the coordinator heard of them.
+pub struct Sent {
+    message: str
+    title: str
+    delivery: nf.view.Delivery
+    retry: bool
+    busy: bool
+    error: Option<str>
+    answers: Vec<(str, Vec<str>)>
+    line: nf.page.inbox_parts.Flow
+    said: f32
+    room: f32
+    pub h: f32
+}
+
+pub fn sent(s: nf.page.State, group: nf.view.SentGroup, w: f32, sp: nf.page.theme.Space) -> Sent {
+    let busy = s.inbox.again.contains(group.message.id)
+    let own = nf.view.SentCard.of(group, busy)
+    let room = w - 2.0 * (sp.surface_pad + 1.0)
+    let lead = if own.delivery.is_waiting() { nf.page.inbox_parts.SPINNER_SMALL + sp.inline } else { 0.0 }
+    let text = own.delivery.text()
+    let said = nf.page.metrics.width(text, TEXT.size, REGULAR).min(room - lead)
+    let sizes: Vec<(f32, f32)> = [(lead + said, tall(text, said))]
+    let retry = own.may_retry && s.inbox.live
+    if retry { sizes.push((nf.page.inbox_parts.button_width(AGAIN, sp, true), sp.control_small)) }
+    let line = nf.page.inbox_parts.Flow.of(sizes, sp.items, sp.items, room)
+    let error = s.inbox.failure(group.message.id)
+    let answers: Vec<(str, Vec<str>)> = [("${question.title}", nf.view.answer_lines(question)) for question in group.questions]
+    let heights: Vec<f32> = [line.h, tall(error ?? "", room)]
+    for (title, lines) in answers { heights.push(answer_height(title, lines, room)) }
+    let h = 2.0 * (sp.surface_pad + 1.0) + tall(own.title, room) + sp.group + nf.page.inbox_parts.stacked(heights, sp.items)
+    Sent { message: "${group.message.id}", title: "${own.title}", delivery: own.delivery.clone(), retry, busy, error, answers, line, said, room, h }
+}
+
+priv fn answer_height(title: str, lines: Vec<str>, room: f32) -> f32 {
+    let h = tall(title, room)
+    for own in lines { h += tall(own, room) }
+    h
+}
+
+pub fn retry_id(section: ui.Id, message: str) -> ui.Id { section.child(message).child("content").child("delivery").child("again").child("line").child("button").child("hit") }
+
+/// The button of a message that did not arrive, when there is one.
+pub fn Sent.first(own: Sent, section: ui.Id) -> ui.Id { if own.retry { retry_id(section, own.message) } else { ui.Id.none() } }
+
+pub fn draw_sent(mut v: ui.View<nf.page.Msg>, own: Sent, g: nf.page.inbox_parts.Sight, t: nf.page.theme.Theme) {
+    let sp = t.space
+    let style = nf.page.inbox_parts.panel(mut v, own.h, false, t)
+    v.col(own.message, ui.Box { w: .Fixed(own.room + 2.0 * (sp.surface_pad + 1.0)), h: .Fixed(own.h), gap: sp.group, style }) { mut v =>
+        prose(mut v, "title", own.title, t.ink, own.room)
+        v.col("content", ui.Box { w: .Fixed(own.room), h: .Hug, gap: sp.items }) { mut v =>
+            delivery(mut v, own, g, t)
+            if own.error is .Some(text) { prose(mut v, "error", text, t.tint(.Destructive).solid, own.room) }
+            for i in 0..own.answers.len() { answer(mut v, own, i, t) }
+        }
+    }
+}
+
+priv fn delivery(mut v: ui.View<nf.page.Msg>, own: Sent, g: nf.page.inbox_parts.Sight, t: nf.page.theme.Theme) {
+    let ink = if own.delivery.is_waiting() { t.quiet } else if own.delivery.state == .Sent { t.ink } else { t.tint(.Warning).solid }
+    v.stack("delivery", ui.Box { w: .Fixed(own.room), h: .Fixed(own.line.h) }) { mut v =>
+        nf.page.inbox_parts.place(mut v, "state", own.line.spots[0]) { mut v => delivery_words(mut v, own, ink, t) }
+        if own.retry {
+            nf.page.inbox_parts.place(mut v, "again", own.line.spots[1]) { mut v =>
+                nf.page.inbox_parts.small_button(mut v, g, "button", AGAIN, AGAIN, true, own.busy, t.page, t, .Inbox(.Again("${own.message}")))
+            }
+        }
+    }
+}
+
+priv fn delivery_words(mut v: ui.View<nf.page.Msg>, own: Sent, ink: ui.Color, t: nf.page.theme.Theme) {
+    v.row("words", ui.Box { w: .Hug, h: .Hug, align: .Center }) { mut v =>
+        if own.delivery.is_waiting() {
+            nf.page.inbox_parts.spinner(mut v, "spinner", nf.page.inbox_parts.SPINNER_SMALL, t.page, ink)
+            nf.page.controls.gap_w(mut v, "gap", t.space.inline)
+        }
+        prose(mut v, "text", own.delivery.text(), ink, own.said)
+    }
+}
+
+priv fn answer(mut v: ui.View<nf.page.Msg>, own: Sent, at: u64, t: nf.page.theme.Theme) {
+    let (title, lines) = own.answers[at].clone()
+    v.col("answer$at", ui.Box { w: .Fixed(own.room), h: .Hug }) { mut v =>
+        prose(mut v, "title", title, t.quiet, own.room)
+        for i in 0..lines.len() { prose(mut v, "line$i", lines[i], t.ink, own.room) }
+    }
+}
+
+/// A question its coordinator closed while it was on screen.
+pub struct Closed {
+    id: str
+    title: str
+    view: nf.view.ClosedCard
+    room: f32
+    pub h: f32
+}
+
+pub fn closed(s: nf.page.State, question: nf.contracts.QuestionView, w: f32, sp: nf.page.theme.Space) -> Closed {
+    let view = nf.view.ClosedCard.of(question, s.inbox.drafts.get(question.id))
+    let room = w - 2.0 * (sp.surface_pad + 1.0)
+    let h = 2.0 * (sp.surface_pad + 1.0) + tall(question.title, room) + sp.group + nf.page.inbox_parts.stacked([tall(view.why, room), tall(view.unsent ?? "", room)], sp.inline)
+    Closed { id: "${question.id}", title: "${question.title}", view, room, h }
+}
+
+pub fn draw_closed(mut v: ui.View<nf.page.Msg>, own: Closed, t: nf.page.theme.Theme) {
+    let sp = t.space
+    let style = nf.page.inbox_parts.panel(mut v, own.h, false, t)
+    v.col(own.id, ui.Box { w: .Fixed(own.room + 2.0 * (sp.surface_pad + 1.0)), h: .Fixed(own.h), gap: sp.group, style }) { mut v =>
+        prose(mut v, "title", own.title, t.quiet, own.room)
+        v.col("content", ui.Box { w: .Fixed(own.room), h: .Hug, gap: sp.inline }) { mut v =>
+            prose(mut v, "why", own.view.why, t.quiet, own.room)
+            if own.view.unsent is .Some(text) { prose(mut v, "unsent", text, t.ink, own.room) }
+        }
+    }
+}
+
+/// A closed question of the history.
+pub struct Entry {
+    title: str
+    view: nf.view.HistoryEntry
+    foot: nf.page.inbox_parts.Flow
+    room: f32
+    pub h: f32
+}
+
+pub fn entry(question: nf.contracts.QuestionView, now: i64, w: f32, sp: nf.page.theme.Space) -> Entry {
+    let view = nf.view.HistoryEntry.of(question, now)
+    let room = w - 2.0 * (sp.surface_pad + 1.0)
+    let sizes: Vec<(f32, f32)> = []
+    if view.mark is .Some(text) { sizes.push((nf.page.marks.pill_width(text, false, sp), nf.page.marks.PILL)) }
+    sizes.push((nf.page.metrics.width(view.when, TEXT.size, REGULAR), TEXT.line))
+    let foot = nf.page.inbox_parts.Flow.of(sizes, sp.inline, sp.inline, room)
+    let h = 2.0 * (sp.surface_pad + 1.0) + tall(question.title, room) + sp.group + nf.page.inbox_parts.stacked([tall(view.answer, room), foot.h], sp.inline)
+    Entry { title: "${question.title}", view, foot, room, h }
+}
+
+/// Draws the entry as tall as its row.
+pub fn draw_entry(mut v: ui.View<nf.page.Msg>, key: str, own: Entry, h: f32, t: nf.page.theme.Theme) {
+    let sp = t.space
+    let style = nf.page.inbox_parts.panel(mut v, h, true, t)
+    v.col(key, ui.Box { w: .Fixed(own.room + 2.0 * (sp.surface_pad + 1.0)), h: .Fixed(h), gap: sp.group, style }) { mut v =>
+        prose(mut v, "title", own.title, t.ink, own.room)
+        v.col("content", ui.Box { w: .Fixed(own.room), h: .Hug, gap: sp.inline }) { mut v =>
+            if own.view.answer != "" { prose(mut v, "answer", own.view.answer, t.ink, own.room) }
+            foot(mut v, own, t)
+        }
+    }
+}
+
+priv fn foot(mut v: ui.View<nf.page.Msg>, own: Entry, t: nf.page.theme.Theme) {
+    let sp = t.space
+    let last = own.foot.spots.len() - 1u64
+    v.stack("foot", ui.Box { w: .Fixed(own.room), h: .Fixed(own.foot.h) }) { mut v =>
+        if own.view.mark is .Some(text) {
+            nf.page.inbox_parts.place(mut v, "mark", own.foot.spots[0]) { mut v => nf.page.marks.pill(mut v, "pill", nf.page.marks.pill_width(text, false, sp), text, t.tint(.Neutral), false, t, sp) }
+        }
+        nf.page.inbox_parts.place(mut v, "when", own.foot.spots[last]) { mut v => nf.page.controls.line(mut v, "text", own.view.when, TEXT.size, REGULAR, t.quiet, TEXT.line) }
+    }
+}

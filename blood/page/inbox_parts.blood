@@ -1,0 +1,221 @@
+/// What the Inbox draws with: buttons that keep themselves in sight, links, panels, and words that
+/// wrap around boxes. Everything is measured first, because the cards sit where the measures say.
+namespace nf.page.inbox_parts
+
+pub const TEXT: nf.page.theme.Type = nf.page.theme.TEXT
+pub const REGULAR: u8 = nf.page.metrics.REGULAR
+pub const MEDIUM: u8 = nf.page.metrics.MEDIUM
+pub const SEMIBOLD: u8 = nf.page.metrics.SEMIBOLD
+
+/// The scroll area of the page, how far it has moved and where it starts in the window.
+pub struct Sight {
+    pub area: nf.page.scroller.Area
+    pub from: nf.page.scroller.Offset
+    pub top: f32
+    /// How much of the end of the window the bar of answers covers.
+    pub under: f32 = 0.0
+}
+
+/// How much of the page a control keeps in sight around itself, so that the next stop of the Tab
+/// key is there to be reached: `pkg/ui` leaves out of it what the window does not show.
+priv const AROUND: f32 = 0.4
+
+/// The offset that shows `[top, bottom)` of the page with the room that the next stops need.
+pub fn Sight.reveal(g: Sight, top: f32, bottom: f32) -> nf.page.scroller.Offset {
+    let around = (g.area.h * AROUND).min((g.area.h - (bottom - top)) / 2.0).max(0.0)
+    g.area.reveal(g.from, top - around, bottom + around)
+}
+
+/// A press already sees its target: moving the page under the pointer would lose the press.
+pub fn Sight.heed(g: Sight, over: bool, event: ui.InputEvent) -> ui.Reply<nf.page.Msg> {
+    if event.kind is .Wheel { .. } { return nf.page.scroller.wheel(g.area, g.from, event) }
+    if !(event.kind is .Focus) || over { return .Pass }
+    let top = event.rect.y - g.top + g.from.y
+    let to = g.reveal(top, top + event.rect.h)
+    if to == g.from { return .Pass }
+    .Send(.Piece(.Scroll("${g.area.name}", to)))
+}
+
+/// What a button is, apart from its face.
+pub struct Press {
+    pub key: str
+    pub name: str
+    pub about: str = ""
+    pub flags: u8 = 0u8
+    pub w: f32
+    pub h: f32
+    pub skin: nf.page.controls.Skin
+    pub msg: nf.page.Msg
+}
+
+/// A button of the scrolled page. Its press target is `key/hit`.
+pub fn press(mut v: ui.View<nf.page.Msg>, g: Sight, p: Press, face: |mut ui.View<nf.page.Msg>| -> ()) {
+    let key = p.key.clone()
+    let over = v.hover_within(v.scope_id().child(key))
+    v.stack(key, ui.Box { w: .Fixed(p.w), h: .Fixed(p.h) }) { mut v =>
+        v.button_box("hit", p.name, .Fill, .Fill, v.style(p.skin.style()), p.msg.clone())
+        if p.flags != 0u8 || p.about != "" { v.describe(p.flags, p.about) }
+        v.on_input { move event => g.heed(over, event) }
+        v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+            v.decorative()
+            face(mut v)
+        }
+    }
+}
+
+pub fn button_width(text: str, sp: nf.page.theme.Space, edged: bool) -> f32 {
+    nf.page.controls.text_button_width(text, sp.control_pad + (if edged { 1.0 } else { 0.0 }))
+}
+
+/// A small button with words. While `busy` a spinner takes their place and the name says it waits.
+pub fn small_button(mut v: ui.View<nf.page.Msg>, g: Sight, key: str, name: str, text: str, edged: bool, busy: bool, base: ui.Color, t: nf.page.theme.Theme, move msg: nf.page.Msg) {
+    let sp = t.space
+    let round = t.shape.control_at(sp.control_small)
+    let skin = if edged { nf.page.controls.Skin.outline(t, base, round) } else { nf.page.controls.Skin.ghost(t, base, round) }
+    let w = button_width(text, sp, edged)
+    press(mut v, g, Press { key: "$key", name: "$name", about: if busy { "In progress" } else { "" }, w, h: sp.control_small, skin, msg: move msg }) { mut v =>
+        words_or_spinner(mut v, text, w, busy, base, t.ink)
+    }
+}
+
+pub fn words_or_spinner(mut v: ui.View<nf.page.Msg>, text: str, w: f32, busy: bool, base: ui.Color, ink: ui.Color) {
+    if busy {
+        nf.page.controls.gap_w(mut v, "lead", (w - SPINNER) / 2.0)
+        spinner(mut v, "spinner", SPINNER, base, ink)
+    } else {
+        nf.page.controls.gap_w(mut v, "lead", (w - nf.page.metrics.width(text, TEXT.size, MEDIUM)) / 2.0)
+        nf.page.controls.line(mut v, "text", text, TEXT.size, MEDIUM, ink, TEXT.line)
+    }
+}
+
+pub const SPINNER: f32 = 16.0
+pub const SPINNER_SMALL: f32 = 12.0
+
+/// An arc on a quiet ring, over `base`. `pkg/ui` has nothing that turns.
+pub fn spinner(mut v: ui.View<nf.page.Msg>, key: str, size: f32, base: ui.Color, ink: ui.Color) {
+    let round = size * 20.5 / 24.0
+    let quiet = nf.page.theme.over(base, ink, 0.25)
+    let style = v.style(ui.Style { border_w: size * 2.5 / 24.0, border: .Some(quiet), radius: nf.page.theme.circle(round) })
+    v.stack(key, ui.Box { w: .Fixed(size), h: .Fixed(size) }) { mut v =>
+        v.decorative()
+        v.row("place", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.rect("ring", ui.Box { w: .Fixed(round), h: .Fixed(round), style })
+        }
+        nf.page.controls.glyph(mut v, "arc", nf.page.icon.LOADER, size, ink)
+    }
+}
+
+pub fn link_width(text: str) -> f32 { nf.page.metrics.width(text, TEXT.size, MEDIUM) }
+
+/// Words that act, underlined while the pointer is on them.
+pub fn link(mut v: ui.View<nf.page.Msg>, g: Sight, key: str, name: str, text: str, room: f32, base: ui.Color, t: nf.page.theme.Theme, move msg: nf.page.Msg, flags: u8) {
+    let w = link_width(text).min(room)
+    let over = v.hover_within(v.scope_id().child(key))
+    let skin = nf.page.controls.Skin { fill: base, hover: base, radius: t.shape.choice_at(TEXT.line) }
+    press(mut v, g, Press { key: "$key", name: "$name", flags, w, h: TEXT.line, skin, msg: move msg }) { mut v => link_words(mut v, text, room, over, t) }
+}
+
+priv fn link_words(mut v: ui.View<nf.page.Msg>, text: str, room: f32, over: bool, t: nf.page.theme.Theme) {
+    v.stack("words", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        nf.page.controls.clipped(mut v, "text", text, TEXT.size, MEDIUM, t.link, TEXT.line, room)
+        if over {
+            v.col("under", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v =>
+                v.rect("line", ui.Box { w: .Fill, h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(t.link) }) })
+            }
+        }
+    }
+}
+
+/// Where a box goes among its neighbours.
+@derive(Copy, Eq, Show)
+pub struct Spot {
+    pub x: f32
+    pub y: f32
+}
+
+/// Boxes side by side that go on to the next line when they do not fit, centred on their line.
+@derive(Eq, Show)
+pub struct Flow {
+    pub spots: Vec<Spot>
+    pub h: f32
+}
+
+pub fn Flow.of(sizes: Vec<(f32, f32)>, across: f32, down: f32, room: f32) -> Flow {
+    let lines: Vec<u64> = []
+    let xs: Vec<f32> = []
+    let heights: Vec<f32> = []
+    let x: f32 = 0.0
+    for (w, h) in sizes {
+        if heights.is_empty() || (x > 0.0 && x + w > room + 0.01) {
+            heights.push(0.0)
+            x = 0.0
+        }
+        let line = heights.len() - 1u64
+        heights[line] = heights[line].max(h)
+        lines.push(line)
+        xs.push(x)
+        x += w + across
+    }
+    let tops = nf.page.scroller.Rows.of([h + down for h in heights]).tops
+    let spots: Vec<Spot> = []
+    for i in 0..sizes.len() {
+        let (_, h) = sizes[i]
+        spots.push(Spot { x: xs[i], y: tops[lines[i]] + (heights[lines[i]] - h) / 2.0 })
+    }
+    Flow { spots: move spots, h: (tops[tops.len() - 1u64] - down).max(0.0) }
+}
+
+/// Draws `body` at `spot` of the stack it is declared in, under `key/line`.
+pub fn place(mut v: ui.View<nf.page.Msg>, key: str, spot: Spot, body: |mut ui.View<nf.page.Msg>| -> ()) {
+    v.col(key, ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        nf.page.controls.gap_h(mut v, "y", spot.y)
+        v.row("line", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+            nf.page.controls.gap_w(mut v, "x", spot.x)
+            body(mut v)
+        }
+    }
+}
+
+/// The height of a run of blocks, one below the other; the empty ones take no gap.
+pub fn stacked(heights: Vec<f32>, gap: f32) -> f32 {
+    let total: f32 = 0.0
+    for h in heights { if h > 0.0 { total += h + (if total > 0.0 { gap } else { 0.0 }) } }
+    total
+}
+
+/// A card of the page: what still waits is raised, and what is over only has an edge.
+pub fn panel(mut v: ui.View<nf.page.Msg>, h: f32, raised: bool, t: nf.page.theme.Theme) -> ui.StyleId {
+    let round = t.shape.surface_at(h)
+    v.style(if raised {
+        ui.Style { bg: .Some(t.stat), border_w: 1.0, border: .Some(t.edge_on(t.stat)), radius: round, pad: ui.Insets.all(t.space.surface_pad + 1.0), shadow_blur: 28.0, shadow_dy: 12.0, shadow_alpha: 0.22 }
+    } else {
+        ui.Style { bg: .Some(t.page), border_w: 1.0, border: .Some(t.edge), radius: round, pad: ui.Insets.all(t.space.surface_pad + 1.0) }
+    })
+}
+
+/// `text` in at most `most` lines, the last one ending in an ellipsis when something is left.
+/// Assistive tools read all of it.
+pub fn clamped(mut v: ui.View<nf.page.Msg>, key: str, text: str, ink: ui.Color, room: f32, most: u64) {
+    let lines = nf.page.metrics.lines(text, TEXT.size, REGULAR, room)
+    if lines.len() <= most { nf.page.prose.draw(mut v, key, text, TEXT, REGULAR, ink, room); return }
+    v.stack(key, ui.Box { w: .Fixed(room), h: .Fixed(most.to_f32() * TEXT.line) }) { mut v =>
+        v.text_box("all", text, .Fill, .Fill, v.style(nf.page.controls.ink_style(1.0, REGULAR, ui.Color.clear())))
+        v.col("lines", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.decorative()
+            for i in 0..most {
+                let line = "${text[lines[i].from..lines[i].to]}"
+                nf.page.controls.line(mut v, "line$i", if i + 1u64 == most { cut(line, room) } else { line }, TEXT.size, REGULAR, ink, TEXT.line)
+            }
+        }
+    }
+}
+
+priv fn cut(line: str, room: f32) -> str {
+    let longer = "$line…"
+    if nf.page.metrics.width(longer, TEXT.size, REGULAR) <= room { longer } else { nf.page.metrics.fit(longer, TEXT.size, REGULAR, room) }
+}
+
+pub fn clamped_height(text: str, room: f32, most: u64) -> f32 {
+    if text == "" { return 0.0 }
+    std.num.min(nf.page.metrics.lines(text, TEXT.size, REGULAR, room).len(), most).to_f32() * TEXT.line
+}

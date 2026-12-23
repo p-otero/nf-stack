@@ -1,0 +1,331 @@
+/// What waits in the Inbox: one section for each coordinator, and the bar that sends the answers.
+namespace nf.page.inbox_waiting
+
+priv const TEXT: nf.page.theme.Type = nf.page.theme.TEXT
+priv const REGULAR: u8 = nf.page.metrics.REGULAR
+priv const MEDIUM: u8 = nf.page.metrics.MEDIUM
+priv const SEMIBOLD: u8 = nf.page.metrics.SEMIBOLD
+priv const META: nf.page.theme.Type = nf.page.theme.META
+/// The name of a coordinator, which is the same in both densities.
+priv const NAME: nf.page.theme.Type = nf.page.theme.Type { size: 16.0, line: 24.0 }
+priv const LOGO: f32 = 16.0
+priv const OPEN: str = "Open in T3"
+
+priv enum Card {
+    Sent(nf.page.inbox_past.Sent)
+    Closed(nf.page.inbox_past.Closed)
+    Waiting(nf.page.inbox_card.Card)
+}
+
+priv struct Section {
+    key: str
+    eyebrow: str
+    title: str
+    href: Option<str>
+    w: f32
+    head: f32
+    cards: Vec<Card>
+    /// Where each card starts, from the top of the section.
+    tops: Vec<f32>
+    h: f32
+}
+
+priv fn Card.h(c: Card) -> f32 {
+    match c { .Sent(own) => own.h, .Closed(own) => own.h, .Waiting(own) => own.h() }
+}
+
+priv fn Card.first(c: Card, section: ui.Id) -> ui.Id {
+    match c {
+        .Sent(own) => own.first(section),
+        .Closed(_) => ui.Id.none(),
+        .Waiting(own) => own.first(section.child(own.question.id)),
+    }
+}
+
+priv fn section(s: nf.page.State, group: nf.view.CoordinatorGroup, w: f32, sp: nf.page.theme.Space, kind: nf.page.theme.Type) -> Section {
+    let own = group.coordinator.clone()
+    let cards: Vec<Card> = []
+    for sent in group.sent { cards.push(.Sent(nf.page.inbox_past.sent(s, sent, w, sp))) }
+    for question in group.closed { cards.push(.Closed(nf.page.inbox_past.closed(s, question, w, sp))) }
+    for question in group.waiting { cards.push(.Waiting(nf.page.inbox_card.plan(s, question, own.title, w, sp, kind))) }
+    let head = (META.line + NAME.line).max(if own.href is .Some(_) { sp.control_small } else { 0.0 })
+    let tops: Vec<f32> = []
+    let h = head
+    for card in cards {
+        h += sp.items
+        tops.push(h)
+        h += card.h()
+    }
+    Section {
+        key: "${own.project} ${own.thread}", eyebrow: if s.project is .None { "Coordinator · ${own.project}" } else { "Coordinator" }
+        title: "${own.title}", href: own.href.clone(), w, head, cards: move cards, tops: move tops, h
+    }
+}
+
+/// The page measured. `spots` and `grid` are where the sections go and how high they are together.
+priv struct Plan {
+    top: nf.page.inbox_top.Top
+    sections: Vec<Section>
+    spots: Vec<nf.page.inbox_parts.Spot>
+    grid: f32
+    bar: Option<Bar>
+    room: f32
+    h: f32
+}
+
+priv struct Bar {
+    own: nf.view.ReadyBar
+    error: Option<str>
+    words: f32
+    line: nf.page.inbox_parts.Flow
+    w: f32
+    h: f32
+    /// Where the bar rests when everything fits, from the top of the page.
+    rest: f32
+}
+
+priv fn bar(s: nf.page.State, groups: Vec<nf.view.CoordinatorGroup>, room: f32, rest: f32, sp: nf.page.theme.Space) -> Option<Bar> {
+    if !s.inbox.live { return .None }
+    let error = s.inbox.own.error.clone()
+    let .Some(own) = nf.view.ReadyBar.of(groups, s.inbox.drafts, error) else { return .None }
+    let most = room - 2.0 * sp.floating_offset - 2.0 * (sp.inline + 1.0)
+    let widest = nf.page.metrics.width(own.title, TEXT.size, MEDIUM)
+        .max(nf.page.metrics.width(own.detail, TEXT.size, REGULAR)).max(nf.page.metrics.width(error ?? "", TEXT.size, REGULAR))
+    let words = widest.ceil().min(most)
+    let tall = TEXT.line + nf.page.prose.height(own.detail, TEXT, REGULAR, words) + nf.page.prose.height(error ?? "", TEXT, REGULAR, words)
+    let button = nf.page.controls.text_button_width(own.button, sp.control_pad)
+    let line = nf.page.inbox_parts.Flow.of([(words, tall), (button, sp.control)], sp.items, sp.items, most)
+    let inner = if line.spots[1].x > 0.0 { line.spots[1].x + button } else { words.max(button) }
+    .Some(Bar { own, error, words, w: inner + 2.0 * (sp.inline + 1.0), h: line.h + 2.0 * (sp.inline + 1.0), line, rest })
+}
+
+priv fn plan(s: nf.page.State, board: nf.page.model.BoardData, room: f32, two: bool, sp: nf.page.theme.Space, kind: nf.page.theme.Type) -> Plan {
+    let groups = nf.page.inbox.groups(s)
+    let across: u64 = if two { 2u64 } else { 1u64 }
+    let w = if two { (room - sp.group) / 2.0 } else { room }
+    let sections: Vec<Section> = [section(s, group, w, sp, kind) for group in groups]
+    let top = nf.page.inbox_top.plan(s, board, room, sp)
+    let spots: Vec<nf.page.inbox_parts.Spot> = []
+    let y: f32 = 0.0
+    let row: f32 = 0.0
+    for i in 0..sections.len() {
+        if i > 0u64 && i % across == 0u64 { y += row + sp.group; row = 0.0 }
+        spots.push(nf.page.inbox_parts.Spot { x: (i % across).to_f32() * (w + sp.group), y })
+        row = row.max(sections[i].h)
+    }
+    let grid = if sections.is_empty() { nothing_height(room, sp) } else { y + row }
+    let start = sp.surface_pad + top.h + sp.group
+    let own: Option<Bar> = if sections.is_empty() { .None } else { bar(s, groups, room, start + grid + sp.group, sp) }
+    let under = match own { .Some(one) => sp.group + one.h, .None => 0.0 }
+    Plan { top, sections: move sections, spots: move spots, grid, bar: own, room, h: start + grid + under + sp.surface_pad }
+}
+
+/// Where the sections hang from, in the screen whose node is `screen`.
+priv fn grid_id(screen: ui.Id) -> ui.Id { page_id(screen, nf.page.inbox.PAGE).child("grid") }
+
+/// Where the content of a scroll area of this screen hangs from.
+pub fn page_id(screen: ui.Id, area: str) -> ui.Id { screen.child(area).child("down").child("across").child("content").child("page") }
+
+pub fn section_id(screen: ui.Id, project: str, thread: str) -> ui.Id { place_id(grid_id(screen), "$project $thread") }
+
+priv fn place_id(grid: ui.Id, key: str) -> ui.Id { grid.child(key).child("line").child("section") }
+
+pub fn send_id(screen: ui.Id) -> ui.Id { screen.child("ready").child("line").child("bar").child("inside").child("send").child("line").child("button").child("hit") }
+
+/// What the page's first control is after its last one.
+priv fn around(wide: bool) -> ui.Id {
+    let shell = ui.key("nf").child("shell")
+    if wide { shell.child("sidebar").child("inside").child("brand").child("hit") } else { shell.child("column").child("bottom").child("items").child("Tasks").child("hit") }
+}
+
+/// Where the sections start in the page.
+priv fn start(p: Plan, sp: nf.page.theme.Space) -> f32 { sp.surface_pad + p.top.h + sp.group }
+
+/// What the bar covers, or will when there is an answer: at least its two lines.
+priv fn under(bar: Option<Bar>, sp: nf.page.theme.Space) -> f32 {
+    let h = match bar { .Some(own) => own.h, .None => 2.0 * (TEXT.line + sp.inline + 1.0) }
+    h + 2.0 * sp.floating_offset
+}
+
+/// What Tab does after the text area of card `at` of section `i`: it goes to the next card that has
+/// something to press, bringing it into view, then to the bar, and then out of the page.
+priv fn after(p: Plan, i: u64, at: u64, screen: ui.Id, g: nf.page.inbox_parts.Sight, wide: bool, sp: nf.page.theme.Space) -> nf.page.Msg {
+    let start = start(p, sp)
+    for next in i..p.sections.len() {
+        let own = p.sections[next]
+        let section = place_id(grid_id(screen), own.key)
+        let y = start + p.spots[next].y
+        if next > i && own.href is .Some(_) { return land(g, y, y + own.head, section.child("head").child("open").child("hit")) }
+        for card in (if next == i { at + 1u64 } else { 0u64 })..own.cards.len() {
+            let id = own.cards[card].first(section)
+            if !id.is_none() { return land(g, y + own.tops[card], y + own.tops[card] + own.cards[card].h().min(g.area.h), id) }
+        }
+    }
+    if p.bar is .Some(own) && own.own.can_send { return .Focus(send_id(screen)) }
+    .Focus(around(wide))
+}
+
+priv fn land(g: nf.page.inbox_parts.Sight, top: f32, bottom: f32, id: ui.Id) -> nf.page.Msg { .Piece(.Land("${g.area.name}", g.reveal(top, bottom), id)) }
+
+pub fn draw(mut v: ui.View<nf.page.Msg>, s: nf.page.State, board: nf.page.model.BoardData, t: nf.page.theme.Theme, w: f32, h: f32) {
+    let sp = t.space
+    let wide = v.width() >= nf.page.WIDE
+    let kind = nf.page.theme.entry(!wide)
+    let p = plan(s, board, w - 2.0 * sp.surface_pad, wide, sp, kind)
+    let area = nf.page.scroller.Area { name: "${nf.page.inbox.PAGE}", label: "Inbox", w, h, inner_w: w, inner_h: p.h.max(h) }
+    let g = nf.page.inbox_parts.Sight { area: area.clone(), from: area.at(s), top: nf.page.band(mut v, sp).top, under: under(p.bar, sp) }
+    let screen = v.scope_id()
+    nf.page.scroller.draw(mut v, s, area, t) { mut v => page(mut v, s, p, g, screen, wide, t, kind) }
+    if p.bar is .Some(own) { ready(mut v, s, own, g, h, t) }
+}
+
+priv fn page(mut v: ui.View<nf.page.Msg>, s: nf.page.State, p: Plan, g: nf.page.inbox_parts.Sight, screen: ui.Id, wide: bool, t: nf.page.theme.Theme, kind: nf.page.theme.Type) {
+    let sp = t.space
+    let there = nf.page.inbox_history.view_id(screen, true)
+    v.col("page", ui.Box { w: .Fill, h: .Fill, gap: sp.group, style: v.style(ui.Style { pad: ui.Insets.all(sp.surface_pad) }) }) { mut v =>
+        nf.page.inbox_top.draw(mut v, s, p.top, g, there, t)
+        if p.sections.is_empty() { nothing(mut v, p.room, t) } else {
+            v.stack("grid", ui.Box { w: .Fixed(p.room), h: .Fixed(p.grid) }) { mut v => grid(mut v, s, p, g, screen, wide, t, kind) }
+        }
+    }
+}
+
+priv fn grid(mut v: ui.View<nf.page.Msg>, s: nf.page.State, p: Plan, g: nf.page.inbox_parts.Sight, screen: ui.Id, wide: bool, t: nf.page.theme.Theme, kind: nf.page.theme.Type) {
+    for i in 0..p.sections.len() {
+        nf.page.inbox_parts.place(mut v, p.sections[i].key, p.spots[i]) { mut v => one(mut v, s, p, i, g, screen, wide, t, kind) }
+    }
+}
+
+priv fn one(mut v: ui.View<nf.page.Msg>, s: nf.page.State, p: Plan, i: u64, g: nf.page.inbox_parts.Sight, screen: ui.Id, wide: bool, t: nf.page.theme.Theme, kind: nf.page.theme.Type) {
+    let own = p.sections[i]
+    let sp = t.space
+    v.col("section", ui.Box { w: .Fixed(own.w), h: .Fixed(own.h), gap: t.space.items }) { mut v =>
+        v.describe(0u8, "Questions from ${own.title}")
+        head(mut v, own, g, t)
+        for at in 0..own.cards.len() {
+            match own.cards[at] {
+                .Sent(card) => nf.page.inbox_past.draw_sent(mut v, card, g, t),
+                .Closed(card) => nf.page.inbox_past.draw_closed(mut v, card, t),
+                .Waiting(card) => nf.page.inbox_card.draw(mut v, s, card, g, start(p, sp) + p.spots[i].y + own.tops[at], after(p, i, at, screen, g, wide, t.space), t, kind),
+            }
+        }
+    }
+}
+
+priv fn head(mut v: ui.View<nf.page.Msg>, own: Section, g: nf.page.inbox_parts.Sight, t: nf.page.theme.Theme) {
+    let sp = t.space
+    let button = LOGO + sp.inline + nf.page.inbox_parts.button_width(OPEN, sp, true)
+    let room = own.w - (if own.href is .Some(_) { button + sp.items } else { 0.0 })
+    v.row("head", ui.Box { w: .Fixed(own.w), h: .Fixed(own.head), align: .End, justify: .SpaceBetween }) { mut v =>
+        v.col("words", ui.Box { w: .Fixed(room), h: .Hug }) { mut v =>
+            nf.page.controls.line(mut v, "eyebrow", own.eyebrow, META.size, MEDIUM, t.quiet, META.line)
+            nf.page.controls.clipped(mut v, "title", own.title, NAME.size, SEMIBOLD, t.ink, NAME.line, room)
+        }
+        if own.href is .Some(href) { open(mut v, own, href, button, g, t) }
+    }
+}
+
+priv fn open(mut v: ui.View<nf.page.Msg>, own: Section, href: str, w: f32, g: nf.page.inbox_parts.Sight, t: nf.page.theme.Theme) {
+    let sp = t.space
+    let skin = nf.page.controls.Skin.outline(t, t.page, t.shape.control_at(sp.control_small))
+    let press = nf.page.inbox_parts.Press { key: "open", name: "Open ${own.title} in T3", w, h: sp.control_small, skin, msg: .Link("$href") }
+    nf.page.inbox_parts.press(mut v, g, press) { mut v =>
+        nf.page.controls.gap_w(mut v, "lead", sp.control_pad + 1.0)
+        logo(mut v, t)
+        nf.page.controls.gap_w(mut v, "gap", sp.inline)
+        nf.page.controls.line(mut v, "text", OPEN, TEXT.size, MEDIUM, t.ink, TEXT.line)
+    }
+}
+
+/// T3's mark is not in the icon font: its square, with its letters in the page's own type.
+priv fn logo(mut v: ui.View<nf.page.Msg>, t: nf.page.theme.Theme) {
+    let (square, letters) = if t.dark { (ui.Color.from_rgb(0xF5F5F5u32, 1.0), ui.Color.from_rgb(0x0F0F0Fu32, 1.0)) } else { (ui.Color.from_rgb(0u32, 1.0), ui.Color.from_rgb(0xFFFFFFu32, 1.0)) }
+    let style = v.style(ui.Style { bg: .Some(square), radius: LOGO * 10.0 / 128.0 })
+    v.row("logo", ui.Box { w: .Fixed(LOGO), h: .Fixed(LOGO), align: .Center, justify: .Center, style }) { mut v =>
+        nf.page.controls.line(mut v, "letters", "T3", LOGO * 0.6, SEMIBOLD, letters, LOGO)
+    }
+}
+
+priv const EMPTY_WORDS: f32 = 384.0
+
+priv fn nothing_height(room: f32, sp: nf.page.theme.Space) -> f32 {
+    let words = EMPTY_WORDS.min(room - 2.0 * (sp.surface_pad + 1.0))
+    2.0 * (sp.surface_pad + 1.0) + sp.title_small.line + sp.items + centred(words).len().to_f32() * TEXT.line
+}
+
+/// The words in lines of about the same width, as short as they can be without one line more.
+priv fn centred(room: f32) -> Vec<str> {
+    let lines = nf.page.metrics.wrap(nf.view.NOTHING_WAITING_TEXT, TEXT.size, REGULAR, room, 9u64)
+    let least = room
+    while least > room / 2.0 {
+        least -= 4.0
+        let next = nf.page.metrics.wrap(nf.view.NOTHING_WAITING_TEXT, TEXT.size, REGULAR, least, 9u64)
+        if next.len() > lines.len() { break }
+        lines = move next
+    }
+    move lines
+}
+
+priv fn nothing(mut v: ui.View<nf.page.Msg>, room: f32, t: nf.page.theme.Theme) {
+    let sp = t.space
+    let h = nothing_height(room, sp)
+    let style = nf.page.inbox_parts.panel(mut v, h, false, t)
+    let lines = centred(EMPTY_WORDS.min(room - 2.0 * (sp.surface_pad + 1.0)))
+    v.col("nothing", ui.Box { w: .Fixed(room), h: .Fixed(h), align: .Center, gap: sp.items, style }) { mut v =>
+        nf.page.controls.line(mut v, "title", nf.view.NOTHING_WAITING_TITLE, sp.title_small.size, SEMIBOLD, t.ink, sp.title_small.line)
+        v.col("words", ui.Box { w: .Hug, h: .Hug, align: .Center }) { mut v =>
+            for i in 0..lines.len() { nf.page.controls.line(mut v, "line$i", lines[i], TEXT.size, REGULAR, t.quiet, TEXT.line) }
+        }
+    }
+}
+
+/// The bar rests under the cards, and stays at the bottom of the window while they go on below it.
+priv fn ready(mut v: ui.View<nf.page.Msg>, s: nf.page.State, own: Bar, g: nf.page.inbox_parts.Sight, h: f32, t: nf.page.theme.Theme) {
+    let sp = t.space
+    let y = (own.rest - g.from.y).min(h - sp.floating_offset - own.h)
+    let spot = nf.page.inbox_parts.Spot { x: sp.surface_pad + sp.floating_offset, y }
+    let style = v.style(ui.Style {
+        bg: .Some(t.popover), border_w: 1.0, border: .Some(t.floating_edge()), radius: t.shape.floating_at(own.h), pad: ui.Insets.all(sp.inline + 1.0)
+        shadow_blur: 40.0, shadow_dy: 16.0, shadow_alpha: 0.24, blocks_input: true
+    })
+    nf.page.inbox_parts.place(mut v, "ready", spot) { mut v =>
+        panel(mut v, s, own, g, style, t)
+    }
+}
+
+priv fn panel(mut v: ui.View<nf.page.Msg>, s: nf.page.State, own: Bar, g: nf.page.inbox_parts.Sight, style: ui.StyleId, t: nf.page.theme.Theme) {
+    v.col("bar", ui.Box { w: .Fixed(own.w), h: .Fixed(own.h), style }) { mut v =>
+        v.describe(0u8, "Answers ready")
+        v.stack("inside", ui.Box { w: .Fill, h: .Fill }) { mut v => inside(mut v, s, own, g, t) }
+    }
+}
+
+priv fn inside(mut v: ui.View<nf.page.Msg>, s: nf.page.State, own: Bar, g: nf.page.inbox_parts.Sight, t: nf.page.theme.Theme) {
+    nf.page.inbox_parts.place(mut v, "words", own.line.spots[0]) { mut v => words(mut v, own, t) }
+    nf.page.inbox_parts.place(mut v, "send", own.line.spots[1]) { mut v => send(mut v, s, own, g, t) }
+}
+
+priv fn words(mut v: ui.View<nf.page.Msg>, own: Bar, t: nf.page.theme.Theme) {
+    v.col("lines", ui.Box { w: .Fixed(own.words), h: .Hug }) { mut v =>
+        nf.page.controls.line(mut v, "title", own.own.title, TEXT.size, MEDIUM, t.ink, TEXT.line)
+        if own.own.detail != "" { nf.page.prose.draw(mut v, "detail", own.own.detail, TEXT, REGULAR, t.quiet, own.words) }
+        if own.error is .Some(text) { nf.page.prose.draw(mut v, "error", text, TEXT, REGULAR, t.tint(.Destructive).solid, own.words) }
+    }
+}
+
+priv fn send(mut v: ui.View<nf.page.Msg>, s: nf.page.State, own: Bar, g: nf.page.inbox_parts.Sight, t: nf.page.theme.Theme) {
+    let sp = t.space
+    let w = nf.page.controls.text_button_width(own.own.button, sp.control_pad)
+    let round = t.shape.control_at(sp.control)
+    if !own.own.can_send {
+        let faded = nf.page.theme.over(t.popover, t.primary, 0.5)
+        v.row("button", ui.Box { w: .Fixed(w), h: .Fixed(sp.control), align: .Center, style: v.style(ui.Style { bg: .Some(faded), radius: round }) }) { mut v =>
+            v.describe(ui.DISABLED, own.own.button)
+            nf.page.inbox_parts.words_or_spinner(mut v, own.own.button, w, false, faded, t.primary_ink)
+        }
+        return
+    }
+    let busy = s.inbox.own.sending
+    let press = nf.page.inbox_parts.Press { key: "button", name: "${own.own.button}", about: if busy { "In progress" } else { "" }, w, h: sp.control, skin: nf.page.controls.Skin.primary(t, round), msg: .Inbox(.Send) }
+    nf.page.inbox_parts.press(mut v, g, press) { mut v => nf.page.inbox_parts.words_or_spinner(mut v, own.own.button, w, busy, t.primary, t.primary_ink) }
+}

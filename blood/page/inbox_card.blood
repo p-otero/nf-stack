@@ -1,0 +1,356 @@
+/// A waiting question, answered in place: its options, its text area, and what became of the answer.
+namespace nf.page.inbox_card
+
+priv const TEXT: nf.page.theme.Type = nf.page.theme.TEXT
+priv const REGULAR: u8 = nf.page.metrics.REGULAR
+priv const MEDIUM: u8 = nf.page.metrics.MEDIUM
+priv const PILL: f32 = nf.page.marks.PILL
+priv const RADIO: f32 = 16.0
+priv const RADIO_DOT: f32 = 8.0
+priv const CHECK: f32 = 12.0
+priv const CONTEXT_LINES: u64 = 3u64
+priv const WIDEST_CHIP: f32 = 192.0
+/// Half of the ink, for what a snapshot shows and does not let anyone touch.
+priv const DIM: f32 = 0.5
+priv const CLEAR: str = "Clear"
+priv const RECOMMENDED: str = "Recommended"
+
+/// A question with what the page knows of its answer.
+pub struct Card {
+    pub question: nf.contracts.QuestionView
+    pub coordinator: str
+    pub picked: Option<str>
+    pub open: bool
+    pub refusal: Option<str>
+    pub live: bool
+    view: nf.view.QuestionCard
+    plan: Plan
+}
+
+priv struct Choice {
+    head: nf.page.inbox_parts.Flow
+    label: f32
+    label_h: f32
+    h: f32
+}
+
+priv struct Plan {
+    room: f32
+    title: f32
+    meta: nf.page.inbox_parts.Flow
+    chips: nf.page.inbox_parts.Flow
+    chips_w: f32
+    context: f32
+    choices: Vec<Choice>
+    field: f32
+    refusal: f32
+    ready: nf.page.inbox_parts.Flow
+    pill: f32
+    h: f32
+}
+
+pub fn field_name(question: str) -> str { "$FIELD$question" }
+
+pub const FIELD: str = "inbox:"
+
+pub fn title_type(sp: nf.page.theme.Space) -> nf.page.theme.Type { nf.page.theme.Type { size: sp.title_small.size, line: sp.title_small.size } }
+
+pub fn Card.h(c: Card) -> f32 { c.plan.h }
+
+priv fn chip_width(id: str, sp: nf.page.theme.Space) -> f32 { nf.page.marks.pill_width(id, false, sp).min(WIDEST_CHIP) }
+
+priv fn words(text: str, face: u8) -> f32 { nf.page.metrics.width(text, TEXT.size, face) }
+
+priv fn choice(option: nf.contracts.QuestionOptionView, why: Option<str>, room: f32, sp: nf.page.theme.Space) -> Choice {
+    let label = words(option.label, MEDIUM).min(room)
+    let label_h = nf.page.prose.height(option.label, TEXT, MEDIUM, label)
+    let sizes: Vec<(f32, f32)> = [(label, label_h)]
+    if why is .Some(_) { sizes.push((nf.page.marks.pill_width(RECOMMENDED, false, sp), PILL)) }
+    let head = nf.page.inbox_parts.Flow.of(sizes, sp.inline, sp.inline, room)
+    let under = nf.page.inbox_parts.stacked([head.h, nf.page.prose.height(option.detail ?? "", TEXT, REGULAR, room), nf.page.prose.height(why ?? "", TEXT, REGULAR, room)], sp.inline)
+    Choice { head, label, label_h, h: under + 2.0 * (sp.item_pad_y + 1.0) }
+}
+
+/// Why the option is recommended; empty when it is and nobody said why.
+priv fn why(question: nf.contracts.QuestionView, view: nf.view.QuestionCard, option: str) -> Option<str> {
+    if question.recommended is .Some(own) && own == option { .Some("${view.why ?? ""}") } else { .None }
+}
+
+priv fn spec(c: Card, sp: nf.page.theme.Space, room: f32) -> nf.page.area.Spec {
+    nf.page.area.Spec {
+        name: field_name(c.question.id), after: ui.Id.none(), label: "${c.view.placeholder}", hint: "${c.view.placeholder}", w: room
+        least: if c.question.options.is_empty() { 80.0 } else { sp.control }
+    }
+}
+
+/// The card of `question`, `w` wide.
+pub fn plan(s: nf.page.State, question: nf.contracts.QuestionView, coordinator: str, w: f32, sp: nf.page.theme.Space, kind: nf.page.theme.Type) -> Card {
+    let draft = s.inbox.drafts.get(question.id)
+    let view = nf.view.QuestionCard.of(question, coordinator, draft, s.now_ms)
+    let room = w - 2.0 * (sp.surface_pad + 1.0)
+    let chip_sizes: Vec<(f32, f32)> = [(chip_width(id, sp), PILL) for id in view.blocks]
+    let chips = nf.page.inbox_parts.Flow.of(chip_sizes, sp.items, sp.items, room)
+    let chips_w = (chip_sizes.fold(0.0, |sum, one| sum + one.0 + sp.items) - sp.items).min(room).max(0.0)
+    let meta: Vec<(f32, f32)> = []
+    if !view.blocks.is_empty() {
+        meta.push((words("Blocks", REGULAR), TEXT.line))
+        meta.push((chips_w, chips.h))
+    }
+    meta.push((words(view.asked, REGULAR), TEXT.line))
+    let open = s.inbox.open.contains(question.id)
+    let context = nf.page.inbox_parts.clamped_height(question.context ?? "", room, if view.folds && !open { CONTEXT_LINES } else { ALL })
+        + (if view.folds { sp.inline + TEXT.line } else { 0.0 })
+    let inner = room - 2.0 * (sp.item_pad_x + 1.0) - RADIO - sp.items
+    let pill = (nf.page.marks.pill_width(view.ready ?? "", false, sp) + CHECK + sp.inline).min(room)
+    let card = Card {
+        question: question.clone(), coordinator: "$coordinator", picked: match draft { .Some(own) => own.option.clone(), .None => .None }
+        open, refusal: s.inbox.own.refusal(question.id), live: s.inbox.live, view: move view
+        plan: Plan {
+            room, title: nf.page.prose.height(question.title, title_type(sp), nf.page.metrics.SEMIBOLD, room)
+            meta: nf.page.inbox_parts.Flow.of(meta, sp.inline, sp.inline, room), chips, chips_w, context, choices: [], field: 0.0, refusal: 0.0
+            ready: nf.page.inbox_parts.Flow { spots: [], h: 0.0 }, pill, h: 0.0
+        }
+    }
+    for option in question.options { card.plan.choices.push(choice(option, why(question, card.view, option.id), inner, sp)) }
+    card.plan.field = nf.page.area.height(s, spec(card, sp, room), sp, kind)
+    card.plan.refusal = nf.page.prose.height(card.refusal ?? "", TEXT, REGULAR, room)
+    if card.view.ready is .Some(_) {
+        card.plan.ready = nf.page.inbox_parts.Flow.of([(pill, PILL), (nf.page.inbox_parts.button_width(CLEAR, sp, false), sp.control_small)], sp.items, sp.items, room)
+    }
+    let own = card.plan
+    let options = nf.page.inbox_parts.stacked([one.h for one in own.choices], sp.items)
+    card.plan.h = 2.0 * (sp.surface_pad + 1.0) + own.title + sp.group
+        + nf.page.inbox_parts.stacked([own.meta.h, own.context, options, own.field, own.refusal, own.ready.h], sp.items)
+    move card
+}
+
+priv const ALL: u64 = 100000u64
+
+/// Where the content of a card hangs from, for the ids below.
+priv fn content(card: ui.Id) -> ui.Id { card.child("content") }
+
+pub fn option_id(card: ui.Id, at: u64) -> ui.Id { nf.page.item_id(content(card).child("options"), at) }
+
+pub fn field_id(card: ui.Id, question: str) -> ui.Id { nf.page.area.field_id(content(card), field_name(question)) }
+
+pub fn more_id(card: ui.Id) -> ui.Id { content(card).child("context").child("more").child("hit") }
+
+pub fn clear_id(card: ui.Id) -> ui.Id { content(card).child("ready").child("clear").child("line").child("button").child("hit") }
+
+/// The first stop of the Tab key in the card whose node is `card`.
+pub fn Card.first(c: Card, card: ui.Id) -> ui.Id {
+    if c.view.folds { more_id(card) } else if c.live { c.answer(card) } else { ui.Id.none() }
+}
+
+/// Where the answer starts: the options, or the text area without them.
+priv fn Card.answer(c: Card, card: ui.Id) -> ui.Id {
+    if c.question.options.is_empty() { return field_id(card, c.question.id) }
+    for i in 0..c.question.options.len() { if c.picked is .Some(own) && own == c.question.options[i].id { return option_id(card, i) } }
+    option_id(card, 0u64)
+}
+
+/// Draws the card, `top` from the start of the page. `next` is what the Tab key does after the text area when nothing in the card follows it.
+pub fn draw(mut v: ui.View<nf.page.Msg>, s: nf.page.State, c: Card, g: nf.page.inbox_parts.Sight, top: f32, move next: nf.page.Msg, t: nf.page.theme.Theme, kind: nf.page.theme.Type) {
+    let sp = t.space
+    let p = c.plan
+    let style = nf.page.inbox_parts.panel(mut v, p.h, true, t)
+    v.col(c.question.id, ui.Box { w: .Fixed(p.room + 2.0 * (sp.surface_pad + 1.0)), h: .Fixed(p.h), gap: sp.group, style }) { mut v =>
+        let card = v.scope_id()
+        nf.page.prose.draw(mut v, "title", c.question.title, title_type(sp), nf.page.metrics.SEMIBOLD, t.ink, p.room)
+        v.col("content", ui.Box { w: .Fixed(p.room), h: .Hug, gap: sp.items }) { mut v =>
+            meta(mut v, c, t)
+            if c.question.context is .Some(text) { context(mut v, c, text, g, t) }
+            if !p.choices.is_empty() { options(mut v, c, card, g, top, t) }
+            field(mut v, s, c, card, g, top, move next, t, kind)
+            if c.refusal is .Some(text) { nf.page.prose.draw(mut v, "refusal", text, TEXT, REGULAR, t.tint(.Destructive).solid, p.room) }
+            if c.view.ready is .Some(text) { ready(mut v, c, text, card, g, t) }
+        }
+    }
+}
+
+priv fn meta(mut v: ui.View<nf.page.Msg>, c: Card, t: nf.page.theme.Theme) {
+    let p = c.plan
+    let sp = t.space
+    let asked = p.meta.spots.len() - 1u64
+    v.stack("meta", ui.Box { w: .Fixed(p.room), h: .Fixed(p.meta.h) }) { mut v =>
+        if asked > 0u64 {
+            nf.page.inbox_parts.place(mut v, "blocks", p.meta.spots[0]) { mut v => nf.page.controls.line(mut v, "text", "Blocks", TEXT.size, REGULAR, t.tint(.Warning).solid, TEXT.line) }
+            nf.page.inbox_parts.place(mut v, "tasks", p.meta.spots[1]) { mut v => chips(mut v, c, t, sp) }
+        }
+        nf.page.inbox_parts.place(mut v, "asked", p.meta.spots[asked]) { mut v => nf.page.controls.line(mut v, "text", c.view.asked, TEXT.size, REGULAR, t.quiet, TEXT.line) }
+    }
+}
+
+priv fn chips(mut v: ui.View<nf.page.Msg>, c: Card, t: nf.page.theme.Theme, sp: nf.page.theme.Space) {
+    let p = c.plan
+    v.stack("chips", ui.Box { w: .Fixed(p.chips_w), h: .Fixed(p.chips.h) }) { mut v =>
+        v.describe(0u8, "Blocks")
+        for i in 0..c.view.blocks.len() {
+            let w = chip_width(c.view.blocks[i], sp)
+            let text = nf.page.metrics.fit(c.view.blocks[i], nf.page.theme.SMALL.size, MEDIUM, w - 2.0 * sp.chip_pad - 2.0 + 0.5)
+            nf.page.inbox_parts.place(mut v, "chip$i", p.chips.spots[i]) { mut v => nf.page.marks.pill(mut v, "pill", w, text, t.tint(.Warning), false, t, sp) }
+        }
+    }
+}
+
+priv fn context(mut v: ui.View<nf.page.Msg>, c: Card, text: str, g: nf.page.inbox_parts.Sight, t: nf.page.theme.Theme) {
+    let p = c.plan
+    v.col("context", ui.Box { w: .Fixed(p.room), h: .Fixed(p.context), gap: t.space.inline }) { mut v =>
+        nf.page.inbox_parts.clamped(mut v, "text", text, t.ink, p.room, if c.view.folds && !c.open { CONTEXT_LINES } else { ALL })
+        if c.view.folds {
+            let word = if c.open { "Show less" } else { "Show all" }
+            nf.page.inbox_parts.link(mut v, g, "more", "$word: ${c.question.title}", word, p.room, t.stat, t, .Inbox(.Unfold("${c.question.id}")), if c.open { ui.EXPANDED } else { 0u8 })
+        }
+    }
+}
+
+/// Where the text area starts in the page, for a card that starts at `top`.
+priv fn field_top(c: Card, top: f32, sp: nf.page.theme.Space) -> f32 {
+    top + c.plan.h - sp.surface_pad - 1.0 - nf.page.inbox_parts.stacked([c.plan.field, c.plan.refusal, c.plan.ready.h], sp.items)
+}
+
+priv fn options(mut v: ui.View<nf.page.Msg>, c: Card, card: ui.Id, g: nf.page.inbox_parts.Sight, top: f32, t: nf.page.theme.Theme) {
+    let at = field_top(c, top, t.space)
+    let next = nf.page.Msg.Piece(.Land("${g.area.name}", g.reveal(at, at + c.plan.field), field_id(card, c.question.id)))
+    v.col("options", ui.Box { w: .Fixed(c.plan.room), h: .Hug, gap: t.space.items }) { mut v =>
+        v.describe(0u8, "Answer to ${c.question.title}")
+        let group = v.scope_id()
+        for i in 0..c.question.options.len() { option(mut v, c, i, group, g, next, t) }
+    }
+}
+
+priv fn Card.is_picked(c: Card, at: u64) -> bool { c.picked is .Some(own) && own == c.question.options[at].id }
+
+priv fn pick(c: Card, at: u64) -> nf.page.Msg { .Inbox(.Pick("${c.question.id}", "${c.question.options[at].id}")) }
+
+priv fn option(mut v: ui.View<nf.page.Msg>, c: Card, at: u64, group: ui.Id, g: nf.page.inbox_parts.Sight, leave: nf.page.Msg, t: nf.page.theme.Theme) {
+    let own = c.question.options[at].clone()
+    let h = c.plan.choices[at].h
+    let picked = c.is_picked(at)
+    let base = t.stat
+    let skin = nf.page.controls.Skin { fill: base, hover: base, edge: .Some(dimmed(if picked { t.primary } else { t.edge_on(base) }, c.live, t)), radius: t.shape.control_at(h) }
+    if !c.live {
+        v.stack("item$at", ui.Box { w: .Fill, h: .Fixed(h), style: v.style(skin.style()) }) { mut v =>
+            v.text_box("name", own.label, .Fill, .Fill, v.style(nf.page.controls.ink_style(1.0, REGULAR, ui.Color.clear())))
+            v.describe(ui.DISABLED | ui.SELECTABLE | (if picked { ui.SELECTED } else { 0u8 }), "")
+            face(mut v, c, at, t)
+        }
+        return
+    }
+    let last = c.question.options.len() - 1u64
+    let about: Vec<str> = []
+    if why(c.question, c.view, own.id) is .Some(_) { about.push("$RECOMMENDED") }
+    if own.detail is .Some(text) { about.push("$text") }
+    if why(c.question, c.view, own.id) is .Some(text) { if text != "" { about.push("$text") } }
+    v.stack("item$at", ui.Box { w: .Fill, h: .Fixed(h) }) { mut v =>
+        let over = v.hover_within(v.scope_id())
+        v.button_box("hit", own.label, .Fill, .Fill, v.style(skin.style()), pick(c, at))
+        v.describe(ui.SELECTABLE | (if picked { ui.SELECTED } else { 0u8 }), std.text.join(about, ". "))
+        let next = if at == last { 0u64 } else { at + 1u64 }
+        let before = if at == 0u64 { last } else { at - 1u64 }
+        for (key, to) in [(ui.KeyIn.Down, next), (ui.KeyIn.Right, next), (ui.KeyIn.Up, before), (ui.KeyIn.Left, before)] {
+            v.on_key(key, ui.Mods {}, .All([pick(c, to), .Focus(nf.page.item_id(group, to))]))
+        }
+        v.on_key(.Tab, ui.Mods {}, leave.clone())
+        v.on_input { move event => g.heed(over, event) }
+        face(mut v, c, at, t)
+    }
+}
+
+priv fn face(mut v: ui.View<nf.page.Msg>, c: Card, at: u64, t: nf.page.theme.Theme) {
+    let sp = t.space
+    let pad = v.style(ui.Style { pad: ui.Insets { left: sp.item_pad_x + 1.0, right: sp.item_pad_x + 1.0, top: sp.item_pad_y + 1.0, bottom: sp.item_pad_y + 1.0 } })
+    v.row("face", ui.Box { w: .Fill, h: .Fill, gap: sp.items, style: pad }) { mut v =>
+        v.decorative()
+        radio(mut v, c.is_picked(at), c.live, t)
+        said(mut v, c, at, t)
+    }
+}
+
+priv fn radio(mut v: ui.View<nf.page.Msg>, picked: bool, live: bool, t: nf.page.theme.Theme) {
+    v.col("radio", ui.Box { w: .Fixed(RADIO), h: .Fixed(RADIO + RADIO_LIFT) }) { mut v =>
+        nf.page.controls.gap_h(mut v, "lift", RADIO_LIFT)
+        let edge = dimmed(if picked { t.primary } else { t.input_strong }, live, t)
+        let style = v.style(ui.Style { bg: .Some(t.stat), border_w: 1.0, border: .Some(edge), radius: nf.page.theme.circle(RADIO) })
+        v.row("ring", ui.Box { w: .Fixed(RADIO), h: .Fixed(RADIO), align: .Center, justify: .Center, style }) { mut v =>
+            if picked { nf.page.controls.dot(mut v, "dot", RADIO_DOT, edge) }
+        }
+    }
+}
+
+priv const RADIO_LIFT: f32 = 2.0
+
+priv fn dimmed(ink: ui.Color, live: bool, t: nf.page.theme.Theme) -> ui.Color { if live { ink } else { nf.page.theme.over(t.stat, ink, DIM) } }
+
+priv fn said(mut v: ui.View<nf.page.Msg>, c: Card, at: u64, t: nf.page.theme.Theme) {
+    let sp = t.space
+    let own = c.question.options[at].clone()
+    let p = c.plan.choices[at]
+    let room = c.plan.room - 2.0 * (sp.item_pad_x + 1.0) - RADIO - sp.items
+    let quiet = dimmed(t.quiet, c.live, t)
+    let reason = why(c.question, c.view, own.id)
+    v.col("said", ui.Box { w: .Fixed(room), h: .Hug, gap: sp.inline }) { mut v =>
+        v.stack("head", ui.Box { w: .Fixed(room), h: .Fixed(p.head.h) }) { mut v =>
+            nf.page.inbox_parts.place(mut v, "label", p.head.spots[0]) { mut v => nf.page.prose.draw(mut v, "text", own.label, TEXT, MEDIUM, dimmed(t.ink, c.live, t), p.label) }
+            if reason is .Some(_) {
+                nf.page.inbox_parts.place(mut v, "mark", p.head.spots[1]) { mut v => recommended(mut v, c.live, t) }
+            }
+        }
+        if own.detail is .Some(text) { nf.page.prose.draw(mut v, "detail", text, TEXT, REGULAR, quiet, room) }
+        if reason is .Some(text) { if text != "" { nf.page.prose.draw(mut v, "why", text, TEXT, REGULAR, quiet, room) } }
+    }
+}
+
+priv fn recommended(mut v: ui.View<nf.page.Msg>, live: bool, t: nf.page.theme.Theme) {
+    let own = t.tint(.Info)
+    let tint = nf.page.theme.Tint { solid: own.solid, soft: dimmed(own.soft, live, t), ink: dimmed(own.ink, live, t), edge: dimmed(own.edge, live, t) }
+    nf.page.marks.pill(mut v, "pill", nf.page.marks.pill_width(RECOMMENDED, false, t.space), RECOMMENDED, tint, false, t, t.space)
+}
+
+priv fn field(mut v: ui.View<nf.page.Msg>, s: nf.page.State, c: Card, card: ui.Id, g: nf.page.inbox_parts.Sight, top: f32, move next: nf.page.Msg, t: nf.page.theme.Theme, kind: nf.page.theme.Type) {
+    let sp = t.space
+    let base = nf.page.theme.Theme { dialog: t.stat, ..t }
+    let own = spec(c, sp, c.plan.room)
+    if c.live {
+        let end = top + c.plan.h - sp.surface_pad - 1.0
+        let leave = if c.view.ready is .Some(_) { nf.page.Msg.Piece(.Land("${g.area.name}", g.reveal(end - c.plan.ready.h, end), clear_id(card))) } else { move next }
+        let within = nf.page.area.Within { area: g.area.clone(), from: g.from, top: field_top(c, top, sp), under: g.under }
+        nf.page.area.draw(mut v, s, nf.page.area.Spec { leave: .Some(move leave), within: .Some(within), ..own }, base, kind)
+        return
+    }
+    let text = s.pieces.written(own.name)
+    let style = v.style(ui.Style {
+        bg: .Some(t.field_on(t.stat)), border_w: 1.0, border: .Some(t.input_on(t.stat)), radius: t.shape.choice_at(c.plan.field)
+        pad: ui.Insets { left: sp.control_pad + 1.0, right: sp.control_pad + 1.0, top: sp.item_pad_y + 1.0, bottom: 0.0 }, clip_children: true
+    })
+    v.col(own.name, ui.Box { w: .Fixed(own.w), h: .Fixed(c.plan.field), style }) { mut v =>
+        v.describe(ui.READ_ONLY, own.label)
+        nf.page.prose.draw(mut v, "text", if text == "" { own.hint } else { text }, kind, REGULAR, if text == "" { t.quiet } else { t.ink }, own.w - 2.0 * sp.control_pad - 2.0)
+    }
+}
+
+priv fn ready(mut v: ui.View<nf.page.Msg>, c: Card, text: str, card: ui.Id, g: nf.page.inbox_parts.Sight, t: nf.page.theme.Theme) {
+    let p = c.plan
+    let msg = nf.page.Msg.Inbox(.Clear("${c.question.id}", c.answer(card)))
+    v.stack("ready", ui.Box { w: .Fixed(p.room), h: .Fixed(p.ready.h) }) { mut v =>
+        nf.page.inbox_parts.place(mut v, "mark", p.ready.spots[0]) { mut v => ready_pill(mut v, text, p.pill, t) }
+        if c.live {
+            nf.page.inbox_parts.place(mut v, "clear", p.ready.spots[1]) { mut v =>
+                nf.page.inbox_parts.small_button(mut v, g, "button", "Clear the answer to ${c.question.title}", CLEAR, false, false, t.stat, t, msg.clone())
+            }
+        }
+    }
+}
+
+priv fn ready_pill(mut v: ui.View<nf.page.Msg>, text: str, w: f32, t: nf.page.theme.Theme) {
+    let sp = t.space
+    let tint = t.tint(.Success)
+    let small = nf.page.theme.SMALL
+    let style = v.style(ui.Style { bg: .Some(tint.soft), border_w: 1.0, border: .Some(tint.edge), radius: t.shape.control_at(PILL) })
+    v.row("pill", ui.Box { w: .Fixed(w), h: .Fixed(PILL), align: .Center, style }) { mut v =>
+        nf.page.controls.gap_w(mut v, "lead", sp.chip_pad + 1.0)
+        nf.page.controls.glyph(mut v, "check", nf.page.icon.CHECK, CHECK, tint.ink)
+        nf.page.controls.gap_w(mut v, "gap", sp.inline)
+        nf.page.controls.clipped(mut v, "text", text, small.size, MEDIUM, tint.ink, small.line, w - 2.0 * sp.chip_pad - 2.0 - CHECK - sp.inline + 0.5)
+    }
+}
