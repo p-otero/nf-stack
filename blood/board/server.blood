@@ -209,7 +209,7 @@ pub fn serve_board(caller: Caller, request: ServeRequest) needs {
 }
 
 priv fn run_site(caller: Caller, site: Site, loaded: Option<str>, move listener: std.os.Fd) -> BackgroundEnd needs {
-    Announcer, BoardSource, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks
+    Announcer, BoardSource, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks
 } {
     let port = site.port.to_i64()
     let config = http.ServerConfig { port: site.port, drain_ms: DRAIN_MS, config: http.Config { max_body: MAX_WIRE_BODY_BYTES } }
@@ -251,8 +251,10 @@ priv fn run_site(caller: Caller, site: Site, loaded: Option<str>, move listener:
                 handle.shutdown()
             }
             provide { BoardExchange(site), http.Ticker.None, http.SseHub.None, http.PipeLane.None, http.WorkerLane.FromPool(pool) } {
-                let served: Result<(), std.sys.IoError> = try { server.run()?; .Ok(()) } catch { std.sys.IoError { kind, path } => .Err(std.sys.IoError { kind, path }), _ => .Ok(()) }
-                if served is .Err(e) { note("the server ended: $e") }
+                try { server.run()? } catch {
+                    std.sys.IoError { kind, path } => note("the server ended: ${std.sys.IoError { kind, path }}"),
+                    conflict => note("the server ended: $conflict"),
+                }
             }
             handle.shutdown()
             if std.tasks.Task.join(move guard) is .Ok(why) { end = why }

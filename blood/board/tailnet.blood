@@ -63,7 +63,7 @@ priv fn attempt_claim(home: str, cli: TailscaleCli, port: i64, background: bool)
     }
 }
 
-@derive(Eq, Show)
+@derive(Copy, Eq, Show)
 pub enum PrivateClaimWait { Published, Retrying, Settled, Pending }
 
 /// What the log says of the claim the board `pid` made on `port`, none while it says nothing.

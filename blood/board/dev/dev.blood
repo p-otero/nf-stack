@@ -88,12 +88,18 @@ priv fn run(caller: nf.board.Caller, words: Vec<str>) -> Option<nf.board.Printed
     let options = Options { words: words.clone() }
     let first = if words.len() > 1 { words[1].clone() } else { "" }
     if words.is_empty() || words[0] != "serve" {
-        nf.board.keep_board_on(caller)
-        return .None
+        if words.len() < 2 || words[0] != "task" || words[1] != "add" { return .None }
+        // Stands for a write of the coordinator, which leaves the board running.
+        if !read_text(nf.board.child_path(caller.home, "config.yaml")).contains("autoStart: later") { nf.board.keep_board_on(caller) }
+        let line = "BG-001  todo  ${options.value("--title") ?? ""}"
+        return .Some(nf.board.Printed { json: "{}", text: line })
     }
     if first == "status" { return .Some(nf.board.board_status(caller)) }
     if first == "stop" { return .Some(nf.board.stop_board(caller)?) }
     if options.value("--private") is .Some(text) {
+        if options.has("--port") || options.has("--background") {
+            fail nf.contracts.NfError { code: "usage", message: "--private takes no --port or --background: it follows the board's port" }
+        }
         let .Some(mode) = nf.board.read_private_mode(text) else { fail nf.contracts.NfError { code: "usage", message: nf.board.bad_private_mode(text) } }
         return .Some(nf.board.private_command(caller, mode)?)
     }

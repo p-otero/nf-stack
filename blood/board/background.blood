@@ -12,7 +12,7 @@ priv const UNINSTALLED_MS: i64 = 10 * 60_000
 /// The boot time worked out from the uptime is a little off the wall clock that stamped the record.
 priv const BOOT_MARGIN_MS: i64 = 2_000
 
-@derive(Eq, Show)
+@derive(Copy, Eq, Show)
 pub enum BackgroundEnd { Signal, Stopped, Replaced, Updated, Uninstalled }
 
 pub fn BackgroundEnd.text(end: BackgroundEnd) -> str {
@@ -335,7 +335,7 @@ pub fn board_status(caller: Caller) -> Printed needs { std.sys.Net, std.sys.Poll
     Printed { json: nf.contracts.encode(answer), text: std.text.join(lines, "\n") }
 }
 
-@derive(std.Json)
+@derive(Copy, std.Json)
 priv struct StoppedJson {
     stopped: bool,
     port: Option<i64>,

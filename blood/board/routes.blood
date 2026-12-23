@@ -199,7 +199,7 @@ priv fn action_failure(ask: Ask, e: SourceError) -> Reply {
 priv fn write_reply(ask: Ask, write: Write) -> Reply needs { BoardSource, Errands } fails { SourceError } {
     match write {
         .Decide { task, accept } => decide_reply(ask, task, accept)?,
-        .Answer => answers_reply(ask)?,
+        .Answer => answers_reply(ask),
         .RetryMessage { id } => try { message_retry_reply(ask, id)? } catch { e => action_failure(ask, e) },
         .RetryNotice { task, id } => notice_retry_reply(ask, task, id)?,
     }
@@ -358,7 +358,7 @@ priv fn sent_messages(messages: Vec<nf.contracts.CoordinatorMessage>) -> Vec<Mes
 
 /// Every answer is answered on its own: a refused one names why, and a send that recorded none of
 /// them is a 409.
-priv fn answers_reply(ask: Ask) -> Reply needs { BoardSource, Errands } fails { SourceError } {
+priv fn answers_reply(ask: Ask) -> Reply needs { BoardSource, Errands } {
     let body = decode_text<AnswersBody>(answers_shape(), body_text(ask)) ?? AnswersBody { answers: [] }
     if body.answers.is_empty() {
         return reply_error(ask, 400, r##"the body must be JSON like {"answers": [{"question": "...", "option": "o1"}]}"##)

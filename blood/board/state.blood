@@ -21,7 +21,7 @@ pub struct PrivateRecord {
 }
 
 /// The port nf added a Tailscale entry for and has not removed yet, whatever private access says.
-@derive(std.Json, Eq, Show)
+@derive(Copy, std.Json, Eq, Show)
 priv struct PublishedRecord {
     port: i64,
 }
@@ -37,6 +37,7 @@ pub struct PrivateRetryRecord {
 /// news: servers write `server.json`, the stop and start commands `stopped`, launchers `starting`.
 /// Except `private.json` (the private commands, a board that moves it), `tailnet.json` (whoever
 /// adds or removes nf's Tailscale entry) and `private-retry.json` (the board and the private commands).
+@derive(Copy)
 priv enum StateFile { Server, Stopped, Starting, Log, Private, Tailnet, PrivateRetry }
 
 pub fn child_path(dir: str, name: str) -> str { std.path.join_in(std.path.host_flavor(), dir, name) }
@@ -175,7 +176,7 @@ pub fn write_published_port(home: str, port: i64) needs { std.sys.Fs } fails { n
 
 pub fn clear_published_port(home: str) needs { std.sys.Fs } fails { nf.contracts.NfError } { remove_file(state_file(home, .Tailnet))? }
 
-@derive(Eq, Show)
+@derive(Copy, Eq, Show)
 pub enum StartClaim { First, Retry, Busy }
 
 priv fn create_empty(path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
