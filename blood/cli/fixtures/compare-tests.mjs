@@ -77,6 +77,7 @@ const run = (job, index) =>
         NF_CASES_JSON: job.name === "workflow-json" ? "1" : "",
         NF_MIRROR_EXE: exe,
         NF_MIRROR_LOG: log,
+        NF_COVER: process.env.NF_COVER ?? "",
         NF_MIRROR_SCRATCH: scratch,
         NODE_COMPILE_CACHE: join(work, "compiled"),
         NODE_NO_WARNINGS: "1",

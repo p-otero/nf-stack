@@ -9,6 +9,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 import { copyStore, launcherFor, linesOf, record, rowsOf } from "../../work/fixtures/mirror.mjs";
+import { coverWhole, covered, heard } from "../../work/fixtures/cover.mjs";
 import { main as tsMain } from "../../../packages/cli/src/main.ts";
 
 export * from "node:child_process";
@@ -143,6 +144,7 @@ const compare = ({ args, before, since, homes, ts, blood }) => {
   }
   const at = a.findIndex((line, index) => !alike(line, b[index]));
   const same = excused !== undefined || equal();
+  if (same) heard(args.join(" "), [ts.result.out, ts.result.err].map((text) => Buffer.from(text, "latin1").toString("utf8")).concat(ts.state, ts.sent), before);
   record({
     op: wordsOf(args), args, same, excused, code: blood.result.code, wrote: before.join("\n") !== blood.state.join("\n"), json: args.includes("--json"), said: blood.result.err.slice(0, 200),
     ...(same ? {} : { ts: a[at === -1 ? b.length : at] ?? "nothing", blood: b[at === -1 ? a.length : at] ?? "nothing" }),
@@ -224,7 +226,7 @@ export const main = async (args, io, env = process.env, cwd = process.cwd()) => 
     const result = { code: 0, out: "", err: "" };
     const before = process.cwd();
     process.chdir(cwd);
-    result.code = await tsMain([...args], { out: (text) => (result.out += latin1(text)), err: (text) => (result.err += latin1(text)), readStdin: async () => input }, own, cwd).finally(() => process.chdir(before));
+    result.code = await covered(() => tsMain([...args], { out: (text) => (result.out += latin1(text)), err: (text) => (result.err += latin1(text)), readStdin: async () => input }, own, cwd)).finally(() => process.chdir(before));
     return result;
   };
   const answer = await mirrored({
@@ -243,7 +245,10 @@ export const spawnSync = (command, words, options) => {
   const { cwd = process.cwd(), env = process.env, input } = options;
   const answer = mirrored({
     args, env, cwd,
-    runTs: (own) => started(command, words, { cwd, env: own, input }),
+    runTs: (own) => {
+      const [covering, values] = coverWhole(words, own);
+      return started(command, covering, { cwd, env: values, input });
+    },
     runBlood: (own) => started(EXE, args, { cwd, env: own, input }),
   });
   return { status: answer.code, stdout: utf8(answer.out), stderr: utf8(answer.err) };

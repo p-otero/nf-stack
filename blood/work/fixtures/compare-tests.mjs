@@ -68,6 +68,7 @@ const run = (job, index) =>
         NF_HOME: join(work, `home-${index}`),
         NF_MIRROR_PROBE: probe,
         NF_MIRROR_LOG: log,
+        NF_COVER: process.env.NF_COVER ?? "",
         NODE_COMPILE_CACHE: join(work, "compiled"),
         NODE_NO_WARNINGS: "1",
         NODE_OPTIONS: `--import=${pathToFileURL(join(here, "replay-hooks.mjs")).href}`,
