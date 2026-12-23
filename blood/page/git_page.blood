@@ -229,21 +229,6 @@ priv fn branches(s: nf.page.State, own: Sheet) -> Vec<nf.page.git_pickers.Picker
     [nf.page.git_pickers.branches(names, own.checkout.branch ?? "")]
 }
 
-priv fn scope_width(s: nf.page.State, own: Sheet, sp: nf.page.theme.Space) -> f32 {
-    let reads = s.git.reads
-    let list: Vec<nf.page.git_pickers.Picker> = []
-    let extra: f32 = 0.0
-    if own.wide {
-        list.push(nf.page.git_pickers.repositories(reads.repositories(own.place.repositories) ?? [], own.checkout.repo.id))
-        if reads.worktrees(own.place.worktrees) is .Some(trees) {
-            if trees.len() > 1u64 { if own.checkout.picked is .Some(picked) { list.push(nf.page.git_pickers.worktrees(trees, picked.path)) } }
-        }
-        if reads.pending(own.place.worktrees) { extra += SCOPE_BAR + sp.inline }
-    }
-    for one in branches(s, own) { list.push(one.clone()) }
-    nf.page.git_pickers.width(list, sp) + extra
-}
-
 /// The first line of the history: where it is, the button that reads all again and how many commits there are.
 priv fn head(mut v: ui.View<nf.page.Msg>, s: nf.page.State, own: Sheet, t: nf.page.theme.Theme, room: f32, beyond: f32) {
     let sp = t.space
@@ -252,13 +237,10 @@ priv fn head(mut v: ui.View<nf.page.Msg>, s: nf.page.State, own: Sheet, t: nf.pa
     let name = own.checkout.branch ?? ""
     let count = nf.view.commits_text(s.git.history.total)
     let waiting = s.git.history.unpushed()
-    let full = nf.view.unpushed_text(waiting)
+    let words = if waiting == 0 { "" } else { nf.view.unpushed_text(waiting) }
     let fixed = sp.control + 2.0 * sp.items + nf.page.metrics.width(count, small.size, REGULAR) + sp.item_pad_x + (if waiting > 0 { CLOUD + sp.inline + sp.items } else { 0.0 })
     let label = if switched || name == "" { 0.0 } else { nf.page.metrics.width(name, sp.dense().size, MEDIUM) + sp.inline }
-    let wanted = scope_width(s, own, sp) + label + (if own.wide || switched { 0.0 } else { sp.item_pad_x })
-    let short = waiting > 0 && wanted + fixed + nf.page.metrics.width(full, small.size, REGULAR) > room
-    let words = if waiting == 0 { "" } else if short { nf.view.format_count(waiting) } else { full }
-    let left = room - fixed - nf.page.metrics.width(words, small.size, REGULAR)
+    let left = (room - fixed - nf.page.metrics.width(words, small.size, REGULAR)).max(sp.control)
     v.row("scope", ui.Box { w: .Fixed(left), h: .Fixed(sp.control), gap: sp.inline, align: .Center }) { mut v =>
         if own.wide {
             pick(mut v, s, own, t, left - label.min(left / 3.0), beyond, t.card, switched)
@@ -276,7 +258,6 @@ priv fn head(mut v: ui.View<nf.page.Msg>, s: nf.page.State, own: Sheet, t: nf.pa
             v.row("unpushed", ui.Box { w: .Hug, h: .Fixed(small.line), gap: sp.inline, align: .Center }) { mut v =>
                 nf.page.controls.glyph(mut v, "icon", nf.page.icon.CLOUD_UPLOAD, CLOUD, t.quiet)
                 nf.page.controls.line(mut v, "text", words, small.size, REGULAR, t.quiet, small.line)
-                if short { v.describe(0u8, full) }
             }
         }
         nf.page.controls.line(mut v, "count", count, small.size, REGULAR, t.quiet, small.line)

@@ -1,7 +1,6 @@
 /// Tasks: the title, the filters, the summary and the columns of cards.
 namespace nf.page
 
-priv const NARROW_COLUMN: f32 = 220.8
 priv const FOLDED_TITLE: f32 = 14.0
 
 priv const LABEL: f32 = 20.0
@@ -274,7 +273,7 @@ priv fn stat(mut v: ui.View<Msg>, key: str, value: str, sentence: bool, w: f32, 
         if sentence {
             controls.line(mut v, "value", value, sp.title.size, metrics.SEMIBOLD, t.ink, sp.title.line)
         } else {
-            controls.line(mut v, "value", value, sp.display.size, metrics.DISPLAY, t.ink, sp.display.size)
+            controls.line(mut v, "value", value, sp.display.size, metrics.DISPLAY, if value == "—" { t.quiet } else { t.ink }, sp.display.size)
         }
     }
 }
@@ -282,9 +281,9 @@ priv fn stat(mut v: ui.View<Msg>, key: str, value: str, sentence: bool, w: f32, 
 priv fn summary(mut v: ui.View<Msg>, sum: model.Summary, t: theme.Theme, sp: theme.Space, room: f32) {
     let across = stats_across(room, sp)
     let w = (room - (across - 1u64).to_f32() * sp.section) / across.to_f32()
-    let rated = if sum.rated == 0u64 { "—" } else { "${sum.accepted} of ${sum.rated}" }
+    let rated = "${sum.accepted} of ${sum.rated}"
     let items: [(str, str, bool); 4] = [
-        ("Tasks", "${sum.total}", false), ("Accepted first pass", move rated, sum.rated > 0u64)
+        ("Tasks", "${sum.total}", false), ("Accepted first pass", move rated, true)
         ("Estimated cost", "${sum.cost}", false), ("Awaiting a decision", "${sum.deciding}", false)
     ]
     v.col("summary", ui.Box { w: .Fill, h: .Hug, gap: sp.section }) { mut v =>
@@ -611,13 +610,45 @@ priv struct Track {
 }
 
 /// What the bar under the columns takes when they do not fit.
-priv const BAR_ROOM: f32 = 12.0
+priv const BAR_ROOM: f32 = 8.0
 
-priv fn Track.tall(own: Track, room: f32) -> f32 { own.h + (if own.width > room { BAR_ROOM } else { 0.0 }) }
+priv fn Track.tall(own: Track) -> f32 { own.h + BAR_ROOM }
 
-priv fn track_of(s: State, board: model.BoardData, shown: Vec<u64>, sp: theme.Space, narrow: bool) -> Track {
-    let column = if narrow { NARROW_COLUMN } else { sp.column }
-    let lanes = lanes_of(s, board, model.columns(board, shown), sp, column)
+/// How wide a column would be with nothing cut or wrapped, inside the limits of the density.
+priv fn natural(s: State, board: model.BoardData, column: model.Column, sp: theme.Space) -> f32 {
+    let w = sp.column_least
+    for group in column.groups {
+        for at in group.tasks {
+            w = w.max(card.natural(s, board, at, sp) + 2.0 + 2.0 * sp.items)
+            if w >= sp.column { return sp.column }
+        }
+    }
+    w
+}
+
+/// How far past the edge a column still counts as in view.
+priv const NEARBY: f32 = 60.0
+
+/// The columns share the room between their limits; the ones out of view ask only for the least.
+priv fn column_width(s: State, board: model.BoardData, columns: Vec<model.Column>, sp: theme.Space, room: f32) -> f32 {
+    let gaps = (columns.len() - 1u64).to_f32() * sp.section
+    let (asked, folded, open, left): (f32, f32, f32, f32) = (0.0, 0.0, 0.0, 0.0)
+    for column in columns {
+        let own = if s.is_folded(column.id) { FOLDED_WIDTH } else if left < room + NEARBY { natural(s, board, column, sp) } else { sp.column_least }
+        left += own + sp.section
+        if s.is_folded(column.id) { folded += own } else {
+            asked += own
+            open += 1.0
+        }
+    }
+    if open == 0.0 { return sp.column }
+    (asked.max(room - gaps - folded) / open).max(sp.column_least).min(sp.column)
+}
+
+priv fn track_of(s: State, board: model.BoardData, shown: Vec<u64>, sp: theme.Space, room: f32) -> Track {
+    let columns = model.columns(board, shown)
+    let column = column_width(s, board, columns, sp, room)
+    let lanes = lanes_of(s, board, columns, sp, column)
     let h: f32 = 0.0
     for lane in lanes { h = h.max(lane.h) }
     let last = lanes.len() - 1u64
@@ -648,7 +679,7 @@ priv fn columns(mut v: ui.View<Msg>, s: State, board: model.BoardData, track: Tr
     let width = track.width
     let pan = s.pan().min((width - room).max(0.0))
     let clip = v.style(ui.Style { clip_children: true })
-    let h = track.tall(room)
+    let h = track.tall()
     v.stack("board", ui.Box { w: .Fixed(room), h: .Fixed(h), style: clip }) { mut v =>
         v.describe(0u8, "Board")
         v.row("track", ui.Box { w: .Fixed(if width > room { width - pan } else { room }), h: .Fixed(track.h), justify: if width > room { .End } else { .Start } }) { mut v =>
@@ -681,7 +712,8 @@ pub fn boxed(mut v: ui.View<Msg>, key: str, w: f32, h: f32, base: ui.Color, t: t
     }
 }
 
-priv fn nothing(mut v: ui.View<Msg>, t: theme.Theme, filtered: bool, room: f32) {
+priv fn nothing(mut v: ui.View<Msg>, page: theme.Theme, sp: theme.Space, filtered: bool, room: f32) {
+    let t = theme.Theme { space: sp, ..page }
     boxed(mut v, "empty", room, nothing_height(t.space, filtered), t.page, t) { mut v =>
         let words = if filtered { "No tasks match these filters." } else { "No tasks yet." }
         controls.line(mut v, "text", words, 14.0, metrics.REGULAR, t.quiet, 20.0)
@@ -732,19 +764,19 @@ pub fn tasks_page(mut v: ui.View<Msg>, s: State, board: model.BoardData, t: them
     let stages = model.stage_choices(board, project, s.filters)
     let start = above(s, board, stages, inset, sp, room)
     let filtered = s.filters.active()
-    let (under, h): (Under, f32) = if s.tasks_view is .Backlog {
+    let (under, h): (Under, f32) = if shown.is_empty() {
+        (.Nothing, nothing_height(sp, filtered))
+    } else if s.tasks_view is .Backlog {
         let own = tasks_backlog.ready(s, board, shown, sp, room)
         let h = own.h
         (.Backlog(move own), h)
-    } else if shown.is_empty() {
-        (.Nothing, nothing_height(sp, filtered))
     } else if s.tasks_view is .Table {
         let own = tasks_table.ready(s, board, shown, sp, at.x + inset, at.h - start - inset)
         let h = own.table.height(sp, room)
         (.Table(move own), h)
     } else {
-        let own = track_of(s, board, shown, sp, narrow)
-        let h = own.tall(room)
+        let own = track_of(s, board, shown, sp, room)
+        let h = own.tall()
         (.Board(move own), h)
     }
     let ends = place.Ends {
@@ -791,6 +823,6 @@ priv fn view(mut v: ui.View<Msg>, s: State, board: model.BoardData, under: Under
         .Board(own) => columns(mut v, s, board, own, t, sp, x, y, room, narrow),
         .Table(own) => tasks_table.draw(mut v, s, board, own, t, sp, room),
         .Backlog(own) => tasks_backlog.draw(mut v, s, board, own, t, sp, room, 0.0 - y - SPARE, v.height() - y + SPARE),
-        .Nothing => nothing(mut v, t, s.filters.active(), room),
+        .Nothing => nothing(mut v, t, sp, s.filters.active(), room),
     }
 }

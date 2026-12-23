@@ -139,6 +139,10 @@ priv fn step_message(word: str) -> Option<nf.page.Msg> {
     if after(word, "cards:") is .Some(by) {
         return .Some(.Piece(.Shift([nf.page.place.Shift { name: ui.key(nf.page.lane_name(id)), down: true, to: number(by, 0) } for id in nf.page.model.COLUMNS])))
     }
+    if after(word, "focus:") is .Some(column) {
+        let board = nf.page.tasks_id().child("board").child("track").child("columns")
+        return .Some(.Piece(.Jump([], board.child(column).child("inside").child("head").child("fold").child("hit"))))
+    }
     if after(word, "pan:") is .Some(by) { return .Some(.Pan(number(by, 0))) }
     if after(word, "git-pick:") is .Some(sha) { return .Some(.Git(.Pick("$sha", true))) }
     if after(word, "git-full:") is .Some(sha) { return .Some(.Git(.Full("$sha"))) }

@@ -231,6 +231,18 @@ pub fn away(mut v: ui.View<nf.page.Msg>, key: str, task: nf.contracts.TaskView, 
 /// How wide the title of a card `w` wide can be.
 priv fn title_room(w: f32, sp: nf.page.theme.Space) -> f32 { w - 2.0 * sp.item_pad_x - 2.0 - 14.0 - sp.inline }
 
+/// How wide the card of a task is with its title and its chips in one line each.
+pub fn natural(s: nf.page.State, board: nf.page.model.BoardData, at: u64, sp: nf.page.theme.Space) -> f32 {
+    let task = board.tasks[at]
+    let title = nf.page.metrics.width(task.title, 14.0, MEDIUM) + 14.0 + sp.inline
+    let chips: f32 = 0.0
+    for chip in chips_of(s, task, board.stages, sp, sp.column) {
+        let (w, _) = chip_size(chip, sp)
+        chips += w + sp.items
+    }
+    title.max(chips - sp.items) + 2.0 * sp.item_pad_x + 2.0
+}
+
 /// Measures the task at `at` for a card `w` wide.
 pub fn plan(s: nf.page.State, board: nf.page.model.BoardData, at: u64, w: f32, sp: nf.page.theme.Space) -> Plan {
     measured(s, board, board.tasks[at], at, w, sp)

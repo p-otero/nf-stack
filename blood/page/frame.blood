@@ -344,7 +344,8 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
 
 /// The ring of the control with the keyboard, which the host names once the page is drawn: `pkg/ui` gives one only to
 /// what asks for it, and no control of the page does. It gives one to every field, but the field of the palette, always
-/// with the keyboard, goes without.
+/// with the keyboard, goes without. `pkg/ui` also paints what has the keyboard as if it were pressed; here only the
+/// pointer does that.
 pub fn ring(mut v: ui.View<Msg>, focus: ui.Id) {
     if focus.is_none() { return }
     if focus == palette_field() {
@@ -358,5 +359,7 @@ pub fn ring(mut v: ui.View<Msg>, focus: ui.Id) {
     let i = node.to_u64()
     let own = v.decl.styles[v.decl.style[i].to_u64()]
     if !(v.decl.kind[i] is .Button) && own.hover_bg.is_none() { return }
-    if own.focus_for.is_none() { v.decl.style[i] = v.decl.intern_style(node, ui.Style { focus_for: focus, ..own }) }
+    let calm = if v.is_hovered(focus) { own.pressed_bg } else { own.bg }
+    let around = if own.focus_for.is_none() { focus } else { own.focus_for }
+    v.decl.style[i] = v.decl.intern_style(node, ui.Style { focus_for: around, pressed_bg: calm, ..own })
 }

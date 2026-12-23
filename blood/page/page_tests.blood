@@ -141,6 +141,17 @@ test "arrows walk the cards and Enter opens one" {
     assert d.s.take_effects() == [nf.page.Effect.OpenTask("TDW-001")]
 }
 
+test "the columns share the room, no narrower than their least and no wider than their most" {
+    for (w, query, column) in [(1440.0f32, "", 240.0f32), (1440.0, "TDW-010", 214.4), (390.0, "", 220.8), (1920.0, "", 352.0)] {
+        let d = Desk.open(w, 900.0)
+        let long = "A title that is much longer than what one line of a card can hold"
+        d.send(.Load(board_of([task("TDW-010", long, "todo", ""), task("TDW-006", long, "working", ""), task("TDW-005", long, "review", ""), task("TDW-007", long, "blocked", ""), task("TDW-001", long, "done", "")])))
+        d.send(.Query(query.clone()))
+        let .Some(todo) = d.w.rect_of(columns().child("todo")) else { assert false; return }
+        assert (todo.w - column).abs() < 0.1
+    }
+}
+
 test "an arrow past the edge of a narrow board brings its column into view" {
     let d = Desk.open(390.0, 844.0)
     d.send(.Focus(card("todo", "TDW-002")))
@@ -200,4 +211,7 @@ test "a button gets the ring of the keyboard, and only the one that has it" {
         if d.w.slab.v.decl.styles[d.w.slab.v.decl.style[i].to_u64()].focus_for == own { ringed.push(d.w.slab.v.decl.id[i]) }
     }
     assert ringed == [own]
+    let .Some(node) = d.w.slab.v.decl.find(own) else { assert false; return }
+    let style = d.w.slab.v.decl.styles[d.w.slab.v.decl.style[node.to_u64()].to_u64()]
+    assert style.pressed_bg == style.bg && style.pressed_bg != style.hover_bg
 }
