@@ -1,12 +1,13 @@
 /// What is copied for a point or a range, on a small page of code and prose.
 namespace nf.words.tests
 
+@derive(Copy)
 enum Msg { Nothing }
 
 struct Page { lines: Vec<(str, str)> }
 
 priv fn mono(mut v: ui.View<Msg>, key: str, text: str) {
-    let style = v.style(ui.Style { font: ui.Font.sized(12.0, nf.page.metrics.MONO), color: .Some(ui.Color.oklch(0.2, 0.0, 0.0)), skip_text_measure: true })
+    let style = v.style(ui.Style { font: ui.Font.sized(12.0, nf.page.metrics.MONO), color: .Some(ui.Color.srgb(20u8, 20u8, 20u8, 1.0)), skip_text_measure: true })
     v.text_box(key, text, .Fixed(nf.page.metrics.width(text, 12.0, nf.page.metrics.MONO)), .Fixed(20.0), style)
 }
 

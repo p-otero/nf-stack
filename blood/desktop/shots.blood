@@ -54,14 +54,16 @@ priv fn shot(line: str, board: str, fonts: str) -> bool needs { ui.WindowHost, s
     defer r.close()
     r.set_idle_wait_ms(0)
     for (face, file) in FONTS { r.font(face, "$fonts/$file") }
+    let f = Frame.open()
     let turns: u64 = 0u64
-    while turns < steps.len() + 3u64 {
+    while turns < steps.len() + 4u64 {
         let going = r.next(mut state,
             |s, mut sh| window(s.title(), w, h, s.dark(), mut sh),
-            |_id, s, mut v| nf.page.draw(s, mut v),
+            |_id, s, mut v| f.draw(s, mut v),
             nf.page.on)
         if !going { break }
         if turns < steps.len() { let _ = r.send(mut state, Win {}, steps[turns].clone(), nf.page.on) }
+        load_pictures(mut r, mut f, ".")
         turns += 1u64
     }
     let saved = false

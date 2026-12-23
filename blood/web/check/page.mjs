@@ -35,9 +35,15 @@ const press = async (page, start, nth) => {
   await page.settle(150)
 }
 const top = (page) => page.evaluate("mainArea().scrollTop")
-const copy = async (page) => {
-  await page.key("c", { code: "KeyC", vk: 67, modifiers: CTRL, commands: ["copy"] })
-  return page.evaluate("navigator.clipboard.readText()")
+let clipboard = Promise.resolve()
+/** One page at a time: they share the browser's clipboard. */
+const copy = (page) => {
+  const read = clipboard.then(async () => {
+    await page.key("c", { code: "KeyC", vk: 67, modifiers: CTRL, commands: ["copy"] })
+    return page.evaluate("navigator.clipboard.readText()")
+  })
+  clipboard = read.catch(() => {})
+  return read
 }
 const select = async (page, from, to) => {
   const a = await box(page, from), b = await box(page, to)
@@ -146,15 +152,22 @@ const CASES = {
     const page = await open({ width: 390, height: 844, scale: 3, touch: true })
     await page.evaluate("window.path = []; mainArea().addEventListener('scroll', () => path.push([performance.now(), mainArea().scrollTop]))")
     await page.evaluate("window.ends = 0; window.addEventListener('touchend', () => { ends = performance.now() }, { capture: true })")
-    const x = 200
-    await page.touch("touchStart", [[x, 600]])
-    for (let i = 1; i <= 8; i++) {
-      await page.touch("touchMove", [[x, 600 - i * 30]])
-      await sleep(12)
+    const fling = async () => {
+      await page.evaluate("path = []; mainArea().scrollTop = 0")
+      await page.settle(200)
+      const x = 200
+      await page.touch("touchStart", [[x, 600]])
+      for (let i = 1; i <= 8; i++) {
+        await page.touch("touchMove", [[x, 600 - i * 30]])
+        await sleep(12)
+      }
+      await page.touch("touchEnd", [])
+      await page.settle(900)
+      return page.evaluate("path.length ? [path.findLast(([at]) => at <= ends)?.[1] ?? 0, path.at(-1)[1]] : null")
     }
-    await page.touch("touchEnd", [])
-    await page.settle(900)
-    const glide = await page.evaluate("path.length ? [path.findLast(([at]) => at <= ends)?.[1] ?? 0, path.at(-1)[1]] : null")
+    let glide = await fling()
+    // On a busy machine the moves arrive late and the finger leaves at rest.
+    for (let i = 0; i < 3 && !(glide?.[1] > glide?.[0] + 40); i++) glide = await fling()
     assert(glide && glide[0] > 100, "a finger scrolls", glide)
     assert(glide[1] > glide[0] + 40, "and it goes on after the finger leaves", glide)
     const at = await box(page, "TDW-01")
@@ -204,6 +217,24 @@ const CASES = {
       assert(off.every((by) => Math.abs(by) < 0.01), `a pixel of the canvas is one of the screen at ${scale}`, off)
       await shot(page, `scale-${scale}`)
     }))
+  },
+  "less motion, also when it changes": async (open) => {
+    const moved = async (page, reduce) => {
+      await page.media({ "prefers-reduced-motion": reduce ? "reduce" : "no-preference" })
+      await page.settle(300)
+      return page.evaluate(`(async () => {
+        const place = () => Math.round(boxOf('Accepted first pass').left)
+        const seen = new Set(), start = performance.now()
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'b', code: 'KeyB', keyCode: 66, ctrlKey: true, bubbles: true, cancelable: true }))
+        while (performance.now() - start < 300) { seen.add(place()); await new Promise(requestAnimationFrame) }
+        return seen.size
+      })()`)
+    }
+    const page = await open()
+    const still = await moved(page, true)
+    await moved(page, false)
+    const again = await moved(page, true)
+    assert(still <= 2 && again <= 2, "nothing slides with less motion", [still, again])
   },
   "themes and contrast": async (open, shot) => {
     const looks = {

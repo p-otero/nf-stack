@@ -227,6 +227,8 @@ def build_text():
         fonts.append(font)
     code = instancer.instantiateVariableFont(TTFont(mono, recalcTimestamp=False), {"wght": 400})
     code.flavor = None
+    for table in code["cmap"].tables:
+        table.cmap[9] = table.cmap[32]
     code.save(FONTS / "geist-mono-400.ttf")
 
     chars = sorted(c for c in fonts[0].getBestCmap() if c >= 32 and not 0x300 <= c <= 0x36F)

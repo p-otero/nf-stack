@@ -1,0 +1,65 @@
+/// Copying in the window, where `pkg/ui` has no text selection outside a field: Ctrl+C copies the
+/// text or line of code under the pointer, Ctrl+Shift+C goes on from there to the pointer.
+namespace nf.desktop
+
+priv const HERE: str = "copy-here"
+priv const UP_TO: str = "copy-up-to"
+priv const SHOWN_NS: u64 = 700_000_000u64
+
+struct Copying {
+    text: nf.words.TextFrame
+    /// The words the last copy started at, by id, so a page that changed is read again.
+    start: Option<(u64, u64)> = .None
+    marks: Vec<ui.Rect> = []
+    until_ns: u64 = 0u64
+    /// A field has the keyboard and keeps its own Ctrl+C.
+    typing: bool = false
+}
+
+fn Copying.empty() -> Copying { Copying { text: nf.words.TextFrame.empty() } }
+
+fn Copying.keys(c: Copying, mut v: ui.View<nf.page.Msg>) {
+    if c.typing { return }
+    v.key(.Char { ch: 'c' }, ui.Mods { cmd: true }, .Link(HERE))
+    v.key(.Char { ch: 'c' }, ui.Mods { cmd: true, shift: true }, .Link(UP_TO))
+}
+
+/// Shows for a moment what was copied.
+fn Copying.draw(c: Copying, mut v: ui.View<nf.page.Msg>, dark: bool) {
+    if c.marks.len() == 0u64 { return }
+    let ink = nf.page.theme.Theme.of(dark).tint(.Info).solid
+    v.stack("copied", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: false }) }) { mut v =>
+        for i in 0u64..c.marks.len() {
+            let r = c.marks[i]
+            v.stack_ix(i, ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                v.col("down", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                    v.spacer("top", .Fixed(1.0), .Fixed(r.y))
+                    v.row("line", ui.Box { w: .Fill, h: .Fixed(r.h) }) { mut v =>
+                        v.spacer("left", .Fixed(r.x), .Fixed(1.0))
+                        v.stack("mark", ui.Box { w: .Fixed(r.w), h: .Fixed(r.h), style: v.style(ui.Style { bg: .Some(ink.with_alpha(0.3)), radius: 3.0 }) }) { mut _v => }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn Copying.find(c: Copying, id: u64) -> Option<u64> {
+    for i in 0u64..c.text.items.len() { if c.text.items[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// The text to copy for the pointer's place, and the marks that show it.
+fn Copying.take(mut c: Copying, scene: ui.Scene<nf.page.Msg>, info: ui.WindowInfo, on: bool) -> Option<str> {
+    c.text.gather(scene, info.w, info.h)
+    let bytes: [u8] = scene.slab.v.decl.bytes.view_of()
+    let .Some((first, last)) = c.text.under(bytes, scene.eph.pointer_x, scene.eph.pointer_y) else { return .None }
+    if on && c.start is .Some((from, to)) && c.find(from) is .Some(a) && c.find(to) is .Some(b) {
+        first = std.num.min<u64>(first, a)
+        last = std.num.max<u64>(last, b)
+    } else {
+        c.start = .Some((c.text.items[first].id, c.text.items[last].id))
+    }
+    c.marks = c.text.marks(first, last)
+    .Some(c.text.text(bytes, first, last))
+}

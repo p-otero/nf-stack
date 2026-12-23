@@ -126,8 +126,9 @@ export async function openWindow(bytes, width, height, reduced) {
   const carryOut = effect => {
     const at = effect.indexOf(' ')
     const name = at < 0 ? effect : effect.slice(0, at)
-    const value = at < 0 ? '' : effect.slice(at + 1)
+    const value = at < 0 ? '' : effect.slice(at + 1).replace(/\\(.)/g, (_, char) => char === 'n' ? '\n' : char)
     if (name === 'reload') load()
+    else if (name === 'link' && value.startsWith('copy:')) navigator.clipboard?.writeText(value.slice(5)).catch(() => {})
     else if (name === 'link' && /^https?:/.test(value)) window.open(value, '_blank', 'noopener,noreferrer')
     else surface.dispatchEvent(new CustomEvent('nf', { detail: { name, value } }))
   }

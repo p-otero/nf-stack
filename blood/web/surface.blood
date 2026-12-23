@@ -84,7 +84,7 @@ priv fn effect_line(effect: nf.page.Effect) -> str {
     match effect {
         .Reload => "reload",
         .OpenTask(id) => "task $id",
-        .OpenLink(href) => "link $href",
+        .OpenLink(href) => "link ${href.replace("\\", "\\\\").replace("\n", "\\n")}",
         .Approve(id) => "approve $id",
         .Reject(id) => "reject $id",
         .NotifyAgain(id) => "notify $id",

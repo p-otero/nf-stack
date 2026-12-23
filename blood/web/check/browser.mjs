@@ -88,8 +88,8 @@ export const launch = async (name = "chrome", flags = []) => {
     await call("Page.enable")
     await call("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: scale, mobile: touch })
     if (touch) await call("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 2 })
-    const features = Object.entries({ "prefers-color-scheme": "light", "prefers-reduced-motion": "reduce", ...media }).map(([key, value]) => ({ name: key, value }))
-    await call("Emulation.setEmulatedMedia", { features })
+    const dress = (extra) => call("Emulation.setEmulatedMedia", { features: Object.entries({ "prefers-color-scheme": "light", "prefers-reduced-motion": "reduce", ...media, ...extra }).map(([name, value]) => ({ name, value })) })
+    await dress({})
     if (before) await call("Page.addScriptToEvaluateOnNewDocument", { source: before })
     await call("Page.navigate", { url })
     const evaluate = async (expression) => {
@@ -98,6 +98,7 @@ export const launch = async (name = "chrome", flags = []) => {
       return result.value
     }
     const page = {
+      media: dress,
       errors, call, evaluate, context: browserContextId,
       settle: async (ms = 120) => {
         await evaluate("new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")

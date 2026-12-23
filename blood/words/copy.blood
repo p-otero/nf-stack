@@ -96,3 +96,20 @@ priv fn TextFrame.between(f: TextFrame, bytes: [u8], a: u64, b: u64) -> str {
     }
     if gap < 0.12 * it.size { "" } else { " " }
 }
+
+/// Where those texts are, inside the scroll areas that show them.
+pub fn TextFrame.marks(f: TextFrame, first: u64, last: u64) -> Vec<ui.Rect> {
+    let out: Vec<ui.Rect> = []
+    for i in first..last + 1u64 {
+        let it = f.items[i]
+        if !readable(it) || (it.flags & GUTTER) != 0u8 { continue }
+        let r = f.place(i)
+        let g = f.groups[it.group.to_u64()]
+        let x = r.x.max(g.x)
+        let y = r.y.max(g.y)
+        let w = (r.x + r.w).min(g.x + g.w) - x
+        let h = (r.y + r.h).min(g.y + g.h) - y
+        if w > 0.0 && h > 0.0 { out.push(ui.Rect.new(x, y, w, h)) }
+    }
+    out
+}

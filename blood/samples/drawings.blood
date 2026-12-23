@@ -38,7 +38,7 @@ priv fn graph(mut v: ui.View<nf.page.Msg>, t: nf.page.theme.Theme) {
                     for run in nf.view.lane_runs(row) {
                         let x = (run.lane.to_f32() + 0.5) * LANE
                         if run.from is .Line { continue }
-                        nf.page.drawing.line(mut c, nf.page.drawing.at(x, height_of(run.from)), nf.page.drawing.at(x, height_of(run.to)), nf.page.drawing.Pen { ink: t.chart(run.lane) })
+                        nf.page.drawing.line(mut c, nf.page.drawing.at(x, height_of(run.from)), nf.page.drawing.at(x, height_of(run.to)), nf.page.drawing.Pen { ink: t.chart(run.lane), width: 2.0 })
                     }
                     for bend in nf.view.lane_curves(row) {
                         nf.page.drawing.curve(mut c, nf.page.drawing.at(bend.from_x.to_f32(), bend.from_y.to_f32()), bend.first_y.to_f32(), bend.second_y.to_f32()
@@ -55,6 +55,7 @@ priv fn graph(mut v: ui.View<nf.page.Msg>, t: nf.page.theme.Theme) {
     }
 }
 
+priv const COPIED: str = "feat/berths\nC:\\new\\harbour"
 priv const WIDE: f32 = 400.0
 priv const HIGH: f32 = 180.0
 priv const DAYS: [f32; 14] = [22.0, 40.0, 35.0, 80.0, 64.0, 96.0, 90.0, 120.0, 84.0, 60.0, 110.0, 142.0, 128.0, 150.0]
@@ -119,6 +120,7 @@ priv fn charts(mut v: ui.View<nf.page.Msg>, t: nf.page.theme.Theme) {
             v.row("both", ui.Box { w: .Hug, h: .Hug, gap: 16.0, align: .Center }) { mut v =>
                 nf.page.drawing.picture(mut v, "screen", "pictures/screen.png", ui.Size { w: 288.0, h: 180.0 }, "The harbour map with nine berths", 12.0)
                 nf.page.drawing.picture(mut v, "logo", "pictures/logo.png", ui.Size { w: 64.0, h: 64.0 }, "Tidewater")
+                nf.page.controls.text_button(mut v, "copy", "Copy the branch and its folder", "Copy", 32.0, 12.0, t.ink, nf.page.controls.Skin.outline(t, t.page, 8.0), .Link("copy:$COPIED"))
             }
         }
     }
