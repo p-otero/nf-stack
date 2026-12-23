@@ -59,7 +59,7 @@ pub fn link_pill(
     mut v: ui.View<nf.page.Msg>, key: str, name: str, w: f32, text: str, tint: nf.page.theme.Tint, dotted: bool
     t: nf.page.theme.Theme, sp: nf.page.theme.Space, move msg: nf.page.Msg,
 ) {
-    let skin = nf.page.controls.Skin { fill: tint.soft, hover: tint.soft, edge: .Some(tint.edge), radius: t.shape.control_at(PILL) }
+    let skin = nf.page.controls.Skin { fill: tint.soft, hover: tint.soft, edge: .Some(tint.edge), radius: t.shape.control_at(PILL), place: t.place }
     nf.page.controls.pressable(mut v, key, name, w, PILL, skin, move msg, 0u8) { mut v => pill_face(mut v, text, tint, dotted, sp) }
 }
 

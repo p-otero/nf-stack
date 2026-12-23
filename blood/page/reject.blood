@@ -31,6 +31,7 @@ pub fn open(mut s: nf.page.State, id: str, opener: ui.Id, mut cmds: ui.Cmds<nf.p
     s.pieces.enter(DRAFT)
     show(mut s)
     cmds.focus(comment_id())
+    s.pieces.first = comment_id()
 }
 
 priv fn show(mut s: nf.page.State) {
@@ -73,6 +74,13 @@ pub fn dropped(mut s: nf.page.State) {
         if s.reject.desk.cancel().forget_comment { keep(mut s, task, "") }
     }
     s.reject.desk.close_refused()
+    settle(mut s)
+}
+
+/// The next dialog starts at its top and at its first control.
+pub fn settle(mut s: nf.page.State) {
+    s.pieces.first = ui.Id.none()
+    s.pieces.scroll(nf.page.dialog.NAME, nf.page.scroller.Offset {})
 }
 
 /// Closes the dialog that is over the detail. True when there was one.
@@ -106,6 +114,7 @@ pub fn answered(mut s: nf.page.State, task: str, status: i64, body: str, mut cmd
 pub fn refuse(mut s: nf.page.State, move refused: nf.view.RefusedDecision, mut cmds: ui.Cmds<nf.page.Msg>) {
     if refused.decision is .Accept { s.reject.opener = ui.Id.none() }
     if s.reject.desk.changed(move refused).read_board { s.effects.push(.Reload) }
+    settle(mut s)
     show(mut s)
     cmds.focus(nf.page.dialog.button_id(CLOSE))
 }
@@ -144,7 +153,7 @@ pub fn draw(mut v: ui.View<nf.page.Msg>, s: nf.page.State, t: nf.page.theme.Them
             nf.page.dialog.Button { text: "$SEND", look: .Destructive, msg: .SendBack, waits: s.reject.desk.sending }
         ]
     }
-    nf.page.dialog.draw(mut v, frame, t) { mut v => field(mut v, s, spec, wrong, t, kind, room) }
+    nf.page.dialog.draw_in(mut v, s, frame, t) { mut v, t => field(mut v, s, spec, wrong, t, kind, room) }
 }
 
 priv fn field(mut v: ui.View<nf.page.Msg>, s: nf.page.State, spec: nf.page.area.Spec, wrong: str, t: nf.page.theme.Theme, kind: nf.page.theme.Type, room: f32) {

@@ -82,7 +82,10 @@ fn content() -> ui.Id { ui.key("nf").child("shell").child("column").child("conte
 
 fn Desk.told(d: Desk, id: ui.Id) -> bool { d.w.a11y.curr.find(id) is .Some(_) }
 
-fn view() -> ui.Id { content().child("main").child("tasks") }
+fn view() -> ui.Id { nf.page.tasks_id() }
+
+/// The node that holds the board's columns.
+fn columns() -> ui.Id { view().child("board").child("track").child("columns") }
 
 fn table_row(id: str) -> ui.Id { nf.page.table.rows_id(view(), nf.page.tasks_table.NAME).child(id).child("hit") }
 
@@ -96,4 +99,11 @@ fn Desk.name(d: Desk, id: ui.Id) -> str {
     let own = d.w.a11y.curr.nodes[at]
     let from = own.label_at.to_u64()
     std.text.from_utf8_lossy(d.w.a11y.curr.bytes[from..from + own.label_len.to_u64()])
+}
+
+/// Whether the whole of a control is in the part of the window the page has.
+fn Desk.in_sight(d: Desk, id: ui.Id) -> bool {
+    let .Some(r) = d.w.rect_of(id) else { return false }
+    let .Some(page) = d.w.rect_of(content().child("main")) else { return false }
+    r.x >= page.x - 0.5 && r.y >= page.y - 0.5 && r.x + r.w <= page.x + page.w + 0.5 && r.y + r.h <= page.y + page.h + 0.5
 }

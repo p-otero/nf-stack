@@ -16,11 +16,43 @@ pub fn floating(mut v: ui.View<Msg>, key: str, t: theme.Theme, w: f32, h: f32, p
     v.col(key, ui.Box { w: .Fixed(w), h: .Fixed(h), gap, style }) { mut v => body(mut v) }
 }
 
-/// Covers the page behind an overlay and closes it when pressed.
-priv fn backdrop(mut v: ui.View<Msg>, fill: ui.Color) {
+/// Covers the page behind an overlay and closes it when pressed. The Tab key finds it before the
+/// overlay's first control and after its last, and it leads to the other end.
+priv fn backdrop(mut v: ui.View<Msg>, fill: ui.Color, ends: place.Ends) {
     v.rect("backdrop", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(fill) }) })
     v.on_click(.Close)
     v.decorative()
+    v.on_input { move event => ends.pass(event, if event.mods.shift { [place.Shift { name: ui.key(PALETTE), down: true, to: place.FAR }] } else { [] }) }
+}
+
+/// Where a panel put by [[at]] hangs from.
+priv fn placed(key: str) -> ui.Id { ui.key("nf").child("overlay").child("place").child("line").child(key) }
+
+/// The first control of the overlay in view and, before it for who comes back, the last.
+priv fn overlay_ends(s: State) -> place.Ends {
+    match s.overlay {
+        .Projects => {
+            let count = match s.board { .Some(board) => board.projects.len(), .None => 0u64 }
+            place.Ends { first: item_id(placed("projects"), 0u64), before: item_id(placed("projects"), count) }
+        }
+        .Palette => {
+            let count = commands(s).len()
+            let list = placed("palette").child("results").child("down").child("list")
+            let last = if count > 0u64 { list.child("command${count - 1u64}").child("hit") } else { placed("palette").child("input").child("end").child("close").child("hit") }
+            place.Ends { first: palette_field(), before: last }
+        }
+        .Appearance => place.Ends {
+            first: placed("appearance").child("Colours").child("choices").child("line").index(0u64).child("System").child("hit")
+            before: placed("appearance").child("Corners").child("choices").child("line").index(1u64).child("Full").child("hit")
+        },
+        .Drawer => place.Ends {
+            first: ui.key("nf").child("overlay").child("drawer").child("head").child("brand").child("hit")
+            before: ui.key("nf").child("overlay").child("drawer").child("nav").child("Insights").child("items").child("Telemetry").child("hit")
+        },
+        .Reject | .TaskDetail | .Screen => place.Ends { first: if s.pieces.first.is_none() { dialog.close_id() } else { s.pieces.first }, before: dialog.close_id() },
+        .Profile | .Model => place.Ends { first: s.landing, before: s.landing },
+        .None => place.Ends {},
+    }
 }
 
 /// Puts one panel at a point of the window.
@@ -61,7 +93,7 @@ pub fn projects_landing(s: State) -> ui.Id {
             if s.project is .Some(own) && own == board.projects[i].prefix { picked = i + 1u64 }
         }
     }
-    item_id(ui.key("nf").child("overlay").child("place").child("line").child("projects"), picked)
+    item_id(placed("projects"), picked)
 }
 
 priv fn spaced(mut v: ui.View<Msg>, code: str, t: theme.Theme) {
@@ -111,7 +143,7 @@ priv fn command_row(mut v: ui.View<Msg>, i: u64, own: Command, active: bool, w: 
     let sp = t.space
     let round = t.shape.control_at(sp.control_small)
     let skin = if active {
-        controls.Skin { fill: t.picked(base), hover: t.picked(base), edge: .Some(t.picked_edge(base)), radius: round }
+        controls.Skin { fill: t.picked(base), hover: t.picked(base), edge: .Some(t.picked_edge(base)), radius: round, place: t.place }
     } else {
         controls.Skin.ghost(t, base, round)
     }
@@ -130,26 +162,58 @@ priv fn command_row(mut v: ui.View<Msg>, i: u64, own: Command, active: bool, w: 
     }
 }
 
-priv fn command_list(mut v: ui.View<Msg>, s: State, t: theme.Theme, w: f32, h: f32) {
-    let list = commands(s)
+/// The name under which `pieces` keeps how far the palette's results have moved.
+pub const PALETTE: str = "palette"
+
+/// Where each result starts in the list, and where the list ends.
+priv fn command_tops(list: Vec<Command>, sp: theme.Space) -> Vec<f32> {
+    let tops: Vec<f32> = []
+    let at = sp.inline
+    for i in 0..list.len() {
+        if i == 0u64 || list[i].group != list[i - 1u64].group { at += (if i > 0u64 { sp.inline } else { 0.0 }) + 16.0 + 2.0 * sp.inline }
+        tops.push(at)
+        at += sp.control_small
+    }
+    tops.push(if list.is_empty() { 68.0 + 2.0 * sp.inline } else { at + sp.inline })
+    move tops
+}
+
+/// The palette's place, for the node that holds its panel. `x` and `y` are where its results start in the window.
+priv fn results_place(v: ui.View<Msg>, s: State, tops: Vec<f32>, x: f32, y: f32, w: f32, h: f32) -> place.Place {
+    place.on_page(v, s, "results", PALETTE, ui.Rect { x, y, w, h }, tops[tops.len() - 1u64].max(h))
+}
+
+/// Picks the result `by` places on and brings it into view.
+priv fn pick(s: State, tops: Vec<f32>, own: place.Place, sp: theme.Space, by: i64) -> Msg {
+    let count = tops.len().to_i64() - 1
+    let .Some(page) = own.page else { return .Pick(by) }
+    if count == 0 { return .Pick(by) }
+    let to = ((s.picked.to_i64() + by + count) % count).to_u64()
+    let there = ui.Rect { x: page.x, y: page.y - page.from + tops[to], w: page.w, h: sp.control_small }
+    .All([.Pick(by), .Piece(.Shift(own.looking(place.AHEAD, sp.inline).reveal(there)))])
+}
+
+priv fn command_list(mut v: ui.View<Msg>, s: State, list: Vec<Command>, t: theme.Theme, own: place.Place, w: f32) {
+    let ends = place.Ends { before: placed("palette").child("input").child("end").child("close").child("hit"), first: v.scope_id().child("results").child("down").child("list").child("command0").child("hit") }
+    place.page(mut v, "results", own, ends) { mut v => results(mut v, s, list, t.scrolling(own), w) }
+}
+
+priv fn results(mut v: ui.View<Msg>, s: State, list: Vec<Command>, t: theme.Theme, w: f32) {
     let gap = t.space.inline
-    let inset = v.style(ui.Style { pad: ui.Insets.all(gap) })
-    v.scroll("results", ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
-        v.col("list", ui.Box { w: .Fixed(w), h: .Hug, style: inset }) { mut v =>
-            if list.is_empty() {
-                v.col("none", ui.Box { w: .Fill, h: .Fixed(68.0), align: .Center, justify: .Center }) { mut v =>
-                    controls.line(mut v, "text", "No results found.", 14.0, metrics.REGULAR, t.quiet, 20.0)
-                }
+    v.col("list", ui.Box { w: .Fixed(w), h: .Hug, style: v.style(ui.Style { pad: ui.Insets.all(gap) }) }) { mut v =>
+        if list.is_empty() {
+            v.col("none", ui.Box { w: .Fill, h: .Fixed(68.0), align: .Center, justify: .Center }) { mut v =>
+                controls.line(mut v, "text", "No results found.", 14.0, metrics.REGULAR, t.quiet, 20.0)
             }
-            let group: str = ""
-            for i in 0..list.len() {
-                if list[i].group != group {
-                    if group != "" { controls.gap_h(mut v, "gap$i", gap) }
-                    group = "${list[i].group}"
-                    section_label(mut v, "group$i", group, t)
-                }
-                command_row(mut v, i, list[i], i == s.picked, w - 2.0 * gap, t)
+        }
+        let group: str = ""
+        for i in 0..list.len() {
+            if list[i].group != group {
+                if group != "" { controls.gap_h(mut v, "gap$i", gap) }
+                group = "${list[i].group}"
+                section_label(mut v, "group$i", group, t)
             }
+            command_row(mut v, i, list[i], i == s.picked, w - 2.0 * gap, t)
         }
     }
 }
@@ -164,15 +228,21 @@ priv fn palette(mut v: ui.View<Msg>, s: State, t: theme.Theme, w: f32, h: f32, w
         pad: ui.Insets.all(1.0), shadow_blur: 40.0, shadow_dy: 16.0, shadow_alpha: 0.24, clip_children: true
     })
     let y = if wide { ((h - tall) / 2.0).round().max(8.0) } else { (h - tall + 1.0).max(0.0) }
-    at(mut v, (w - panel_w) / 2.0, y) { mut v => palette_panel(mut v, s, t, panel_w, style, if wide { 14.0 } else { 16.0 }) }
+    let x = (w - panel_w) / 2.0
+    at(mut v, x, y) { mut v => palette_panel(mut v, s, t, x, y, panel_w, style, if wide { 14.0 } else { 16.0 }) }
 }
 
-priv fn palette_panel(mut v: ui.View<Msg>, s: State, t: theme.Theme, w: f32, style: ui.StyleId, size: f32) {
+priv fn palette_panel(mut v: ui.View<Msg>, s: State, t: theme.Theme, x: f32, y: f32, w: f32, style: ui.StyleId, size: f32) {
     v.col("palette", ui.Box { w: .Fixed(w), h: .Fixed(palette_height(t.space)), style }) { mut v =>
         v.describe_dialog()
-        palette_keys(mut v, s)
         let inner = w - 2.0
         let sp = t.space
+        let list = commands(s)
+        let tops = command_tops(list, sp)
+        let own = results_place(v, s, tops, x + 1.0, y + 2.0 + sp.control_large, inner, RESULTS)
+        v.key(.Down, ui.Mods {}, pick(s, tops, own, sp, 1))
+        v.key(.Up, ui.Mods {}, pick(s, tops, own, sp, -1))
+        v.key(.Enter, ui.Mods {}, .Run(s.picked))
         v.stack("input", ui.Box { w: .Fixed(inner), h: .Fixed(sp.control_large) }) { mut v =>
             controls.search(mut v, "query", "Go to a view or switch project", s.find, inner, sp.control_large, sp.control_pad - 1.0, sp.inline, size, t, false, 26.0, false) { move text => .Find(move text) }
             v.row("end", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
@@ -183,15 +253,8 @@ priv fn palette_panel(mut v: ui.View<Msg>, s: State, t: theme.Theme, w: f32, sty
         }
         v.rect("edge", ui.Box { w: .Fill, h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(t.edge) }) })
         v.decorative()
-        command_list(mut v, s, t, inner, RESULTS)
+        command_list(mut v, s, list, t, own, inner)
     }
-}
-
-/// The palette's arrows and Enter work while its field has the keyboard.
-priv fn palette_keys(mut v: ui.View<Msg>, s: State) {
-    v.key(.Down, ui.Mods {}, .Pick(1))
-    v.key(.Up, ui.Mods {}, .Pick(-1))
-    v.key(.Enter, ui.Mods {}, .Run(s.picked))
 }
 
 priv fn option(name: str, mark: str, picked: bool, move msg: Msg) -> controls.Segment {
@@ -260,7 +323,7 @@ priv fn drawer(mut v: ui.View<Msg>, s: State, t: theme.Theme, h: f32) {
 /// A select's menu hangs from its trigger inside the page; this only catches the press outside it.
 pub fn select_backdrop(mut v: ui.View<Msg>, s: State) {
     if !(s.overlay is .Profile || s.overlay is .Model) { return }
-    v.stack("outside", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: false }) }) { mut v => backdrop(mut v, ui.Color.clear()) }
+    v.stack("outside", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: false }) }) { mut v => backdrop(mut v, ui.Color.clear(), overlay_ends(s)) }
 }
 
 /// The dialog of the screen in view: each screen draws its own.
@@ -278,7 +341,7 @@ priv fn overlays(mut v: ui.View<Msg>, s: State, t: theme.Theme, w: f32, wide: bo
     v.stack("overlay", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: true }) }) { mut v =>
         v.key(.Escape, ui.Mods {}, .Close)
         let dims = !(s.overlay is .Projects || s.overlay is .Appearance)
-        backdrop(mut v, if dims { t.scrim } else { ui.Color.clear() })
+        backdrop(mut v, if dims { t.scrim } else { ui.Color.clear() }, overlay_ends(s))
         let h = v.height()
         match s.overlay {
             .Projects => projects(mut v, s, t, wide),

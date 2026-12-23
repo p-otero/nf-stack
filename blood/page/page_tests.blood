@@ -18,7 +18,7 @@ test "Ctrl+K opens the palette on its field and Escape gives the keyboard back" 
     assert d.w.focused() == bar().child("search").child("hit")
 }
 
-priv fn choices() -> ui.Id { content().child("main").child("tasks").child("toolbar").child("filters") }
+priv fn choices() -> ui.Id { view().child("toolbar").child("filters") }
 
 priv fn select(name: str) -> ui.Id { choices().child(name).child("select") }
 
@@ -38,8 +38,6 @@ test "a select opens on the picked option, moves with the arrows and filters" {
     assert d.s.overlay is .None
     assert d.w.focused() == trigger
 }
-
-priv fn columns() -> ui.Id { content().child("main").child("tasks").child("board").child("track").child("columns") }
 
 priv fn card(column: str, id: str) -> ui.Id { nf.page.card_id(columns(), column, id) }
 
@@ -147,7 +145,7 @@ test "an arrow past the edge of a narrow board brings its column into view" {
     let d = Desk.open(390.0, 844.0)
     d.send(.Focus(card("todo", "TDW-002")))
     d.key(.Right, ui.Mods {})
-    assert d.s.pan > 0.0
+    assert d.s.pan() > 0.0
     let .Some(r) = d.w.rect_of(card("working", "TDW-006")) else { assert false; return }
     assert r.x >= 0.0 && r.x + r.w <= 390.0
 }
@@ -156,9 +154,9 @@ test "a wheel sideways pans the board and one downwards scrolls the page" {
     let d = Desk.open(390.0, 700.0)
     let .Some(r) = d.w.rect_of(card("todo", "TDW-010")) else { assert false; return }
     d.act(.Wheel { x: r.x + 20.0, y: r.y + 10.0, dy: 0.0, dx: 120.0 })
-    assert d.s.pan > 0.0
+    assert d.s.pan() > 0.0
     d.act(.Wheel { x: r.x + 20.0, y: r.y + 10.0, dy: 120.0 })
-    assert d.w.scroll_of(content().child("main")) > 0.0
+    assert d.s.pieces.offset(nf.page.TASKS).y == 120.0
 }
 
 test "a narrow window has the bottom bar in place of the sidebar" {

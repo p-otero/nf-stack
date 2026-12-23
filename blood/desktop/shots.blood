@@ -10,7 +10,7 @@ priv fn after(word: str, prefix: str) -> Option<str> {
 priv fn number(text: str, otherwise: i64) -> f32 { ((try std.num.parse_i64(text)).ok() ?? otherwise).to_f32() }
 
 priv fn first_choice(name: str) -> ui.Id {
-    let filters = ui.key("nf").child("shell").child("column").child("content").child("main").child("tasks").child("toolbar").child("filters")
+    let filters = nf.page.tasks_id().child("toolbar").child("filters")
     nf.page.item_id(filters.child(name).child("select").child("drop").child("menu"), 0u64)
 }
 
@@ -56,7 +56,7 @@ priv fn detail_message(word: str) -> Option<nf.page.Msg> {
     let none = ui.Id.none()
     if after(word, "task:") is .Some(id) { return .Some(.All([.Detail(.Zone(nf.view.Zone.fixed("", 60))), picture_sizes(), .Task("$id")])) }
     if after(word, "toggle:") is .Some(key) { return .Some(.Detail(.Toggle("$key"))) }
-    if after(word, "down:") is .Some(by) { return .Some(.Piece(.Scroll(nf.page.detail.AREA, nf.page.scroller.Offset { y: number(by, 0) }))) }
+    if after(word, "read:") is .Some(by) { return .Some(.Piece(.Scroll(nf.page.detail.AREA, nf.page.scroller.Offset { y: number(by, 0) }))) }
     if after(word, "routes:") is .Some(id) { return .Some(.Detail(.Show(.Routes("$id")))) }
     if after(word, "say:") is .Some(text) { return .Some(.Piece(.Write("${nf.page.reject.DRAFT}", .Edit(typed(text.replace("_", " ")))))) }
     if after(word, "view:") is .Some(at) { return .Some(.Detail(.View("TDW-005-A3", number(at, 0).to_u64()))) }
@@ -136,6 +136,10 @@ priv fn step_message(word: str) -> Option<nf.page.Msg> {
     if after(word, "corners:") is .Some(name) { return .Some(.Round(corners_named(name))) }
     if after(word, "sort:") is .Some(id) { return .Some(sorted_by(id)) }
     if after(word, "sheet:") is .Some(by) { return .Some(.Piece(.Scroll("${nf.page.tasks_table.NAME}", nf.page.scroller.Offset { x: number(by, 0) }))) }
+    if after(word, "down:") is .Some(by) { return .Some(.Piece(.Scroll("${nf.page.TASKS}", nf.page.scroller.Offset { y: number(by, 0) }))) }
+    if after(word, "cards:") is .Some(by) {
+        return .Some(.Piece(.Shift([nf.page.place.Shift { name: ui.key(nf.page.lane_name(id)), down: true, to: number(by, 0) } for id in nf.page.model.COLUMNS])))
+    }
     if after(word, "pan:") is .Some(by) { return .Some(.Pan(number(by, 0))) }
     match word {
         "rail" => .Some(.Rail),

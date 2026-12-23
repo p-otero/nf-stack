@@ -1,0 +1,185 @@
+/// The board with many cards: only the ones in sight are drawn, and the wheel and the keyboard reach them all.
+namespace nf.page.tests
+
+priv const STATES: [str; 10] = ["done", "todo", "done", "working", "done", "review", "done", "blocked", "done", "done"]
+
+/// A mix like a real board's: most in Done, titles of one and two lines, a review here and there.
+fn many(count: u64) -> str {
+    board_of([task("TDW-${1000u64 + i}", if i % 3u64 == 0u64 { "Season notes that a skipper can read on a phone $i" } else { "Berth $i" }, STATES[i % 10u64]
+        ",\"profile\":\"bounded\",\"awaitingApproval\":${STATES[i % 10u64] == "review"}") for i in 0u64..count])
+}
+
+fn Desk.crowd(width: f32, height: f32, count: u64) -> Desk {
+    let d = Desk.open(width, height)
+    d.send(.Load(many(count)))
+    move d
+}
+
+fn card_of(at: u64) -> ui.Id { nf.page.card_id(columns(), STATES[at % 10u64], "TDW-${1000u64 + at}") }
+
+/// The cards of the `count` in the column of `state`, from the top.
+priv fn column_of(state: str, count: u64) -> Vec<u64> { [i for i in 0u64..count if STATES[i % 10u64] == state] }
+
+test "a board draws what a screenful costs, however many cards it has" {
+    let most: u64 = 0u64
+    for count in [200u64, 1000u64, 5000u64] {
+        let d = Desk.crowd(1440.0, 900.0, count)
+        let nodes = d.w.node_count()
+        if most == 0u64 { most = nodes }
+        assert nodes < 2000u64
+        assert nodes == most
+        let .Some(column) = d.w.rect_of(columns().child("done")) else { assert false; return }
+        assert column.h < 720.0
+        assert d.done_height() > count.to_f32() * 0.6 * 100.0
+        assert d.name(columns().child("todo").child("inside").child("head").child("fold").child("hit")) == "Collapse To do"
+        assert d.name(card_of(1u64)) == "Open TDW-1001 Berth 1"
+    }
+}
+
+/// How tall the cards of Done are, seen or not.
+fn Desk.done_height(d: Desk) -> f32 {
+    let .Some(list) = d.w.rect_of(columns().child("done").child("inside").child("cards").child("down").child("list")) else { return 0.0 }
+    list.h
+}
+
+/// The cards of a column not seen whole while the wheel goes down over it, one notch at a time, until
+/// neither the column nor the page moves.
+fn Desk.wheeled(mut d: Desk, state: str, count: u64) -> u64 {
+    let wanted = column_of(state, count)
+    let next: u64 = 0u64
+    d.start()
+    d.reach(state)
+    let before = (-1.0f32, -1.0f32)
+    let now = (d.s.pieces.offset(nf.page.TASKS).y, d.s.pieces.offset(nf.page.lane_name(state)).y)
+    while now != before {
+        while next < wanted.len() && d.in_sight(card_of(wanted[next])) { next += 1u64 }
+        let .Some(r) = d.w.rect_of(columns().child(state)) else { return wanted.len() }
+        d.act(.Wheel { x: r.x + r.w / 2.0, y: 780.0, dy: 450.0 })
+        before = now
+        now = (d.s.pieces.offset(nf.page.TASKS).y, d.s.pieces.offset(nf.page.lane_name(state)).y)
+    }
+    wanted.len() - next
+}
+
+/// Gives the first card of a column the keyboard, with the keys.
+fn Desk.reach(mut d: Desk, state: str) {
+    d.key(.Home, ui.Mods { cmd: true })
+    let wanted = card_of(column_of(state, 10u64)[0])
+    for _ in 0..5 { if d.w.focused() != wanted { d.key(.Right, ui.Mods {}) } }
+}
+
+/// How many cards of a column the arrows cannot bring into view.
+fn Desk.walked(mut d: Desk, state: str, count: u64) -> u64 {
+    let cards = column_of(state, count)
+    let lost: u64 = 0u64
+    d.start()
+    d.reach(state)
+    for i in 0..cards.len() {
+        if d.w.focused() != card_of(cards[i]) || !d.in_sight(card_of(cards[i])) { lost += 1u64 }
+        d.key(.Down, ui.Mods {})
+    }
+    lost
+}
+
+priv const COLUMNS: [str; 5] = ["todo", "working", "review", "blocked", "done"]
+
+test "the wheel reaches every card of every column" {
+    for (width, count) in [(1440.0f32, 100u64), (390.0f32, 60u64)] {
+        let d = Desk.crowd(width, 900.0, count)
+        for state in COLUMNS { assert d.wheeled(state, count) == 0u64 }
+    }
+}
+
+test "the arrows bring every card into view" {
+    for (width, count) in [(1440.0f32, 100u64), (390.0f32, 50u64)] {
+        let d = Desk.crowd(width, 844.0, count)
+        for state in COLUMNS { assert d.walked(state, count) == 0u64 }
+    }
+}
+
+test "a wheel moves the column under it and then the page, and leaves the other columns alone" {
+    let d = Desk.crowd(1440.0, 700.0, 200u64)
+    let done = nf.page.lane_name("done")
+    let .Some(todo) = d.w.rect_of(columns().child("todo")) else { assert false; return }
+    let .Some(r) = d.w.rect_of(columns().child("done")) else { assert false; return }
+    d.act(.Wheel { x: r.x + 3.0, y: 600.0, dy: 300.0 })
+    assert d.s.pieces.offset(done).y == 300.0
+    assert d.s.pieces.offset(nf.page.lane_name("todo")).y == 0.0
+    assert d.s.pieces.offset(nf.page.TASKS).y == 0.0
+    d.act(.Wheel { x: todo.x + todo.w + 4.0, y: 600.0, dy: 60.0 })
+    assert d.s.pieces.offset(nf.page.TASKS).y == 60.0
+    d.act(.Wheel { x: r.x + 3.0, y: 600.0, dy: 100000.0 })
+    d.act(.Wheel { x: r.x + 3.0, y: 600.0, dy: 60.0 })
+    assert d.s.pieces.offset(nf.page.TASKS).y == 120.0
+    d.send(.Query("Berth"))
+    assert d.s.pieces.offset(done).y == 0.0
+}
+
+test "Tab goes through a column that has moved from its head to its last card" {
+    let d = Desk.crowd(1440.0, 844.0, 200u64)
+    let done = nf.page.lane_name("done")
+    let fold = columns().child("done").child("inside").child("head").child("fold").child("hit")
+    d.send(.Pan(4000.0))
+    d.send(.Piece(.Scroll("$done", nf.page.scroller.Offset { y: 5000.0 })))
+    d.send(.Focus(fold))
+    d.key(.Tab, ui.Mods {})
+    assert d.w.focused() == card_of(0u64)
+    assert d.s.pieces.offset(done).y == 0.0
+    d.key(.Tab, ui.Mods { shift: true })
+    assert d.w.focused() == fold
+    d.key(.Tab, ui.Mods {})
+    d.key(.PageDown, ui.Mods {})
+    assert d.s.pieces.offset(done).y == 560.0
+    assert d.w.focused() == card_of(0u64)
+}
+
+test "the first and the last of five thousand are one key away" {
+    let d = Desk.crowd(1440.0, 900.0, 5000u64)
+    d.start()
+    for (key, at) in [(ui.KeyIn.End, 4999u64), (ui.KeyIn.Home, 0u64)] {
+        d.key(key, ui.Mods { cmd: true })
+        assert d.w.focused() == card_of(if at == 0u64 { 1u64 } else { at })
+        assert d.in_sight(d.w.focused())
+    }
+}
+
+/// Gives the first card the keyboard, wherever the window has it.
+fn Desk.start(mut d: Desk) {
+    let moves: Vec<nf.page.place.Shift> = [nf.page.place.Shift { name: ui.key(nf.page.TASKS), down: true, to: 300.0 }, nf.page.place.Shift { name: ui.key(nf.page.BOARD), down: false, to: 0.0 }]
+    for state in COLUMNS { moves.push(nf.page.place.Shift { name: ui.key(nf.page.lane_name(state)), down: true, to: 0.0 }) }
+    d.send(.Piece(.Shift(move moves)))
+    d.send(.Focus(card_of(1u64)))
+}
+
+test "Tab goes down each column and on to the next, and Shift+Tab comes back the same way" {
+    let count: u64 = 60u64
+    for width in [1440.0f32, 390.0f32] {
+        let d = Desk.crowd(width, 844.0, count)
+        let wanted: Vec<ui.Id> = []
+        for state in ["todo", "working", "review", "blocked", "done"] {
+            let fold = columns().child(state).child("inside").child("head").child("fold").child("hit")
+            if state != "todo" { wanted.push(fold) }
+            for at in column_of(state, count) {
+                wanted.push(card_of(at))
+                if state == "review" {
+                    let actions = nf.page.card_node(columns(), state, "TDW-${1000u64 + at}").child("face").child("actions")
+                    wanted.push(actions.child("approve").child("hit"))
+                    wanted.push(actions.child("reject").child("hit"))
+                }
+            }
+        }
+        d.start()
+        for i in 0..wanted.len() {
+            assert d.w.focused() == wanted[i]
+            assert d.in_sight(wanted[i])
+            if i + 1u64 < wanted.len() { d.key(.Tab, ui.Mods {}) }
+        }
+        for i in 0..wanted.len() {
+            let at = wanted.len() - 1u64 - i
+            assert d.w.focused() == wanted[at]
+            assert d.in_sight(wanted[at])
+            d.key(.Tab, ui.Mods { shift: true })
+        }
+        assert d.w.focused() == columns().child("todo").child("inside").child("head").child("fold").child("hit")
+    }
+}

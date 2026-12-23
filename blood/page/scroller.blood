@@ -49,7 +49,8 @@ pub fn Area.reveal(a: Area, from: Offset, top: f32, bottom: f32) -> Offset {
     a.within(Offset { x: from.x, y })
 }
 
-/// An area that can move is a stop of the Tab key, as in a browser, and the keys move it.
+/// Inside a page's [[nf.page.place.Place]] the page answers for its areas and they are no stop of the Tab key.
+/// Elsewhere an area that can move is a stop of the Tab key, as in a browser, and the keys move it.
 priv fn answer(a: Area, from: Offset, event: ui.InputEvent) -> ui.Reply<nf.page.Msg> {
     let .Key { key, .. } = event.kind else { return wheel(a, from, event) }
     if event.mods.cmd || event.mods.ctrl || event.mods.opt { return .Pass }
@@ -98,7 +99,7 @@ pub fn draw(mut v: ui.View<nf.page.Msg>, s: nf.page.State, a: Area, t: nf.page.t
         }
         bars(mut v, s, a, t, from)
     }
-    if a.moves() { v.on_input { move event => answer(a, from, event) } }
+    if a.moves() && t.place.page is .None { v.on_input { move event => answer(a, from, event) } }
 }
 
 /// Where each row starts, and where the last one ends.
@@ -156,7 +157,7 @@ pub fn list(mut v: ui.View<nf.page.Msg>, s: nf.page.State, a: Area, t: nf.page.t
         }
         bars(mut v, s, a, t, from)
     }
-    if a.moves() { v.on_input { move event => answer(a, from, event) } }
+    if a.moves() && t.place.page is .None { v.on_input { move event => answer(a, from, event) } }
 }
 
 @derive(Copy)
@@ -174,14 +175,16 @@ priv fn bar(room: f32, inner: f32, from: f32, down: bool) -> Bar {
     Bar { length, at: (room - length) * from / last, room, last, down }
 }
 
-priv fn bars(mut v: ui.View<nf.page.Msg>, s: nf.page.State, a: Area, t: nf.page.theme.Theme, from: Offset) {
+/// The thumbs of an area that has moved `from`, over what is in the open container, which has the area's box.
+pub fn bars(mut v: ui.View<nf.page.Msg>, s: nf.page.State, a: Area, t: nf.page.theme.Theme, from: Offset) {
     let last = a.last()
+    let area = v.scope_id()
     if last.x > 0.0 {
         let own = bar(a.w, a.inner_w, from.x, false)
         v.col("bar-x", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v =>
             v.row("line", ui.Box { w: .Fill, h: .Fixed(BAR) }) { mut v =>
                 nf.page.controls.gap_w(mut v, "before", own.at)
-                thumb(mut v, s, a, t, own, from)
+                thumb(mut v, s, a, t, own, from, area)
             }
         }
     }
@@ -190,22 +193,24 @@ priv fn bars(mut v: ui.View<nf.page.Msg>, s: nf.page.State, a: Area, t: nf.page.
         v.row("bar-y", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v =>
             v.col("line", ui.Box { w: .Fixed(BAR), h: .Fill }) { mut v =>
                 nf.page.controls.gap_h(mut v, "before", own.at)
-                thumb(mut v, s, a, t, own, from)
+                thumb(mut v, s, a, t, own, from, area)
             }
         }
     }
 }
 
-priv fn thumb(mut v: ui.View<nf.page.Msg>, s: nf.page.State, a: Area, t: nf.page.theme.Theme, b: Bar, from: Offset) {
+priv fn thumb(mut v: ui.View<nf.page.Msg>, s: nf.page.State, a: Area, t: nf.page.theme.Theme, b: Bar, from: Offset, area: ui.Id) {
     let held = s.pieces.held is .Some(own) && own.name == a.name && own.down == b.down
     let start = if s.pieces.held is .Some(own) { own.from } else { from }
     let inset = (BAR - THUMB) / 2.0
+    let near = t.place.page is .None || v.is_hovered(t.place.ground) || v.hover_within(area)
     v.stack("thumb", ui.Box { w: .Fixed(if b.down { BAR } else { b.length }), h: .Fixed(if b.down { b.length } else { BAR }) }) { mut v =>
         let fill = nf.page.theme.over(t.page, t.quiet, if held { 0.7 } else if v.hover_within(v.scope_id()) { 0.5 } else { 0.25 })
         v.row("mark", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { pad: ui.Insets.all(inset) }) }) { mut v =>
             v.rect("fill", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(fill), radius: nf.page.theme.circle(THUMB) }) })
             v.decorative()
         }
+        if !(held || near) { return }
         v.rect("grip", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) })
         v.decorative()
         v.on_drag { event => drag(a, b, from, start, event) }

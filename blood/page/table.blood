@@ -37,6 +37,9 @@ pub struct Table {
     pub empty: str
     /// The order it opens with.
     pub sort: Sort
+    /// Where it starts in the window and the height left for it, for a table inside a page's place.
+    pub x: f32 = 0.0
+    pub tall: f32 = 0.0
     /// What each cell of a row says when the pointer rests on it, or nothing for a table without that.
     pub tips: Vec<Vec<str>> = []
     /// Whether every title has the ink of the text, and not only the one the rows are ordered by.
@@ -46,11 +49,16 @@ pub struct Table {
 priv const MARK: f32 = 14.0
 priv const HEAD: nf.page.theme.Type = nf.page.theme.TEXT
 
+/// What the bar under a wide table takes.
+priv const BAR_ROOM: f32 = 12.0
+
 /// The rows a long table shows however small the window is.
 priv const LEAST: f32 = 8.0
 
 /// Past this many rows only the ones in sight are drawn, in an area of their own.
 pub const LONG: u64 = 100u64
+/// The tallest the rows of a long table get: a taller window would show more than it can draw.
+priv const MOST: f32 = 4000.0
 
 /// The width a column needs for its title.
 pub fn head_width(title: str, sorts: bool, sp: nf.page.theme.Space) -> f32 {
@@ -91,6 +99,39 @@ pub fn head_id(scope: ui.Id, name: str, column: u64) -> ui.Id {
     scope.child(name).child("down").child("across").child("content").child("all").child("head").child("cell$column").child("sort").child("hit")
 }
 
+priv fn total_width(own: Table, room: f32, sp: nf.page.theme.Space) -> f32 {
+    let total: f32 = 0.0
+    for w in widths(own.columns, room, sp) { total += w }
+    total
+}
+
+/// The height the rows of a long table show in.
+priv fn long_view(own: Table, sp: nf.page.theme.Space, tall: f32) -> f32 { (tall - sp.control - 1.0).min(MOST).max(LEAST * own.row) }
+
+/// How tall the table is with `tall` left in the window.
+pub fn Table.height(own: Table, sp: nf.page.theme.Space, room: f32) -> f32 {
+    if own.rows.len() > LONG { return sp.control + 1.0 + long_view(own, sp, own.tall) }
+    let body = if own.rows.is_empty() { empty_height(sp) } else { own.rows.len().to_f32() * own.row }
+    sp.control + 1.0 + body + (if total_width(own, room, sp) > room + 0.5 { BAR_ROOM } else { 0.0 })
+}
+
+/// The place of the rows of a table that starts at `y` of the window, inside `page`.
+pub fn Table.place(own: Table, s: nf.page.State, page: nf.page.place.Place, sp: nf.page.theme.Space, room: f32, y: f32) -> nf.page.place.Place {
+    let total = total_width(own, room, sp)
+    let h = own.height(sp, room)
+    let long = own.rows.len() > LONG
+    let view = h - sp.control - 1.0
+    let inner = own.rows.len().to_f32() * own.row
+    let area = nf.page.scroller.Area { name: "", label: "", w: room, h: if long { view } else { h }, inner_w: total, inner_h: if long { inner } else { h } }
+    let from = area.within(s.pieces.offset(own.name))
+    let name = ui.key(own.name)
+    nf.page.place.Place {
+        across: if total > room + 0.5 { .Some(nf.page.place.Axis { name, down: false, x: own.x, y, w: room, h, inner: total, from: from.x }) } else { .None }
+        near: if long && inner > view { .Some(nf.page.place.Axis { name, down: true, x: own.x, y: y + sp.control + 1.0, w: room, h: view, inner, from: from.y }) } else { .None }
+        ..page
+    }
+}
+
 /// Draws the table in `room`. `cell` fills the cell of a row and a column in the width it gets.
 pub fn draw(
     mut v: ui.View<nf.page.Msg>, s: nf.page.State, own: Table, t: nf.page.theme.Theme, sp: nf.page.theme.Space, room: f32, tall: f32
@@ -106,7 +147,7 @@ pub fn draw(
         return
     }
     let body = if own.rows.is_empty() { empty_height(sp) } else { rows.height() }
-    let bar = if total > room + 0.5 { 12.0 } else { 0.0 }
+    let bar = if total > room + 0.5 { BAR_ROOM } else { 0.0 }
     let h = sp.control + 1.0 + body + bar
     let area = nf.page.scroller.Area { name: "${own.name}", label: "${own.label}", w: room, h, inner_w: if bar > 0.0 { total } else { room }, inner_h: h }
     let from = area.at(s)
@@ -124,7 +165,7 @@ priv fn all(
         if own.rows.is_empty() { nothing(mut v, own, t, sp, room) }
         v.col("rows", ui.Box { w: .Fill, h: .Hug }) { mut v =>
             let rows = nf.page.scroller.Rows.same(own.rows.len(), own.row)
-            let walk = nf.page.rows.Walk { scope: v.scope_id(), names: names.clone(), area: .Some(area.clone()), rows: move rows, from, page, band: nf.page.band(mut v, sp) }
+            let walk = nf.page.rows.Walk { scope: v.scope_id(), names: names.clone(), area: .Some(area.clone()), rows: move rows, from, page, band: nf.page.band(mut v, sp), place: t.place }
             for i in 0..own.rows.len() { line(mut v, own, i, widths, walk, t, sp, cell) }
         }
     }
@@ -135,7 +176,7 @@ priv fn long(
     mut v: ui.View<nf.page.Msg>, s: nf.page.State, own: Table, t: nf.page.theme.Theme, sp: nf.page.theme.Space, room: f32, tall: f32
     widths: Vec<f32>, total: f32, rows: nf.page.scroller.Rows, sort: Sort, cell: |mut ui.View<nf.page.Msg>, u64, u64, f32| -> (),
 ) {
-    let view = (tall - sp.control - 1.0).max(LEAST * own.row)
+    let view = long_view(own, sp, tall)
     let area = nf.page.scroller.Area { name: "${own.name}", label: "${own.label}", w: room, h: view, inner_w: total.max(room), inner_h: rows.height() }
     let from = area.at(s)
     let names: Vec<str> = [row.id.clone() for row in own.rows]
@@ -150,7 +191,7 @@ priv fn long(
         }
         v.col("rows", ui.Box { w: .Fixed(room), h: .Fixed(view) }) { mut v =>
             let scope = v.scope_id().child(own.name).child("across").child("rows")
-            let walk = nf.page.rows.Walk { scope, names: names.clone(), area: .Some(area.clone()), rows: nf.page.scroller.Rows.same(own.rows.len(), own.row), from, page, band: nf.page.band(mut v, sp) }
+            let walk = nf.page.rows.Walk { scope, names: names.clone(), area: .Some(area.clone()), rows: nf.page.scroller.Rows.same(own.rows.len(), own.row), from, page, band: nf.page.band(mut v, sp), place: t.place }
             nf.page.scroller.list(mut v, s, area, t, rows) { mut v, i => line(mut v, own, i, widths, walk, t, sp, cell) }
         }
     }
@@ -165,6 +206,7 @@ priv fn nothing(mut v: ui.View<nf.page.Msg>, own: Table, t: nf.page.theme.Theme,
 }
 
 priv fn head(mut v: ui.View<nf.page.Msg>, own: Table, widths: Vec<f32>, sort: Sort, t: nf.page.theme.Theme, sp: nf.page.theme.Space) {
+    let t = t.scrolling(nf.page.place.Place { near: .None, ..t.place.looking(nf.page.place.FAR, nf.page.place.AHEAD) })
     v.row("head", ui.Box { w: .Fill, h: .Fixed(sp.control) }) { mut v =>
         for i in 0..own.columns.len() { title(mut v, own, i, widths[i], sort, t, sp) }
     }
@@ -196,7 +238,7 @@ priv fn title(mut v: ui.View<nf.page.Msg>, own: Table, i: u64, w: f32, sort: Sor
 priv fn sorter(mut v: ui.View<nf.page.Msg>, column: Column, sorted: bool, rising: bool, loud: bool, move msg: nf.page.Msg, t: nf.page.theme.Theme, sp: nf.page.theme.Space) {
     let h = HEAD.line + 4.0
     let w = head_width(column.title, true, sp) + 2.0 * sp.chip_pad
-    let skin = nf.page.controls.Skin { fill: ui.Color.clear(), hover: ui.Color.clear(), radius: t.shape.control_at(h) }
+    let skin = nf.page.controls.Skin { fill: ui.Color.clear(), hover: ui.Color.clear(), radius: t.shape.control_at(h), place: t.place }
     let flags = if sorted { ui.SELECTED | ui.SELECTABLE } else { 0u8 }
     let lit = loud || sorted || v.hover_within(v.scope_id().child("sort"))
     let ink = if lit { t.ink } else { t.quiet }
@@ -224,7 +266,8 @@ priv fn line(
     v.stack(row.id, ui.Box { w: .Fill, h: .Fixed(own.row) }) { mut v =>
         let skin = nf.page.controls.Skin { fill: t.page, hover: nf.page.theme.over(t.page, t.muted, 0.5) }
         v.button_box("hit", row.name, .Fill, .Fill, v.style(skin.style()), row.msg.clone())
-        v.on_input { move event => if i < own.tips.len() && (event.kind is .Move || event.kind is .Leave) { hint(own, i, widths, event) } else { nf.page.rows.answer(walk, i, event) } }
+        let under = v.is_hovered(v.last_id())
+        v.on_input { move event => if i < own.tips.len() && (event.kind is .Move || event.kind is .Leave) { hint(own, i, widths, event) } else { nf.page.rows.answer(walk, i, event, under) } }
         v.col("face", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             v.row("cells", ui.Box { w: .Fill, h: .Fixed(own.row - 1.0) }) { mut v => cells(mut v, own, i, widths, sp, cell) }
             if i + 1u64 < own.rows.len() { edge(mut v, "under", t) }
