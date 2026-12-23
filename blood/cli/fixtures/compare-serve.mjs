@@ -54,6 +54,15 @@ const get = (at, path, headers = {}) =>
     }).on("error", failed).end();
   });
 
+/** Only what it carries: the folders of the two sides differ in length. */
+const body = async (at, path) => {
+  const from = performance.now();
+  const answer = await fetch(`http://127.0.0.1:${at.port}${path}`);
+  const text = `${answer.status} ${await answer.text()}`;
+  if (flags.show) console.log(`${at.side} ${path}: ${Math.round(performance.now() - from)} ms, ${text.match(/"[a-zA-Z]*[tT]runcated":true/g) ?? "whole"}`);
+  return text;
+};
+
 const terminals = [];
 /** A server in a terminal, with what it printed; `end` closes it. */
 async function terminal(at, args = []) {
@@ -188,7 +197,62 @@ async function drawPictures() {
   return pictures;
 }
 
+/** A repository with one more of each thing than a git read answers. */
+function crowdedRepository(at) {
+  const lines = [];
+  let clock = 1_790_000_000;
+  const mark = (ref, from, text, files = []) => {
+    clock += 60;
+    lines.push(`commit ${ref}`, `author Ana <ana@example.test> ${clock} +0200`, `committer Test <test@example.test> ${clock} +0200`, `data ${text.length}`, text);
+    if (from !== null) lines.push(`from ${from}`);
+    lines.push(...files.map((file) => `M ${file}`), "");
+  };
+  lines.push("blob", "mark :1", "data 6", "a.txt\n");
+  mark("refs/heads/main", null, "First", ["100644 :1 a.txt", "100644 :1 kept.txt"]);
+  mark("refs/heads/main", null, "A link now", ["120000 :1 a.txt"]);
+  mark("refs/heads/long", "refs/heads/main", "Long 0");
+  for (let n = 1; n < 305; n += 1) mark("refs/heads/long", null, `Long ${n}`);
+  for (let n = 0; n < 205; n += 1) mark(`refs/heads/side-${n}`, "refs/heads/main", `Side ${n}`);
+  mark("refs/heads/wide", "refs/heads/main", "Wide", Array.from({ length: 45_000 }, (_, n) => `100644 :1 wide/${n % 100}/${"x".repeat(90)}-${n}.txt`));
+  execFileSync("git", ["fast-import", "--quiet"], { cwd: at.cwd, input: `${lines.join("\n")}\n` });
+  execFileSync("git", ["-c", "core.symlinks=false", "reset", "-q", "--hard", "main"], { cwd: at.cwd });
+  mkdirSync(join(at.cwd, "loose"));
+  for (let n = 0; n < 2_003; n += 1) writeFileSync(join(at.cwd, "loose", `${String(n).padStart(4, "0")}.txt`), "a\n".repeat(n % 7));
+  for (const path of ["one/two/three/four", "one/two/three/four/five", "vendor/lib", ".hidden/lib"]) {
+    mkdirSync(join(at.cwd, path), { recursive: true });
+    execFileSync("git", ["init", "-q", "-b", "main"], { cwd: join(at.cwd, path) });
+  }
+}
+
 const SCENARIOS = {
+  "a repository past every limit": async (both) => {
+    for (const at of both) crowdedRepository(at);
+    await same("limits: init", both, ["init", "--prefix", "BX"]);
+    await same("limits: task", both, TASK);
+    await same("limits: attempt", both, ["attempt", "start", "BX-001", "--kind", "implementation", "--mechanism", "delegate_task", "--provider", "pi", "--model", "small/model", "--branch", "long"]);
+    const servers = await Promise.all(both.map((at) => terminal(at)));
+    const git = (route, query = "") => `/api/git/${route}?project=BX&repo=.${query}`;
+    const asked = {
+      "repositories": "/api/git/repos?project=BX", "branches": git("branches"), "a full page": git("log", "&branch=long&limit=300"), "the page after": git("log", "&branch=long&limit=300&cursor=300"),
+      "a type that changed": git("commit", "&sha=main"), "a tree of 4 MiB": git("commit", "&sha=wide"), "301 commits apart": git("compare", "&base=main&head=long"),
+      "2,003 new files": git("worktree"), "the branch of a task": "/api/tasks/BX-001/branch",
+    };
+    for (const [name, path] of Object.entries(asked)) equal(`limits: ${name}`, both, await Promise.all(both.map((at) => body(at, path))));
+    await Promise.all(servers.map(({ end }) => end()));
+  },
+  "a workspace of 5,000 folders": async (both) => {
+    for (const at of both) {
+      for (let n = 0; n < 5_003; n += 1) mkdirSync(join(at.cwd, `f${String(n).padStart(4, "0")}`));
+      for (const name of ["aa-first", "f4998", "f4999", "zz-last"]) {
+        mkdirSync(join(at.cwd, name), { recursive: true });
+        execFileSync("git", ["init", "-q", "-b", "main"], { cwd: join(at.cwd, name) });
+      }
+    }
+    await same("folders: init", both, ["init", "--prefix", "BX"]);
+    const servers = await Promise.all(both.map((at) => terminal(at)));
+    equal("folders: repositories", both, await Promise.all(both.map((at) => body(at, "/api/git/repos?project=BX"))));
+    await Promise.all(servers.map(({ end }) => end()));
+  },
   "a server in a terminal": async (both) => {
     await same("terminal: init", both, ["init", "--prefix", "BX"]);
     for (const at of both) writeFileSync(join(at.home, "config.yaml"), "sync:\n  intervalMinutes: 0\n");
