@@ -40,9 +40,11 @@ pub fn room(window: f32, wide: f32, sp: nf.page.theme.Space) -> f32 {
 }
 
 /// Where the body's nodes hang from, for the one that takes the keyboard as the dialog opens.
-pub fn body_id() -> ui.Id { inside().child("body").child("content") }
+pub fn body_id() -> ui.Id { inside().child("body").child("down").child("content") }
 
 pub fn button_id(text: str) -> ui.Id { inside().child("foot").child(text).child("hit") }
+
+pub fn close_id() -> ui.Id { ui.key("nf").child("overlay").child("place").child("line").child("dialog").child("corner").child("line").child("close").child("hit") }
 
 priv fn inside() -> ui.Id { ui.key("nf").child("overlay").child("place").child("line").child("dialog").child("inside") }
 
@@ -69,8 +71,29 @@ priv fn measure(f: Frame, sp: nf.page.theme.Space, w: f32, h: f32) -> Measure {
     Measure { room, about, foot, body, tall: around + body, sheet }
 }
 
-/// Draws `f` in the middle of the window. `body` gets a column [[room]] wide.
+/// The name under which `pieces` keeps how far a dialog's body has moved.
+pub const NAME: str = "dialog"
+
+/// Draws `f` in the middle of the window. `body` gets a column [[room]] wide. When it is long, a
+/// control of its body out of view stays out of the keyboard's reach: [[draw_in]] brings it into view.
 pub fn draw(mut v: ui.View<nf.page.Msg>, f: Frame, t: nf.page.theme.Theme, body: |mut ui.View<nf.page.Msg>| -> ()) {
+    placed(mut v, .None, f, t) { mut v, _t => body(mut v) }
+}
+
+/// As [[draw]], and what `body` draws with the theme it gets comes into view when it takes the
+/// keyboard. `pieces.State.first` says which control the body starts with.
+pub fn draw_in(mut v: ui.View<nf.page.Msg>, s: nf.page.State, f: Frame, t: nf.page.theme.Theme, body: |mut ui.View<nf.page.Msg>, nf.page.theme.Theme| -> ()) {
+    placed(mut v, .Some(Held { from: s.pieces.offset(NAME).y, first: s.pieces.first }), f, t, body)
+}
+
+/// How far the body has moved, for a dialog whose page keeps it.
+@derive(Copy)
+priv struct Held {
+    from: f32
+    first: ui.Id
+}
+
+priv fn placed(mut v: ui.View<nf.page.Msg>, own: Option<Held>, f: Frame, t: nf.page.theme.Theme, body: |mut ui.View<nf.page.Msg>, nf.page.theme.Theme| -> ()) {
     let sp = t.space
     let w = v.width()
     let h = v.height()
@@ -83,12 +106,16 @@ pub fn draw(mut v: ui.View<nf.page.Msg>, f: Frame, t: nf.page.theme.Theme, body:
         shadow_blur: 40.0, shadow_dy: 16.0, shadow_alpha: 0.24
     })
     let y = if m.sheet { h - m.tall + 1.0 } else { ((h - m.tall) / 2.0).round() }
-    nf.page.at(mut v, ((w - wide) / 2.0).round(), y) { mut v =>
-        panel(mut v, f, m, t, wide, style, body)
-    }
+    let x = ((w - wide) / 2.0).round()
+    let top = y + sp.surface_pad + 1.0 + sp.title.size + sp.group + (if m.about > 0.0 { m.about + sp.group } else { 0.0 })
+    let spot = ui.Rect { x: x + sp.surface_pad + 1.0, y: top, w: m.room + RING, h: m.body }
+    nf.page.at(mut v, x, y) { mut v => panel(mut v, own, f, m, t, wide, style, spot, body) }
 }
 
-priv fn panel(mut v: ui.View<nf.page.Msg>, f: Frame, m: Measure, t: nf.page.theme.Theme, wide: f32, style: ui.StyleId, body: |mut ui.View<nf.page.Msg>| -> ()) {
+priv fn panel(
+    mut v: ui.View<nf.page.Msg>, own: Option<Held>, f: Frame, m: Measure, t: nf.page.theme.Theme, wide: f32, style: ui.StyleId, spot: ui.Rect
+    body: |mut ui.View<nf.page.Msg>, nf.page.theme.Theme| -> (),
+) {
     let sp = t.space
     v.stack("dialog", ui.Box { w: .Fixed(wide), h: .Fixed(m.tall), style }) { mut v =>
         v.describe_dialog()
@@ -96,7 +123,7 @@ priv fn panel(mut v: ui.View<nf.page.Msg>, f: Frame, m: Measure, t: nf.page.them
         v.col("inside", ui.Box { w: .Fill, h: .Fill, gap: sp.group, style: pad }) { mut v =>
             nf.page.controls.clipped(mut v, "title", f.title, sp.title.size, nf.page.metrics.SEMIBOLD, t.ink, sp.title.size, m.room - sp.control)
             if m.about > 0.0 { nf.page.prose.draw(mut v, "about", f.about, nf.page.theme.TEXT, nf.page.metrics.REGULAR, t.quiet, m.room) }
-            if f.body > 0.0 { held(mut v, f, m, sp, body) }
+            if f.body > 0.0 { held(mut v, own, f, m, t, spot, body) }
             foot(mut v, f, m, t)
         }
         close(mut v, t, wide)
@@ -106,16 +133,30 @@ priv fn panel(mut v: ui.View<nf.page.Msg>, f: Frame, m: Measure, t: nf.page.them
 /// The ring of a control at the body's edge needs a little more than the body itself.
 priv const RING: f32 = 4.0
 
-priv fn held(mut v: ui.View<nf.page.Msg>, f: Frame, m: Measure, sp: nf.page.theme.Space, body: |mut ui.View<nf.page.Msg>| -> ()) {
+priv fn held(
+    mut v: ui.View<nf.page.Msg>, own: Option<Held>, f: Frame, m: Measure, t: nf.page.theme.Theme, spot: ui.Rect
+    body: |mut ui.View<nf.page.Msg>, nf.page.theme.Theme| -> (),
+) {
     if f.body <= m.body {
-        v.col("body", ui.Box { w: .Fixed(m.room), h: .Fixed(m.body) }) { mut v =>
-            v.col("content", ui.Box { w: .Fixed(m.room), h: .Hug, gap: sp.group }) { mut v => body(mut v) }
-        }
+        v.col("body", ui.Box { w: .Fixed(m.room), h: .Fixed(m.body) }) { mut v => content(mut v, m, t, body) }
         return
     }
-    v.scroll("body", ui.Box { w: .Fixed(m.room + RING), h: .Fixed(m.body) }) { mut v =>
-        v.col("content", ui.Box { w: .Fixed(m.room), h: .Hug, gap: sp.group }) { mut v => body(mut v) }
+    let .Some(at) = own else {
+        v.scroll("body", ui.Box { w: .Fixed(m.room + RING), h: .Fixed(m.body) }) { mut v => content(mut v, m, t, body) }
+        return
     }
+    let place = nf.page.place.Place.in_box(ui.key(NAME), spot, f.body, at.from, v.scope_id().child("body"))
+    nf.page.place.page(mut v, "body", place, nf.page.place.Ends { before: close_id(), first: at.first }) { mut v =>
+        inner(mut v, m, t.scrolling(place), body)
+    }
+}
+
+priv fn content(mut v: ui.View<nf.page.Msg>, m: Measure, t: nf.page.theme.Theme, body: |mut ui.View<nf.page.Msg>, nf.page.theme.Theme| -> ()) {
+    v.col("down", ui.Box { w: .Fixed(m.room), h: .Hug }) { mut v => inner(mut v, m, t, body) }
+}
+
+priv fn inner(mut v: ui.View<nf.page.Msg>, m: Measure, t: nf.page.theme.Theme, body: |mut ui.View<nf.page.Msg>, nf.page.theme.Theme| -> ()) {
+    v.col("content", ui.Box { w: .Fixed(m.room), h: .Hug, gap: t.space.group }) { mut v => body(mut v, t) }
 }
 
 priv fn foot(mut v: ui.View<nf.page.Msg>, f: Frame, m: Measure, t: nf.page.theme.Theme) {

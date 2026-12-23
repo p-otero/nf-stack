@@ -294,7 +294,7 @@ priv fn content(mut v: ui.View<Msg>, s: State, t: theme.Theme, w: f32) {
             let own = band(mut v, t.space)
             let h = own.bottom - own.top
             match s.screen {
-                .Tasks => v.scroll("main", ui.Box { w: .Fill, h: .Fill }) { mut v => tasks_page(mut v, s, board, t, w, h) },
+                .Tasks => tasks_page(mut v, s, board, t, ui.Rect { x: v.width() - w, y: own.top, w, h }),
                 .Inbox => inbox.draw(mut v, s, board, t, w, h),
                 .Git => git.draw(mut v, s, board, t, w, h),
                 .Telemetry => telemetry.draw(mut v, s, board, t, w, h),

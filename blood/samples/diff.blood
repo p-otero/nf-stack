@@ -67,7 +67,7 @@ priv fn diff_window(mut v: ui.View<nf.page.Msg>, t: nf.page.theme.Theme, pan: f3
         for at in first..end { line(mut v, t, at) }
     }
     v.on_input({ move event => match event.kind {
-        .Wheel { dy, .. } => .Send(.Pan((top + dy).max(0.0).min(last))),
+        .Wheel { dy, .. } => .Send(.Piece(.Scroll("samples", nf.page.scroller.Offset { x: 0.0, y: (top + dy).max(0.0).min(last) }))),
         _ => .Pass,
     } })
 }

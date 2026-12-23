@@ -20,9 +20,6 @@ pub enum Overlay {
     Reject, TaskDetail, Screen
 }
 
-@derive(Copy, Eq, Show)
-pub enum Way { Up, Down, Left, Right, First, Last, BoardFirst, BoardLast }
-
 /// What a host does for the page.
 @derive(Eq, Show)
 pub enum Effect {
@@ -45,17 +42,6 @@ pub fn Ask.line(ask: Ask) -> str { std.json.encode(ask) }
 
 @derive(Eq, Show)
 pub enum Load { Waiting, Failed(str), Ready }
-
-/// `board` is the scope the cards hang from and `room` the width they show in, both known to `draw`.
-@derive(Eq, Show)
-pub struct Step {
-    pub task: str
-    pub way: Way
-    pub board: ui.Id
-    pub room: f32
-    pub column: f32
-    pub gap: f32
-}
 
 @derive(Eq, Show)
 pub enum Msg {
@@ -92,7 +78,6 @@ pub enum Msg {
     Find(str)
     Pick(i64)
     Run(u64)
-    Move(Step)
     Pan(f32)
     Piece(pieces.Act)
     All(Vec<Msg>)
@@ -117,6 +102,8 @@ pub struct State {
     pub rail: bool = false
     pub overlay: Overlay = .None
     pub opener: ui.Id = ui.Id.none()
+    /// What took the keyboard as the overlay opened.
+    pub landing: ui.Id = ui.Id.none()
     pub scheme: Scheme = .System
     pub system_dark: bool = false
     pub density: Density = .Comfortable
@@ -126,7 +113,6 @@ pub struct State {
     pub folded: Vec<str> = []
     pub find: str = ""
     pub picked: u64 = 0u64
-    pub pan: f32 = 0.0
     pub effects: Vec<Effect> = []
     pub asks: Vec<Ask> = []
     pub pieces: pieces.State = pieces.State {}
@@ -174,6 +160,24 @@ pub fn State.task_in_view(s: State) -> str { "${s.detail.task}" }
 pub fn State.is_folded(s: State, column: str) -> bool {
     for id in s.folded { if id == column { return true } }
     false
+}
+
+/// The names under which `pieces` keeps how far the page of Tasks and its board have moved.
+pub const TASKS: str = "tasks"
+pub const BOARD: str = "board"
+
+/// How far the board has moved sideways.
+pub fn State.pan(s: State) -> f32 { s.pieces.offset(BOARD).x }
+
+priv fn State.pan_to(mut s: State, x: f32) { s.pieces.scroll(BOARD, scroller.Offset { x }) }
+
+/// The name under which `pieces` keeps how far the cards of a column have moved.
+pub fn lane_name(column: str) -> str { "$BOARD/$column" }
+
+/// Puts the board back at its first column and every column at its first card.
+priv fn State.rewind(mut s: State) {
+    s.pan_to(0.0)
+    for id in model.COLUMNS { s.pieces.scroll(lane_name(id), scroller.Offset {}) }
 }
 
 pub fn State.take_effects(mut s: State) -> Vec<Effect> {
@@ -245,20 +249,28 @@ priv fn close(mut s: State, mut cmds: ui.Cmds<Msg>) {
 
 /// After a rejection is recorded: back to the detail it was made from, or to the page.
 pub fn leave_reject(mut s: State, mut cmds: ui.Cmds<Msg>) {
-    if s.overlay is .Reject { close(mut s, mut cmds) } else if s.overlay is .TaskDetail { cmds.focus(detail.area_id()) }
+    if s.overlay is .Reject { close(mut s, mut cmds) } else if s.overlay is .TaskDetail { reject.settle(mut s); cmds.focus(detail.area_id()) }
 }
 
 /// Where a task is in the view of the tasks that is open: its card, its row or its line.
 priv fn place_of(s: State, task: str) -> ui.Id {
     if task == "" || !(s.screen is .Tasks) { return ui.Id.none() }
     let .Some(board) = s.board else { return ui.Id.none() }
-    let view = ui.key("nf").child("shell").child("column").child("content").child("main").child("tasks")
+    let shown = model.shown(board, model.name_of(board, s.project), s.filters)
+    let view = tasks_id()
     match s.tasks_view {
-        .Table => table.rows_id(view, tasks_table.NAME).child(task).child("hit"),
+        .Table => {
+            let long = shown.len() > table.LONG
+            let rows = if long { table.long_rows_id(view, tasks_table.NAME) } else { table.rows_id(view, tasks_table.NAME) }
+            rows.child(task).child("hit")
+        }
         .Backlog => view.child("backlog").child(task).child("hit"),
         .Board => {
-            for (column, tasks) in lanes(s) {
-                for at in tasks { if board.tasks[at].id == task { return card_id(view.child("board").child("track").child("columns"), column, task) } }
+            for column in model.columns(board, shown) {
+                if s.is_folded(column.id) { continue }
+                for group in column.groups {
+                    for at in group.tasks { if board.tasks[at].id == task { return card_id(view.child("board").child("track").child("columns"), column.id, task) } }
+                }
             }
             ui.Id.none()
         }
@@ -270,91 +282,28 @@ pub fn palette_field() -> ui.Id {
     ui.key("nf").child("overlay").child("place").child("line").child("palette").child("input").child("query").child("find").child("field")
 }
 
-/// The board's cards in reading order: one list per open column.
-priv fn lanes(s: State) -> Vec<(str, Vec<u64>)> {
-    let out: Vec<(str, Vec<u64>)> = []
-    let .Some(board) = s.board else { return move out }
-    let project = model.name_of(board, s.project)
-    for column in model.columns(board, model.shown(board, project, s.filters)) {
-        let tasks: Vec<u64> = []
-        if !s.is_folded(column.id) {
-            for group in column.groups { for at in group.tasks { tasks.push(at) } }
-        }
-        out.push(("${column.id}", move tasks))
-    }
-    move out
-}
+/// Where a card's press target is in the scope that holds the columns.
+pub fn card_id(board: ui.Id, column: str, task: str) -> ui.Id { card_node(board, column, task).child("open") }
 
-pub fn card_id(board: ui.Id, column: str, task: str) -> ui.Id {
-    board.child(column).child("inside").child("cards").child(task).child("open")
+/// The node that holds a card and everything in it.
+pub fn card_node(board: ui.Id, column: str, task: str) -> ui.Id {
+    board.child(column).child("inside").child("cards").child("down").child("list").child(task)
 }
 
 pub const FOLDED_WIDTH: f32 = 42.0
 
-/// Where an arrow key goes from a card: the lane and the place in it.
-priv fn landing(lanes: Vec<(str, Vec<u64>)>, lane: u64, row: u64, way: Way) -> Option<(u64, u64)> {
-    let last = lanes[lane].1.len() - 1u64
-    match way {
-        .Up => if row > 0u64 { .Some((lane, row - 1u64)) } else { .None },
-        .Down => if row < last { .Some((lane, row + 1u64)) } else { .None },
-        .First => .Some((lane, 0u64)),
-        .Last => .Some((lane, last)),
-        .Left => {
-            for back in 1u64..lane + 1u64 {
-                let at = lane - back
-                if !lanes[at].1.is_empty() { return .Some((at, std.num.min(row, lanes[at].1.len() - 1u64))) }
-            }
-            .None
-        }
-        .Right => {
-            for at in lane + 1u64..lanes.len() {
-                if !lanes[at].1.is_empty() { return .Some((at, std.num.min(row, lanes[at].1.len() - 1u64))) }
-            }
-            .None
-        }
-        .BoardFirst => {
-            for at in 0u64..lanes.len() { if !lanes[at].1.is_empty() { return .Some((at, 0u64)) } }
-            .None
-        }
-        .BoardLast => {
-            for back in 1u64..lanes.len() + 1u64 {
-                let at = lanes.len() - back
-                if !lanes[at].1.is_empty() { return .Some((at, lanes[at].1.len() - 1u64)) }
-            }
-            .None
-        }
-    }
-}
-
-priv fn move_card(mut s: State, step: Step, mut cmds: ui.Cmds<Msg>) {
-    let lanes = lanes(s)
-    let from: Option<(u64, u64)> = .None
-    let ids: Vec<str> = []
-    if s.board is .Some(board) { for task in board.tasks { ids.push("${task.id}") } }
-    for lane in 0..lanes.len() {
-        for row in 0..lanes[lane].1.len() {
-            if ids[lanes[lane].1[row]] == step.task { from = .Some((lane, row)) }
-        }
-    }
-    let .Some((lane, row)) = from else { return }
-    let .Some((to_lane, to_row)) = landing(lanes, lane, row, step.way) else { return }
-    cmds.focus(card_id(step.board, lanes[to_lane].0, ids[lanes[to_lane].1[to_row]]))
-    let left: f32 = 0.0
-    for at in 0..to_lane {
-        left += (if s.is_folded(lanes[at].0) { FOLDED_WIDTH } else { step.column }) + step.gap
-    }
-    if left < s.pan { s.pan = left }
-    if left + step.column > s.pan + step.room { s.pan = (left + step.column - step.room).max(0.0) }
-}
-
 /// Whether a person did it: what the page hears by itself leaves a tooltip alone.
 priv fn by_hand(msg: Msg) -> bool {
     if msg is .Detail(own) { return !detail.is_quiet(own) }
+    if msg is .All(list) {
+        for own in list { if by_hand(own) { return true } }
+        return false
+    }
     !(msg is .Piece(_) || msg is .Load(_) || msg is .Fail(_) || msg is .SystemDark(_) || msg is .Clock(_) || msg is .Zone(_) || msg is .Answered(_, _, _) || msg is .Choose(_, _))
 }
 
 pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
-    if by_hand(msg) { s.pieces.tip.hide() }
+    if by_hand(msg) { s.pieces.tip.hide(); s.pieces.settle() }
     match move msg {
         .Load(text) => {
             match (try std.json.decode<model.BoardData>(text)).ok() {
@@ -376,6 +325,8 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Go(screen) => {
             let came = s.screen != screen
             s.screen = screen
+            s.pieces.scroll(TASKS, scroller.Offset {})
+            s.rewind()
             if !(s.overlay is .None) { close(mut s, mut cmds) }
             if !came { return }
             match screen {
@@ -387,7 +338,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Project(project) => {
             s.project = move project
-            s.pan = 0.0
+            s.rewind()
             if !(s.overlay is .None) { close(mut s, mut cmds) }
             inbox.on(mut s, .Scoped, mut cmds)
         }
@@ -396,6 +347,8 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if s.overlay == overlay { close(mut s, mut cmds); return }
             if s.overlay is .None { s.opener = opener }
             s.overlay = overlay
+            s.landing = landing
+            s.pieces.scroll(PALETTE, scroller.Offset {})
             s.find = ""
             s.picked = 0u64
             if !landing.is_none() { cmds.focus(landing) }
@@ -421,11 +374,11 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             for (own, name) in RADII { if own == corners { keep(mut s, RADIUS_KEY, name) } }
         }
         .Tasks(view) => s.tasks_view = view,
-        .Query(text) => { s.filters.query = move text; s.pan = 0.0 }
-        .Profile(value) => { s.filters.profile = move value; s.pan = 0.0; close(mut s, mut cmds) }
-        .Model(value) => { s.filters.model = move value; s.pan = 0.0; close(mut s, mut cmds) }
-        .Stage(id) => { toggle(mut s.filters.stages, id); s.pan = 0.0 }
-        .ClearFilters => { s.filters = model.Filters {}; s.pan = 0.0 }
+        .Query(text) => { s.filters.query = move text; s.rewind() }
+        .Profile(value) => { s.filters.profile = move value; s.rewind(); close(mut s, mut cmds) }
+        .Model(value) => { s.filters.model = move value; s.rewind(); close(mut s, mut cmds) }
+        .Stage(id) => { toggle(mut s.filters.stages, id); s.rewind() }
+        .ClearFilters => { s.filters = model.Filters {}; s.rewind() }
         .Fold(column) => toggle(mut s.folded, column),
         .Task(id) => detail.on(mut s, .Open(move id, ui.Id.none()), mut cmds),
         .Approve(id) => detail.approve(mut s, id),
@@ -433,7 +386,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .SendBack => reject.send(mut s, mut cmds),
         .Link(href) => s.effects.push(.OpenLink(move href)),
         .NotifyAgain(id) => detail.notify(mut s, id),
-        .Find(text) => { s.find = move text; s.picked = 0u64 }
+        .Find(text) => { s.find = move text; s.picked = 0u64; s.pieces.scroll(PALETTE, scroller.Offset {}) }
         .Pick(by) => {
             let count = commands(s).len().to_i64()
             if count > 0 { s.picked = ((s.picked.to_i64() + by + count) % count).to_u64() }
@@ -442,8 +395,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             let list = commands(s)
             if at < list.len() { on(mut s, list[at].msg.clone(), mut cmds) }
         }
-        .Move(step) => move_card(mut s, step, mut cmds),
-        .Pan(to) => s.pan = to.max(0.0),
+        .Pan(to) => s.pan_to(to.max(0.0)),
         .Piece(act) => {
             let written = pieces.written_by(act)
             pieces.on(mut s, move act, mut cmds)
