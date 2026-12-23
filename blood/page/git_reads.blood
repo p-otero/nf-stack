@@ -94,9 +94,9 @@ priv fn State.forget(mut r: State, now: i64) {
 /// Reads everything in view again; the rest is read when it is next needed.
 pub fn State.refresh(mut r: State, now: i64) -> Vec<str> {
     let out: Vec<str> = []
-    for i in 0..r.reads.len() {
-        r.reads[i].clock.outdated = true
-        if r.wanted.contains(r.reads[i].href) { out.push(r.reads[i].start(now)) }
+    for own in mut r.reads {
+        own.clock.outdated = true
+        if r.wanted.contains(own.href) { out.push(own.start(now)) }
     }
     move out
 }
