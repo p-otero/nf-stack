@@ -59,9 +59,12 @@ const CASES = {
     await press(page, "Reject")
     assert(await seen(page, "The pier is missing"), "the comment is still there")
     await shot(page, "kept-comment")
+    await page.key("Enter", { vk: 13 })
+    await say(page, "and the lights")
     await press(page, "Send back to working")
     await until("the task to go back", () => server.task("TDW-005").status === "working", 3000)
     await until("the card to go", async () => !(await seen(page, "Approve")), 3000)
+    same(JSON.parse(posts(server).at(-1).body).comment, "The pier is missing\nand the lights", "its comment")
   },
   "no server, one that breaks and one that comes back": async (open, server, shot) => {
     server.rules["/api/board"] = () => [500, { error: "the store is locked" }]

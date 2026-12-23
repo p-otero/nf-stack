@@ -6,14 +6,20 @@ const CTRL = 2, SHIFT = 8
 const top = (page) => page.evaluate("mainArea().scrollTop")
 let clipboard = Promise.resolve()
 /** One page at a time: they share the browser's clipboard. */
-const copy = (page) => {
-  const read = clipboard.then(async () => {
-    await page.key("c", { code: "KeyC", vk: 67, modifiers: CTRL, commands: ["copy"] })
-    return page.evaluate("navigator.clipboard.readText()")
-  })
-  clipboard = read.catch(() => {})
-  return read
+const inTurn = (work) => {
+  const done = clipboard.then(work)
+  clipboard = done.catch(() => {})
+  return done
 }
+const copy = (page) => inTurn(async () => {
+  await page.key("c", { code: "KeyC", vk: 67, modifiers: CTRL, commands: ["copy"] })
+  return page.evaluate("navigator.clipboard.readText()")
+})
+const paste = (page, text) => inTurn(async () => {
+  await page.evaluate(`navigator.clipboard.writeText(${JSON.stringify(text)})`)
+  await page.key("v", { code: "KeyV", vk: 86, modifiers: CTRL, commands: ["paste"] })
+  await page.settle()
+})
 const select = async (page, from, to) => {
   const a = await box(page, from), b = await box(page, to)
   await page.drag([a.left + 1, a.y], [b.right - 1, b.y])
@@ -116,6 +122,39 @@ const CASES = {
     await page.settle(300)
     same(await page.evaluate("document.title.includes('Git') || boxOf('Git') !== null"), true, "Enter runs the choice")
     assert(await page.evaluate("document.activeElement.tagName !== 'INPUT'"), "and closes the search")
+  },
+  "a comment of several lines": async (open, shot) => {
+    const page = await open()
+    await press(page, "Reject")
+    const held = () => page.evaluate("Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').get.call(document.activeElement)")
+    const key = (name, vk, more) => page.key(name, { vk, ...more }).then(() => page.settle())
+    await paste(page, "The pier is missing\r\n\r\nand the lights")
+    same(await held(), "The pier is missing\n\nand the lights", "what is pasted")
+    const first = await box(page, "The pier"), last = await box(page, "and the lights")
+    assert(Math.abs(last.top - first.top - 40) < 1 && Math.abs(last.left - first.left) < 1, "each line in its place", [first, last])
+    await key("Enter", 13)
+    await page.call("Input.insertText", { text: "at night" })
+    await key("Enter", 13, { modifiers: SHIFT, text: "\r" })
+    await page.call("Input.imeSetComposition", { text: "e\u0301", selectionStart: 2, selectionEnd: 2 })
+    await page.call("Input.insertText", { text: "\u00e9" })
+    await page.settle()
+    const all = "The pier is missing\n\nand the lights\nat night\n\u00e9"
+    same(await held(), all, "and what is written")
+    await shot(page, "several-lines")
+    await key("ArrowUp", 38)
+    await key("Home", 36)
+    await page.call("Input.insertText", { text: "all " })
+    same(await held(), all.replace("at night", "all at night"), "a line up, at its start")
+    await key("z", 90, { code: "KeyZ", modifiers: CTRL })
+    await key("a", 65, { code: "KeyA", modifiers: CTRL, commands: ["selectAll"] })
+    same((await copy(page)).replaceAll("\r\n", "\n"), all, "what is copied")
+    await paste(page, "One\ntwo")
+    same(await held(), "One\ntwo", "pasted over it all")
+    await page.key("Escape", { vk: 27 })
+    await page.key("k", { code: "KeyK", vk: 75, modifiers: CTRL })
+    await page.settle(300)
+    await paste(page, "git\nlog")
+    same(await page.evaluate("document.activeElement.value"), "git log", "a field of one line makes them spaces")
   },
   "a field that a press or a key opens has the keyboard": async (open) => {
     const page = await open()

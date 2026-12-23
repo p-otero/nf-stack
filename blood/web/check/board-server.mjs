@@ -41,10 +41,10 @@ export const boardServer = async (folder, { port = 0, home = "invented" } = {}) 
     touch(own)
     return [200, { key: id, action, status: own.status, notice: { state: "pending" } }]
   }
-  const write = async (request, path) => {
+  const write = async (request, path, call) => {
     const mine = [`http://127.0.0.1:${port}`, `http://localhost:${port}`]
     if (request.headers["x-nf-board-token"] !== token || !mine.includes(request.headers.origin) || request.headers.origin !== `http://${request.headers.host}`) return [403, { error: "review actions come from this board's own page" }]
-    const text = await bodyOf(request)
+    const text = (call.body = await bodyOf(request))
     if (path === "/api/sync") return [200, { running: false }]
     if (!/^application\/json\s*(;|$)/i.test(request.headers["content-type"] ?? "")) return [415, { error: "review actions take an application/json body" }]
     const body = JSON.parse(text)
@@ -65,13 +65,14 @@ export const boardServer = async (folder, { port = 0, home = "invented" } = {}) 
   }
   const answer = async (request, response) => {
     const url = new URL(request.url, "http://x"), path = decodeURIComponent(url.pathname)
-    if (path.startsWith("/api/")) heard.push({ method: request.method, path: path + url.search, headers: request.headers, at: Date.now() })
+    const call = { method: request.method, path: path + url.search, headers: request.headers, at: Date.now() }
+    if (path.startsWith("/api/")) heard.push(call)
     const say = (status, type, body) => {
       response.writeHead(status, { "content-type": type, "content-length": Buffer.byteLength(body), "cache-control": "no-store" })
       response.end(body)
     }
     const ruled = await rules[path]?.(request, url)
-    const found = ruled ?? (request.method === "POST" ? await write(request, path) : read(path, url.searchParams))
+    const found = ruled ?? (request.method === "POST" ? await write(request, path, call) : read(path, url.searchParams))
     if (found) return say(found[0], "application/json", typeof found[1] === "string" ? found[1] : JSON.stringify(found[1]))
     if (path === "/") {
       const source = JSON.stringify({ kind: "live", api: "/api/board", actions: "/api/tasks", token })
