@@ -152,4 +152,7 @@ pub shareable service BoardSource {
     fn retry_messages()
     /// Reads the next pull request facts and git answers, so no poll waits for them. Called off the request.
     fn refresh()
+    /// The telemetry schedule and the message retry timer, from the server's start until `stopping`
+    /// closes.
+    fn keep_current(stopping: std.sync.Channel<bool>)
 }

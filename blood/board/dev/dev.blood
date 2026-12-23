@@ -1,0 +1,156 @@
+namespace nf.board.dev
+
+@derive(std.Json)
+priv struct FixtureAttachment {
+    id: str,
+    path: str,
+    sha256: str,
+}
+
+@derive(std.Json)
+priv struct FixtureProject {
+    id: str,
+    prefix: str,
+}
+
+/// The data the server answers with, read from `$NF_DEV_FIXTURE`.
+@derive(std.Json)
+priv struct Fixture {
+    body: str = "{}",
+    stable: str = "{}",
+    projects: Vec<FixtureProject> = [],
+    attachments: Vec<FixtureAttachment> = [],
+    tasks: Vec<str> = [],
+    waiting: Vec<str> = [],
+}
+
+priv fn read_text(path: str) -> str needs { std.sys.Fs } {
+    if path.is_empty() { return "" }
+    let text: Option<str> = try std.sys.Fs.read_text(path)
+    text ?? ""
+}
+
+priv fn board_of(fixture: Fixture) -> nf.board.MemoryBoard {
+    nf.board.MemoryBoard {
+        whole: .Some(nf.board.BoardAnswer { body: fixture.body.clone(), stable: fixture.stable.clone() }),
+        projects: [nf.board.ProjectRef { id: project.id.clone(), prefix: project.prefix.clone() } for project in fixture.projects],
+        attachments: [nf.board.MemoryAttachment { id: item.id.clone(), file: nf.board.AttachmentRef { path: item.path.clone(), sha256: item.sha256.clone() } } for item in fixture.attachments],
+        tasks: [nf.board.MemoryTask { key: key.clone() } for key in fixture.tasks],
+        waiting: fixture.waiting.clone(),
+        notices: [nf.board.memory_notice("01JAAAAAAAAAAAAAAAAAAAAAAA", "BX-001", .Sent, .None)],
+        messages: [nf.board.memory_message("01JBBBBBBBBBBBBBBBBBBBBBBB", .Sent, .None)],
+    }
+}
+
+priv fn print_line(line: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out("$line\n") }
+
+/// One JSON line for `--json`, else the text.
+priv layer Printer(json: bool): nf.board.Announcer needs { std.sys.Stdio } {
+    fn announce(printed: nf.board.Printed) { print_line(if json { printed.json } else { printed.text }) }
+}
+
+/// The options after the command, as `--name`, `--name value` or `--name=value`.
+priv struct Options {
+    words: Vec<str>,
+}
+
+priv fn Options.has(options: Options, name: str) -> bool {
+    for word in options.words {
+        if word == name || word.starts_with("$name=") { return true }
+    }
+    false
+}
+
+priv fn Options.value(options: Options, name: str) -> Option<str> {
+    for i in 0..options.words.len() {
+        let word = options.words[i].clone()
+        if word.starts_with("$name=") { return .Some("${word[name.len() + 1..]}") }
+        if word == name && i + 1 < options.words.len() { return .Some(options.words[i + 1].clone()) }
+    }
+    .None
+}
+
+priv fn auto_start_in(config: str) -> Option<bool> {
+    if config.contains("autoStart: true") { .Some(true) } else if config.contains("autoStart: false") { .Some(false) } else { .None }
+}
+
+priv fn page_of(env: Vec<nf.board.EnvEntry>) -> str needs { std.sys.Fs } {
+    let given = read_text(nf.board.env_value(env, "NF_DEV_PAGE") ?? "")
+    if given.is_empty() { "<!doctype html><title>nf board</title><!-- nf-board-data -->" } else { given }
+}
+
+priv fn run(caller: nf.board.Caller, words: Vec<str>) -> Option<nf.board.Printed> needs {
+    nf.board.Announcer, nf.board.Launcher, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks
+} fails { nf.contracts.NfError } {
+    let options = Options { words: words.clone() }
+    let first = if words.len() > 1 { words[1].clone() } else { "" }
+    if words.is_empty() || words[0] != "serve" {
+        nf.board.keep_board_on(caller)
+        return .None
+    }
+    if first == "status" { return .Some(nf.board.board_status(caller)) }
+    if first == "stop" { return .Some(nf.board.stop_board(caller)?) }
+    if options.value("--private") is .Some(text) {
+        let .Some(mode) = nf.board.read_private_mode(text) else { fail nf.contracts.NfError { code: "usage", message: nf.board.bad_private_mode(text) } }
+        return .Some(nf.board.private_command(caller, mode)?)
+    }
+    let given: Option<i64> = try std.num.parse_i64(options.value("--port") ?? "")
+    if options.has("--background") { return nf.board.start_in_background(caller, given, options.has("--unless-stopped"))? }
+    let parsed: Option<Fixture> = try std.json.decode<Fixture>(read_text(nf.board.env_value(caller.env, "NF_DEV_FIXTURE") ?? ""))
+    let request = nf.board.ServeRequest {
+        port: given ?? nf.board.DEFAULT_PORT,
+        loaded: options.value("--${nf.board.BACKGROUND_SERVER_FLAG}"),
+        template: page_of(caller.env),
+    }
+    provide { nf.board.BoardSource.Memory(board_of(parsed ?? Fixture {})) } { nf.board.serve_board(caller, request)? }
+    .None
+}
+
+priv fn run_commands(caller: nf.board.Caller, words: Vec<str>) -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
+    let options = Options { words: words.clone() }
+    let json = options.has("--json")
+    let background = options.has("--${nf.board.BACKGROUND_SERVER_FLAG}")
+    let done: Result<Option<nf.board.Printed>, nf.contracts.NfError> = provide { nf.board.Launcher.Processes(caller) } {
+        if background {
+            provide { nf.board.Announcer.Log(caller.home) } { try run(caller, words) }
+        } else {
+            provide { Printer(json) } { try run(caller, words) }
+        }
+    }
+    match done {
+        .Ok(.Some(printed)) => {
+            print_line(if json { printed.json } else { printed.text })
+            0
+        }
+        .Ok(.None) => 0,
+        .Err(e) => {
+            if background { nf.board.log_line(caller.home, "nf: ${e.message}") } else { std.sys.Stdio.eprintln("nf: ${e.message}") }
+            if e.code == "usage" { 2 } else { 1 }
+        }
+    }
+}
+
+/// Never the person's own home or Tailscale: both have to be named.
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let env = nf.board.read_env()
+        let home = nf.board.env_value(env, "NF_HOME") ?? ""
+        if home.is_empty() || (nf.board.env_value(env, "NF_TAILSCALE_CLI") ?? "").is_empty() {
+            std.sys.Stdio.eprintln("nf: set NF_HOME and NF_TAILSCALE_CLI to temporary ones")
+            return 2
+        }
+        let cwd = std.sys.Fs.resolve(".") ?? "."
+        let words: Vec<str> = []
+        while std.sys.Env.arg(words.len()) is .Some(word) { words.push(word) }
+        let full = nf.board.absolute_from(cwd, home)
+        let caller = nf.board.Caller {
+            home: full.clone(),
+            cwd,
+            version: nf.board.env_value(env, "NF_DEV_VERSION") ?? "0.7.1",
+            program: std.sys.Process.self_path() ?? "nf",
+            auto_start: auto_start_in(read_text(nf.board.child_path(full, "config.yaml"))),
+            env,
+        }
+        run_commands(caller, words)
+    }
+}

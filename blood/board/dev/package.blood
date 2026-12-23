@@ -1,0 +1,11 @@
+/// `nf serve` over invented data in memory, to compare it with the TypeScript server.
+Package {
+    name: "nf.board.dev"
+    src: "."
+    entry: "nf.board.dev.main"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "nf.contracts", source: .Path { path: "../../contracts" }, caps: [] }
+        Dep { name: "nf.board", source: .Path { path: ".." }, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+    ]
+}

@@ -1,5 +1,5 @@
 Workspace {
-    members: ["blood/sqlite", "blood/probe", "blood/contracts", "blood/domain", "blood/store", "blood/board"]
+    members: ["blood/sqlite", "blood/probe", "blood/contracts", "blood/domain", "blood/store", "blood/board", "blood/board/dev"]
     grants: [
         Grant { via: ["http", "schedule"], caps: [.Clock] }
         Grant { via: ["http", "tls"], caps: [.Fs] }

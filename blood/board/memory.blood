@@ -16,6 +16,8 @@ pub struct MemoryTask {
 pub struct MemoryBoard {
     pub projects: Vec<ProjectRef> = [],
     pub board: str = "{}",
+    /// The whole answer to a board request, instead of one built around `board`.
+    pub whole: Option<BoardAnswer> = .None,
     pub attachments: Vec<MemoryAttachment> = [],
     pub tasks: Vec<MemoryTask> = [],
     pub notices: Vec<nf.contracts.CoordinatorNotice> = [],
@@ -44,6 +46,7 @@ pub layer BoardSource.Memory(board: MemoryBoard): BoardSource needs { std.sys.Cl
     }
     fn board(query: BoardQuery) -> BoardAnswer fails { SourceError } {
         intact(board)?
+        if board.whole is .Some(whole) { return BoardAnswer { body: whole.body.clone(), stable: whole.stable.clone() } }
         let body = "{\"generatedAt\":\"${nf.domain.iso_text(now_ms())}\",\"project\":${nf.contracts.encode(query.project_id)},\"board\":${board.board}}"
         BoardAnswer { body, stable: "${nf.contracts.encode(query.project_id)}${board.board}" }
     }
@@ -147,6 +150,7 @@ pub layer BoardSource.Memory(board: MemoryBoard): BoardSource needs { std.sys.Cl
     }
     fn retry_messages() { () }
     fn refresh() { () }
+    fn keep_current(stopping: std.sync.Channel<bool>) { let _ = try stopping.recv() }
 }
 
 /// A notice as the store keeps it, for tests.
