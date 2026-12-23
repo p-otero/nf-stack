@@ -108,6 +108,11 @@ ejecutarlo aquí.
 | 37 | La ventana nativa mezcla los colores translúcidos en luz lineal | El fondo de los diálogos se ve más claro y las áreas de las gráficas más fuertes que en el navegador | Mezclar antes con `theme.over` donde deban coincidir | Probado |
 | 38 | `pkg/image` rechaza un PNG con la suma de comprobación mal o con datos detrás del final | Miniaturas de capturas dañadas | Los datos de detrás se cortan antes. Un PNG dañado se ve sin miniatura | Resuelto en parte |
 | 39 | Pasar a Windows un `Option` de una estructura transparente manda un valor equivocado | Ninguno | Usar `u64` | Probado |
+| 40 | `pkg/ui` no tiene papeles de accesibilidad de opción, aviso, estado ni grupo | Un lector de pantalla no anuncia los errores ni las opciones de Inbox como tales | En el navegador, por ver con la capa de texto | Probado |
+| 41 | El foco que mueve el programa se pinta como si fuera del teclado | Una pestaña queda algo más clara después de pulsarla | Por ver en el repaso final | Probado |
+| 42 | `pkg/ui` no pinta bordes discontinuos ni el brillo superior de las tarjetas | Tarjetas de aviso con borde continuo | Aceptarlo, o dibujar el borde con `nf.page.drawing` | Probado |
+| 43 | El navegador pinta las sombras el doble de fuertes que la ventana | Inbox usa un valor intermedio | Por ver: corregirlo en `blood/web` | Probado |
+| 44 | `pkg/ui` no tiene cifras de ancho fijo, separación entre letras ni expansión de sombras | Columnas de números de Telemetry algo menos alineadas | Aceptarlo | Probado |
 
 Dos puntos no son huecos de Blood, pero cambian con un binario nativo:
 
@@ -128,7 +133,7 @@ de algún error del sistema. Las casillas de cada lista se marcan línea a líne
 | Intentos, revisión y avisos | `blood/work/fixtures/compare-tests.mjs` | 3.661 de 3.661 operaciones de los propios tests de la TS | `store.md` 3.7 a 3.16, 4.8, 4.14 y 5; `integrations.md` 1.6 a 1.8 |
 | CLI con datos | `blood/cli/fixtures/compare-tests.mjs` | 5.241 de 5.241 llamadas, 9 de ellas con diferencias conocidas | `cli.md` 1.2 a 1.7, 2 sin `board`, `serve` ni `setup`, y 3 |
 | CLI, líneas sueltas | `blood/cli/fixtures/compare-cli.mjs` | 1.663 de 1.663, byte a byte | Las mismas |
-| Servidor con datos | `blood/board/fixtures/compare.mjs` | 503 iguales, 21 diferencias conocidas | `server.md`, `integrations.md` 3.4, 5.6, 6.2 y 6.6 |
+| Servidor con datos | `blood/board/fixtures/compare.mjs` | 524 peticiones: 503 iguales y 21 diferencias conocidas. 538 comprobaciones con datos y escrituras, iguales | `server.md`, `integrations.md` 3.4, 5.6, 6.2 y 6.6 |
 | `board`, `setup` y `serve` | `blood/cli/fixtures/compare-commands.mjs` | 68 de 68 | `cli.md` 2, esas órdenes |
 | Lecturas de la copia de la base real | `blood/board/fixtures/measure-home.mjs` | 970 de 970 | Rutas de lectura |
 | Diffs del front | `blood/view/fixtures/compare.mjs` | 400 de 400 parches y 55 de 55 ficheros enteros | `ui.md` 6.3 |
@@ -165,13 +170,23 @@ Hora local del 2026-12-23. La espera se cuenta aparte.
 | 3c. Datos reales del tablero, `nf serve`, `board` y `setup` | 09:22 | 13:19 | 138 min | Un subagente Opus. Sin contar la pausa de 09:41 a 11:20 |
 | 3d. Tokens, piezas compartidas, Table y Backlog | 11:42 | 12:48 | 66 min | Un subagente Opus |
 | 3e. Texto y dibujos en el navegador, y ventana nativa | 11:42 | 13:03 | 81 min | Un subagente Opus |
-| 3f. Inbox | 12:52 | | | Un subagente Opus |
+| 3f. Inbox | 12:53 | 13:42 | 49 min | Un subagente Opus |
 | 3g. Detalle de tarea | 12:52 | | | Un subagente Opus |
 | 3h. Tablero con muchas tarjetas y foco | 12:52 | | | El agente de 3d |
 | 3i. Git | 13:09 | | | Un subagente Opus |
-| 3j. Telemetry | 13:09 | | | Un subagente Opus |
+| 3j. Telemetry | 13:09 | 13:54 | 45 min | Un subagente Opus |
 | 3k. Peticiones de la página al servidor y ajustes guardados | 13:09 | | | El agente de 3e |
 | 4. Tests y mediciones | | | | |
+
+## Repaso final del front
+
+- La instantánea (`nf board`) enseña Git y las flechas de cambio de proyecto; React los oculta.
+- Con dedo, React da 44 px de alto mínimo a los controles y Blood no.
+- La cuenta de Inbox en la instantánea sale 2 y en React 3.
+- Pestaña con foco tras pulsarla, sombras del navegador y bordes discontinuos (huecos 41, 42 y 43).
+- Telemetry: fechas en UTC hasta que el anfitrión dé la zona horaria, y «hace X» sin avanzar solo.
+- El anillo del foco no sale en el navegador tras el primer tabulador, solo tras otra tecla.
+- Las filas de la tabla de Telemetry se anuncian como botones y no hacen nada.
 
 ## Mediciones frente a la 0.7.1
 

@@ -248,6 +248,10 @@ try {
   process.exitCode = different.length === 0 ? 0 : 1;
 } finally {
   await stopAll();
-  cleanup?.();
-  rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  try {
+    cleanup?.();
+    rmSync(dir, { recursive: true, force: true, maxRetries: 30, retryDelay: 200 });
+  } catch (error) {
+    console.error(`left behind ${dir}: ${error.message}`);
+  }
 }
