@@ -1,0 +1,192 @@
+namespace nf.work
+
+/// What a report found out about where an attempt's work is.
+@derive(Eq, Show)
+pub struct WorkRecord {
+    pub worktree: Option<str> = .None,
+    pub branch: Option<str> = .None,
+    pub add_commits: Vec<str> = [],
+    /// What could not be recorded, and why.
+    pub notes: Vec<str> = [],
+}
+
+priv fn same_path(a: str, b: str) -> bool needs { std.sys.Fs } {
+    nf.sources.path_key(nf.sources.real_path(a)) == nf.sources.path_key(nf.sources.real_path(b))
+}
+
+/// The rule that finds the project of a checkout: the registered repository, or a clone of it.
+priv fn is_checkout_of(project: nf.contracts.Project, cwd: str) -> bool needs { nf.sources.Git, std.sys.Fs } {
+    let .Some(git) = nf.sources.git_info(cwd) else { return false }
+    same_path(git.root, project.root_path) || (git.remote_url is .Some(_) && git.remote_url == project.remote_url)
+}
+
+priv fn uncommitted_note(checkout: str, count: i64) -> str {
+    "$checkout has ${counted(count, "uncommitted change")}, which no recorded commit holds"
+}
+
+priv fn status_of(checkout: str) -> Option<nf.sources.GitStatus> needs { nf.sources.Git } {
+    try nf.sources.read_status(checkout)
+}
+
+/// What the attempt's recorded worktree, else that of the attempt it continued, still holds
+/// uncommitted: the review range misses it.
+pub fn uncommitted_work(attempt: nf.contracts.Attempt, attempts: Vec<nf.contracts.Attempt>) -> Option<str> needs { nf.sources.Git } {
+    for link in attempt_chain(attempt, attempts) {
+        let .Some(worktree) = link.worktree.clone() else { continue }
+        let .Some(status) = status_of(worktree) else { return .None }
+        return if status.uncommitted == 0 { .None } else { .Some(uncommitted_note(worktree, status.uncommitted)) }
+    }
+    .None
+}
+
+priv struct CommitRecord {
+    add: Vec<str>,
+    note: Option<str>,
+}
+
+priv fn skipped_commits(key: str, why: str) -> CommitRecord {
+    CommitRecord { add: [], note: .Some("$why, so its commits were not recorded; use 'nf attempt update $key --add-commit <sha>'") }
+}
+
+/// The commits from the attempt's base to HEAD, oldest first, that it does not record yet.
+priv fn commits_to_add(checkout: str, attempt: nf.contracts.Attempt, head: str) -> CommitRecord needs { nf.sources.Git } {
+    let key = attempt.key.clone()
+    let .Some(recorded_base) = attempt.base_commit.clone() else { return skipped_commits(key, "$key has no base commit") }
+    let .Some(base) = resolve_commit(checkout, recorded_base) else { return skipped_commits(key, "git cannot resolve $key's base $recorded_base") }
+    if !contains(checkout, base, head) { return skipped_commits(key, "$key's base $base is not an ancestor of HEAD $head") }
+    // First parents only: what a merge from the main branch brings in is not the attempt's work.
+    let .Some(listed) = nf.sources.Git.text_or_none(checkout, ["rev-list", "--first-parent", "--reverse", "$base..$head"]) else {
+        return skipped_commits(key, "git cannot list the commits of $key")
+    }
+    // A commit older than one already recorded would land behind it and read as the attempt's head.
+    let add: Vec<str> = []
+    for sha in std.text.split(listed, "\n") {
+        if sha.len() == 0 { continue }
+        add.push(sha.clone())
+        for commit in attempt.commits {
+            if nf.domain.same_commit(sha, commit) { add = [] }
+        }
+    }
+    let last = if add.len() > 0 { last_text(add) } else { last_text(attempt.commits) }
+    let note: Option<str> = .None
+    if last is .Some(commit) && !nf.domain.same_commit(commit, head) { note = .Some("the last commit $key records is $commit, but HEAD is $head") }
+    CommitRecord { add, note }
+}
+
+/// Whether the default branch, local or on origin, already holds the commit.
+priv fn on_trunk(checkout: str, trunk: str, head: str) -> bool needs { nf.sources.Git } {
+    for ref_name in ["refs/heads/$trunk", "refs/remotes/origin/$trunk"] {
+        if resolve_commit(checkout, ref_name) is .Some(tip) && contains(checkout, head, tip) { return true }
+    }
+    false
+}
+
+priv struct Place {
+    checkout: str,
+    head: str,
+    /// None on a detached HEAD.
+    branch: Option<str>,
+}
+
+/// Why HEAD may not continue the work the attempt already records, or none. Its newest commit becomes
+/// the attempt's head, so a line without that work would hide it from the review range. A report's own
+/// branch may be renamed, and the same branch or worktree may be amended or rebased.
+priv fn stray_line(attempt: nf.contracts.Attempt, place: Place, branch_is_reported: bool) -> Option<str> needs { nf.sources.Git, std.sys.Fs } {
+    let key = attempt.key.clone()
+    if attempt.branch is .Some(recorded) && !(attempt.kind is .Integration) && attempt.branch != place.branch {
+        let follows = place.branch is .None || branch_is_reported
+        if resolve_commit(place.checkout, recorded) is .Some(tip) && tip != place.head && !(follows && contains(place.checkout, tip, place.head)) {
+            return .Some("$key records branch $recorded, but ${place.checkout} is on ${place.branch.clone() ?? "a detached HEAD"}")
+        }
+    }
+    let .Some(last) = last_text(attempt.commits) else { return .None }
+    if attempt.worktree is .Some(worktree) && same_path(worktree, place.checkout) { return .None }
+    if attempt.branch is .Some(_) && attempt.branch == place.branch { return .None }
+    if resolve_commit(place.checkout, last) is .Some(recorded) && contains(place.checkout, recorded, place.head) { return .None }
+    .Some("$key records commit $last, which HEAD ${place.head} in ${place.checkout} does not contain")
+}
+
+pub struct WorkRecordInput {
+    pub project: nf.contracts.Project,
+    pub attempt: nf.contracts.Attempt,
+    /// Every attempt of its task, oldest first.
+    pub attempts: Vec<nf.contracts.Attempt>,
+    pub events: Vec<nf.contracts.TaskEvent>,
+    pub cwd: str,
+    /// The project's configured default branch, if any.
+    pub default_branch: Option<str>,
+}
+
+priv fn not_recorded(key: str, why: str) -> WorkRecord {
+    WorkRecord { notes: ["$why; the worktree, branch and commits of $key were not recorded"] }
+}
+
+priv fn later_writer(attempt: nf.contracts.Attempt, attempts: Vec<nf.contracts.Attempt>) -> Option<str> {
+    let found: Option<str> = .None
+    let from = if index_of(attempt, attempts) is .Some(at) { at + 1 } else { 0 }
+    for i in from..attempts.len() {
+        if attempts[i].kind.is_writing() { found = .Some(attempts[i].key.clone()) }
+    }
+    found
+}
+
+/// Where a writing attempt's work is, read from the checkout its report runs in. The review range is
+/// built from this record, so whatever may not be the attempt's whole work stays out with a note: an
+/// attempt without a record makes the decision ask, one with a wrong record makes it measure too little.
+pub fn work_record(input: WorkRecordInput) -> WorkRecord needs { nf.sources.Git, std.sys.Fs } {
+    let attempt = input.attempt.clone()
+    let key = attempt.key.clone()
+    if !attempt.kind.is_writing() { return WorkRecord {} }
+    let live = attempt.status.is_live()
+    if later_writer(attempt, input.attempts) is .Some(later) && !live {
+        return not_recorded(key, "$later started after $key ended, so the work here may belong to $later")
+    }
+    let top: Option<str> = if is_checkout_of(input.project, input.cwd) { nf.sources.Git.text_or_none(input.cwd, ["rev-parse", "--show-toplevel"]) } else { .None }
+    let .Some(checkout) = top else { return not_recorded(key, "${input.cwd} is not a checkout of ${input.project.name}") }
+    let here = if attempt.worktree is .Some(worktree) { same_path(worktree, checkout) } else { false }
+    if attempt.worktree is .Some(worktree) && !here && !(live && nf.domain.came_from_report(input.events, attempt.id, "worktree")) {
+        return not_recorded(key, "$key records worktree $worktree, not $checkout")
+    }
+    let unreadable = "git cannot read HEAD in $checkout"
+    let .Some(status) = status_of(checkout) else { return not_recorded(key, unreadable) }
+    let .Some(head) = status.head.clone() else { return not_recorded(key, unreadable) }
+    let place = Place { checkout: checkout.clone(), head: head.clone(), branch: status.branch.clone() }
+
+    let integrates = attempt.kind is .Integration
+    let owned = attempt.mechanism is .Direct
+    let found: Option<nf.sources.BaseBranch> = if owned { .None } else { nf.sources.default_branch(checkout, input.default_branch) }
+    let trunk: Option<str> = .None
+    if found is .Some(base) { trunk = .Some(if base.name.starts_with("origin/") { base.name[7..].clone() } else { base.name.clone() }) }
+    if place.branch is .Some(branch) && !owned && same_path(checkout, input.project.root_path) && (trunk is .None || trunk == place.branch) {
+        return not_recorded(key, "$checkout is the project's registered checkout, on $branch; report from the checkout that holds the work, or use 'nf attempt update $key --add-commit <sha>'")
+    }
+
+    let recorded = attempt.commits.len() > 0
+    if attempt.base_commit is .Some(own) && resolve_commit(checkout, own) is .Some(base) && !recorded && contains(checkout, head, base) {
+        return not_recorded(key, "HEAD $head in $checkout is the base of $key or older, with ${counted(status.uncommitted, "uncommitted change")}; commit the work and report again")
+    }
+    // An integration's commits are on the default branch once it lands them.
+    if trunk is .Some(name) && !integrates && on_trunk(checkout, name, head) {
+        if last_text(attempt.commits) is .Some(last) && nf.domain.same_commit(last, head) { return WorkRecord {} }
+        return not_recorded(key, "HEAD $head in $checkout is already on $name, so it may be anyone's work")
+    }
+
+    let branch_is_reported = live && nf.domain.came_from_report(input.events, attempt.id, "branch")
+    if stray_line(attempt, place, branch_is_reported) is .Some(stray) { return not_recorded(key, stray) }
+    let commits = commits_to_add(checkout, attempt, head)
+    let notes: Vec<str> = []
+    if status.uncommitted != 0 { notes.push(uncommitted_note(checkout, status.uncommitted)) }
+    if commits.note is .Some(note) { notes.push(note.clone()) }
+    // Without a commit the branch tip answers for the work, and a bare worktree's HEAD may move on.
+    let anchored = status.uncommitted == 0 && (place.branch is .Some(_) || attempt.branch is .Some(_))
+    if !recorded && commits.add.len() == 0 && !anchored {
+        for note in not_recorded(key, "no commit or branch is known to hold all the work").notes { notes.push(note.clone()) }
+        return WorkRecord { notes }
+    }
+    let record = WorkRecord { add_commits: commits.add.clone(), notes }
+    if !here { record.worktree = .Some(nf.sources.normalize_path(checkout)) }
+    // An integration's branch is its target and holds a lock, so a report never touches it.
+    let follows = attempt.branch is .None || branch_is_reported
+    if place.branch is .Some(_) && !integrates && place.branch != attempt.branch && follows { record.branch = place.branch.clone() }
+    record
+}

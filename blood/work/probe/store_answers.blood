@@ -1,0 +1,248 @@
+namespace nf.work_probe
+
+@derive(std.Json)
+priv struct FinishedAnswer {
+    attempt: nf.contracts.Attempt,
+    review_block: Option<str>,
+}
+
+@derive(std.Json)
+priv struct ReportedAnswer {
+    report: nf.contracts.Report,
+    notes: Vec<str>,
+}
+
+@derive(std.Json)
+priv struct DeliveredAnswer {
+    task: nf.contracts.Task,
+    attempt: nf.contracts.Attempt,
+    passed: Vec<i64>,
+}
+
+@derive(std.Json)
+priv struct RepairAnswer {
+    source: str,
+    kind: nf.contracts.AttemptKind,
+    mechanism: nf.contracts.Mechanism,
+    context_mode: nf.contracts.ContextMode,
+    source_thread: str,
+    @std.Json(omit_empty: true) profile: Option<str>,
+    @std.Json(omit_empty: true) environment_id: Option<str>,
+    @std.Json(omit_empty: true) branch: Option<str>,
+    @std.Json(omit_empty: true) base_commit: Option<str>,
+    refusal_hint: Option<str>,
+}
+
+@derive(std.Json)
+priv struct BindingAnswer {
+    thread_id: str,
+    @std.Json(omit_empty: true) status: Option<nf.contracts.AttemptStatus>,
+}
+
+priv fn start(request: Request) -> str needs { nf.store.Store } fails { nf.contracts.NfError } {
+    let w: StartWire = input_of<StartWire>(request)?
+    nf.contracts.encode(nf.store.start_attempt(request.project, request.target, nf.store.StartAttemptInput {
+        kind: w.kind,
+        mechanism: w.mechanism,
+        provider: w.provider,
+        model: w.model,
+        options: w.options,
+        profile: w.profile,
+        strategy: w.strategy,
+        coordinator_model: w.coordinator_model,
+        reason: w.reason,
+        context_mode: w.context_mode,
+        source_thread: w.source_thread,
+        never_reuse_for: w.never_reuse_for,
+        repair_of: w.repair_of,
+        branch: w.branch,
+        limits: w.limits,
+        route_unresolved: w.route_unresolved,
+        override: w.override,
+        client_request_id: w.client_request_id,
+        base_commit: w.base_commit,
+        environment_id: w.environment_id,
+        actor: w.actor,
+    })?)
+}
+
+/// An absent field stays; a `null` one is cleared.
+priv fn clearing(request: Request, name: str) -> Option<Option<str>> {
+    let .Some(input) = request.input else { return .None }
+    let .Some(value) = input.get_view(name) else { return .None }
+    .Some(value.as_str())
+}
+
+priv fn update(request: Request) -> str needs { nf.store.Store } fails { nf.contracts.NfError } {
+    let w: PatchWire = input_of<PatchWire>(request)?
+    nf.contracts.encode(nf.store.update_attempt(request.project, request.target, nf.store.AttemptPatch {
+        status: w.status,
+        thread_id: clearing(request, "thread_id"),
+        thread_link: clearing(request, "thread_link"),
+        t3_task_id: clearing(request, "t3_task_id"),
+        environment_id: clearing(request, "environment_id"),
+        executed_model: clearing(request, "executed_model"),
+        worktree: clearing(request, "worktree"),
+        branch: clearing(request, "branch"),
+        pr_url: clearing(request, "pr_url"),
+        diff_location: clearing(request, "diff_location"),
+        add_fallbacks: w.add_fallback,
+        add_commits: w.add_commits,
+        add_checks: [nf.store.CheckInput { command: c.command.clone(), result: c.result.clone(), detail: c.detail.clone() } for c in w.add_checks],
+        from_report: w.from_report,
+        actor: w.actor,
+    })?)
+}
+
+priv fn finish(request: Request) -> str needs { nf.store.Store } fails { nf.contracts.NfError } {
+    let w: FinishWire = input_of<FinishWire>(request)?
+    let done = nf.store.finish_attempt(request.project, request.target, nf.store.FinishAttemptInput {
+        status: w.status,
+        verdict: w.verdict,
+        reviewed_head: w.reviewed_head,
+        outcome: w.outcome,
+        failure_class: w.failure_class,
+        failure_detail: w.failure_detail,
+        retry_at: w.retry_at,
+        last_verified: w.last_verified,
+        remaining: w.remaining,
+        actor: w.actor,
+        override: w.override,
+        reason: w.reason,
+    })?
+    nf.contracts.encode(FinishedAnswer { attempt: done.attempt, review_block: done.review_block })
+}
+
+priv fn report(request: Request) -> str needs { nf.store.Store, nf.sources.Git, nf.work.T3State } fails { nf.contracts.NfError } {
+    let w: ReportWire = input_of<ReportWire>(request)?
+    let done = nf.work.report_attempt(request.project, request.target, nf.work.ReportAttemptInput {
+        kind: w.kind,
+        body: w.body,
+        cwd: w.cwd,
+        t3_state: request.t3_state.clone(),
+        default_branch: w.default_branch,
+        proposals: [nf.work.EvidenceProposal { item: p.item, evidence: p.evidence.clone() } for p in w.proposals],
+        actor: w.actor,
+    })?
+    nf.contracts.encode(ReportedAnswer { report: done.report, notes: done.notes })
+}
+
+priv fn deliver(request: Request) -> str needs { nf.store.Store, nf.work.T3State } fails { nf.contracts.NfError } {
+    let w: DeliverWire = input_of<DeliverWire>(request)?
+    let pass: nf.work.Pass = if w.pass is .Some(positions) { .Items { positions: positions.clone() } } else { .All }
+    let done = nf.work.deliver_task(request.project, request.target, nf.work.DeliverTaskInput { attempt: w.attempt, pr_url: w.pr_url, pass, t3_state: request.t3_state.clone(), actor: w.actor })?
+    nf.contracts.encode(DeliveredAnswer { task: done.task, attempt: done.attempt, passed: done.passed })
+}
+
+priv fn repair(request: Request) -> str needs { nf.store.Store, nf.sources.Git } fails { nf.contracts.NfError } {
+    let w: RepairWire = input_of<RepairWire>(request)?
+    let r = nf.work.repair_start(nf.work.RepairStartInput { task: w.task, repair_of: w.repair_of, root: w.root, base_commit: w.base_commit, actor: w.actor })?
+    nf.contracts.encode(RepairAnswer {
+        source: r.source,
+        kind: r.kind,
+        mechanism: r.mechanism,
+        context_mode: r.context_mode,
+        source_thread: r.source_thread,
+        profile: r.profile,
+        environment_id: r.environment_id,
+        branch: r.branch,
+        base_commit: r.base_commit,
+        refusal_hint: r.refusal_hint,
+    })
+}
+
+priv fn attempt_answer(request: Request) -> str needs { nf.store.Store, nf.sources.Git, nf.work.T3State } fails { nf.contracts.NfError, std.sys.IoError } {
+    match request.op {
+        "start_attempt" => start(request)?,
+        "update_attempt" => update(request)?,
+        "finish_attempt" => finish(request)?,
+        "report_attempt" => report(request)?,
+        "deliver_task" => deliver(request)?,
+        "repair_start" => repair(request)?,
+        "attach_artifact" => {
+            let w: AttachWire = input_of<AttachWire>(request)?
+            nf.contracts.encode(nf.work.attach_artifact(request.project, request.target, nf.work.AttachArtifactInput { home: request.home.clone(), file: w.file, kind: w.kind, theme: w.theme, name: w.name, actor: w.actor })?)
+        },
+        "detach_artifact" => {
+            let w: DetachWire = input_of<DetachWire>(request)?
+            nf.contracts.encode(nf.work.detach_artifact(request.project, request.target, nf.work.DetachArtifactInput { home: request.home.clone(), reference: w.reference, delete_file: w.delete_file, actor: w.actor })?)
+        },
+        "decide_review" => {
+            let w: ReviewWire = input_of<ReviewWire>(request)?
+            nf.contracts.encode(nf.work.decide_review(nf.work.ReviewDecisionInput { task: w.task, attempts: w.attempts, root: w.root, gate: w.gate, base: w.base, head: w.head, actor: w.actor })?)
+        },
+        "attempt_liveness" => {
+            let w: LivenessWire = input_of<LivenessWire>(request)?
+            let options = nf.work.AttemptLivenessOptions { t3_state: request.t3_state.clone(), apply: w.apply, best_effort: w.best_effort }
+            options.stall_minutes = w.stall_minutes ?? options.stall_minutes
+            options.dispatch_timeout_minutes = w.dispatch_timeout_minutes ?? options.dispatch_timeout_minutes
+            nf.contracts.encode(nf.work.attempt_liveness(request.project, options)?)
+        },
+        _ => {
+            let w: ChainWire = input_of<ChainWire>(request)?
+            let .Some(binding) = nf.work.delegated_thread_binding(request.project, w.attempt, request.t3_state)? else { return "null" }
+            nf.contracts.encode(BindingAnswer { thread_id: binding.thread_id, status: binding.status })
+        },
+    }
+}
+
+priv fn ask(request: Request) -> str needs { nf.store.Store, nf.work.T3State } fails { nf.contracts.NfError } {
+    let w: AskWire = input_of<AskWire>(request)?
+    nf.contracts.encode(nf.work.ask_question(nf.work.AskQuestionInput {
+        project_id: request.project.clone(),
+        thread_id: w.thread_id,
+        environment_id: w.environment_id,
+        title: w.title,
+        context: w.context,
+        options: [nf.work.AskOption { label: o.label.clone(), detail: o.detail.clone() } for o in w.options],
+        recommended: w.recommended,
+        why: w.why,
+        blocks: w.blocks,
+        t3_state: if w.titled { .Some(request.t3_state.clone()) } else { .None },
+    })?)
+}
+
+priv fn limits_of(request: Request) -> nf.work.DrainLimits fails { nf.contracts.NfError } {
+    let w: LimitsWire = input_of<LimitsWire>(request)?
+    let limits = nf.work.DrainLimits { backs_off: w.backs_off }
+    limits.max_age_ms = w.max_age_ms ?? limits.max_age_ms
+    limits.stale_sending_ms = w.stale_sending_ms ?? limits.stale_sending_ms
+    if w.max_tries is .Some(tries) { limits.max_tries = if tries > 0 { .Some(tries) } else { .None } }
+    limits
+}
+
+priv fn retry_everything(t3_state: str) needs { nf.work.Delivery } {
+    let outbox = nf.work.Outbox.new(t3_state, nf.work.OUTBOX_INTERVAL_MS)
+    outbox.retry_now()
+    nf.work.Outbox.release(move outbox)
+}
+
+priv fn message_answer(request: Request) -> str needs { nf.work.Delivery } fails { nf.contracts.NfError } {
+    match request.op {
+        "ask_question" => return ask(request)?,
+        "withdraw_question" | "record_chat_answer" => {
+            let w: CloseWire = input_of<CloseWire>(request)?
+            let closer = nf.work.Closer { actor: w.actor, thread: w.thread, force: w.force }
+            if request.op == "withdraw_question" { return nf.contracts.encode(nf.work.withdraw_question(request.project, request.target, w.reason, closer)?) }
+            return nf.contracts.encode(nf.work.record_chat_answer(request.project, request.target, nf.work.ChatAnswer { text: w.text, option: w.option }, closer)?)
+        },
+        "answer_on_board" => return nf.contracts.encode(nf.work.answer_on_board(input_of<AnswersWire>(request)?.answers)?),
+        "deliver_notice" => return nf.contracts.encode(nf.work.deliver_notice(request.t3_state, input_of<nf.contracts.CoordinatorNotice>(request)?)?),
+        "deliver_message" => return nf.contracts.encode(nf.work.deliver_message(request.t3_state, input_of<nf.contracts.CoordinatorMessage>(request)?)?),
+        "drain_notices" => nf.work.drain_coordinator_notices(request.t3_state, limits_of(request)?)?,
+        "drain_messages" => nf.work.drain_coordinator_messages(request.t3_state, limits_of(request)?)?,
+        "outbox_wait" => return nf.contracts.encode(nf.work.outbox_wait()?),
+        "outbox_retry" => retry_everything(request.t3_state),
+        _ => fail bad_request("unknown operation ${request.op}"),
+    }
+    "null"
+}
+
+priv fn is_about_attempts(op: str) -> bool {
+    let ops: Vec<str> = ["start_attempt", "update_attempt", "finish_attempt", "report_attempt", "deliver_task", "repair_start", "attach_artifact", "detach_artifact", "decide_review", "attempt_liveness", "delegated_thread_binding"]
+    ops.contains(op)
+}
+
+priv fn store_answer(request: Request) -> str needs { nf.work.Delivery, nf.sources.Git } fails { nf.contracts.NfError, std.sys.IoError } {
+    if is_about_attempts(request.op) { attempt_answer(request)? } else { message_answer(request)? }
+}

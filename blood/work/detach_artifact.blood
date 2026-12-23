@@ -1,0 +1,27 @@
+namespace nf.work
+
+pub struct DetachArtifactInput {
+    /// `$NF_HOME`, whose artifact tree is the only place a deleted file may live.
+    pub home: str,
+    /// An attachment id, or a name that takes every theme of that screen with it.
+    pub reference: str,
+    pub delete_file: bool = false,
+    pub actor: nf.contracts.ActorRole = .Worker,
+}
+
+priv fn inside_artifacts(home: str, file: str) -> bool needs { std.sys.Fs } {
+    let root = "${nf.sources.path_key(home)}/artifacts"
+    let path = nf.sources.path_key(file)
+    path.starts_with("$root/") && !path[root.len() + 1..].starts_with("..")
+}
+
+/// Takes attachments off an attempt, and with `delete_file` their files inside the artifact tree.
+pub fn detach_artifact(project_id: str, attempt_key: str, input: DetachArtifactInput) -> Vec<nf.contracts.AttemptAttachment> needs { nf.store.Store, std.sys.Fs } fails { nf.contracts.NfError, std.sys.IoError } {
+    let reference = nf.domain.text("attachment", .Some(input.reference.clone()))?
+    let removed = nf.store.remove_attachments(project_id, attempt_key, reference, input.actor)?
+    if !input.delete_file { return removed }
+    for attachment in removed {
+        if inside_artifacts(input.home, attachment.path) { nf.sources.remove_file(attachment.path)? }
+    }
+    removed
+}

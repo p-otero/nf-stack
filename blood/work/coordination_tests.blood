@@ -1,0 +1,151 @@
+namespace nf.work
+
+priv fn asked(project: str, thread: str, title: str) -> nf.contracts.Question needs { nf.store.Store, T3State } fails { nf.contracts.NfError } {
+    ask_question(AskQuestionInput { project_id: project.clone(), thread_id: thread.clone(), title: title.clone(), options: [AskOption { label: "Spain" }, AskOption { label: "Portugal" }], recommended: .Some("2") })?
+}
+
+test "a question keeps one recommended option, and only its thread closes it" {
+    provide { std.sys.Host, nf.sqlite.Sys, nf.store.Notice.Silent } {
+        provide { nf.sqlite.Open(":memory:", nf.store.connection()), nf.store.Records.Live("m") } {
+            provide { nf.store.Migrated(nf.store.Options { home: "unused" }) } {
+                let project = new_project("C:/work/demo")?
+                assert asked(project, THREAD, "Which market?")?.recommended == .Some("o2")
+                let input = AskQuestionInput { project_id: project.clone(), thread_id: THREAD, title: "Another", options: [AskOption { label: "Yes" }, AskOption { label: " yes " }] }
+                assert said(try ask_question(input)) == "invalid_value: option 'yes' is given twice"
+                input.options = []
+                input.recommended = .Some("1")
+                assert said(try ask_question(input)) == "invalid_value: --recommend needs options to choose from"
+                input.recommended = .None
+                input.why = .Some("because")
+                assert said(try ask_question(input)) == "invalid_value: --why explains --recommend; give the recommended option too"
+                let other = Closer { thread: .Some("thread-search") }
+                assert said(try withdraw_question(project, "T-Q1", "gone", other)) == "conflict: T-Q1 was asked by thread $THREAD, not thread-search; only that thread closes it, or pass --force <reason>"
+                other.force = .Some("they left")
+                assert withdraw_question(project, "T-Q1", "gone", other)?.close_reason == .Some("gone (closed from thread thread-search: they left)")
+                let second = asked(project, THREAD, "Which other?")?
+                assert said(try record_chat_answer(project, second.key, ChatAnswer { option: .Some("Italy") }, Closer {})) == "invalid_value: --option 'Italy' is not one of the options (1-2 or a label)"
+                assert record_chat_answer(project, second.key, ChatAnswer { option: .Some("SPAIN") }, Closer {})?.answer_option == .Some("o1")
+            }
+        }
+    }
+}
+
+test "the board's answers become one message per thread, and a refused one stops nobody" {
+    provide { std.sys.Host, nf.sqlite.Sys, nf.store.Notice.Silent } {
+        provide { nf.sqlite.Open(":memory:", nf.store.connection()), nf.store.Records.Live("m") } {
+            provide { nf.store.Migrated(nf.store.Options { home: "unused" }) } {
+                let project = new_project("C:/work/demo")?
+                let first = asked(project, THREAD, "First")?.id.clone()
+                let second = asked(project, "thread-search", "Second")?.id.clone()
+                let third = asked(project, THREAD, "Third")?.id.clone()
+                let done = answer_on_board([
+                    BoardAnswer { question: third, text: .Some("two\nlines") },
+                    BoardAnswer { question: second, option: .Some("o9") },
+                    BoardAnswer { question: first, option: .Some("o1"), text: .Some("a note") },
+                    BoardAnswer { question: "nothing" },
+                ])?
+                assert [outcome.reason.clone() ?? "" for outcome in done.outcomes] == ["", "T-Q2: 'o9' is not one of its options", "", "question nothing not found"]
+                assert done.messages.len() == 1 && done.messages[0].thread_id == THREAD
+                assert done.messages[0].text == "2 answers from the board.\n1. First (T-Q1) → Spain\n   Note: a note\n2. Third (T-Q3) → two\n   lines"
+            }
+        }
+    }
+}
+
+test "each failure text of t3 has its own kind, and only a definite refusal is one" {
+    assert failure_kind("No running T3 Code server uses C:\\x.") is .ServerNotRunning
+    assert failure_kind("a warning\nT3 Code has moved or been removed.") is .T3Missing
+    assert failure_kind("Thread a-1 is deleted") is .ThreadNotFound
+    assert failure_kind("Thread a-1 is archived") is .Rejected
+    assert failure_kind("Connection refused") is .Unreachable
+    assert [retry_wait_ms(.Some(.Unreachable), tries) for tries in [0i64, 1, 2, 4, 9]] == [60_000, 60_000, 120_000, 480_000, 480_000]
+    assert retry_wait_ms(.Some(.ServerNotRunning), 9) == 30_000
+}
+
+/// A batch launcher that keeps its stdin in `seen.txt` and then does `answer`.
+priv fn launcher(dir: str, answer: str) -> T3Cli needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let file = at(dir, "t3 ñ.cmd")
+    std.sys.write_text(file, "@echo off\r\nfindstr \"^\" > \"%~dp0seen.txt\"\r\n$answer\r\n")?
+    T3Cli { path: file, shell: std.sys.Env.var("ComSpec") ?? "cmd.exe" }
+}
+
+test "t3 gets the text on its stdin, and what it prints decides the outcome" {
+    if !(std.os.target() is .Windows) { return }
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("nf-t3")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let cli = launcher(dir.path(), "echo {\"threadId\":\"t\",\"messageId\":\"m\",\"delivery\":\"queued\"}")?
+        assert send_with(cli, THREAD, "a %PATH% & \"b\"") is .Sent { delivery, message_id, run_id } && delivery == "queued" && message_id == "m" && run_id is .None
+        assert nf.domain.js_trim(std.sys.Fs.read_text(at(dir.path(), "seen.txt"))?) == "a %PATH% & \"b\""
+        let refusing = launcher(dir.path(), "echo Thread x-1 is archived 1>&2\r\nexit /b 3")?
+        assert send_with(refusing, THREAD, "x") is .Failed { error_kind, reason } && error_kind == "rejected" && reason == .Some("Thread x-1 is archived")
+        let hanging = launcher(dir.path(), "ping -n 20 127.0.0.1 > nul")?
+        hanging.timeout_ms = 400
+        let from = std.sys.Clock.now()
+        assert send_with(hanging, THREAD, "x") is .Failed { error_kind, reason } && error_kind == "unreachable" && reason == .Some("t3 did not answer within 400 ms")
+        assert std.sys.Clock.now() - from < 10_000_000_000
+        cli.path = at(dir.path(), "absent.cmd")
+        assert send_with(cli, THREAD, "x") is .Failed { error_kind, reason } && error_kind == "t3_missing" && reason == .Some("${cli.path} was not found")
+    }
+}
+
+test "the outbox sends when a try is due, waits out a failure, and a person does not wait" {
+    provide { std.sys.Host, nf.sqlite.Sys, nf.store.Notice.Silent } {
+        let dir = std.r#test.TempDir.with_prefix("nf-outbox")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let fake: std.sync.Shared<std.sync.Mutex<FakeT3>> = std.sync.Shared.new_mutex(FakeT3 { answer: .Failed { error_kind: "unreachable", reason: .Some("down") }, sent: [] })
+        defer std.sync.Shared.release_mutex(move fake)
+        provide { nf.sqlite.Open(":memory:", nf.store.connection()), nf.store.Records.Live("m") } {
+            provide { nf.store.Migrated(nf.store.Options { home: dir.path().clone() }) } {
+                let project = new_project("C:/work/demo")?
+                let outbox = Outbox.new(at(dir.path(), "none.sqlite"), 5_000)
+                defer Outbox.release(move outbox)
+                assert outbox_wait()? is .None
+                provide { FakeSender(fake) } {
+                    assert outbox.step() == 5_000 && sent_so_far(fake).len() == 0
+                    let id = answer_on_board([BoardAnswer { question: asked(project, THREAD, "First")?.id.clone(), text: .Some("Yes") }])?.messages[0].id.clone()
+                    assert outbox_wait()? == .Some(0)
+                    assert outbox.step() == 5_000 && sent_so_far(fake).len() == 1
+                    assert (outbox_wait()? ?? 0) > 50_000
+                    let _ = outbox.step()
+                    assert sent_so_far(fake).len() == 1
+                    outbox.retry_now()
+                    assert sent_so_far(fake).len() == 2 && nf.store.find_message(id)? is .Some(message) && message.tries == 2
+                }
+                std.sync.Shared.with_mutex(fake, |mut t3: FakeT3| { t3.answer = .Sent { delivery: "started", message_id: "m", run_id: .None } })
+                provide { FakeSender(fake) } {
+                    let stopping: std.sync.Channel<bool> = std.sync.Channel.new(1)
+                    defer std.sync.Channel.release(move stopping)
+                    stopping.close()
+                    provide { Later(3_600_000) } { outbox.run(stopping) }
+                    assert sent_so_far(fake).len() == 3 && outbox_wait()? is .None
+                }
+            }
+        }
+    }
+}
+
+test "a notice goes only to a registered coordinator, and expires after a day" {
+    let fake: std.sync.Shared<std.sync.Mutex<FakeT3>> = std.sync.Shared.new_mutex(FakeT3 { answer: .Sent { delivery: "started", message_id: "m", run_id: .None }, sent: [] })
+    defer std.sync.Shared.release_mutex(move fake)
+    provide { std.sys.Host, nf.sqlite.Sys, nf.store.Notice.Silent } {
+        provide { nf.sqlite.Open(":memory:", nf.store.connection()), nf.store.Records.Live("m"), FakeSender(fake) } {
+            provide { nf.store.Migrated(nf.store.Options { home: "unused" }) } {
+                let project = new_project("C:/work/demo")?
+                let _ = nf.store.register_coordinator_thread(project, THREAD)?
+                let notices: Vec<nf.contracts.CoordinatorNotice> = []
+                for thread in [THREAD, "thread-search", THREAD] {
+                    let task = nf.store.get_task(project, new_task(project, ["one"])?)?
+                    let event = nf.store.event(task.id, "review_rejected", .User, nf.store.EventExtra {})?
+                    notices.push(nf.store.enqueue_notice(project, task.key, nf.store.EnqueueNoticeInput { task_event_id: event, thread_id: .Some(thread.clone()), text: "rejected" })?)
+                }
+                assert deliver_notice("none.sqlite", notices[0])? is .Some(first) && first.state is .Sent
+                assert deliver_notice("none.sqlite", notices[0])? is .None
+                assert deliver_notice("none.sqlite", notices[1])? is .Some(second) && second.reason == .Some("'thread-search' is not a coordinator thread of the project")
+                provide { Later(NOTICE_MAX_AGE_MS + 1_000) } { drain_coordinator_notices("none.sqlite", DrainLimits {})? }
+                assert nf.store.find_notice(notices[2].id)? is .Some(third) && third.state is .Expired
+                assert sent_so_far(fake).len() == 1
+            }
+        }
+    }
+}

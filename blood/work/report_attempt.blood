@@ -1,0 +1,93 @@
+namespace nf.work
+
+/// Evidence a worker proposes for one acceptance item; only the coordinator confirms it.
+@derive(Eq, Show)
+pub struct EvidenceProposal {
+    pub item: i64,
+    pub evidence: str,
+}
+
+pub struct ReportAttemptInput {
+    pub kind: str,
+    pub body: str,
+    /// Where the report runs; a writing attempt's work is read from this checkout.
+    pub cwd: str,
+    /// T3 Code's `statev2.sqlite`; read-only, and its absence never fails the report.
+    pub t3_state: str,
+    /// The project's configured default branch, if any.
+    pub default_branch: Option<str> = .None,
+    pub proposals: Vec<EvidenceProposal> = [],
+    pub actor: nf.contracts.ActorRole = .Worker,
+}
+
+@derive(Eq, Show)
+pub struct ReportedAttempt {
+    pub report: nf.contracts.Report,
+    /// What the report could not record about the work, and why.
+    pub notes: Vec<str>,
+}
+
+/// Puts on `patch` the part of a binding the attempt still needs, judged on its row inside the transaction.
+priv fn bind_pending(mut patch: nf.store.AttemptPatch, attempt: nf.contracts.Attempt, binding: Option<ThreadBinding>) {
+    if attempt.thread_id is .Some(_) { return }
+    let .Some(found) = binding else { return }
+    patch.thread_id = .Some(.Some(found.thread_id.clone()))
+    if attempt.status is .Dispatching && found.status is .Some(status) { patch.status = .Some(status.text()) }
+}
+
+priv fn no_item(task: nf.contracts.Task, position: i64) -> nf.contracts.NfError {
+    nf_error("not_found", "${task.key} has no acceptance item #$position")
+}
+
+priv fn item_at(task: nf.contracts.Task, position: i64) -> nf.contracts.AcceptanceItem fails { nf.contracts.NfError } {
+    for item in task.acceptance {
+        if item.position == position { return item.clone() }
+    }
+    fail no_item(task, position)
+}
+
+priv fn proposed_checks(project_id: str, attempt: nf.contracts.Attempt, proposals: Vec<EvidenceProposal>) -> Vec<nf.store.CheckInput> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let checks: Vec<nf.store.CheckInput> = []
+    if proposals.len() == 0 { return checks }
+    let task = nf.store.get_task(project_id, attempt.task_key)?
+    for proposal in proposals {
+        let item = item_at(task, proposal.item)?
+        if nf.domain.proposed_evidence(attempt.checks, item.position, item.text) == .Some(proposal.evidence.clone()) { continue }
+        let check = nf.domain.proposal_check(item.position, item.text, proposal.evidence)
+        checks.push(nf.store.CheckInput { command: check.command.clone(), result: check.result.text(), detail: .Some(check.detail.clone()) })
+    }
+    checks
+}
+
+/// Stores a worker's report with what its checkout knows about the work; a refusal stores nothing.
+pub fn report_attempt(project_id: str, attempt_key: str, input: ReportAttemptInput) -> ReportedAttempt needs { nf.store.Store, nf.sources.Git, T3State } fails { nf.contracts.NfError } {
+    let project = nf.store.get_project(project_id)?
+    let before = nf.store.get_attempt(project_id, attempt_key)?
+    let record = work_record(WorkRecordInput {
+        project,
+        attempt: before.clone(),
+        attempts: nf.store.list_attempts(project_id, before.task_key)?,
+        events: nf.store.list_events(project_id, before.task_key)?,
+        cwd: input.cwd.clone(),
+        default_branch: input.default_branch.clone(),
+    })
+    let binding = delegated_thread_binding(project_id, before, input.t3_state)?
+    let report = nf.store.transaction { tx =>
+        provide { sql.InTx(tx) } {
+            let stored = nf.store.add_report(project_id, attempt_key, input.kind, input.body)?
+            let attempt = nf.store.get_attempt(project_id, attempt_key)?
+            let patch = nf.store.AttemptPatch {
+                add_commits: record.add_commits.clone(),
+                add_checks: proposed_checks(project_id, attempt, input.proposals)?,
+                from_report: true,
+                actor: input.actor,
+            }
+            if record.worktree is .Some(worktree) { patch.worktree = .Some(.Some(worktree.clone())) }
+            if record.branch is .Some(branch) { patch.branch = .Some(.Some(branch.clone())) }
+            bind_pending(mut patch, attempt, binding)
+            let _ = nf.store.update_attempt(project_id, attempt_key, patch)?
+            stored
+        }
+    }?
+    ReportedAttempt { report, notes: record.notes }
+}
