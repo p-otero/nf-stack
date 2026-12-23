@@ -67,10 +67,6 @@ priv fn sync_of(s: nf.page.State) -> nf.contracts.SyncView {
 
 priv fn busy(s: nf.page.State) -> bool { s.telemetry.pending || sync_of(s).running }
 
-/// The clocks the days are read on. The page does not know the reader's zone yet, and UTC is the one
-/// the days are cut by.
-pub fn viewer() -> nf.view.Zone { nf.view.Zone.utc() }
-
 priv const TEXT: nf.page.theme.Type = nf.page.theme.TEXT
 priv const SMALL: nf.page.theme.Type = nf.page.theme.SMALL
 priv const REGULAR: u8 = nf.page.metrics.REGULAR
@@ -244,7 +240,7 @@ priv fn figures_of(mut v: ui.View<nf.page.Msg>, s: nf.page.State, all: nf.view.B
     figures(mut v, nf.view.telemetry_stats(view), t, room)
     task_charts(mut v, s, view, t, room)
     cache_card(mut v, s, view, t, room)
-    let days_h = nf.page.telemetry_charts.days_height(view, inside(room, t), t.space)
+    let days_h = nf.page.telemetry_charts.days_height(s, view, inside(room, t), t.space)
     let days = open_card(mut v, "days", "Cost per day", DAYS, room, card_height(DAYS, 0.0, days_h, room, t), t)
     nf.page.controls.gap_h(mut v, "apart", t.space.group)
     nf.page.telemetry_charts.days(mut v, s, view, chart_room(room, t), t)
@@ -348,7 +344,7 @@ priv fn task_charts(mut v: ui.View<nf.page.Msg>, s: nf.page.State, view: nf.cont
     let entity = entity_of(s.telemetry.group)
     let inner = inside(w, t)
     let switch_h = sp.control + sp.items
-    let about = nf.view.cost_description(view, entity, viewer())
+    let about = nf.view.cost_description(view, entity, s.zone)
     let versus = "Known cost per accepted task against the first-pass rate per $entity; a point is sized by its task count."
     let first = card_height(about, 0.0, switch_h + nf.page.telemetry_charts.cost_height(view, inner), w, t)
     let second = card_height(versus, 0.0, switch_h + nf.page.telemetry_charts.points_height(view, inner, sp), w, t)
