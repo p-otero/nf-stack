@@ -86,9 +86,9 @@ ejecutarlo aquí.
 | 15 | `std` no tiene el orden de `Intl.Collator` por idioma | En este PC Node ordena con `es-ES`, que coloca la `ñ` de otra forma | Orden raíz fijo, igual en todas las máquinas | Probado |
 | 16 | No se puede incluir un fichero dentro del programa | Fuentes, `model-traits.yaml` y skills | La CLI lee `model-traits.yaml` y las skills de la carpeta del paquete: sube desde el ejecutable hasta la que contiene `skills/nf-meta`. La ventana lleva sus fuentes al final del ejecutable | Resuelto |
 | 17 | `ld_flags` no deja crear un `.exe` sin consola ([#353](https://github.com/anomalyco/blood/issues/353)) | La ventana de NF abriría una consola | `blood/desktop/build.mjs` cambia el tipo de programa después de compilar | Resuelto |
-| 18 | `pkg/http` fija el máximo de cabeceras en 8 KiB y 32 líneas, sin ajuste | El servidor TS admite 16 KiB. Las cookies de `localhost` se comparten entre puertos: con muchas, el tablero respondería 431 | Por decidir: pedir el ajuste a Blood o cambiar el paquete | Probado |
+| 18 | `pkg/http` fija el máximo de cabeceras en 8 KiB y 32 líneas, sin ajuste | El servidor TS admite 16 KiB. Las cookies de `localhost` se comparten entre puertos: con muchas, el tablero respondería 431 | Se conserva `localhost`, como la TS. Caben unos 7,5 KB de cookies; con más, responde 431 y sirve abrir `http://127.0.0.1:<puerto>/`, que no recibe las cookies de `localhost` | Aceptado |
 | 19 | `pkg/http` contesta en texto plano y sin las cabeceras del tablero a peticiones mal formadas | Rutas con `%2F` o `\\`, sin `Host` o con cuerpos troceados de más de 64 KiB. Se rechazan igual, con otro texto o código | Aceptar la diferencia | Probado |
-| 20 | Un fallo interno de Blood en un proceso sin consola no se escribe en ningún sitio | `serve.log` no guardaría la causa de una caída | Por buscar | Probado |
+| 20 | Un fallo interno de Blood en un proceso sin consola no se escribe en ningún sitio | `serve.log` no guardaría la causa de una caída | La salida de errores del servidor va a `serve.log`: queda el fallo, su fichero, su línea y la pila. Sin la hora ni la línea `pid N crashed` de la TS | Resuelto |
 | 21 | `ui.web` pinta el texto en un lienzo | En el navegador no se puede seleccionar, copiar ni buscar texto, y un lector de pantalla solo ve botones y campos | Blood da a la página cada texto con su orden e identidad, y `blood/web/page/text.js` pone texto HTML transparente encima. En la ventana nativa sigue sin haber selección con el ratón: Ctrl+C copia el texto bajo el puntero y Ctrl+Mayús+C amplía | Resuelto en el navegador |
 | 22 | `ui.web` solo pinta rectángulos y texto: ni líneas, ni triángulos, ni imágenes | Gráficas, grafo de commits y capturas adjuntas en el navegador | `blood/web/page/shapes.js` pinta trazos, triángulos e imágenes. Las vistas usan `nf.page.drawing` | Resuelto |
 | 23 | El anfitrión de `ui.web` no pasa atajos con Ctrl, flechas, Inicio, Fin ni desplazamiento táctil | Teclado y móvil | `blood/web/window.js` los reenvía, y `build.mjs` corrige cuatro ficheros JavaScript de Blood. Se para con un error si cambian | Probado |
@@ -106,6 +106,8 @@ ejecutarlo aquí.
 | 35 | `pkg/ui` no tiene papeles de accesibilidad para tablas, filas, pestañas ni orden ([#352](https://github.com/anomalyco/blood/issues/352)) | Un lector de pantalla no anuncia la tabla como tabla | En el navegador, por ver con la capa de texto | Probado |
 | 36 | `pkg/ui` ignora el botón derecho en Windows y no abre enlaces web en la ventana | Menús del botón derecho y enlaces a GitHub en la ventana | Enlaces: en curso. Botón derecho: por ver | Probado |
 | 37 | La ventana nativa mezcla los colores translúcidos en luz lineal | El fondo de los diálogos se ve más claro y las áreas de las gráficas más fuertes que en el navegador | Mezclar antes con `theme.over` donde deban coincidir | Probado |
+| 38 | `pkg/image` rechaza un PNG con la suma de comprobación mal o con datos detrás del final | Miniaturas de capturas dañadas | Los datos de detrás se cortan antes. Un PNG dañado se ve sin miniatura | Resuelto en parte |
+| 39 | Pasar a Windows un `Option` de una estructura transparente manda un valor equivocado | Ninguno | Usar `u64` | Probado |
 
 Dos puntos no son huecos de Blood, pero cambian con un binario nativo:
 
@@ -126,6 +128,9 @@ de algún error del sistema. Las casillas de cada lista se marcan línea a líne
 | Intentos, revisión y avisos | `blood/work/fixtures/compare-tests.mjs` | 3.661 de 3.661 operaciones de los propios tests de la TS | `store.md` 3.7 a 3.16, 4.8, 4.14 y 5; `integrations.md` 1.6 a 1.8 |
 | CLI con datos | `blood/cli/fixtures/compare-tests.mjs` | 5.241 de 5.241 llamadas, 9 de ellas con diferencias conocidas | `cli.md` 1.2 a 1.7, 2 sin `board`, `serve` ni `setup`, y 3 |
 | CLI, líneas sueltas | `blood/cli/fixtures/compare-cli.mjs` | 1.663 de 1.663, byte a byte | Las mismas |
+| Servidor con datos | `blood/board/fixtures/compare.mjs` | 503 iguales, 21 diferencias conocidas | `server.md`, `integrations.md` 3.4, 5.6, 6.2 y 6.6 |
+| `board`, `setup` y `serve` | `blood/cli/fixtures/compare-commands.mjs` | 68 de 68 | `cli.md` 2, esas órdenes |
+| Lecturas de la copia de la base real | `blood/board/fixtures/measure-home.mjs` | 970 de 970 | Rutas de lectura |
 | Diffs del front | `blood/view/fixtures/compare.mjs` | 400 de 400 parches y 55 de 55 ficheros enteros | `ui.md` 6.3 |
 | Store, base real | Grabación y repetición, fuera del repo | 3.189 lecturas y 12.420 escrituras, todas | `store.md` 1.9 a 1.11 y 3.1 a 3.19 |
 | Store, suites de tests | Igual | 15.867 de 16.114. El resto son carreras o cambios hechos con SQL directo en los propios tests | `store.md` 3 |
@@ -157,7 +162,7 @@ Hora local del 2026-12-23. La espera se cuenta aparte.
 | 3a. Servidor HTTP del tablero | 07:06 | 07:59 | 53 min | Un subagente Opus. Los datos del tablero se conectan después |
 | 3a2. Lógica del front sin pantalla | 08:02 | 09:15 | 73 min | Un subagente Opus. 117 tests |
 | 3b. Front: marco y Tasks | 06:57 | 08:10 | 73 min | Un subagente Opus. Ventana nativa y navegador |
-| 3c. Datos del tablero y `nf serve` | 09:22 | | | Un subagente Opus |
+| 3c. Datos reales del tablero, `nf serve`, `board` y `setup` | 09:22 | 13:19 | 138 min | Un subagente Opus. Sin contar la pausa de 09:41 a 11:20 |
 | 3d. Tokens, piezas compartidas, Table y Backlog | 11:42 | 12:48 | 66 min | Un subagente Opus |
 | 3e. Texto y dibujos en el navegador, y ventana nativa | 11:42 | 13:03 | 81 min | Un subagente Opus |
 | 3f. Inbox | 12:52 | | | Un subagente Opus |
@@ -170,7 +175,8 @@ Hora local del 2026-12-23. La espera se cuenta aparte.
 
 ## Mediciones frente a la 0.7.1
 
-Comandos: medianas de 25 ejecuciones contra el paquete de npm, con el PC al 30-36 %. Se repetirán con el PC libre.
+Comandos: medianas de 25 ejecuciones contra el paquete de npm, con el PC al 30-36 %. Servidor: copia de la base
+real, por turnos, con el PC al 80-86 %. Se repetirá todo con el PC libre.
 
 | Medida | TypeScript | Blood |
 |---|---|---|
@@ -180,8 +186,12 @@ Comandos: medianas de 25 ejecuciones contra el paquete de npm, con el PC al 30-3
 | `nf task show` | 124 ms | 15 ms |
 | `nf stats` | 140 ms | 26 ms |
 | `nf status` con la copia de la base real | | |
-| Ejecutable de la CLI | | 6,9 MB |
+| Ejecutable, con el servidor | | 10,5 MB |
 | Tamaño instalado | | |
-| `GET /api/board` | | |
+| `nf serve` hasta la primera respuesta | 740 ms | 36 ms |
+| `GET /api/board`, primera vez | 1.688 ms | 1.464 ms |
+| `GET /api/board`, siguientes | 101 ms | 41 ms |
+| `GET /api/board` sin cambios (304) | 69 ms | 27 ms |
 | Página del tablero | | |
-| Memoria de `nf serve` en reposo | | |
+| Memoria de `nf serve` en reposo (en uso / privada) | 125 / 95 MiB | 18 / 48 MiB |
+| Memoria tras unas 1.250 peticiones | 271 / 246 MiB | 69 / 146 MiB |

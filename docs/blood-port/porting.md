@@ -119,6 +119,11 @@ Comprobado con `blood 0.0.19` en Windows:
 - No hay patrones de lista en un `let`: usa una tupla.
 - `http.DnsLookup` solo se puede dar en `main` o en un test.
 - Dos `blood test` a la vez en la misma carpeta se cancelan entre sí: pasa todo en una sola ejecución.
+- Los pasos de una capa son llamadas a funciones con nombre y argumentos simples. Una capa no se puede dar dentro del
+  cierre de `par_map`: llama a una función con nombre que la dé.
+- `scope(max_concurrency = N)` solo admite un literal. En bucles, `std.tasks.par_for` o `par_map_dynamic`.
+- Un `?` que falla en un test solo dice `error unknown (tag N)`, sin el mensaje.
+- Un test de tiempos espera a que ocurra algo, no unos milisegundos fijos: con el PC cargado fallaría.
 - Compilar encima de un `.exe` que está en marcha falla con `errno 13`.
 - Un trait de un paquete no se puede implementar para un tipo de otro: usa un envoltorio.
 - `scope` es palabra reservada.
