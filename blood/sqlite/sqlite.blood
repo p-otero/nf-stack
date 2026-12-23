@@ -78,7 +78,7 @@ priv fn conn_open(path: str, options: Options) -> Conn needs { Sys } fails { sql
     let c = conn_closed(options)
     let opened: Result<(), sql.Error> = try conn_connect(c, path, options)
     if opened is .Err(e) {
-        let why = e.clone()
+        let why = e
         conn_close(move c)
         fail why
     }

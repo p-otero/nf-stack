@@ -79,7 +79,7 @@ test "the lint of a brief reads both files and ends with 4 when something was ad
 }
 
 /// Registers an invented project straight in the store, as `nf init` does in a checkout.
-priv fn register(home: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, nf.sqlite.Sys, nf.boarddata.Icu, nf.board.ErrorStream, std.tasks.Tasks } fails { nf.contracts.NfError, sql.Error } {
+priv fn register(home: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, nf.sqlite.Sys } fails { nf.contracts.NfError, sql.Error } {
     let options = nf.store.Options { home: home.clone() }
     let database = nf.store.database(options)?
     provide { nf.store.Notice.Silent } {

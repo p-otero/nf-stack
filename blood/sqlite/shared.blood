@@ -20,12 +20,12 @@ pub shareable service SharedDb {
     fn rollback(tx_id: u64) fails { Refusal }
 }
 
-priv fn refusal(c: Conn, error: sql.Error) -> Refusal needs { Sys } { Refusal { error: error.clone(), message: conn_message(c) } }
+priv fn refusal(c: Conn, error: sql.Error) -> Refusal needs { Sys } { Refusal { error, message: conn_message(c) } }
 
 /// The handle for one call outside a transaction.
 priv fn taken(c: Conn) -> u64 fails { Refusal } {
     let got: Result<u64, sql.Error> = try take(c)
-    match got { .Ok(db) => db, .Err(e) => fail Refusal { error: e.clone(), message: "" } }
+    match got { .Ok(db) => db, .Err(e) => fail Refusal { error: e, message: "" } }
 }
 
 priv fn shared_run(c: Conn, tx: sql.TxScope, kind: sql.BatchKind, s: str, params: [sql.Val]) -> sql.BatchOut needs { Sys } fails { Refusal } {
@@ -35,7 +35,7 @@ priv fn shared_run(c: Conn, tx: sql.TxScope, kind: sql.BatchKind, s: str, params
             let out = try run_statement(db, kind, s, params)
             let why: Option<Refusal> = if out is .Err(e) { .Some(refusal(c, e)) } else { .None }
             give(c)
-            match move out { .Ok(v) => move v, .Err(e) => fail why ?? Refusal { error: e.clone(), message: "" } }
+            match move out { .Ok(v) => move v, .Err(e) => fail why ?? Refusal { error: e, message: "" } }
         }
         .In(tx_id) => {
             let out = try conn_run(c, .In(tx_id), kind, s, params)
@@ -54,7 +54,7 @@ priv fn shared_script(c: Conn, script: str) needs { Sys } fails { Refusal } {
 
 priv fn shared_begin(c: Conn, mode: sql.TxMode) -> u64 needs { Sys } fails { Refusal } {
     let begun: Result<u64, sql.Error> = try conn_begin(c, mode)
-    match begun { .Ok(id) => id, .Err(e) => fail Refusal { error: e.clone(), message: "" } }
+    match begun { .Ok(id) => id, .Err(e) => fail Refusal { error: e, message: "" } }
 }
 
 priv fn shared_end(c: Conn, ended: Result<(), sql.Error>) needs { Sys } fails { Refusal } {
@@ -80,7 +80,7 @@ priv fn heard<T: ?Discard>(last: std.sync.Shared<std.sync.Mutex<str>>, move out:
         .Ok(value) => move value,
         .Err(why) => {
             last.with_mutex(|mut text: str| -> () { text = why.message.clone() })
-            fail why.error.clone()
+            fail why.error
         }
     }
 }
