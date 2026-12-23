@@ -48,6 +48,11 @@ priv fn step_message(word: str) -> Option<nf.page.Msg> {
     if after(word, "sort:") is .Some(id) { return .Some(sorted_by(id)) }
     if after(word, "sheet:") is .Some(by) { return .Some(.Piece(.Scroll("${nf.page.tasks_table.NAME}", nf.page.scroller.Offset { x: number(by, 0) }))) }
     if after(word, "pan:") is .Some(by) { return .Some(.Pan(number(by, 0))) }
+    if after(word, "git-pick:") is .Some(sha) { return .Some(.Git(.Pick("$sha", true))) }
+    if after(word, "git-full:") is .Some(sha) { return .Some(.Git(.Full("$sha"))) }
+    if after(word, "git-merge:") is .Some(sha) { return .Some(.Git(.History(.Merge("$sha")))) }
+    if after(word, "git-repository:") is .Some(id) { return .Some(.Git(.Repository("$id"))) }
+    if after(word, "git-worktree:") is .Some(path) { return .Some(.Git(.Worktree("$path"))) }
     match word {
         "rail" => .Some(.Rail),
         "compact" => .Some(.Pack(.Compact)),
@@ -63,8 +68,57 @@ priv fn step_message(word: str) -> Option<nf.page.Msg> {
         "dialog-empty" => .Some(.SendBack),
         "dialog-text" => .Some(.Piece(.Write("${nf.page.reject.DRAFT}", .Edit(typed("The berth layer hides the pontoon numbers. Draw the numbers above it and check the map on a phone."))))),
         "inbox" => .Some(.Go(.Inbox)),
+        "git" => .Some(.Go(.Git)),
+        "git-split" => .Some(.Piece(.Diff("${nf.page.git.PANE}", .Layout(.Split)))),
+        "git-wrap" => .Some(.Piece(.Diff("${nf.page.git.PANE}", .Wrap))),
+        "git-repositories" => .Some(.Git(.Menu(.Repository, none, none))),
+        "git-worktrees" => .Some(.Git(.Menu(.Worktree, none, none))),
+        "git-branches" => .Some(.Git(.Menu(.Branch, none, none))),
         _ => .None,
     }
+}
+
+/// An answer can bring another question; no screen needs more than these.
+priv const ROUNDS: u64 = 8u64
+
+/// What an invented server answers to one path.
+@derive(std.Json)
+priv struct Reply {
+    path: str
+    status: i64
+    body: str
+}
+
+/// The file `answers:` names, as `[{path, status, body}]`.
+priv fn replies(words: Vec<str>) -> Vec<Reply> needs { std.sys.Fs } {
+    for word in words {
+        if after(word, "answers:") is .Some(path) {
+            let bytes = (try std.sys.Fs.read(path)).ok() ?? return []
+            return (try std.json.decode<Vec<Reply>>(std.text.from_utf8_lossy(bytes))).ok() ?? []
+        }
+    }
+    []
+}
+
+priv fn listed(words: Vec<str>, name: str, path: str) -> bool {
+    for word in words { if after(word, name) is .Some(part) { if path.contains(part) { return true } } }
+    false
+}
+
+/// Answers what the page asked the server. A path that is not in the file is left waiting, as one
+/// that holds what `wait:` says; one that holds what `break:` says fails.
+priv fn answer(mut s: nf.page.State, known: Vec<Reply>, words: Vec<str>) -> Vec<nf.page.Msg> {
+    let out: Vec<nf.page.Msg> = []
+    for ask in s.take_asks() {
+        let .Call { key, path, .. } = ask else { continue }
+        if listed(words, "wait:", path) { continue }
+        if listed(words, "break:", path) {
+            out.push(.Answered("$key", 500, "{\"error\":\"git exited with 128: fatal: unable to read tree\"}"))
+            continue
+        }
+        for own in known { if own.path == path { out.push(.Answered("$key", own.status, own.body.clone())) } }
+    }
+    move out
 }
 
 priv fn shot(line: str, board: str, fonts: str) -> bool needs { ui.WindowHost, std.sys.Fs } {
@@ -85,6 +139,7 @@ priv fn shot(line: str, board: str, fonts: str) -> bool needs { ui.WindowHost, s
     r.set_idle_wait_ms(0)
     for (face, file) in FONTS { r.font(face, "$fonts/$file") }
     let f = Frame.open()
+    let known = replies(words)
     let turns: u64 = 0u64
     while turns < steps.len() + 4u64 {
         let going = r.next(mut state,
@@ -93,6 +148,11 @@ priv fn shot(line: str, board: str, fonts: str) -> bool needs { ui.WindowHost, s
             nf.page.on)
         if !going { break }
         if turns < steps.len() { let _ = r.send(mut state, Win {}, steps[turns].clone(), nf.page.on) }
+        for _ in 0..ROUNDS {
+            let told = answer(mut state, known, words)
+            if told.is_empty() { break }
+            for one in told { let _ = r.send(mut state, Win {}, one.clone(), nf.page.on) }
+        }
         load_pictures(mut r, mut f, ".")
         turns += 1u64
     }
