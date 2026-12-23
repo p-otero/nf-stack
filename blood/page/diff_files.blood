@@ -1,7 +1,7 @@
 /// The files of a diff: the tree that leads to them, the bar over them and the line of each one.
 namespace nf.page.diff
 
-priv const TREE: f32 = 208.0
+pub const TREE: f32 = 208.0
 /// The most a tree takes over the diff on a narrow screen.
 priv const TREE_OVER: f32 = 192.0
 priv const MARK: f32 = 14.0
@@ -378,16 +378,21 @@ priv fn node(mut v: ui.View<nf.page.Msg>, d: State, at: u64, t: nf.page.theme.Th
 /// What a change says beside a file's name: a new mode, its counts, or that it is binary.
 priv fn change_width(own: nf.view.ChangeSummary, bar: bool, sp: nf.page.theme.Space) -> f32 {
     if own.binary { return nf.page.metrics.width("Binary", sp.caption.size, REGULAR) }
-    let mode = if own.mode != "" { nf.page.metrics.width(own.mode, sp.caption.size, MONO) } else { 0.0 }
+    let mode = if own.mode != "" { mode_width(own, sp) } else { 0.0 }
     let counts = if own.counted { stat_width(own.additions, own.deletions, bar, sp) } else { 0.0 }
     mode + counts + (if mode > 0.0 && counts > 0.0 { sp.inline } else { 0.0 })
 }
+
+/// The arrow between two modes comes from another font, which is wider than what the page's own says.
+priv const ARROW: f32 = 8.0
+
+priv fn mode_width(own: nf.view.ChangeSummary, sp: nf.page.theme.Space) -> f32 { nf.page.metrics.width(own.mode, sp.caption.size, MONO) + ARROW }
 
 priv fn change_marks(mut v: ui.View<nf.page.Msg>, own: nf.view.ChangeSummary, bar: bool, t: nf.page.theme.Theme) {
     let sp = t.space
     if own.binary { nf.page.controls.line(mut v, "binary", "Binary", sp.caption.size, REGULAR, t.quiet, sp.caption.line); return }
     if own.mode != "" {
-        nf.page.controls.line(mut v, "mode", own.mode, sp.caption.size, MONO, t.quiet, sp.caption.line)
+        v.text_box("mode", own.mode, .Fixed(mode_width(own, sp)), .Fixed(sp.caption.line), v.style(nf.page.controls.ink_style(sp.caption.size, MONO, t.quiet)))
         v.describe(0u8, own.mode_spoken)
     }
     if own.counted { stat(mut v, "stat", own.additions, own.deletions, own.spoken, if bar { .Some(own.bar) } else { .None }, t) }

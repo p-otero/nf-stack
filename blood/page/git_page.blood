@@ -1,0 +1,483 @@
+/// The layout of the Git screen: what goes over the history, the history and what it has selected
+/// beside or under it, and the page of one commit.
+namespace nf.page.git_page
+
+priv const MONO: u8 = nf.page.metrics.MONO
+priv const REGULAR: u8 = nf.page.metrics.REGULAR
+priv const MEDIUM: u8 = nf.page.metrics.MEDIUM
+priv const ICON: f32 = 16.0
+priv const CLOUD: f32 = 14.0
+priv const REM: f64 = 16.0
+/// The most of a history or of a pane on a screen that shows one under the other.
+priv const STACKED: f32 = 640.0
+/// The least of both when they stand side by side.
+priv const LEAST: f32 = 480.0
+priv const LEAST_HISTORY: f32 = 448.0
+priv const SHARE: f32 = 0.4
+
+pub fn is_wide(window: f32) -> bool { window.to_f64() >= nf.view.WIDE_REM * REM }
+
+pub fn is_narrow(window: f32) -> bool { window.to_f64() <= nf.view.NARROW_REM * REM }
+
+/// What every part of the screen needs to know.
+priv struct Sheet {
+    place: nf.page.git.Place
+    checkout: nf.view.GitCheckout
+    wide: bool
+    narrow: bool
+    /// The content's width and, side by side, its height.
+    w: f32
+    h: f32
+}
+
+pub fn draw(mut v: ui.View<nf.page.Msg>, s: nf.page.State, t: nf.page.theme.Theme, w: f32, h: f32) {
+    let sp = t.space
+    let room = w - 2.0 * sp.section
+    let free = h - 2.0 * sp.section - sp.control - sp.group
+    v.scroll("main", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.col("git", ui.Box { w: .Fixed(w), h: .Hug, gap: sp.group, style: v.style(ui.Style { pad: ui.Insets.all(sp.section) }) }) { mut v =>
+            v.row("heading", ui.Box { w: .Fill, h: .Fixed(sp.control), align: .Center }) { mut v =>
+                nf.page.controls.heading(mut v, "title", nf.page.screen_label(.Git), t)
+            }
+            content(mut v, s, t, room, free)
+        }
+    }
+}
+
+priv fn failure(what: str, why: str, href: str) -> nf.page.git_panes.Failure {
+    nf.page.git_panes.Failure { title: nf.view.git_failure_title(what), why: "$why", retry: .Git(.Retry("$href")) }
+}
+
+priv fn content(mut v: ui.View<nf.page.Msg>, s: nf.page.State, t: nf.page.theme.Theme, w: f32, h: f32) {
+    let (wide, narrow) = (is_wide(v.width()), is_narrow(v.width()))
+    let .Some(place) = nf.page.git.place(s) else {
+        empty(mut v, "Pick a project", PICK, t, w, h)
+        return
+    }
+    let reads = s.git.reads
+    if reads.failure(place.repositories) is .Some(why) {
+        nf.page.git_panes.failure(mut v, "failed", failure("the repositories", why, place.repositories), w, t)
+        return
+    }
+    if reads.pending(place.repositories) { loading(mut v, t, w, h, wide); return }
+    let .Some(checkout) = place.checkout else {
+        empty(mut v, nf.view.NO_REPOSITORIES, nf.view.NO_REPOSITORIES_TEXT, t, w, h)
+        return
+    }
+    let own = Sheet { place: place.clone(), checkout: checkout.clone(), wide, narrow, w, h }
+    if s.git.location.commit is .Some(_) { commit(mut v, s, own, t); return }
+    if wide { beside(mut v, s, own, t) } else { stacked(mut v, s, own, t) }
+}
+
+priv const PICK: str = "Git reads one project's workspace. Choose a project from the menu at the top of the navigation; “All projects” spans several and has no repositories of its own."
+priv const EMPTY_TEXT: f32 = 384.0
+priv const EMPTY_TITLE: nf.page.theme.Type = nf.page.theme.Type { size: 15.0, line: 15.0 }
+
+/// A panel that says why there is nothing to show.
+pub fn empty(mut v: ui.View<nf.page.Msg>, title: str, text: str, t: nf.page.theme.Theme, w: f32, free: f32) {
+    let sp = t.space
+    let kind = nf.page.theme.TEXT
+    let most = (w - 2.0 * sp.surface_pad - 2.0).min(EMPTY_TEXT)
+    let lines = nf.page.metrics.lines(text, kind.size, REGULAR, balanced(text, kind.size, most))
+    let least = 2.0 * sp.surface_pad + 2.0 + EMPTY_TITLE.line + sp.items + lines.len().to_f32() * kind.line
+    let h = free.max(least)
+    v.stack("empty", ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
+        v.canvas("edge", ui.Size { w, h }) { mut c, _ => nf.page.drawing.dashed_frame(mut c, w, h, t.shape.surface_at(h), t.edge_on(t.page)) }
+        v.decorative()
+        empty_words(mut v, title, text, lines, t, most)
+    }
+}
+
+/// The least room in which `text` still takes as few lines as in `room`, so that they end up alike.
+priv fn balanced(text: str, size: f32, room: f32) -> f32 {
+    let count = nf.page.metrics.lines(text, size, REGULAR, room).len()
+    let (low, high) = (0.0f32, room)
+    while high - low > 1.0 {
+        let middle = (low + high) / 2.0
+        if nf.page.metrics.lines(text, size, REGULAR, middle).len() > count { low = middle } else { high = middle }
+    }
+    high
+}
+
+priv fn empty_words(mut v: ui.View<nf.page.Msg>, title: str, text: str, lines: Vec<nf.page.metrics.Span>, t: nf.page.theme.Theme, room: f32) {
+    let sp = t.space
+    v.col("words", ui.Box { w: .Fill, h: .Fill, gap: sp.items, align: .Center, justify: .Center }) { mut v =>
+        nf.page.controls.line(mut v, "title", title, EMPTY_TITLE.size, nf.page.metrics.SEMIBOLD, t.ink, EMPTY_TITLE.line)
+        v.col("text", ui.Box { w: .Fixed(room), h: .Hug, align: .Center }) { mut v =>
+            nf.page.controls.hidden(mut v, "all", text)
+            v.col("lines", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
+                v.decorative()
+                for i in 0..lines.len() {
+                    nf.page.controls.line(mut v, "line$i", nf.domain.js_trim(text[lines[i].from..lines[i].to]), nf.page.theme.TEXT.size, REGULAR, t.quiet, nf.page.theme.TEXT.line)
+                }
+            }
+        }
+    }
+}
+
+priv fn history_width(w: f32) -> f32 { (w * SHARE).max(LEAST_HISTORY) }
+
+priv const LINE_BAR: f32 = 256.0
+
+/// The screen before anything is known of it.
+priv fn loading(mut v: ui.View<nf.page.Msg>, t: nf.page.theme.Theme, w: f32, h: f32, wide: bool) {
+    let sp = t.space
+    let bar = ui.Rect.new(sp.item_pad_x, 0.0, LINE_BAR, sp.caption.line)
+    nf.page.git_panes.bones(mut v, "status", "Reading the repositories…", w, sp.caption.line, ui.Style {}, [bar], t)
+    if !wide {
+        nf.page.git_panes.history_bones(mut v, t, w, nf.page.git_panes.history_bones_height(sp), true)
+        return
+    }
+    let tall = (h - sp.caption.line - sp.group).max(LEAST)
+    let side = history_width(w)
+    v.row("columns", ui.Box { w: .Fixed(w), h: .Fixed(tall), gap: sp.group }) { mut v =>
+        nf.page.git_panes.history_bones(mut v, t, side, tall, true)
+        nf.page.git_panes.pane_bones(mut v, "Reading the changes…", t, w - side - sp.group, tall, false)
+    }
+}
+
+/// What goes over the history: how the checkout stands, and what could not be read of it.
+priv struct Above {
+    status: Option<nf.view.CheckoutStatus>
+    failures: Vec<nf.page.git_panes.Failure>
+}
+
+priv fn above(s: nf.page.State, own: Sheet) -> Above {
+    let reads = s.git.reads
+    let out = Above { status: .None, failures: [] }
+    if own.checkout.own && reads.log(own.place.log) is .Some(_) && reads.failure(own.place.log) is .None {
+        out.status = nf.view.CheckoutStatus.of(own.checkout.repo, own.checkout.branch, s.git.history.graph.commits.len())
+    }
+    for (what, href) in [("the worktrees", own.place.worktrees.clone()), ("the branches", own.place.branches.clone())] {
+        if href != "" { if reads.failure(href) is .Some(why) { out.failures.push(failure(what, why, href)) } }
+    }
+    move out
+}
+
+priv fn status_pieces(own: nf.view.CheckoutStatus) -> Vec<nf.view.MessagePiece> { own.pieces.clone() }
+
+priv fn status_room(own: nf.view.CheckoutStatus, w: f32, sp: nf.page.theme.Space) -> f32 {
+    w - 2.0 * sp.item_pad_x - (if own.clean { ICON + sp.inline } else { 0.0 })
+}
+
+priv fn Above.height(own: Above, w: f32, sp: nf.page.theme.Space) -> f32 {
+    let out: f32 = 0.0
+    if own.status is .Some(status) { out += nf.page.git_marks.sentence_height(status.pieces, status_room(status, w, sp), sp) + sp.group }
+    for one in own.failures { out += nf.page.git_panes.failure_height(one, w, sp) + sp.group }
+    out
+}
+
+priv fn over(mut v: ui.View<nf.page.Msg>, own: Above, t: nf.page.theme.Theme, w: f32) {
+    let sp = t.space
+    if own.status is .Some(status) {
+        v.row("status", ui.Box { w: .Fixed(w), h: .Hug, gap: sp.inline }) { mut v =>
+            nf.page.controls.gap_w(mut v, "lead", sp.item_pad_x - sp.inline)
+            if status.clean { nf.page.controls.glyph(mut v, "icon", nf.page.icon.CIRCLE_CHECK, ICON, t.tint(.Success).solid) }
+            nf.page.git_marks.sentence(mut v, "text", status_pieces(status), status_room(status, w, sp), t, t.page)
+        }
+    }
+    for i in 0..own.failures.len() { nf.page.git_panes.failure(mut v, "failure$i", own.failures[i], w, t) }
+}
+
+priv fn beside(mut v: ui.View<nf.page.Msg>, s: nf.page.State, own: Sheet, t: nf.page.theme.Theme) {
+    let sp = t.space
+    let top = above(s, own)
+    over(mut v, top, t, own.w)
+    let tall = (own.h - top.height(own.w, sp)).max(LEAST)
+    let side = history_width(own.w)
+    v.row("columns", ui.Box { w: .Fixed(own.w), h: .Fixed(tall), gap: sp.group }) { mut v =>
+        history(mut v, s, own, t, side, tall)
+        pane(mut v, s, own, t, own.w - side - sp.group, tall)
+    }
+}
+
+priv fn stacked(mut v: ui.View<nf.page.Msg>, s: nf.page.State, own: Sheet, t: nf.page.theme.Theme) {
+    let sp = t.space
+    v.row("scope", ui.Box { w: .Fixed(own.w), h: .Fixed(sp.control_small) }) { mut v =>
+        pick(mut v, s, own, t, own.w, own.w, t.page, false)
+    }
+    over(mut v, above(s, own), t, own.w)
+    let tall = if s.git.reads.pending(own.place.log) { nf.page.git_panes.history_bones_height(sp) } else { s.git.history.height(own.w, sp) }
+    history(mut v, s, own, t, own.w, tall.min(STACKED))
+    if own.place.pane is .Changes { pane(mut v, s, own, t, own.w, STACKED) }
+}
+
+priv const SCOPE_BAR: f32 = 96.0
+
+/// The repository, the worktree and, inside the history, the branch.
+priv fn pick(mut v: ui.View<nf.page.Msg>, s: nf.page.State, own: Sheet, t: nf.page.theme.Theme, room: f32, beyond: f32, base: ui.Color, branch: bool) {
+    let sp = t.space
+    let reads = s.git.reads
+    let list: Vec<nf.page.git_pickers.Picker> = [nf.page.git_pickers.repositories(reads.repositories(own.place.repositories) ?? [], own.checkout.repo.id)]
+    let bar = reads.pending(own.place.worktrees)
+    if reads.worktrees(own.place.worktrees) is .Some(trees) {
+        if trees.len() > 1u64 { if own.checkout.picked is .Some(picked) { list.push(nf.page.git_pickers.worktrees(trees, picked.path)) } }
+    }
+    if branch { for own in branches(s, own) { list.push(own.clone()) } }
+    v.row("pick", ui.Box { w: .Hug, h: .Fixed(sp.control_small), gap: sp.inline, align: .Center }) { mut v =>
+        nf.page.git_pickers.draw(mut v, s, list, room - (if bar { SCOPE_BAR + sp.inline } else { 0.0 }), beyond, t, base)
+        if bar { nf.page.git_panes.bones(mut v, "coming", "Reading the worktrees…", SCOPE_BAR, sp.control_small, ui.Style {}, [ui.Rect.new(0.0, 0.0, SCOPE_BAR, sp.control_small)], t) }
+    }
+}
+
+/// The picker of branches, when there is something to pick.
+priv fn branches(s: nf.page.State, own: Sheet) -> Vec<nf.page.git_pickers.Picker> {
+    let names = own.checkout.switcher(s.git.reads.branches(own.place.branches) ?? [])
+    if names.is_empty() { return [] }
+    [nf.page.git_pickers.branches(names, own.checkout.branch ?? "")]
+}
+
+priv fn scope_width(s: nf.page.State, own: Sheet, sp: nf.page.theme.Space) -> f32 {
+    let reads = s.git.reads
+    let list: Vec<nf.page.git_pickers.Picker> = []
+    let extra: f32 = 0.0
+    if own.wide {
+        list.push(nf.page.git_pickers.repositories(reads.repositories(own.place.repositories) ?? [], own.checkout.repo.id))
+        if reads.worktrees(own.place.worktrees) is .Some(trees) {
+            if trees.len() > 1u64 { if own.checkout.picked is .Some(picked) { list.push(nf.page.git_pickers.worktrees(trees, picked.path)) } }
+        }
+        if reads.pending(own.place.worktrees) { extra += SCOPE_BAR + sp.inline }
+    }
+    for own in branches(s, own) { list.push(own.clone()) }
+    nf.page.git_pickers.width(list, sp) + extra
+}
+
+/// The first line of the history: where it is, the button that reads all again and how many commits there are.
+priv fn head(mut v: ui.View<nf.page.Msg>, s: nf.page.State, own: Sheet, t: nf.page.theme.Theme, room: f32, beyond: f32) {
+    let sp = t.space
+    let small = sp.caption
+    let switched = !branches(s, own).is_empty()
+    let name = own.checkout.branch ?? ""
+    let count = nf.view.commits_text(s.git.history.total)
+    let waiting = s.git.history.unpushed()
+    let full = nf.view.unpushed_text(waiting)
+    let fixed = sp.control + 2.0 * sp.items + nf.page.metrics.width(count, small.size, REGULAR) + sp.item_pad_x + (if waiting > 0 { CLOUD + sp.inline + sp.items } else { 0.0 })
+    let label = if switched || name == "" { 0.0 } else { nf.page.metrics.width(name, sp.dense().size, MEDIUM) + sp.inline }
+    let wanted = scope_width(s, own, sp) + label + (if own.wide || switched { 0.0 } else { sp.item_pad_x })
+    let short = waiting > 0 && wanted + fixed + nf.page.metrics.width(full, small.size, REGULAR) > room
+    let words = if waiting == 0 { "" } else if short { nf.view.format_count(waiting) } else { full }
+    let left = room - fixed - nf.page.metrics.width(words, small.size, REGULAR)
+    v.row("scope", ui.Box { w: .Fixed(left), h: .Fixed(sp.control), gap: sp.inline, align: .Center }) { mut v =>
+        if own.wide {
+            pick(mut v, s, own, t, left - label.min(left / 3.0), beyond, t.card, switched)
+        } else if switched {
+            nf.page.git_pickers.draw(mut v, s, branches(s, own), left, beyond, t, t.card)
+        } else {
+            nf.page.controls.gap_w(mut v, "lead", sp.item_pad_x - sp.inline)
+        }
+        if label > 0.0 { nf.page.controls.clipped(mut v, "branch", name, sp.dense().size, MEDIUM, t.ink, sp.dense().line, if own.wide { label.min(left / 3.0) } else { left - sp.item_pad_x }) }
+    }
+    v.row("counts", ui.Box { w: .Fill, h: .Fixed(sp.control), gap: sp.items, align: .Center, justify: .End }) { mut v =>
+        let skin = nf.page.controls.Skin.ghost(t, t.card, t.shape.control_at(sp.control))
+        nf.page.controls.icon_button(mut v, "refresh", "Read the repositories again", nf.page.icon.REFRESH, sp.control, t.ink, skin, .Git(.Refresh))
+        if waiting > 0 {
+            v.row("unpushed", ui.Box { w: .Hug, h: .Fixed(small.line), gap: sp.inline, align: .Center }) { mut v =>
+                nf.page.controls.glyph(mut v, "icon", nf.page.icon.CLOUD_UPLOAD, CLOUD, t.quiet)
+                nf.page.controls.line(mut v, "text", words, small.size, REGULAR, t.quiet, small.line)
+                if short { v.describe(0u8, full) }
+            }
+        }
+        nf.page.controls.line(mut v, "count", count, small.size, REGULAR, t.quiet, small.line)
+        nf.page.controls.gap_w(mut v, "trail", sp.item_pad_x - sp.items)
+    }
+}
+
+priv fn history(mut v: ui.View<nf.page.Msg>, s: nf.page.State, own: Sheet, t: nf.page.theme.Theme, w: f32, tall: f32) {
+    let sp = t.space
+    let reads = s.git.reads
+    if reads.failure(own.place.log) is .Some(why) {
+        v.col("history", ui.Box { w: .Fixed(w), h: .Hug, gap: sp.items }) { mut v =>
+            if own.wide {
+                v.row("scope", ui.Box { w: .Fixed(w), h: .Fixed(sp.control_small) }) { mut v => 
+                    nf.page.git_pickers.draw(mut v, s, [nf.page.git_pickers.repositories(s.git.reads.repositories(own.place.repositories) ?? [], own.checkout.repo.id)], w, own.w, t, t.page)
+                }
+            }
+            nf.page.git_panes.failure(mut v, "failed", failure("the history", why, own.place.log), w, t)
+        }
+        return
+    }
+    if reads.pending(own.place.log) {
+        if !own.wide { nf.page.git_panes.history_bones(mut v, t, w, tall, true); return }
+        v.stack("coming", ui.Box { w: .Fixed(w), h: .Fixed(tall) }) { mut v =>
+            nf.page.git_panes.history_bones(mut v, t, w, tall, false)
+            v.row("over", ui.Box { w: .Fill, h: .Hug, style: v.style(ui.Style { pad: ui.Insets { left: sp.item_pad_x + 1.0, right: 0.0, top: sp.item_pad_y + 1.0, bottom: 0.0 } }) }) { mut v =>
+                pick(mut v, s, own, t, w - 2.0 * sp.item_pad_x, own.w - sp.item_pad_x, t.card, false)
+            }
+        }
+        return
+    }
+    let look = nf.page.history.Look {
+        name: "${nf.page.git.HISTORY}", label: "History of ${nf.view.repo_name(own.checkout.repo.id, own.checkout.repo.path)}", selected: own.place.selected()
+        now_ms: s.now_ms, zone: nf.page.git_panes.zone(), viewer: nf.page.git_panes.viewer(), beside: own.wide
+    }
+    nf.page.history.draw(mut v, s, s.git.history, look, t, w, tall) { mut v, room => head(mut v, s, own, t, room, own.w - 2.0 * sp.item_pad_x) }
+}
+
+priv fn pane(mut v: ui.View<nf.page.Msg>, s: nf.page.State, own: Sheet, t: nf.page.theme.Theme, w: f32, tall: f32) {
+    let reads = s.git.reads
+    match own.place.pane {
+        .Hidden => {},
+        .Loading => nf.page.git_panes.pane_bones(mut v, "Reading the changes…", t, w, tall, own.narrow),
+        .Empty => nf.page.git_panes.note(mut v, "pane", nf.view.NO_COMMIT_SELECTED, t, w, tall),
+        .Changes => {
+            let href = own.place.changes
+            if reads.failure(href) is .Some(why) { nf.page.git_panes.failure(mut v, "pane", failure("the working tree", why, href), w, t); return }
+            if reads.changes(href) is .Some(at) {
+                if reads.reads[at].answer is .Some(.Changes(tree)) {
+                    if nf.view.WorktreeCounts.of(tree).files == 0 {
+                        nf.page.git_panes.note(mut v, "pane", nf.view.no_changes_text(tree.path), t, w, if own.wide { tall } else { 2.0 * t.space.section })
+                    } else {
+                        nf.page.git_panes.changes(mut v, s, tree, nf.page.git.PANE, t, w, tall, own.narrow)
+                    }
+                }
+                return
+            }
+            nf.page.git_panes.pane_bones(mut v, "Reading the working tree…", t, w, tall, own.narrow)
+        }
+        .Commit(sha) => {
+            let href = own.place.commit
+            if reads.failure(href) is .Some(why) { nf.page.git_panes.failure(mut v, "pane", failure("the commit", why, href), w, t); return }
+            if reads.commit(href) is .Some(at) {
+                if reads.reads[at].answer is .Some(.Commit(detail)) {
+                    nf.page.git_panes.commit(mut v, s, detail, nf.page.git.PANE, .Some(.Git(.Full("$sha"))), t, w, tall, own.narrow)
+                }
+                return
+            }
+            nf.page.git_panes.pane_bones(mut v, "Reading the commit…", t, w, tall, own.narrow)
+        }
+    }
+}
+
+priv const LOADING_ROWS: u64 = 5u64
+priv const TITLE: nf.page.theme.Type = nf.page.theme.Type { size: 15.0, line: 15.0 }
+priv const BODY: f32 = 768.0
+priv const FILES: f32 = 288.0
+priv const FILES_OVER: f32 = 256.0
+/// The height of a commit's files and their diff on its own page.
+priv const PAGE: f32 = 800.0
+
+/// The page of a commit: all it says, every file at it and what it changes.
+priv fn commit(mut v: ui.View<nf.page.Msg>, s: nf.page.State, own: Sheet, t: nf.page.theme.Theme) {
+    let sp = t.space
+    let reads = s.git.reads
+    let href = own.place.commit
+    if reads.failure(href) is .Some(why) { nf.page.git_panes.failure(mut v, "failed", failure("the commit", why, href), own.w, t); return }
+    let at = reads.commit(href) ?? 0u64
+    if reads.commit(href) is .None { commit_bones(mut v, t, own.w); return }
+    let .Some(.Commit(detail)) = reads.reads[at].answer else { return }
+    way(mut v, own, detail.commit, t)
+    about(mut v, s, detail, t, own.w)
+    let hash = nf.view.short_hash(detail.commit.sha)
+    if own.narrow {
+        let list = s.git.tree.height(sp).min(FILES_OVER)
+        files(mut v, s, detail, hash, t, own.w, sp.control_small + sp.items + list, own.w)
+        changes(mut v, s, hash, t, own.w, STACKED, true)
+        return
+    }
+    let room = own.w - FILES - sp.group
+    v.row("body", ui.Box { w: .Fixed(own.w), h: .Fixed(PAGE), gap: sp.group }) { mut v =>
+        files(mut v, s, detail, hash, t, FILES, PAGE, room)
+        changes(mut v, s, hash, t, room, PAGE, false)
+    }
+}
+
+priv fn commit_bones(mut v: ui.View<nf.page.Msg>, t: nf.page.theme.Theme, w: f32) {
+    let sp = t.space
+    let (left, top) = (sp.item_pad_x + 1.0, sp.item_pad_y + 1.0)
+    let h = 2.0 * top + LOADING_ROWS.to_f32() * (sp.control_small + sp.items) - sp.items
+    let style = nf.page.git_panes.head_style(t, h)
+    style.pad = ui.Insets.zero()
+    let list = [ui.Rect.new(left, top + i.to_f32() * (sp.control_small + sp.items), w - 2.0 * left, sp.control_small) for i in 0..LOADING_ROWS]
+    nf.page.git_panes.bones(mut v, "coming", "Reading the commit…", w, h, style, list, t)
+}
+
+/// The way back, and where the commit is.
+priv fn way(mut v: ui.View<nf.page.Msg>, own: Sheet, commit: nf.contracts.GitCommit, t: nf.page.theme.Theme) {
+    let sp = t.space
+    let kind = nf.page.theme.TEXT
+    let hash = nf.view.short_hash(commit.sha)
+    let pad = sp.control_pad + 1.0
+    let back = nf.page.controls.text_button_width("History", pad) + ICON + sp.inline
+    v.row("way", ui.Box { w: .Fixed(own.w), h: .Fixed(sp.control_small), gap: sp.items, align: .Center }) { mut v =>
+        let skin = nf.page.controls.Skin.outline(t, t.page, t.shape.control_at(sp.control_small))
+        nf.page.git_panes.icon_text(mut v, "back", "History", nf.page.icon.ARROW_LEFT, back, pad, skin, t.ink, t, .Git(.Back))
+        v.row("place", ui.Box { w: .Fill, h: .Fixed(kind.line), gap: sp.inline, align: .Center }) { mut v =>
+            v.describe(0u8, "Location")
+            let slash = nf.page.metrics.width("/", kind.size, REGULAR)
+            let end = nf.page.metrics.width(hash, kind.size, MONO)
+            let room = own.w - back - sp.items - end - slash - 2.0 * sp.inline
+            let name = nf.view.repo_name(own.checkout.repo.id, own.checkout.repo.path)
+            nf.page.controls.clipped(mut v, "repo", name, kind.size, REGULAR, t.quiet, kind.line, room)
+            if own.checkout.branch is .Some(branch) {
+                nf.page.controls.line(mut v, "slash", "/", kind.size, REGULAR, t.quiet, kind.line)
+                v.decorative()
+                nf.page.git_marks.branch(mut v, "branch", branch, (room - nf.page.metrics.width(name, kind.size, REGULAR) - slash - 2.0 * sp.inline).max(LEAST_CHIP), t, t.page)
+            }
+            nf.page.controls.line(mut v, "slash2", "/", kind.size, REGULAR, t.quiet, kind.line)
+            v.decorative()
+            nf.page.controls.line(mut v, "hash", hash, kind.size, MONO, t.ink, kind.line)
+        }
+    }
+}
+
+priv const LEAST_CHIP: f32 = 48.0
+
+priv fn about(mut v: ui.View<nf.page.Msg>, s: nf.page.State, own: nf.contracts.GitCommitDetail, t: nf.page.theme.Theme, w: f32) {
+    let sp = t.space
+    let room = w - 2.0 * sp.surface_pad - 2.0
+    let f = nf.page.git_panes.facts_of(true, sp)
+    let title = nf.page.prose.height(own.commit.subject, TITLE, nf.page.metrics.SEMIBOLD, room)
+    let text = nf.domain.js_trim(own.commit.body)
+    let body = nf.page.prose.height(text, nf.page.theme.TEXT, REGULAR, room.min(BODY))
+    let h = 2.0 * sp.surface_pad + 2.0 + title + sp.group + (if body > 0.0 { body + sp.items } else { 0.0 }) + nf.page.git_panes.facts_height(own, f, s.now_ms, room, sp)
+    let style = v.style(ui.Style {
+        bg: .Some(t.stat), border_w: 1.0, border: .Some(t.edge_on(t.page)), radius: t.shape.surface_at(h), pad: ui.Insets.all(sp.surface_pad + 1.0)
+        ..nf.page.history.RAISED
+    })
+    v.col("about", ui.Box { w: .Fixed(w), h: .Fixed(h), gap: sp.group, style }) { mut v =>
+        nf.page.prose.draw(mut v, "title", own.commit.subject, TITLE, nf.page.metrics.SEMIBOLD, t.ink, room)
+        v.col("says", ui.Box { w: .Fixed(room), h: .Hug, gap: sp.items }) { mut v =>
+            if body > 0.0 { nf.page.prose.draw(mut v, "body", text, nf.page.theme.TEXT, REGULAR, t.quiet, room.min(BODY)) }
+            nf.page.git_panes.facts(mut v, s, own, f, t, room, t.stat)
+        }
+    }
+}
+
+priv const ALL: str = "All changes"
+
+priv fn files(mut v: ui.View<nf.page.Msg>, s: nf.page.State, own: nf.contracts.GitCommitDetail, hash: str, t: nf.page.theme.Theme, w: f32, h: f32, diff: f32) {
+    let sp = t.space
+    v.col("files", ui.Box { w: .Fixed(w), h: .Fixed(h), gap: sp.items }) { mut v =>
+        let count = nf.view.files_text(own.files.len().to_i64())
+        let msg: nf.page.Msg = .All([.Git(.Tree(.Changed)), .Piece(.Diff("${nf.page.git.FULL}", .Open { file: 0u64, y: 0.0 }))])
+        let some = s.pieces.diff(nf.page.git.FULL) is .Some(at) && !s.pieces.diffs[at].1.doc.files.is_empty()
+        let skin = nf.page.controls.Skin.ghost(t, t.page, t.shape.control_at(sp.control_small))
+        nf.page.controls.pressable(mut v, "all", "$ALL, $count", w, sp.control_small, skin, if some { move msg } else { .All([]) }, if some { 0u8 } else { ui.DISABLED }) { mut v =>
+            nf.page.controls.gap_w(mut v, "lead", sp.control_pad)
+            nf.page.controls.glyph(mut v, "icon", nf.page.icon.LIST, ICON, if some { t.ink } else { t.quiet })
+            nf.page.controls.gap_w(mut v, "gap", sp.inline)
+            nf.page.controls.line(mut v, "text", ALL, nf.page.theme.TEXT.size, MEDIUM, if some { t.ink } else { t.quiet }, nf.page.theme.TEXT.line)
+            v.spacer("rest", .Fill, .Fixed(1.0))
+            nf.page.controls.line(mut v, "count", count, sp.caption.size, REGULAR, t.quiet, sp.caption.line)
+            nf.page.controls.gap_w(mut v, "trail", sp.control_pad)
+        }
+        nf.page.git_tree.draw(mut v, s, "Files at $hash", t, w, h - sp.control_small - sp.items, diff)
+    }
+}
+
+priv fn changes(mut v: ui.View<nf.page.Msg>, s: nf.page.State, hash: str, t: nf.page.theme.Theme, w: f32, h: f32, narrow: bool) {
+    let sp = t.space
+    v.col("changes", ui.Box { w: .Fixed(w), h: .Fixed(h), gap: sp.items }) { mut v =>
+        let left = h
+        if s.git.tree.unchanged is .Some(path) {
+            let kind = nf.page.theme.TEXT
+            let rest = "is unchanged in $hash."
+            left -= kind.line + sp.items
+            v.row("unchanged", ui.Box { w: .Fixed(w), h: .Fixed(kind.line), gap: sp.inline }) { mut v =>
+                nf.page.controls.clipped(mut v, "path", path, kind.size, MONO, t.quiet, kind.line, w - sp.inline - nf.page.metrics.width(rest, kind.size, REGULAR))
+                nf.page.controls.line(mut v, "rest", rest, kind.size, REGULAR, t.quiet, kind.line)
+            }
+        }
+        nf.page.diff.draw(mut v, s, nf.page.git.FULL, t, w, left, narrow, .Elsewhere)
+    }
+}

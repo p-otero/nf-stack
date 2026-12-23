@@ -1,0 +1,461 @@
+/// The commits of a branch, newest first, with the lines that join them. A merge is one line until
+/// it is opened. Whoever draws it gives the header and says which commit is selected; `State` keeps
+/// what is open.
+namespace nf.page.history
+
+priv const MONO: u8 = nf.page.metrics.MONO
+priv const REGULAR: u8 = nf.page.metrics.REGULAR
+priv const MEDIUM: u8 = nf.page.metrics.MEDIUM
+/// The height of a commit's line and the width of a lane, the same in both densities.
+pub const LINE: f32 = 30.0
+pub const LANE: f32 = 14.0
+priv const NODE: f32 = 14.0
+priv const DOT: f32 = 6.0
+priv const PENDING: f32 = 12.0
+priv const AROUND: f32 = 2.0
+priv const STROKE: f32 = 1.5
+priv const TICK: f32 = 10.0
+priv const MARK: f32 = 14.0
+/// The row of the uncommitted changes, among those named by their commit.
+pub const CHANGES: str = "working-tree"
+
+priv fn no_graph() -> nf.view.CommitGraph { nf.view.CommitGraph.new([]) }
+priv fn no_names() -> Set<str> { Set.new() }
+
+pub struct State {
+    pub graph: nf.view.CommitGraph = no_graph()
+    pub shown: nf.view.VisibleRows = nf.view.VisibleRows { rows: [], position: [] }
+    pub lanes: Vec<nf.view.LaneRow> = []
+    /// The merges whose commits show.
+    pub merges: Set<str> = no_names()
+    /// The commit whose details show.
+    pub details: Option<str> = .None
+    pub upstream: Option<u64> = .None
+    pub changes: Option<nf.view.WorkingTreeRow> = .None
+    pub total: i64 = 0
+    /// Older commits are left, and they are on their way.
+    pub more: bool = false
+    pub coming: bool = false
+    commits: Vec<nf.view.HistoryCommit> = []
+    key: str = ""
+}
+
+/// What the history of a branch holds so far.
+pub struct Source {
+    /// Another key starts at the top with everything closed.
+    pub key: str
+    pub commits: Vec<nf.view.HistoryCommit>
+    pub upstream: Option<str>
+    pub total: Option<i64>
+    pub changes: Option<nf.view.WorkingTreeRow>
+    pub more: bool
+    pub coming: bool
+}
+
+/// Says whether it is another history.
+pub fn State.show(mut h: State, move source: Source) -> bool {
+    let other = h.key != source.key
+    if other {
+        h.merges = no_names()
+        h.details = .None
+        h.key = "${source.key}"
+    }
+    h.changes = source.changes.clone()
+    h.more = source.more
+    h.coming = source.coming
+    if other || h.commits != source.commits {
+        h.graph = nf.view.CommitGraph.new(source.commits)
+        h.commits = source.commits.clone()
+        h.lay_out()
+    }
+    h.upstream = if source.upstream is .Some(id) { h.graph.row_of(id) } else { .None }
+    h.total = source.total ?? nf.view.done_count(h.commits)
+    if h.details is .Some(id) { if h.graph.row_of(id) is .None { h.details = .None } }
+    other
+}
+
+priv fn State.lay_out(mut h: State) {
+    h.shown = nf.view.visible_rows(h.graph, h.merges)
+    let lanes = nf.view.LaneLayout.new()
+    lanes.reach(h.graph, h.shown, h.shown.rows.len(), Map.new())
+    h.lanes = move lanes.rows
+}
+
+pub fn State.unpushed(h: State) -> i64 { nf.view.unpushed_count(h.graph.commits, h.upstream) }
+
+@derive(Eq, Show)
+pub enum Act {
+    /// Shows or hides what a merge brought in.
+    Merge(str)
+    /// Shows or hides who wrote a commit, when and what it says.
+    Details(str)
+}
+
+pub fn State.on(mut h: State, act: Act) {
+    match act {
+        .Merge(id) => {
+            if h.merges.contains(id) { let _ = h.merges.remove(id) } else { let _ = h.merges.insert("$id") }
+            h.lay_out()
+        }
+        .Details(id) => h.details = if h.details == .Some("$id") { .None } else { .Some("$id") },
+    }
+}
+
+/// What a press on the row of a commit does where `selected` is the one that shows beside.
+pub fn State.press(h: State, id: str, selected: Option<str>) -> Option<Act> {
+    let row = h.graph.row_of(id) ?? return .None
+    match nf.view.row_press(h.graph, row, selected) {
+        .Select => .None,
+        .ToggleMerge => .Some(.Merge("$id")),
+        .ToggleDetails => .Some(.Details("$id")),
+    }
+}
+
+priv fn State.lead(h: State) -> u64 { if h.changes is .Some(_) { 1u64 } else { 0u64 } }
+
+priv fn State.count(h: State) -> u64 { h.lead() + h.shown.rows.len() }
+
+/// The commit of a row, or none for the changes.
+priv fn State.commit(h: State, row: u64) -> Option<u64> { if row < h.lead() { .None } else { .Some(h.shown.rows[row - h.lead()]) } }
+
+priv fn State.name(h: State, row: u64) -> str { match h.commit(row) { .Some(at) => "${h.graph.commits[at].id}", .None => "$CHANGES" } }
+
+priv fn State.has_details(h: State, at: u64) -> bool { h.details is .Some(id) && id == h.graph.commits[at].id }
+
+/// Where a row is, its details included.
+priv fn State.rows(h: State, w: f32, sp: nf.page.theme.Space) -> nf.page.scroller.Rows {
+    let y: f32 = 0.0
+    let tops: Vec<f32> = [0.0f32]
+    for row in 0..h.count() {
+        y += LINE
+        if h.commit(row) is .Some(at) && h.has_details(at) { y += details_height(h.graph.commits[at], details_room(h, row, w, sp), sp) }
+        tops.push(y)
+    }
+    nf.page.scroller.Rows { tops: move tops }
+}
+
+priv fn details_room(h: State, row: u64, w: f32, sp: nf.page.theme.Space) -> f32 {
+    let (_, below) = nf.view.text_indent(h.lanes[row - h.lead()])
+    w - below.to_f32() * LANE - sp.inline - sp.item_pad_x
+}
+
+priv fn details_height(own: nf.view.HistoryCommit, room: f32, sp: nf.page.theme.Space) -> f32 {
+    let body = if own.body is .Some(text) { sp.inline + nf.page.prose.height(nf.domain.js_trim(text), sp.dense(), REGULAR, room) } else { 0.0 }
+    sp.caption.line + sp.inline + nf.page.git_marks.COPY + body + sp.items
+}
+
+/// How a history is drawn, and what its rows say.
+pub struct Look {
+    /// The scroll area's name.
+    pub name: str
+    pub label: str
+    pub selected: Option<str>
+    pub now_ms: i64
+    pub zone: nf.view.Zone
+    pub viewer: nf.view.Zone
+    /// Whether what is selected shows beside the history, or a commit takes the whole screen.
+    pub beside: bool
+}
+
+priv fn inner(w: f32, sp: nf.page.theme.Space) -> f32 { w - 2.0 - 2.0 * sp.item_pad_x }
+
+priv fn around(h: State, sp: nf.page.theme.Space) -> f32 {
+    2.0 + 2.0 * sp.item_pad_y + sp.control + sp.items + (if h.more { sp.items + sp.control_small } else { 0.0 })
+}
+
+/// How high the card is when it holds every row.
+pub fn State.height(h: State, w: f32, sp: nf.page.theme.Space) -> f32 { around(h, sp) + h.rows(inner(w, sp), sp).height() }
+
+/// The card of a history `w` by `tall`. `head` draws what is on its first line in the width it gets.
+pub fn draw(
+    mut v: ui.View<nf.page.Msg>, s: nf.page.State, h: State, look: Look, t: nf.page.theme.Theme, w: f32, tall: f32
+    head: |mut ui.View<nf.page.Msg>, f32| -> (),
+) {
+    let sp = t.space
+    let room = inner(w, sp)
+    v.col("history", ui.Box { w: .Fixed(w), h: .Fixed(tall), gap: sp.items, style: v.style(card(t, tall)) }) { mut v =>
+        v.row("head", ui.Box { w: .Fixed(room), h: .Fixed(sp.control), align: .Center }) { mut v =>
+            head(mut v, room)
+        }
+        let list = tall - around(h, sp)
+        let rows = h.rows(room, sp)
+        let reach: Option<nf.page.Msg> = if h.more && !h.coming { .Some(.Git(.More)) } else { .None }
+        let area = nf.page.scroller.Area { name: "${look.name}", label: "${look.label}", w: room, h: list, inner_w: room, inner_h: rows.height(), reach: move reach }
+        let own = Walked {
+            walk: nf.page.rows.Walk {
+                scope: v.scope_id().child(look.name).child("across").child("rows"), names: [h.name(row) for row in 0..h.count()]
+                area: .Some(area.clone()), rows: h.rows(room, sp), from: area.at(s), page: nf.page.rows.page(list, LINE), band: nf.page.band(mut v, sp)
+            }
+            w: room
+        }
+        nf.page.scroller.list(mut v, s, area, t, rows) { mut v, i => row(mut v, s, h, look, own, i, t) }
+        if h.more { older(mut v, h, t, room) }
+    }
+}
+
+/// The shadow of a surface that stands over the page.
+pub const RAISED: ui.Style = ui.Style { shadow_blur: 36.0, shadow_dy: 12.0, shadow_alpha: 0.4 }
+
+pub fn card(t: nf.page.theme.Theme, tall: f32) -> ui.Style {
+    let sp = t.space
+    ui.Style {
+        bg: .Some(t.card), border_w: 1.0, border: .Some(t.edge_on(t.page)), radius: t.shape.surface_at(tall)
+        pad: ui.Insets { left: sp.item_pad_x + 1.0, right: sp.item_pad_x + 1.0, top: sp.item_pad_y + 1.0, bottom: sp.item_pad_y + 1.0 }
+        ..RAISED
+    }
+}
+
+priv struct Walked {
+    walk: nf.page.rows.Walk
+    w: f32
+}
+
+priv fn older(mut v: ui.View<nf.page.Msg>, h: State, t: nf.page.theme.Theme, room: f32) {
+    let sp = t.space
+    let text = if h.coming { "Loading…" } else { "Load more" }
+    v.row("older", ui.Box { w: .Fixed(room), h: .Fixed(sp.control_small), justify: .Center }) { mut v =>
+        let skin = nf.page.controls.Skin.ghost(t, t.card, t.shape.control_at(sp.control_small))
+        nf.page.controls.text_button(mut v, "more", text, text, sp.control_small, sp.item_pad_x, t.ink, skin, .Git(.More))
+    }
+}
+
+priv fn row(mut v: ui.View<nf.page.Msg>, s: nf.page.State, h: State, look: Look, all: Walked, i: u64, t: nf.page.theme.Theme) {
+    let tall = all.walk.rows.tops[i + 1u64] - all.walk.rows.tops[i]
+    let picked = look.selected is .Some(id) && id == all.walk.names[i]
+    match h.commit(i) {
+        .None => {
+            if h.changes is .Some(own) { changes_row(mut v, own, h, all, i, picked, t) }
+        }
+        .Some(at) => commit_row(mut v, s, h, look, all, i, at, tall, picked, t),
+    }
+}
+
+priv fn skin(picked: bool, open: bool, t: nf.page.theme.Theme) -> nf.page.controls.Skin {
+    let round = t.shape.control_at(LINE)
+    if picked { return nf.page.controls.Skin { fill: t.current(t.card), hover: t.current(t.card), edge: .Some(t.current_edge(t.card)), radius: round } }
+    nf.page.controls.Skin { fill: if open { t.muted } else { t.card }, hover: t.muted, radius: round }
+}
+
+/// The rows other than the one that is open keep quiet.
+priv fn ink_of(h: State, picked: bool, open: bool, nested: bool, t: nf.page.theme.Theme) -> ui.Color {
+    if picked || open { t.ink } else if h.details is .Some(_) || nested { t.quiet } else { t.ink }
+}
+
+priv fn changes_row(mut v: ui.View<nf.page.Msg>, own: nf.view.WorkingTreeRow, h: State, all: Walked, i: u64, picked: bool, t: nf.page.theme.Theme) {
+    let sp = t.space
+    v.stack(CHANGES, ui.Box { w: .Fixed(all.w), h: .Fixed(LINE) }) { mut v =>
+        v.button_box("hit", own.name, .Fill, .Fill, v.style(skin(picked, false, t).style()), .Git(.Pick("$CHANGES", true)))
+        v.describe(ui.SELECTABLE | (if picked { ui.SELECTED } else { 0u8 }), "")
+        v.on_input { move event => nf.page.rows.answer(all.walk, i, event) }
+        v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, gap: sp.inline }) { mut v =>
+            v.decorative()
+            let (staged, unstaged) = (nf.page.git_marks.low_width(own.staged, sp), nf.page.git_marks.low_width(own.unstaged, sp))
+            nf.page.controls.glyph(mut v, "node", nf.page.icon.CIRCLE_DASHED, NODE, t.quiet)
+            let room = all.w - LANE - staged - unstaged - 4.0 * sp.inline - sp.item_pad_x
+            let kind = sp.dense()
+            nf.page.controls.clipped(mut v, "text", own.label, kind.size, if picked { MEDIUM } else { REGULAR }, ink_of(h, picked, false, false, t), kind.line, room)
+            v.spacer("rest", .Fill, .Fixed(1.0))
+            nf.page.git_marks.low(mut v, "staged", own.staged, staged, t.tint(.Success), true, t)
+            nf.page.git_marks.low(mut v, "unstaged", own.unstaged, unstaged, t.tint(.Warning), true, t)
+            nf.page.controls.gap_w(mut v, "trail", sp.item_pad_x - sp.inline)
+        }
+    }
+}
+
+priv fn commit_row(
+    mut v: ui.View<nf.page.Msg>, s: nf.page.State, h: State, look: Look, all: Walked, i: u64, at: u64, tall: f32, picked: bool, t: nf.page.theme.Theme,
+) {
+    let sp = t.space
+    let lanes = h.lanes[i - h.lead()]
+    let own = nf.view.CommitRow.of(h.graph, at, lanes, h.upstream, look.now_ms, look.zone, look.viewer)
+    let open = h.has_details(at)
+    v.stack(own.id, ui.Box { w: .Fixed(all.w), h: .Fixed(tall) }) { mut v =>
+        v.button_box("hit", own.name, .Fill, .Fixed(LINE), v.style(skin(picked, open, t).style()), .Git(.Pick("${own.id}", look.beside)))
+        let expanded = open || own.merge && h.merges.contains(own.id)
+        v.describe(ui.SELECTABLE | (if picked { ui.SELECTED } else { 0u8 }) | (if expanded { ui.EXPANDED } else { 0u8 }), "")
+        let chevron = message_room(own, all.w, sp)
+        v.on_input { move event => heard(h, own, all, i, at, chevron, t, event) }
+        graph(mut v, own, lanes, tall, t)
+        line(mut v, h, own, all.w, picked, open, t)
+        if open { details(mut v, s, h, look, i, at, all.w, tall, t) }
+    }
+}
+
+/// Left of the text, the text, and what comes after it.
+priv fn text_x(own: nf.view.CommitRow, sp: nf.page.theme.Space) -> f32 { own.indent.to_f32() * LANE + sp.inline }
+
+priv fn tail_width(own: nf.view.CommitRow, sp: nf.page.theme.Space) -> f32 {
+    let out = nf.page.metrics.width(own.when, sp.caption.size, REGULAR) + sp.item_pad_x
+    for tag in own.tags { out += nf.page.git_marks.low_width(tag, sp) - 2.0 + sp.items }
+    if own.unpushed { out += MARK + sp.items }
+    out
+}
+
+priv fn message_room(own: nf.view.CommitRow, w: f32, sp: nf.page.theme.Space) -> f32 {
+    w - text_x(own, sp) - tail_width(own, sp) - sp.items - (if own.merge { MARK + sp.inline } else { 0.0 })
+}
+
+priv fn message_ink(ink: ui.Color, picked: bool, t: nf.page.theme.Theme) -> nf.page.git_marks.Ink {
+    nf.page.git_marks.Ink { kind: t.space.dense(), face: if picked { MEDIUM } else { REGULAR }, ink, base: if picked { t.current(t.card) } else { t.card } }
+}
+
+priv fn line(mut v: ui.View<nf.page.Msg>, h: State, own: nf.view.CommitRow, w: f32, picked: bool, open: bool, t: nf.page.theme.Theme) {
+    let sp = t.space
+    v.row("face", ui.Box { w: .Fill, h: .Fixed(LINE), align: .Center }) { mut v =>
+        v.decorative()
+        nf.page.controls.gap_w(mut v, "lead", text_x(own, sp))
+        let ink = message_ink(ink_of(h, picked, open, own.nested, t), picked, t)
+        nf.page.git_marks.message(mut v, "message", own.pieces, ink, message_room(own, w, sp), t)
+        if own.merge {
+            nf.page.controls.gap_w(mut v, "gap", sp.inline)
+            nf.page.controls.glyph(mut v, "chevron", if h.merges.contains(own.id) { nf.page.icon.CHEVRON_DOWN } else { nf.page.icon.CHEVRON_RIGHT }, MARK, t.quiet)
+        }
+        v.row("tail", ui.Box { w: .Fill, h: .Fixed(LINE), align: .Center, justify: .End, gap: sp.items }) { mut v =>
+            for i in 0..own.tags.len() {
+                let tag = own.tags[i]
+                nf.page.git_marks.low(mut v, "tag$i", tag, nf.page.git_marks.low_width(tag, sp), t.badge(.Secondary, t.card), false, t)
+            }
+            if own.unpushed { nf.page.controls.glyph(mut v, "unpushed", nf.page.icon.CLOUD_UPLOAD, MARK, t.quiet) }
+            let pending = own.node is .Pending
+            nf.page.controls.line(mut v, "when", own.when, sp.caption.size, if pending { MEDIUM } else { REGULAR }, if pending { t.link() } else { t.quiet }, sp.caption.line)
+            nf.page.controls.gap_w(mut v, "trail", sp.item_pad_x - sp.items)
+        }
+    }
+}
+
+/// Right opens a merge and Left closes it, or goes from one of its commits to it. A press on a
+/// merge's arrow opens it without selecting it.
+priv fn heard(h: State, own: nf.view.CommitRow, all: Walked, i: u64, at: u64, room: f32, t: nf.page.theme.Theme, event: ui.InputEvent) -> ui.Reply<nf.page.Msg> {
+    let sp = t.space
+    let toggle: nf.page.Msg = .Git(.History(.Merge("${own.id}")))
+    if event.kind is .Down { button, .. } {
+        if !own.merge || !(button is .Left) { return .Pass }
+        let ink = message_ink(t.ink, false, t)
+        let x = text_x(own, sp) + nf.page.git_marks.message_width(own.pieces, ink, sp).min(room)
+        return if event.x >= x && event.x <= x + MARK + 2.0 * sp.inline { .Send(move toggle) } else { .Pass }
+    }
+    let .Key { key, .. } = event.kind else { return nf.page.rows.answer(all.walk, i, event) }
+    if event.mods.cmd || event.mods.ctrl || event.mods.opt { return .Pass }
+    let open = own.merge && h.merges.contains(own.id)
+    match key {
+        .Right => if own.merge && !open { .Send(move toggle) } else if open { all.walk.land(i + 1u64) } else { .Take },
+        .Left => {
+            if open { return .Send(move toggle) }
+            let depth = h.graph.depth[at]
+            if depth == 0 { return .Take }
+            let up = i
+            while up > h.lead() && h.graph.depth[h.shown.rows[up - h.lead()]] >= depth { up -= 1u64 }
+            if up == i { .Take } else { all.walk.land(up) }
+        }
+        _ => nf.page.rows.answer(all.walk, i, event),
+    }
+}
+
+priv fn lane_ink(tag: i64, t: nf.page.theme.Theme) -> ui.Color { if tag >= 1 && tag <= 5 { t.chart((tag - 1).to_u64()) } else { t.link() } }
+
+priv fn center(lane: u64) -> f32 { (lane.to_f32() + 0.5) * LANE }
+
+/// The lines of the row and its node. Straight lines and circles are painted on the row; only the
+/// curves of a merge take a canvas.
+priv fn graph(mut v: ui.View<nf.page.Msg>, own: nf.view.CommitRow, lanes: nf.view.LaneRow, tall: f32, t: nf.page.theme.Theme) {
+    let w = nf.view.graph_columns(lanes).to_f32() * LANE
+    v.stack("graph", ui.Box { w: .Fixed(w), h: .Fixed(tall) }) { mut v =>
+        for run in nf.view.lane_runs(lanes) {
+            let from = spot(run.from, tall)
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(center(run.lane) - STROKE / 2.0, from, STROKE, spot(run.to, tall) - from), fill: lane_ink(run.tag, t) })
+        }
+        let curves = nf.view.lane_curves(lanes, LANE.to_f64(), LINE.to_f64())
+        if !curves.is_empty() {
+            v.canvas("curves", ui.Size { w, h: LINE }) { mut c, _ =>
+                for own in curves {
+                    let (from, to) = (nf.page.drawing.at(own.from_x.to_f32(), own.from_y.to_f32()), nf.page.drawing.at(own.to_x.to_f32(), own.to_y.to_f32()))
+                    nf.page.drawing.curve(mut c, from, own.first_y.to_f32(), own.second_y.to_f32(), to, nf.page.drawing.Pen { ink: lane_ink(own.tag, t), width: STROKE })
+                }
+            }
+        }
+        v.stack("node", ui.Box { w: .Fixed(w), h: .Fixed(LINE) }) { mut v =>
+            if lanes.hidden > 0u64 || lanes.node_hidden { more_lanes(mut v, lanes, w, t) }
+            node(mut v, own, lanes, t)
+            v.spacer("fill", .Fill, .Fill)
+        }
+    }
+    v.decorative()
+}
+
+priv fn spot(at: nf.view.LaneSpot, tall: f32) -> f32 {
+    match at {
+        .Top => 0.0,
+        .Middle => LINE / 2.0,
+        .Line => LINE,
+        .Bottom => tall,
+    }
+}
+
+priv fn more_lanes(mut v: ui.View<nf.page.Msg>, lanes: nf.view.LaneRow, w: f32, t: nf.page.theme.Theme) {
+    let kind = t.space.caption
+    let text = "+${lanes.hidden}"
+    let wide = nf.page.metrics.width(text, kind.size, MONO)
+    let _ = v.paint_text(text, ui.PaintText { at: ui.Rect.new(w - wide, (LINE - kind.line) / 2.0, wide + 1.0, kind.line), color: t.quiet, font: ui.Font.sized(kind.size, MONO) })
+}
+
+priv fn circle(mut v: ui.View<nf.page.Msg>, x: f32, size: f32, fill: ui.Color, edge: Option<ui.Color>) {
+    let at = ui.Rect.new(x - size / 2.0, (LINE - size) / 2.0, size, size)
+    let _ = match edge {
+        .Some(own) => v.paint_rect(ui.PaintRect { at, fill, radius: nf.page.theme.circle(size), border_w: STROKE, border_color: own }),
+        .None => v.paint_rect(ui.PaintRect { at, fill, radius: nf.page.theme.circle(size) }),
+    }
+}
+
+priv fn node(mut v: ui.View<nf.page.Msg>, own: nf.view.CommitRow, lanes: nf.view.LaneRow, t: nf.page.theme.Theme) {
+    let x = center(if lanes.node_hidden { lanes.width } else { lanes.lane })
+    let ink = lane_ink(lanes.tag, t)
+    match own.node {
+        .Commit => {
+            circle(mut v, x, NODE + 2.0 * AROUND, t.card, .None)
+            circle(mut v, x, NODE, t.tint(.Info).soft, .None)
+            let _ = v.paint_text(nf.page.icon.CHECK, ui.PaintText { at: ui.Rect.new(x - TICK / 2.0, (LINE - TICK) / 2.0, TICK, TICK), color: ink, font: ui.Font.sized(TICK, nf.page.metrics.ICONS) })
+        }
+        .Branch => {
+            circle(mut v, x, DOT + 2.0 * AROUND, t.card, .None)
+            circle(mut v, x, DOT, ink, .None)
+        }
+        .Pending => circle(mut v, x, PENDING, t.card, .Some(ink)),
+    }
+}
+
+priv fn details(mut v: ui.View<nf.page.Msg>, s: nf.page.State, h: State, look: Look, i: u64, at: u64, w: f32, tall: f32, t: nf.page.theme.Theme) {
+    let sp = t.space
+    let commit = h.graph.commits[at]
+    let own = nf.view.CommitDetails.of(commit, look.zone, look.viewer)
+    let room = details_room(h, i, w, sp)
+    let small = sp.caption
+    v.row("under", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        nf.page.controls.gap_w(mut v, "lead", w - room - sp.item_pad_x)
+        v.col("details", ui.Box { w: .Fixed(room), h: .Fixed(tall), gap: sp.inline }) { mut v =>
+            nf.page.controls.gap_h(mut v, "line", LINE - sp.inline)
+            v.row("who", ui.Box { w: .Fixed(room), h: .Fixed(small.line), gap: sp.inline }) { mut v =>
+                let when = nf.page.metrics.width(own.instant, small.size, REGULAR)
+                if own.author is .Some(author) {
+                    nf.page.controls.clipped(mut v, "author", author, small.size, MEDIUM, t.ink, small.line, room - when - 3.0 * sp.inline)
+                    nf.page.controls.line(mut v, "apart", "·", small.size, REGULAR, t.quiet, small.line)
+                    v.decorative()
+                }
+                nf.page.controls.clipped(mut v, "when", own.instant, small.size, REGULAR, t.quiet, small.line, room)
+            }
+            v.row("what", ui.Box { w: .Fixed(room), h: .Fixed(nf.page.git_marks.COPY), gap: sp.inline, align: .Center }) { mut v =>
+                nf.page.controls.line(mut v, "hash", own.hash, small.size, MONO, t.ink, small.line)
+                nf.page.git_marks.copy(mut v, s, "copy", "Copy hash", commit.id, nf.page.git_marks.COPY, t, t.card)
+                if own.files is .Some(files) {
+                    nf.page.controls.line(mut v, "apart", "·", small.size, REGULAR, t.quiet, small.line)
+                    v.decorative()
+                    nf.page.controls.line(mut v, "files", files, small.size, REGULAR, t.quiet, small.line)
+                    nf.page.controls.line(mut v, "additions", own.additions, small.size, MONO, t.tint(.Success).solid, small.line)
+                    v.describe(0u8, own.additions_spoken)
+                    nf.page.controls.line(mut v, "deletions", own.deletions, small.size, MONO, t.tint(.Destructive).solid, small.line)
+                    v.describe(0u8, own.deletions_spoken)
+                }
+            }
+            if own.body is .Some(body) { nf.page.prose.draw(mut v, "body", nf.domain.js_trim(body), sp.dense(), REGULAR, t.quiet, room) }
+        }
+    }
+}

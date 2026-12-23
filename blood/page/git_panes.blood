@@ -1,0 +1,367 @@
+/// What stands beside the history: a commit or the uncommitted changes, with their diff.
+namespace nf.page.git_panes
+
+priv const MONO: u8 = nf.page.metrics.MONO
+priv const REGULAR: u8 = nf.page.metrics.REGULAR
+priv const MEDIUM: u8 = nf.page.metrics.MEDIUM
+priv const ICON: f32 = 16.0
+
+/// The page does not know in which zone it is read, so every date says that it is in UTC.
+pub fn zone() -> nf.view.Zone { nf.view.Zone.utc() }
+
+pub fn viewer() -> nf.view.Zone { nf.view.Zone.fixed("unknown", 0) }
+
+priv fn cut_of(what: str, files: Vec<nf.contracts.GitFileChange>, patch: str, truncated: bool) -> Vec<(str, str)> {
+    match nf.view.Truncation.of(files, patch, truncated) { .Some(cut) => [cut.text(what)], .None => [] }
+}
+
+pub fn commit_source(own: nf.contracts.GitCommitDetail) -> nf.page.diff.Source {
+    let hash = nf.view.short_hash(own.commit.sha)
+    let out = nf.page.diff.Source.of(own.commit.sha, "Changes in $hash", own.patch)
+    out.cuts = cut_of("Commit $hash", own.files, own.patch, own.truncated)
+    move out
+}
+
+pub fn worktree_source(own: nf.contracts.GitWorktree) -> nf.page.diff.Source {
+    let cuts: Vec<(str, str)> = []
+    for (what, set) in [("The staged diff", own.staged.clone()), ("The unstaged diff", own.unstaged.clone()), ("The untracked diff", own.untracked.clone())] {
+        for cut in cut_of(what, set.files, set.patch, set.truncated) { cuts.push(cut.clone()) }
+    }
+    nf.page.diff.Source { key: "worktree ${own.path}", label: "Uncommitted changes", groups: nf.view.worktree_groups(own), named: true, cuts: move cuts }
+}
+
+pub fn head_style(t: nf.page.theme.Theme, h: f32) -> ui.Style {
+    let sp = t.space
+    ui.Style {
+        bg: .Some(t.card), border_w: 1.0, border: .Some(t.edge_on(t.page)), radius: t.shape.surface_at(h)
+        pad: ui.Insets { left: sp.item_pad_x + 1.0, right: sp.item_pad_x + 1.0, top: sp.item_pad_y + 1.0, bottom: sp.item_pad_y + 1.0 }
+    }
+}
+
+priv fn around(sp: nf.page.theme.Space) -> (f32, f32) { (2.0 * sp.item_pad_x + 2.0, 2.0 * sp.item_pad_y + 2.0) }
+
+/// The uncommitted changes `w` by `h`: where they are, how many, and their diff by group.
+pub fn changes(mut v: ui.View<nf.page.Msg>, s: nf.page.State, own: nf.contracts.GitWorktree, diff: str, t: nf.page.theme.Theme, w: f32, h: f32, narrow: bool) {
+    let sp = t.space
+    let head = nf.view.WorktreeHeading.of(own)
+    let (across, down) = around(sp)
+    let room = w - across
+    let counts: Vec<nf.view.MessagePiece> = []
+    for i in 0..head.counts.len() {
+        if i > 0u64 { counts.push(.Text("·")) }
+        counts.push(.Text(head.counts[i].clone()))
+    }
+    let tall = down + sp.body.line + sp.inline + nf.page.git_marks.sentence_height(head.place, room, sp) + sp.inline + nf.page.git_marks.sentence_height(counts, room, sp)
+    v.col("changes", ui.Box { w: .Fixed(w), h: .Fixed(h), gap: sp.items }) { mut v =>
+        v.describe(0u8, "Uncommitted changes")
+        v.col("head", ui.Box { w: .Fixed(w), h: .Fixed(tall), gap: sp.inline, style: v.style(head_style(t, tall)) }) { mut v =>
+            nf.page.controls.line(mut v, "title", "Uncommitted changes", sp.body.size, MEDIUM, t.ink, sp.body.line)
+            nf.page.git_marks.sentence(mut v, "place", head.place, room, t, t.card)
+            nf.page.git_marks.sentence(mut v, "counts", counts, room, t, t.card)
+        }
+        let rest = h - tall - sp.items
+        if own.staged.patch == "" && own.unstaged.patch == "" && own.untracked.patch == "" {
+            note(mut v, "none", nf.view.NO_PATCH, t, w, rest)
+        } else {
+            nf.page.diff.draw(mut v, s, diff, t, w, rest, narrow, .Own)
+        }
+    }
+}
+
+/// A line in the middle of an empty box.
+pub fn note(mut v: ui.View<nf.page.Msg>, key: str, text: str, t: nf.page.theme.Theme, w: f32, h: f32) {
+    let sp = t.space
+    let style = v.style(ui.Style { border_w: 1.0, border: .Some(t.edge_on(t.page)), bg: .Some(t.page), radius: t.shape.surface_at(h) })
+    v.col(key, ui.Box { w: .Fixed(w), h: .Fixed(h), justify: .Center, align: .Center, style }) { mut v =>
+        nf.page.controls.clipped(mut v, "text", text, sp.caption.size, REGULAR, t.quiet, sp.caption.line, w - 2.0 * sp.item_pad_x)
+    }
+}
+
+/// What a line about a commit says, one item after the other.
+priv enum Fact { Who, Hash, Parents, Cut, Tag(str) }
+
+/// How a commit's facts are written: small in a pane, larger on its own page.
+@derive(Copy)
+priv struct Facts {
+    kind: nf.page.theme.Type
+    page: bool
+}
+
+pub fn facts_of(page: bool, sp: nf.page.theme.Space) -> Facts { Facts { kind: if page { sp.body } else { sp.caption }, page } }
+
+priv fn when(own: nf.contracts.GitCommit, f: Facts, now: i64) -> str {
+    if f.page { "committed ${nf.view.format_instant(own.date, zone(), viewer())}" } else { nf.view.format_relative(own.date, now) }
+}
+
+priv fn list(own: nf.contracts.GitCommitDetail, head: nf.view.CommitHeading, f: Facts) -> Vec<Fact> {
+    let out: Vec<Fact> = [.Who, .Hash, .Parents]
+    if own.truncated && f.page { out.push(.Cut) }
+    for tag in head.tags { out.push(.Tag("$tag")) }
+    move out
+}
+
+priv const CUT: str = "patch truncated"
+
+priv fn parents(head: nf.view.CommitHeading) -> str { std.text.join(head.parents, " + ") }
+
+priv fn fact_width(fact: Fact, own: nf.contracts.GitCommit, head: nf.view.CommitHeading, f: Facts, now: i64, sp: nf.page.theme.Space) -> f32 {
+    let gap = nf.page.metrics.width(" ", f.kind.size, REGULAR)
+    match fact {
+        .Who => nf.page.metrics.width(own.author, f.kind.size, MEDIUM) + gap + nf.page.metrics.width(when(own, f, now), f.kind.size, REGULAR),
+        .Hash => nf.page.metrics.width(head.hash, f.kind.size, MONO) + sp.inline + sp.control_small + (if f.page { ICON + sp.inline } else { 0.0 }),
+        .Parents => nf.page.metrics.width(head.parents_text, f.kind.size, REGULAR) + nf.page.metrics.width(parents(head), f.kind.size, MONO),
+        .Cut => nf.page.marks.pill_width(CUT, false, sp),
+        .Tag(text) => nf.page.marks.pill_width(text, false, sp),
+    }
+}
+
+priv fn fact_height(fact: Fact, f: Facts, sp: nf.page.theme.Space) -> f32 {
+    match fact {
+        .Hash => sp.control_small,
+        .Cut | .Tag(_) => nf.page.marks.PILL,
+        _ => f.kind.line,
+    }
+}
+
+priv fn fact_lines(own: nf.contracts.GitCommitDetail, f: Facts, now: i64, room: f32, sp: nf.page.theme.Space) -> (Vec<Fact>, Vec<Vec<u64>>, Vec<f32>) {
+    let head = nf.view.CommitHeading.of(own.commit)
+    let all = list(own, head, f)
+    let lines = nf.page.git_marks.flow([fact_width(fact, own.commit, head, f, now, sp) for fact in all], room, sp.group)
+    let heights: Vec<f32> = []
+    for line in lines {
+        let tall: f32 = 0.0
+        for i in line { tall = tall.max(fact_height(all[i], f, sp)) }
+        heights.push(tall)
+    }
+    (move all, move lines, move heights)
+}
+
+pub fn facts_height(own: nf.contracts.GitCommitDetail, f: Facts, now: i64, room: f32, sp: nf.page.theme.Space) -> f32 {
+    let (_, _, heights) = fact_lines(own, f, now, room, sp)
+    let out: f32 = 0.0
+    for h in heights { out += h + sp.inline }
+    out - sp.inline
+}
+
+/// Who wrote a commit and when, its hash with a button that copies it, its parents and its tags.
+pub fn facts(mut v: ui.View<nf.page.Msg>, s: nf.page.State, own: nf.contracts.GitCommitDetail, f: Facts, t: nf.page.theme.Theme, room: f32, base: ui.Color) {
+    let sp = t.space
+    let (all, lines, heights) = fact_lines(own, f, s.now_ms, room, sp)
+    let head = nf.view.CommitHeading.of(own.commit)
+    v.col("facts", ui.Box { w: .Fixed(room), h: .Hug, gap: sp.inline }) { mut v =>
+        for line in 0..lines.len() {
+            v.row_at("line", line, ui.Box { w: .Fill, h: .Fixed(heights[line]), gap: sp.group, align: .Center }) { mut v =>
+                for i in lines[line] { fact(mut v, s, "fact$i", all[i], own.commit, head, f, t, room, base) }
+            }
+        }
+    }
+}
+
+priv fn fact(mut v: ui.View<nf.page.Msg>, s: nf.page.State, key: str, own: Fact, commit: nf.contracts.GitCommit, head: nf.view.CommitHeading, f: Facts, t: nf.page.theme.Theme, room: f32, base: ui.Color) {
+    let sp = t.space
+    let (size, line) = (f.kind.size, f.kind.line)
+    match own {
+        .Who => v.row(key, ui.Box { w: .Hug, h: .Fixed(line) }) { mut v =>
+            let told = when(commit, f, s.now_ms)
+            let gap = nf.page.metrics.width(" ", size, REGULAR)
+            nf.page.controls.clipped(mut v, "author", commit.author, size, MEDIUM, t.ink, line, room - gap - nf.page.metrics.width(told, size, REGULAR))
+            nf.page.controls.gap_w(mut v, "gap", gap)
+            nf.page.controls.line(mut v, "when", told, size, REGULAR, t.quiet, line)
+        },
+        .Hash => v.row(key, ui.Box { w: .Hug, h: .Fixed(sp.control_small), gap: sp.inline, align: .Center }) { mut v =>
+            if f.page { nf.page.controls.glyph(mut v, "icon", nf.page.icon.GIT_COMMIT, ICON, t.quiet) }
+            nf.page.controls.line(mut v, "hash", head.hash, size, MONO, t.ink, line)
+            nf.page.git_marks.copy(mut v, s, "copy", "Copy the full hash", commit.sha, sp.control_small, t, base)
+        },
+        .Parents => v.row(key, ui.Box { w: .Hug, h: .Fixed(line) }) { mut v =>
+            nf.page.controls.line(mut v, "text", head.parents_text, size, REGULAR, t.quiet, line)
+            if !head.parents.is_empty() {
+                nf.page.controls.clipped(mut v, "hashes", parents(head), size, MONO, t.ink, line, room - nf.page.metrics.width(head.parents_text, size, REGULAR))
+            }
+        },
+        .Cut => nf.page.marks.pill(mut v, key, nf.page.marks.pill_width(CUT, false, sp), CUT, t.tint(.Warning), false, t, sp),
+        .Tag(text) => nf.page.marks.pill(mut v, key, nf.page.marks.pill_width(text, false, sp), text, nf.page.theme.Tint { solid: t.primary_ink, soft: t.primary, ink: t.primary_ink, edge: t.primary }, false, t, sp),
+    }
+}
+
+pub const FULL_VIEW: str = "Full view"
+
+priv fn full_width(sp: nf.page.theme.Space) -> f32 { nf.page.controls.text_button_width(FULL_VIEW, sp.item_pad_x + 2.0) + ICON + sp.inline }
+
+/// A commit `w` by `h`: its subject, who wrote it, and its diff.
+pub fn commit(mut v: ui.View<nf.page.Msg>, s: nf.page.State, own: nf.contracts.GitCommitDetail, diff: str, full: Option<nf.page.Msg>, t: nf.page.theme.Theme, w: f32, h: f32, narrow: bool) {
+    let sp = t.space
+    let (across, down) = around(sp)
+    let room = w - across
+    let f = facts_of(false, sp)
+    let button = if full is .Some(_) { full_width(sp) } else { 0.0 }
+    let title = room - (if button > 0.0 { button + sp.items } else { 0.0 })
+    let first = nf.page.prose.height(own.commit.subject, sp.body, MEDIUM, title).max(if button > 0.0 { sp.control_small } else { 0.0 })
+    let tall = down + first + sp.inline + facts_height(own, f, s.now_ms, room, sp)
+    v.col("commit", ui.Box { w: .Fixed(w), h: .Fixed(h), gap: sp.items }) { mut v =>
+        v.describe(0u8, "Commit ${nf.view.short_hash(own.commit.sha)}")
+        v.col("head", ui.Box { w: .Fixed(w), h: .Fixed(tall), gap: sp.inline, style: v.style(head_style(t, tall)) }) { mut v =>
+            v.row("first", ui.Box { w: .Fixed(room), h: .Fixed(first), gap: sp.items }) { mut v =>
+                nf.page.prose.draw(mut v, "subject", own.commit.subject, sp.body, MEDIUM, t.ink, title)
+                if full is .Some(msg) {
+                    let skin = nf.page.controls.Skin.ghost(t, t.card, t.shape.control_at(sp.control_small))
+                    icon_text(mut v, "full", FULL_VIEW, nf.page.icon.MAXIMIZE, button, sp.item_pad_x + 2.0, skin, t.ink, t, msg.clone())
+                }
+            }
+            facts(mut v, s, own, f, t, room, t.card)
+        }
+        nf.page.diff.draw(mut v, s, diff, t, w, h - tall - sp.items, narrow, .Own)
+    }
+}
+
+/// A small button with an icon before its words.
+pub fn icon_text(mut v: ui.View<nf.page.Msg>, key: str, text: str, mark: str, w: f32, pad: f32, skin: nf.page.controls.Skin, ink: ui.Color, t: nf.page.theme.Theme, move msg: nf.page.Msg) {
+    let sp = t.space
+    nf.page.controls.pressable(mut v, key, text, w, sp.control_small, skin, move msg, 0u8) { mut v =>
+        nf.page.controls.gap_w(mut v, "lead", pad)
+        nf.page.controls.glyph(mut v, "icon", mark, ICON, ink)
+        nf.page.controls.gap_w(mut v, "gap", sp.inline)
+        nf.page.controls.line(mut v, "text", text, nf.page.theme.TEXT.size, MEDIUM, ink, nf.page.theme.TEXT.line)
+    }
+}
+
+/// A read that failed: what could not be read, why, and a button that reads it again.
+pub struct Failure {
+    pub title: str
+    pub why: str
+    pub retry: nf.page.Msg
+}
+
+priv const RETRY: str = "Retry"
+/// Narrower than this, the button goes under the words.
+priv const SIDE: f32 = 448.0
+
+priv fn failure_room(w: f32, sp: nf.page.theme.Space) -> (f32, f32) {
+    let inner = w - 2.0 * sp.surface_pad - 2.0
+    if inner < SIDE { (inner, inner) } else { (inner, inner - sp.group - nf.page.controls.text_button_width(RETRY, sp.control_pad + 1.0)) }
+}
+
+pub fn failure_height(own: Failure, w: f32, sp: nf.page.theme.Space) -> f32 {
+    let (inner, room) = failure_room(w, sp)
+    let words = nf.page.prose.height(own.title, nf.page.theme.TEXT, MEDIUM, room) + sp.inline + nf.page.prose.height(own.why, nf.page.theme.TEXT, REGULAR, room)
+    2.0 * sp.surface_pad + 2.0 + (if inner < SIDE { words + 2.0 * sp.inline + sp.control_small } else { words.max(sp.control_small) })
+}
+
+pub fn failure(mut v: ui.View<nf.page.Msg>, key: str, own: Failure, w: f32, t: nf.page.theme.Theme) {
+    let sp = t.space
+    let (inner, room) = failure_room(w, sp)
+    let h = failure_height(own, w, sp)
+    let tint = t.tint(.Destructive)
+    let style = v.style(ui.Style { bg: .Some(t.page), border_w: 1.0, border: .Some(tint.edge), radius: t.shape.surface_at(h), pad: ui.Insets.all(sp.surface_pad + 1.0) })
+    v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(h), style }) { mut v =>
+        v.col("words", ui.Box { w: .Fixed(room), h: .Hug, gap: sp.inline }) { mut v =>
+            nf.page.prose.draw(mut v, "title", own.title, nf.page.theme.TEXT, MEDIUM, tint.solid, room)
+            nf.page.prose.draw(mut v, "why", own.why, nf.page.theme.TEXT, REGULAR, t.quiet, room)
+        }
+        let below = inner < SIDE
+        v.row("action", ui.Box { w: .Fixed(inner), h: .Fill, justify: if below { .Start } else { .End }, align: if below { .End } else { .Center } }) { mut v =>
+            let skin = nf.page.controls.Skin.outline(t, t.page, t.shape.control_at(sp.control_small))
+            nf.page.controls.text_button(mut v, "retry", "$RETRY: ${own.title}", RETRY, sp.control_small, sp.control_pad + 1.0, t.ink, skin, own.retry.clone())
+        }
+    }
+}
+
+/// Grey shapes that stand for what is being read, with the words that say so.
+pub fn bones(mut v: ui.View<nf.page.Msg>, key: str, label: str, w: f32, h: f32, style: ui.Style, list: Vec<ui.Rect>, t: nf.page.theme.Theme) {
+    v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(h), style: v.style(style) }) { mut v =>
+        for at in list { let _ = v.paint_rect(ui.PaintRect { at, fill: t.bone(), radius: t.shape.control_at(at.h) }) }
+        nf.page.controls.hidden(mut v, "busy", label)
+        v.spacer("fill", .Fill, .Fill)
+    }
+}
+
+priv const HISTORY_BARS: [f32; 13] = [0.9167, 0.8333, 0.8333, 0.75, 0.8, 0.6667, 0.6, 0.5833, 0.75, 0.5, 0.4167, 0.4, 0.3333]
+priv const SCOPE_BARS: [f32; 3] = [128.0, 96.0, 80.0]
+priv const COUNT_BAR: f32 = 64.0
+
+pub fn history_bones_height(sp: nf.page.theme.Space) -> f32 {
+    around(sp).1 + sp.control_small + sp.items + HISTORY_BARS.len().to_f32() * nf.page.history.LINE
+}
+
+/// The card of a history that is being read. `choices` is whether its choices are on their way too.
+pub fn history_bones(mut v: ui.View<nf.page.Msg>, t: nf.page.theme.Theme, w: f32, h: f32, choices: bool) {
+    let sp = t.space
+    let (left, top) = (sp.item_pad_x + 1.0, sp.item_pad_y + 1.0)
+    let room = w - 2.0 * left
+    let small = sp.caption.line
+    let list: Vec<ui.Rect> = [ui.Rect.new(w - left - sp.item_pad_x - COUNT_BAR, top + (sp.control_small - small) / 2.0, COUNT_BAR, small)]
+    if choices {
+        let x = left + sp.item_pad_x
+        let free = room - 2.0 * sp.item_pad_x - COUNT_BAR - sp.items - 2.0 * sp.inline
+        let share = (free / 304.0).min(1.0)
+        for bar in SCOPE_BARS {
+            list.push(ui.Rect.new(x, top, bar * share, sp.control_small))
+            x += bar * share + sp.inline
+        }
+    }
+    let y = top + sp.control_small + sp.items
+    for bar in HISTORY_BARS {
+        if y + nf.page.history.LINE > h - top + 0.5 { break }
+        list.push(ui.Rect.new(left, y + (nf.page.history.LINE - small) / 2.0, room * bar, small))
+        y += nf.page.history.LINE
+    }
+    let style = nf.page.history.card(t, h)
+    style.pad = ui.Insets.zero()
+    bones(mut v, "history", "Reading the history…", w, h, style, list, t)
+}
+
+priv const TREE_BARS: [f32; 7] = [0.75, 0.6667, 0.6, 0.5, 0.5833, 0.4167, 0.4]
+priv const DIFF_BARS: [f32; 14] = [0.8333, 0.9167, 0.75, 0.6667, 0.5, 0.6, 0.8, 0.5833, 0.75, 0.4167, 0.8333, 0.3333, 0.4, 0.25]
+
+/// The pane of a commit or of the changes while it is read.
+pub fn pane_bones(mut v: ui.View<nf.page.Msg>, label: str, t: nf.page.theme.Theme, w: f32, h: f32, narrow: bool) {
+    let sp = t.space
+    let (across, down) = around(sp)
+    let small = sp.caption.line
+    let tall = down + 2.0 * sp.control_small + sp.inline
+    v.col("pane", ui.Box { w: .Fixed(w), h: .Fixed(h), gap: sp.items }) { mut v =>
+        let (left, top) = (sp.item_pad_x + 1.0, sp.item_pad_y + 1.0)
+        let room = w - across
+        let style = head_style(t, tall)
+        style.pad = ui.Insets.zero()
+        bones(mut v, "head", label, w, tall, style, [
+            ui.Rect.new(left, top + (sp.control_small - sp.body.line) / 2.0, room * 0.4, sp.body.line)
+            ui.Rect.new(left, top + sp.control_small + sp.inline + (sp.control_small - small) / 2.0, room * 0.6, small)
+        ], t)
+        let bar: Vec<ui.Rect> = [ui.Rect.new(0.0, 0.0, sp.control, sp.control), ui.Rect.new(sp.control + sp.items, (sp.control - small) / 2.0, 96.0, small)]
+        if !narrow {
+            bar.push(ui.Rect.new(w - 120.0 - sp.items - 176.0, 0.0, 176.0, sp.control))
+            bar.push(ui.Rect.new(w - 120.0, 0.0, 120.0, sp.control))
+        }
+        bones(mut v, "bar", label, w, sp.control, ui.Style {}, bar, t)
+        let rest = h - tall - sp.control - 2.0 * sp.items
+        v.row("body", ui.Box { w: .Fixed(w), h: .Fixed(rest), gap: sp.group }) { mut v =>
+            let side = if narrow { 0.0 } else { nf.page.diff.TREE }
+            if !narrow {
+                let rows: Vec<ui.Rect> = []
+                for i in 0..TREE_BARS.len() { rows.push(ui.Rect.new(0.0, i.to_f32() * (sp.body.line + sp.inline), side * TREE_BARS[i], sp.body.line)) }
+                bones(mut v, "tree", label, side, rest, ui.Style {}, rows, t)
+            }
+            diff_bones(mut v, label, t, if narrow { w } else { w - side - sp.group }, rest)
+        }
+    }
+}
+
+priv fn diff_bones(mut v: ui.View<nf.page.Msg>, label: str, t: nf.page.theme.Theme, w: f32, h: f32) {
+    let sp = t.space
+    let (left, top) = (sp.item_pad_x + 1.0, sp.item_pad_y + 1.0)
+    let small = sp.caption.line
+    let room = w - 2.0 * left
+    let y = top + (sp.control_small - small) / 2.0
+    let list: Vec<ui.Rect> = [
+        ui.Rect.new(left, y, 16.0, small), ui.Rect.new(left + 16.0 + sp.items, top, 80.0, sp.control_small)
+        ui.Rect.new(left + 96.0 + 2.0 * sp.items, y, (room - 176.0 - 3.0 * sp.items).min(160.0).max(0.0), small), ui.Rect.new(w - left - 64.0, y, 64.0, small)
+    ]
+    let at = top + sp.control_small + sp.inline
+    for i in 0..DIFF_BARS.len() + 1u64 {
+        if at + small > h - top { break }
+        list.push(ui.Rect.new(left, at, room * (if i == 0u64 { 0.5 } else { DIFF_BARS[i - 1u64] }), small))
+        at += small + sp.inline
+    }
+    bones(mut v, "diff", label, w, h, ui.Style { bg: .Some(t.page), border_w: 1.0, border: .Some(t.edge_on(t.page)), radius: t.shape.surface_at(h) }, list, t)
+}

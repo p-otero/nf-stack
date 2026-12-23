@@ -1,0 +1,164 @@
+/// Every file at a commit, with the ones it changes marked.
+namespace nf.page.git_tree
+
+priv const MONO: u8 = nf.page.metrics.MONO
+priv const REGULAR: u8 = nf.page.metrics.REGULAR
+priv const MEDIUM: u8 = nf.page.metrics.MEDIUM
+priv const CHEVRON: f32 = 14.0
+priv const ICON: f32 = 16.0
+priv const CHANGED: f32 = 6.0
+pub const NAME: str = "git-files"
+
+priv fn no_tree() -> nf.view.GitTree { nf.view.GitTree.of([], []) }
+priv fn no_folders() -> Set<str> { Set.new() }
+
+pub struct State {
+    pub tree: nf.view.GitTree = no_tree()
+    pub expanded: Set<str> = no_folders()
+    /// A file pressed that the commit leaves as it was.
+    pub unchanged: Option<str> = .None
+    rows: Vec<u64> = []
+    sha: str = ""
+}
+
+@derive(Eq, Show)
+pub enum Act {
+    Fold(str)
+    /// A file the commit does not change.
+    Unchanged(str)
+    Changed
+}
+
+pub fn State.show(mut g: State, detail: nf.contracts.GitCommitDetail) {
+    if g.sha == detail.commit.sha { return }
+    g.sha = detail.commit.sha.clone()
+    g.tree = nf.view.GitTree.of(detail.tree, detail.files)
+    g.expanded = g.tree.changed_folders.clone()
+    g.unchanged = .None
+    g.rows = nf.view.visible_nodes(g.tree.nodes, g.expanded)
+}
+
+pub fn State.on(mut g: State, move act: Act) {
+    match move act {
+        .Fold(path) => {
+            if g.expanded.contains(path) { let _ = g.expanded.remove(path) } else { let _ = g.expanded.insert(move path) }
+            g.rows = nf.view.visible_nodes(g.tree.nodes, g.expanded)
+        }
+        .Unchanged(path) => g.unchanged = .Some(move path),
+        .Changed => g.unchanged = .None,
+    }
+}
+
+priv struct Leaves {
+    walk: nf.page.rows.Walk
+    current: Option<str>
+    diff_w: f32
+    w: f32
+    tall: f32
+}
+
+pub fn State.height(g: State, sp: nf.page.theme.Space) -> f32 { g.rows.len().to_f32() * sp.control_small }
+
+/// The tree `w` by `h`. `diff` is the width of the diff that its files open in.
+pub fn draw(mut v: ui.View<nf.page.Msg>, s: nf.page.State, label: str, t: nf.page.theme.Theme, w: f32, h: f32, diff: f32) {
+    let sp = t.space
+    let g = s.git.tree
+    let tall = sp.control_small
+    let rows = nf.page.scroller.Rows.same(g.rows.len(), tall)
+    let area = nf.page.scroller.Area { name: "$NAME", label: "$label", w, h, inner_w: w, inner_h: rows.height() }
+    let walk = nf.page.rows.Walk {
+        scope: v.scope_id().child(NAME).child("across").child("rows"), names: [g.tree.nodes[at].path.clone() for at in g.rows]
+        area: .Some(area.clone()), rows: nf.page.scroller.Rows.same(g.rows.len(), tall), from: area.at(s), page: nf.page.rows.page(h, tall), band: nf.page.band(mut v, sp)
+    }
+    let own = Leaves { walk: move walk, current: nf.page.diff.shown(s, nf.page.git.FULL, t, diff), diff_w: diff, w, tall }
+    nf.page.scroller.list(mut v, s, area, t, rows) { mut v, i => leaf(mut v, s, own, i, t) }
+}
+
+priv fn mark(kind: nf.view.FileKind) -> str {
+    match kind {
+        .Code => nf.page.icon.FILE_CODE,
+        .Data => nf.page.icon.FILE_JSON,
+        .Image => nf.page.icon.FILE_IMAGE,
+        .Text => nf.page.icon.FILE_TEXT,
+        .Other => nf.page.icon.FILE,
+    }
+}
+
+/// Shows a file in the diff, or says that the commit does not change it.
+priv fn opens(s: nf.page.State, path: str, t: nf.page.theme.Theme, w: f32) -> nf.page.Msg {
+    if nf.page.diff.open(s, nf.page.git.FULL, t, w, path) is .Some(msg) { return .All([.Git(.Tree(.Changed)), msg.clone()]) }
+    .Git(.Tree(.Unchanged("$path")))
+}
+
+priv fn leaf(mut v: ui.View<nf.page.Msg>, s: nf.page.State, all: Leaves, i: u64, t: nf.page.theme.Theme) {
+    let sp = t.space
+    let g = s.git.tree
+    let own = g.tree.row(g.rows[i], g.expanded)
+    let here = all.current is .Some(path) && path == own.path
+    let skin = nf.page.controls.Skin { fill: if here { t.muted } else { t.page }, hover: t.muted, radius: t.shape.control_at(all.tall) }
+    let msg: nf.page.Msg = if own.folder { .Git(.Tree(.Fold(own.path.clone()))) } else { opens(s, own.path, t, all.diff_w) }
+    let flags = if own.folder { if own.expanded { ui.EXPANDED } else { 0u8 } } else { ui.SELECTABLE | (if here { ui.SELECTED } else { 0u8 }) }
+    v.stack(own.path, ui.Box { w: .Fixed(all.w), h: .Fixed(all.tall) }) { mut v =>
+        v.button_box("hit", "${own.label}${own.spoken}", .Fill, .Fill, v.style(skin.style()), move msg)
+        if flags != 0u8 { v.describe(flags, "") }
+        v.on_input { move event => key(g, all, i, event) }
+        v.row("face", ui.Box { w: .Fill, h: .Fill, gap: sp.inline, align: .Center }) { mut v =>
+            v.decorative()
+            face(mut v, own, all.w, here, t)
+        }
+    }
+}
+
+priv fn face(mut v: ui.View<nf.page.Msg>, own: nf.view.GitTreeRow, w: f32, here: bool, t: nf.page.theme.Theme) {
+    let sp = t.space
+    let lead = sp.item_pad_x + (own.level - 1u64).to_f32() * (CHEVRON + sp.inline)
+    nf.page.controls.gap_w(mut v, "lead", lead - sp.inline)
+    if own.folder {
+        nf.page.controls.glyph(mut v, "chevron", if own.expanded { nf.page.icon.CHEVRON_DOWN } else { nf.page.icon.CHEVRON_RIGHT }, CHEVRON, t.quiet)
+    } else {
+        nf.page.controls.gap_w(mut v, "chevron", CHEVRON)
+    }
+    let ink = if own.status is .Some(status) { t.badge(status.tone(), t.page).solid } else { t.quiet }
+    let icon = if !own.folder { mark(own.kind) } else if own.expanded { nf.page.icon.FOLDER_OPEN } else { nf.page.icon.FOLDER }
+    nf.page.controls.glyph(mut v, "icon", icon, ICON, ink)
+    let kind = sp.dense()
+    let tail = if own.status is .Some(_) { nf.page.metrics.width("M", sp.caption.size, MONO) } else if own.changed_folder { CHANGED } else { 0.0 }
+    let room = w - lead - CHEVRON - ICON - 3.0 * sp.inline - tail - sp.item_pad_x
+    let gone = own.status is .Some(.Deleted)
+    v.stack("label", ui.Box { w: .Fixed(room), h: .Fixed(kind.line) }) { mut v =>
+        let text = nf.page.metrics.fit(own.label, kind.size, if here { MEDIUM } else { REGULAR }, room)
+        if gone {
+            let width = nf.page.metrics.width(text, kind.size, REGULAR)
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, kind.line / 2.0, width, 1.0), fill: t.tint(.Destructive).solid })
+        }
+        nf.page.controls.line(mut v, "text", text, kind.size, if here { MEDIUM } else { REGULAR }, t.ink, kind.line)
+    }
+    if own.status is .Some(status) {
+        nf.page.controls.line(mut v, "mark", status.mark(), sp.caption.size, MONO, ink, sp.caption.line)
+    } else if own.changed_folder {
+        nf.page.controls.dot(mut v, "mark", CHANGED, t.tint(.Warning).solid)
+    }
+}
+
+/// Left closes a folder or goes to the one it is in; Right opens it or goes to its first row.
+priv fn key(g: State, all: Leaves, i: u64, event: ui.InputEvent) -> ui.Reply<nf.page.Msg> {
+    let .Key { key, .. } = event.kind else { return nf.page.rows.answer(all.walk, i, event) }
+    if event.mods.cmd || event.mods.ctrl || event.mods.opt { return .Pass }
+    let node = g.tree.nodes[g.rows[i]]
+    let open = node.folder && g.expanded.contains(node.path)
+    match key {
+        .Left => {
+            if open { return .Send(.Git(.Tree(.Fold(node.path.clone())))) }
+            let up = i
+            while up > 0u64 && g.tree.nodes[g.rows[up]].level >= node.level { up -= 1u64 }
+            if up == i || g.tree.nodes[g.rows[up]].level >= node.level { return .Take }
+            all.walk.land(up)
+        }
+        .Right => {
+            if !node.folder { return .Take }
+            if !open { return .Send(.Git(.Tree(.Fold(node.path.clone())))) }
+            if i + 1u64 < g.rows.len() { all.walk.land(i + 1u64) } else { .Take }
+        }
+        _ => nf.page.rows.answer(all.walk, i, event),
+    }
+}
