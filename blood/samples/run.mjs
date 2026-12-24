@@ -15,6 +15,7 @@ for (const name of ["blood", "workspace.blood", "package.lock"]) cpSync(join(roo
 for (const name of readdirSync(join(folder, "blood", host)).filter((file) => file.endsWith(".blood"))) {
   const file = join(folder, "blood", host, name)
   writeFileSync(file, readFileSync(file, "utf8").replaceAll("nf.page.draw(", "nf.samples.draw(").replaceAll("nf.page.draw,", "nf.samples.draw,")
+    .replaceAll("nf.page.on(", "nf.samples.on(").replaceAll("nf.page.on)", "nf.samples.on)")
     .replace('Dep { name: "nf.page"', 'Dep { name: "nf.samples", source: .Path { path: "../samples" }, allow_ffi: true }\n        Dep { name: "nf.page"'))
 }
 blood("pkg", "lock")

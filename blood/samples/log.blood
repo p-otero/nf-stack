@@ -1,0 +1,30 @@
+/// The log viewer over an invented app. As `log-live` new lines keep arriving.
+namespace nf.samples
+
+pub const LOG: str = "sample"
+priv const MORE: str = "sample:more"
+
+priv fn asked(s: nf.page.State) -> str { match s.load { .Failed(why) => why.clone(), _ => "" } }
+
+pub fn on(mut s: nf.page.State, move msg: nf.page.Msg, mut cmds: ui.Cmds<nf.page.Msg>) {
+    let more = msg is .Piece(.Log(name, _)) && name == MORE
+    nf.page.on(mut s, move msg, mut cmds)
+    let which = asked(s)
+    if !which.contains("log") { return }
+    let start = s.pieces.log(LOG) is .None
+    if start {
+        let store = nf.kit.log_viewer.LogStore {}
+        store.append(nf.page.drafts.running_app())
+        s.pieces.show_log(LOG, move store)
+    }
+    if more {
+        let at = s.pieces.log(LOG) ?? return
+        nf.page.pieces.add_lines(mut s, LOG, nf.page.drafts.use_of(s.pieces.logs[at].1.store.last / 3u64, 6u64), mut cmds)
+    }
+    if (start || more) && which.contains("log-live") { cmds.after(std.time.millis(1_000), .Piece(.Log("$MORE", .Rested))) }
+}
+
+priv fn log(mut v: ui.View<nf.page.Msg>, s: nf.page.State, t: nf.page.theme.Theme) {
+    let at = s.pieces.log(LOG) ?? return
+    nf.kit.log_viewer.draw(mut v, LOG, s.pieces.logs[at].1, t, v.width(), v.height(), nf.kit.log_viewer.Frame { base: t.page, title: "Logs" })
+}
