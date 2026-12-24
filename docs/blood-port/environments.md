@@ -1,6 +1,6 @@
 # Entornos por tarea: arranque, direcciones y `.env`
 
-**Propuesta, aprobada en parte.** Sustituye a la idea de arrancar las apps con nf-ports. Lo pedido por Pablo va marcado con (P).
+**Aprobado por Pablo el 24-12-2026.** Sustituye a la idea de arrancar las apps con nf-ports. Lo pedido por Pablo va marcado con (P).
 
 ## Qué tiene que cumplir
 
@@ -78,13 +78,26 @@ worktree nuevo → nombre y puertos → .env → preparación → apps → compr
 - **Para agentes y terminal:** `nf run -- <orden>` ejecuta con el entorno de ese worktree; `nf env` dice sus direcciones y
   qué claves tiene, sin valores.
 
-## En el móvil
+## Desde el móvil
 
-`tdw-005.localhost` solo existe en el PC. Para abrirla desde el móvil, NF arranca la tarea con la dirección del PC en
-Tailscale (`http://pc.red.ts.net:4310`) en las variables, y publica todos sus puertos mientras corre. Vite deja añadir
-ese nombre con una variable de entorno (comprobado). Next.js pide configurarlo en el proyecto.
+Se prueba desde la PWA igual que en el PC (P): se arranca la tarea, se ven sus registros, se abre y se para.
 
-En el móvil todas las tareas comparten nombre y, por tanto, sesión: se prueba una cada vez.
+```text
+Try it en la PWA → NF arranca la app en el PC → publica sus puertos en Tailscale → se abre http://pc.red.ts.net:4310
+```
+
+- `tdw-005.localhost` solo existe en el PC. En el móvil la dirección es la del PC en Tailscale, con el mismo puerto.
+- Si la app recibe direcciones de NF (`{url:api}`), arranca con las del móvil. Si ya corría con las del PC, NF avisa y la
+  reinicia. Si no usa ninguna, sirve la misma sin reiniciar.
+- Los puertos se publican mientras la app corre y se retiran al pararla. Nunca con Funnel. Los ve cualquiera de la red de
+  Tailscale del PC, no solo la persona dueña.
+- La persona dueña arranca y para desde el móvil las órdenes ya aceptadas. Aceptar una orden nueva y ver o editar valores
+  de `.env`, solo en el PC. `try.fromPhone: false` lo apaga.
+- Vite deja añadir el nombre del PC con una variable de entorno (comprobado). Next.js pide configurarlo en el proyecto, y
+  NF lo dice antes de arrancar.
+- Todas las tareas comparten nombre en el móvil y, por tanto, sesión: al probar otra puede pedir entrar de nuevo.
+- La dirección es HTTP. Fuera de `localhost` el navegador no da cámara, portapapeles ni cookies `Secure` por HTTP. Una app
+  que los necesite pide HTTPS en Tailscale, que se activa en su cuenta. Queda para después.
 
 ## Lo que ya sirve del motor actual
 
@@ -92,21 +105,24 @@ En la rama `feat/blood-try-it-engine`: el proceso que vigila la app, parar el á
 apps de escritorio y `t3.json`. Cambia: las partes de la app sin nf-ports, puertos fijos y nombres. Sobra: ejecutar
 `nfp up` y su proxy.
 
-## Por decidir
+## Por qué con puerto
 
-1. La dirección. Las dos opciones usan un nombre por tarea y mantienen las sesiones separadas:
+Pablo eligió la dirección con puerto. Las dos opciones usan un nombre por tarea y separan las sesiones:
 
-   | | Con puerto: `http://tdw-005.localhost:4310` | Sin puerto: `http://tdw-005.tienda.localhost` |
-   |---|---|---|
-   | Qué hace falta | Nada | Un proxy de NF en el puerto 80, encendido mientras haya algo en marcha |
-   | Si NF falla o se cierra | La app sigue | La app sigue, pero su dirección no abre |
-   | Recarga en caliente y subidas | Directas | Pasan por el proxy, que tiene que soportarlas |
-   | Puerto ocupado | NF elige otro | Si otro programa tiene el 80, vuelve a hacer falta el puerto |
-   | Web y API | Mismo nombre: la sesión llega a las dos | Un nombre por parte, o repartir por rutas |
+| | Con puerto: `http://tdw-005.localhost:4310` | Sin puerto: `http://tdw-005.tienda.localhost` |
+|---|---|---|
+| Qué hace falta | Nada | Un proxy de NF en el puerto 80, encendido mientras haya algo en marcha |
+| Si NF falla o se cierra | La app sigue | La app sigue, pero su dirección no abre |
+| Recarga en caliente y subidas | Directas | Pasan por el proxy, que tiene que soportarlas |
+| Puerto ocupado | NF elige otro | Si otro programa tiene el 80, vuelve a hacer falta el puerto |
+| Web y API | Mismo nombre: la sesión llega a las dos | Un nombre por parte, o repartir por rutas |
 
-   Comprobado en Chrome y en este PC: el puerto 80 se abre sin administrador, y las dos opciones valen por HTTP, cookies
-   `Secure` incluidas. No hace falta certificado. Recomendación: con puerto, y dejar el proxy como añadido posterior.
-2. Una base de datos común por defecto, y una propia en la tarea que toque migraciones.
+Comprobado en Chrome y en este PC: el puerto 80 se abre sin administrador, y las dos opciones valen por HTTP, cookies
+`Secure` incluidas. No hace falta certificado. El proxy se puede añadir después sin rehacer lo demás.
+## Base de datos
+
+Una común para todas las tareas, y una propia en la que toque migraciones (P): se cambia `DATABASE_URL` solo en su
+worktree.
 
 ## Orden
 
