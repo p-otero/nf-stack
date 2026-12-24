@@ -49,8 +49,8 @@ Los avisos al teléfono los da T3 Code. Los propios pedirían HTTPS, y el certif
 NF guarda qué arrancó, enseña sus registros y lo para. Una app web no puede leer ni usar la dirección de NF: va en
 otro puerto y sin su token.
 
-NF da a cada worktree su dirección y su `.env` sin que dos se pisen, y sin obligar a usar nf-ports (P). Cómo, está
-propuesto en [environments.md](environments.md), pendiente de Pablo.
+NF da a cada worktree su dirección y su `.env` sin que dos se pisen, y sin obligar a usar nf-ports (P). Está
+acordado en [environments.md](environments.md).
 
 ## La tarea
 
