@@ -46,8 +46,28 @@ Los avisos al teléfono los da T3 Code. Los propios pedirían HTTPS, y el certif
 | Web | NF arranca la rama en su worktree y abre el navegador | La misma, por Tailscale, en un puerto propio |
 | De escritorio | NF la compila y la abre en su ventana | Capturas y vídeo del agente, o escritorio remoto. NF no transmite ventanas (P) |
 
-NF guarda qué arrancó, enseña sus registros y lo para. El proyecto dice con qué orden se arranca. Una app web no
-puede leer ni usar la dirección de NF: va en otro puerto y sin su token.
+NF guarda qué arrancó, enseña sus registros y lo para. Una app web no puede leer ni usar la dirección de NF: va en
+otro puerto y sin su token.
+
+La forma de arrancar sale de **nf-ports** (P): si el proyecto lo usa, NF ejecuta `nfp up` y toma de él las apps, los
+puertos y las direcciones de esa rama. Si no, de los scripts de `t3.json` con `previewUrl`. Lo que falte, como una app
+de escritorio, va en la configuración del proyecto en NF.
+
+## La tarea
+
+Pulsar una tarjeta del tablero abre la tarea a pantalla completa, con la barra lateral a la vista; el diálogo desaparece
+(P). Volver deja el tablero donde estaba. Se aprueba y se rechaza dentro de la tarea, no desde la tarjeta. El cambio de
+tarea enseña solo las del proyecto abierto (P).
+
+## Los componentes
+
+Los que no saben nada de NF (botones, campos, diálogos, tablas, desplazamiento, visor de registros, visor de cambios,
+tema) van en un paquete propio que solo depende de `pkg/ui`. Así se podrán sacar a una biblioteca, quizá como segundo
+lenguaje de Eskais UI (P). De momento solo quedan listos: ni biblioteca, ni repositorio, ni publicación.
+
+- No nombran tareas, intentos ni ningún tipo de `nf.*`; reciben texto y datos, y valen para cualquier mensaje.
+- Se llaman como en Eskais UI cuando son lo mismo, y toman de su tema los colores, las esquinas y la densidad.
+- Cada uno lleva sus pruebas y no trae textos fijos: los pone quien lo usa.
 
 ## Cambios grandes
 
