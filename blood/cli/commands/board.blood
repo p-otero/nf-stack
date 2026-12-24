@@ -23,12 +23,12 @@ priv fn write_board(path: str, text: str) needs { std.sys.Fs } fails { nf.contra
 }
 
 /// How many tasks the board has, and its page or their JSON.
-priv fn board_text(cache: nf.boarddata.BoardCache, options: nf.boarddata.BoardOptions, json_only: bool) -> (u64, str) needs { nf.boarddata.BoardReads, std.sys.Env, std.sys.Process } fails { nf.contracts.NfError } {
+priv fn board_text(cache: nf.boarddata.BoardCache, options: nf.boarddata.BoardOptions, prices: nf.sources.PriceBook, json_only: bool) -> (u64, str) needs { nf.boarddata.BoardReads, std.sys.Env, std.sys.Process } fails { nf.contracts.NfError } {
     if json_only {
-        let views = nf.boarddata.board_views(cache, options)?
+        let views = nf.boarddata.board_views(cache, options, prices)?
         return (views.len(), "${nf.contracts.encode_pretty(views)}\n")
     }
-    let data = nf.boarddata.board_data(cache, options)?
+    let data = nf.boarddata.board_data(cache, options, prices)?
     (data.tasks.len(), nf.sources.render_board_snapshot(snapshot_template(page_files())?, data))
 }
 
@@ -42,15 +42,15 @@ priv fn board(cli: Cli, a: Args) needs { Work } fails { nf.contracts.NfError } {
         at,
         home: cli.home.clone(),
         t3_state: nf.sources.t3_state_path(),
-        prices: cached_prices(cli.home)?,
     }
+    let prices = cached_prices(cli.home)?
     let cache = nf.boarddata.BoardCache.new()
     defer nf.boarddata.BoardCache.release(move cache)
     let locations = nf.boarddata.LocationCache.new(nf.boarddata.LOCATION_TTL_MS)
     defer nf.boarddata.LocationCache.release(move locations)
     let (tasks, text) = provide { nf.boarddata.Gh.Installed(nf.sources.read_only_env()) } {
         try {
-            provide { nf.boarddata.Located.Cached(locations), nf.store.Connection.Live } { board_text(cache, options, a.flag("json-only"))? }
+            provide { nf.boarddata.Located.Cached(locations), nf.store.Connection.Live } { board_text(cache, options, prices, a.flag("json-only"))? }
         } catch {
             nf.contracts.NfError { code, message } => fail nf.contracts.NfError { code, message },
             e => fail nf.contracts.NfError { code: "store_failed", message: "$e" },

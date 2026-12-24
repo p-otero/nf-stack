@@ -4,6 +4,7 @@ namespace nf.boarddata
 pub const LOCATION_TTL_MS: i64 = 300_000
 
 priv struct PullGeneration {
+    priv turn: u64,
     priv at: i64,
     priv due: bool,
     priv answers: std.sync.Shared<PullRequests>,
@@ -12,6 +13,7 @@ priv struct PullGeneration {
 
 priv struct GitGeneration {
     priv root: str,
+    priv turn: u64,
     priv at: i64,
     priv due: bool,
     priv answers: std.sync.Shared<GitAnswers>,
@@ -35,7 +37,7 @@ pub struct LocationCache {
 priv fn now_ms() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000 }
 
 pub fn LocationCache.new(ttl_ms: i64) -> LocationCache needs { std.sys.Clock } {
-    let pulls = PullGeneration { at: now_ms(), due: false, answers: std.sync.Shared.new(PullRequests.new()), asks: Map.new() }
+    let pulls = PullGeneration { turn: 0, at: now_ms(), due: false, answers: std.sync.Shared.new(PullRequests.new()), asks: Map.new() }
     LocationCache { ttl_ms, kept: std.sync.Shared.new_mutex(Generations { pulls, gits: [], refreshing: false }) }
 }
 
@@ -100,7 +102,7 @@ pub fn LocationCache.git(cache: LocationCache, root: str, ask: GitAsk) -> GitSay
         let at: u64 = 0
         while at < kept.gits.len() && kept.gits[at].root != root { at += 1 }
         if at == kept.gits.len() {
-            kept.gits.push(GitGeneration { root: root.clone(), at: now, due: false, answers: std.sync.Shared.new(GitAnswers.new(root)), asks: Map.new() })
+            kept.gits.push(GitGeneration { root: root.clone(), turn: 0, at: now, due: false, answers: std.sync.Shared.new(GitAnswers.new(root)), asks: Map.new() })
         }
         kept.gits[at].asks.insert(git_key(ask), ask.clone())
         if now - kept.gits[at].at >= cache.ttl_ms { kept.gits[at].due = true }
@@ -109,6 +111,26 @@ pub fn LocationCache.git(cache: LocationCache, root: str, ask: GitAsk) -> GitSay
     let says = answers.with(|git: GitAnswers| -> GitSays { git.answer(ask) })
     drop_git(move answers)
     says
+}
+
+/// Which answers a poll about `roots` would get: they stay as they are until `refresh` replaces them. A poll
+/// that finds nothing new asks nothing else, so it is here that old answers fall due.
+pub fn LocationCache.mark(cache: LocationCache, roots: Vec<str>) -> str needs { std.sys.Clock } {
+    let now = now_ms()
+    cache.kept.with_mutex(|mut kept: Generations| -> str {
+        if !kept.pulls.asks.is_empty() && now - kept.pulls.at >= cache.ttl_ms { kept.pulls.due = true }
+        let out = "${kept.pulls.turn}"
+        for root in roots {
+            let turn: u64 = 0
+            for at in 0..kept.gits.len() {
+                if kept.gits[at].root != root { continue }
+                if now - kept.gits[at].at >= cache.ttl_ms { kept.gits[at].due = true }
+                turn = kept.gits[at].turn
+            }
+            out.push(" $turn")
+        }
+        out
+    })
 }
 
 /// The roots to read again, or none when nothing is due or another refresh runs.
@@ -155,6 +177,7 @@ priv fn LocationCache.replace_pulls(cache: LocationCache) needs { Gh, std.sys.Cl
     let old = cache.kept.with_mutex(|mut kept: Generations| -> std.sync.Shared<PullRequests> {
         let own = fresh.share()
         let before = std.mem.replace(mut kept.pulls.answers, move own)
+        kept.pulls.turn += 1
         kept.pulls.at = at
         kept.pulls.due = false
         move before
@@ -177,6 +200,7 @@ priv fn LocationCache.replace_git(cache: LocationCache, root: str) needs { nf.so
             if kept.gits[i].root != root { continue }
             let own = fresh.share()
             let before = std.mem.replace(mut kept.gits[i].answers, move own)
+            kept.gits[i].turn += 1
             kept.gits[i].at = at
             kept.gits[i].due = false
             return move before

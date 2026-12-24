@@ -19,6 +19,7 @@ pub layer Board.Inside(site: nf.board.Site): Board needs { nf.board.BoardSource,
         ]
         if request.etag != "" { headers.push(nf.board.header("if-none-match", request.etag)) }
         let reply = nf.board.respond(nf.board.Ask { method: request.method.clone(), target: request.path.clone(), headers, body: std.slice.to_vec(std.bytes.of_str(request.body)) }, site)
+        nf.board.Errands.refresh()
         let status = reply.status.to_i64()
         if request.id < 0 { Answer { status, file: reply.body.clone() } } else { Answer { status, body: std.text.from_utf8_lossy(reply.body.view_of()), etag: reply.header("ETag") ?? "" } }
     }

@@ -4,11 +4,14 @@ namespace nf.boarddata
 pub shareable service Located {
     fn pull_request(ask: PullRequestAsk) -> Option<PullRequestFact>
     fn git(root: str, ask: GitAsk) -> GitSays
+    /// Changes when an answer about these repositories may have. It counts as asking for them.
+    fn mark(roots: Vec<str>) -> str
 }
 
 pub layer Located.Cached(cache: LocationCache): Located needs { Gh, nf.sources.Git, std.sys.Clock } {
     fn pull_request(ask: PullRequestAsk) -> Option<PullRequestFact> { cache.pull_request(ask) }
     fn git(root: str, ask: GitAsk) -> GitSays { cache.git(root, ask) }
+    fn mark(roots: Vec<str>) -> str { cache.mark(roots) }
 }
 
 /// The installed git, except that the quiet questions about `root` are answered by `Located`.

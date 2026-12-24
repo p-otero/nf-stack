@@ -24,14 +24,27 @@ pub struct BoardQuery {
     pub project_id: Option<str>,
     /// Path attachments are linked under.
     pub artifact_base: str,
+    /// The `If-None-Match` of the request: what the page already has.
+    pub if_none_match: Option<str> = .None,
 }
 
 /// The board as JSON, twice. `body` is the answer. `stable` is the same object as its ETag sees it:
 /// `generatedAt` and the `from`/`to` of `telemetry.{strategy,model,coordinator}.range` are "", and
 /// `sync` has `running` false and `error` and `skipped` null.
-pub struct BoardAnswer {
+pub struct BoardText {
     pub body: str,
     pub stable: str,
+}
+
+pub fn BoardText.answer(text: BoardText) -> BoardAnswer { .Whole { etag: text.etag(), body: text.body.clone() } }
+
+pub fn BoardText.etag(text: BoardText) -> str { "\"${sha256_hex(text.stable)}\"" }
+
+@derive(Eq, Show)
+pub enum BoardAnswer {
+    Whole { etag: str, body: str },
+    /// The page has it already.
+    Same { etag: str },
 }
 
 @derive(Eq, Show)

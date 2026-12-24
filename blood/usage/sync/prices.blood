@@ -46,9 +46,12 @@ pub fn PriceMemory.release(move memory: PriceMemory) {
     std.sync.Shared.release_mutex(move kept)
 }
 
+/// Tells one state of the files of a chain from another without reading them.
+pub fn price_mark(files: PriceFiles) -> str needs { std.sys.Fs } { nf.sources.files_mark(price_paths(files)) }
+
 /// The chain as the caches on disk have it, read again only when one of them changes.
 pub fn PriceMemory.load(memory: PriceMemory, files: PriceFiles) -> nf.sources.PriceBook needs { std.sys.Fs, std.sys.Clock } fails { nf.contracts.NfError } {
-    let mark = nf.sources.files_mark(price_paths(files))
+    let mark = price_mark(files)
     let known = memory.kept.with_mutex(|mut kept: Option<PricesKept>| -> Option<PricesKept> { kept.clone() })
     if known is .Some(own) && own.mark == mark { return own.prices.clone() }
     let prices = provide { nf.sources.OpenRouter.Unreachable("offline") } { load_price_chain(PriceFiles { offline: true, ..files.clone() })? }

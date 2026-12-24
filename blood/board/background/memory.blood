@@ -17,9 +17,9 @@ pub struct MemoryBoard {
     pub projects: Vec<ProjectRef> = [],
     pub board: str = "{}",
     /// The whole answer to a board request, instead of one built around `board`.
-    pub whole: Option<BoardAnswer> = .None,
+    pub whole: Option<BoardText> = .None,
     /// The same when the request names a project.
-    pub whole_project: Option<BoardAnswer> = .None,
+    pub whole_project: Option<BoardText> = .None,
     pub attachments: Vec<MemoryAttachment> = [],
     pub tasks: Vec<MemoryTask> = [],
     pub notices: Vec<nf.contracts.CoordinatorNotice> = [],
@@ -48,10 +48,10 @@ pub layer BoardSource.Memory(board: MemoryBoard): BoardSource needs { std.sys.Cl
     }
     fn board(query: BoardQuery) -> BoardAnswer fails { SourceError } {
         intact(board)?
-        if query.project_id is .Some(_) && board.whole_project is .Some(whole) { return BoardAnswer { body: whole.body.clone(), stable: whole.stable.clone() } }
-        if board.whole is .Some(whole) { return BoardAnswer { body: whole.body.clone(), stable: whole.stable.clone() } }
+        if query.project_id is .Some(_) && board.whole_project is .Some(whole) { return whole.answer() }
+        if board.whole is .Some(whole) { return whole.answer() }
         let body = "{\"generatedAt\":\"${nf.domain.iso_text(now_ms())}\",\"project\":${nf.contracts.encode(query.project_id)},\"board\":${board.board}}"
-        BoardAnswer { body, stable: "${nf.contracts.encode(query.project_id)}${board.board}" }
+        BoardText { body, stable: "${nf.contracts.encode(query.project_id)}${board.board}" }.answer()
     }
     fn attachment(id: str) -> Option<AttachmentRef> fails { SourceError } {
         intact(board)?

@@ -21,8 +21,16 @@ priv struct RecordsEntry {
     records: std.sync.Shared<ProjectRecords>,
 }
 
+/// The page last built: its `OpenPage.mark` and its ETag.
+priv struct PageEntry {
+    mark: str,
+    etag: str,
+}
+
 /// What a polling board keeps between builds while the store has not changed.
 pub struct BoardCache {
+    /// Per project id, or "" for every project.
+    priv pages: std.sync.Shared<std.sync.Mutex<Map<str, PageEntry>>>,
     /// Per project id, or "" for every project.
     priv telemetry: std.sync.Shared<std.sync.Mutex<Map<str, TelemetryEntry>>>,
     priv records: std.sync.Shared<std.sync.Mutex<Vec<RecordsEntry>>>,
@@ -31,7 +39,8 @@ pub struct BoardCache {
 pub fn BoardCache.new() -> BoardCache {
     let telemetry: Map<str, TelemetryEntry> = Map.new()
     let records: Vec<RecordsEntry> = []
-    BoardCache { telemetry: std.sync.Shared.new_mutex(move telemetry), records: std.sync.Shared.new_mutex(move records) }
+    let pages: Map<str, PageEntry> = Map.new()
+    BoardCache { pages: std.sync.Shared.new_mutex(move pages), telemetry: std.sync.Shared.new_mutex(move telemetry), records: std.sync.Shared.new_mutex(move records) }
 }
 
 fn drop_records(move records: std.sync.Shared<ProjectRecords>) { std.sync.Shared.release(move records) }
@@ -44,9 +53,22 @@ priv fn drop_entries(move entries: Vec<RecordsEntry>) {
 }
 
 pub fn BoardCache.release(move cache: BoardCache) {
-    let BoardCache { telemetry, records } = move cache
+    let BoardCache { pages, telemetry, records } = move cache
+    std.sync.Shared.release_mutex(move pages)
     std.sync.Shared.release_mutex(move telemetry)
     std.sync.Shared.release_mutex_with(move records, |move entries: Vec<RecordsEntry>| -> () { drop_entries(move entries) })
+}
+
+/// The ETag of the page built when `mark` was this, none when it was another.
+fn BoardCache.page_etag(cache: BoardCache, project_id: Option<str>, mark: str) -> Option<str> {
+    cache.pages.with_mutex(|mut kept: Map<str, PageEntry>| -> Option<str> {
+        let .Some(entry) = kept.get_view(project_id ?? "") else { return .None }
+        if entry.mark == mark { .Some(entry.etag.clone()) } else { .None }
+    })
+}
+
+fn BoardCache.keep_page(cache: BoardCache, project_id: Option<str>, mark: str, etag: str) {
+    cache.pages.with_mutex(|mut kept: Map<str, PageEntry>| -> () { kept.insert(project_id.clone() ?? "", PageEntry { mark: mark.clone(), etag: etag.clone() }) })
 }
 
 /// The project's records, reused while the store generation holds. The caller releases them.

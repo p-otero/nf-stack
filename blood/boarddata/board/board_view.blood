@@ -41,15 +41,21 @@ priv fn check_views(checks: Vec<nf.contracts.AttemptCheck>) -> Option<Vec<nf.con
     .Some([nf.contracts.AttemptCheckView { name: check.command.clone(), result: check.result, note: check.detail.clone() } for check in checks])
 }
 
-priv fn attempt_view(attempt: nf.contracts.Attempt, task_profile: Option<str>, recorded: RecordedUsage, verdict: Option<nf.contracts.AttemptLivenessView>, now_ms: i64, thread_href: Option<str>) -> nf.contracts.AttemptView needs { std.sys.Clock } {
-    let configured = configured_agent(attempt)
-    let fallbacks = attempt_fallbacks(attempt)
-    let activity = recorded.last_activity_at.clone()
+/// What an attempt was doing last and what it does now: the only things of a view that follow the clock and T3.
+priv fn pulse_of(attempt: nf.contracts.Attempt, verdict: Option<nf.contracts.AttemptLivenessView>, recorded_at: Option<str>, now_ms: i64) -> (nf.contracts.Liveness, Option<str>, Option<str>) needs { std.sys.Clock } {
+    let activity = recorded_at.clone()
     let evidence: Option<str> = .None
     if verdict is .Some(view) {
         if view.last_activity_at is .Some(_) { activity = view.last_activity_at.clone() }
         evidence = .Some(view.reason.clone())
     }
+    (liveness_of(attempt, verdict, activity, now_ms), activity, evidence)
+}
+
+priv fn attempt_view(attempt: nf.contracts.Attempt, task_profile: Option<str>, recorded: RecordedUsage, verdict: Option<nf.contracts.AttemptLivenessView>, now_ms: i64, thread_href: Option<str>) -> nf.contracts.AttemptView needs { std.sys.Clock } {
+    let configured = configured_agent(attempt)
+    let fallbacks = attempt_fallbacks(attempt)
+    let (liveness, activity, evidence) = pulse_of(attempt, verdict, recorded.last_activity_at, now_ms)
     let source_thread: Option<nf.contracts.ThreadRef> = if attempt.source_thread_id is .Some(id) { .Some(nf.contracts.ThreadRef { id: id.clone() }) } else { .None }
     let thread: Option<nf.contracts.ThreadRef> = if attempt.thread_id is .Some(id) { .Some(nf.contracts.ThreadRef { id: id.clone(), href: thread_href.clone() }) } else { .None }
     nf.contracts.AttemptView {
@@ -67,7 +73,7 @@ priv fn attempt_view(attempt: nf.contracts.Attempt, task_profile: Option<str>, r
         thread,
         startedAt: attempt.started_at.clone(),
         endedAt: attempt.ended_at.clone(),
-        liveness: .Some(liveness_of(attempt, verdict, activity, now_ms)),
+        liveness: .Some(liveness),
         livenessEvidence: evidence,
         lastActivityAt: activity,
         usage: recorded.usage.clone(),
@@ -87,6 +93,33 @@ struct ProjectBoard {
     notices: Map<str, nf.contracts.TaskNoticeView>,
     /// Task places by key.
     places: Map<str, u64>,
+    /// The attachments whose file is not there.
+    missing: Set<str>,
+}
+
+/// Changes with everything the views of a project show that is neither in the store nor said by git or GitHub.
+fn ProjectBoard.mark(board: ProjectBoard, records: ProjectRecords, now_ms: i64) -> str needs { std.sys.Clock } {
+    let out = "${board.project.id}\n${board.config}\n"
+    for task in records.records.tasks {
+        let .Some(attempts) = records.records.attempts.get_view(task.id) else { continue }
+        for place in 0..attempts.len() {
+            let attempt = attempts[place]
+            if !attempt.status.is_live() { continue }
+            let recorded = records.attempt_usage.lookup(attempt.id) ?? RecordedUsage {}
+            let (liveness, activity, evidence) = pulse_of(attempt, board.verdicts.lookup(attempt.key), recorded.last_activity_at, now_ms)
+            out.push("${attempt.key} $liveness $activity $evidence\n")
+        }
+    }
+    out.push(std.text.join(board.missing.items(), "\n"))
+    out
+}
+
+priv fn missing_files(records: ProjectRecords) -> Set<str> needs { std.sys.Fs } {
+    let out: Set<str> = Set.new()
+    for rows in records.records.attachments.values_view() {
+        for row in rows { if !nf.sources.path_exists(row.path) { out.insert(row.path.clone()) } }
+    }
+    out
 }
 
 /// Live attempts' liveness from T3's projections by key; an unreadable source leaves it empty.
@@ -115,6 +148,7 @@ fn project_board(project: nf.contracts.Project, records: ProjectRecords, home: s
         verdicts: liveness_verdicts(project.id, t3_state, now_ms)?,
         notices: latest_notice_views(project.id)?,
         places,
+        missing: missing_files(records),
     }
 }
 
@@ -169,7 +203,7 @@ fn task_view(board: ProjectBoard, records: ProjectRecords, at: u64, code: TaskCo
                 thread_href_of(attempt, board.project, board.config.t3_deep_links),
             ))
             if records.records.attachments.get_view(attempt.id) is .Some(rows) {
-                for view in attachment_views(rows.clone(), attempt.key, base, mut remaining) { attachments.push(view.clone()) }
+                for view in attachment_views(rows.clone(), attempt.key, board.missing, base, mut remaining) { attachments.push(view.clone()) }
             }
             if attempt.status.is_live() { active = .Some(attempt.key.clone()) }
             counts.attempts += 1

@@ -30,8 +30,6 @@ pub struct BoardOptions {
     pub t3_state: str,
     /// URL prefix the page reads attachment bytes from; without it images are inlined.
     pub artifact_base: Option<str> = .None,
-    /// The machine's price chain, for the cache savings.
-    pub prices: nf.sources.PriceBook,
     /// What a server's sync schedule last did; a snapshot has no schedule.
     pub sync: nf.usage.SyncReport = nf.usage.SyncReport { running: false, error: .None, skipped: .None },
 }
@@ -42,7 +40,7 @@ pub bundle BoardReads = {
 }
 
 /// One project with its records, which are shared with the cache.
-priv struct OpenBoard {
+struct OpenBoard {
     records: std.sync.Shared<ProjectRecords>,
     board: ProjectBoard,
 }
@@ -154,8 +152,8 @@ priv fn stage_union(boards: Vec<OpenBoard>) -> Vec<nf.contracts.TaskStage> {
 }
 
 /// The tasks of the selected projects, without the page around them nor the notices of their decisions.
-pub fn board_views(cache: BoardCache, options: BoardOptions) -> Vec<nf.contracts.TaskView> needs { BoardReads } fails { nf.contracts.NfError } {
-    let tasks = board_data(cache, options)?.tasks
+pub fn board_views(cache: BoardCache, options: BoardOptions, prices: nf.sources.PriceBook) -> Vec<nf.contracts.TaskView> needs { BoardReads } fails { nf.contracts.NfError } {
+    let tasks = board_data(cache, options, prices)?.tasks
     for task in mut tasks { task.notice = .None }
     tasks
 }
@@ -165,38 +163,88 @@ priv fn snapshot_ms(at: str) -> i64 needs { std.sys.Clock } fails { nf.contracts
     ms
 }
 
-/// Everything the board page shows. `nf board` embeds it in a snapshot and `nf serve` answers it per
-/// request, so both render the same page.
-pub fn board_data(cache: BoardCache, options: BoardOptions) -> BoardPage needs { BoardReads } fails { nf.contracts.NfError } {
+/// What a page is made of that costs little to read, with its projects open.
+struct OpenPage {
+    now_ms: i64,
+    projects: Vec<nf.contracts.Project>,
+    selected: Option<nf.contracts.Project>,
+    generation: str,
+    inbox: nf.contracts.InboxView,
+    time_zone: str,
+    boards: Vec<OpenBoard>,
+}
+
+priv fn open_inbox(boards: Vec<OpenBoard>, projects: Vec<nf.contracts.Project>, options: BoardOptions) -> nf.contracts.InboxView needs { BoardReads } fails { nf.contracts.NfError } {
+    let no_deep_links: Set<str> = Set.new()
+    let task_titles: Map<str, str> = Map.new()
+    for open in boards {
+        if !open.board.config.t3_deep_links { no_deep_links.insert(open.board.project.id.clone()) }
+        for (key, title) in open.records.with(|own: ProjectRecords| -> Vec<(str, str)> { [(task.key.clone(), task.title.clone()) for task in own.records.tasks] }) { task_titles.insert(key.clone(), title.clone()) }
+    }
+    inbox_view(InboxOptions {
+        project_id: options.project_id.clone(),
+        projects: projects.clone(),
+        at: options.at.clone(),
+        t3_state: options.t3_state.clone(),
+        task_titles,
+        no_deep_links,
+    })?
+}
+
+fn open_page(cache: BoardCache, options: BoardOptions) -> OpenPage needs { BoardReads } fails { nf.contracts.NfError } {
     let now_ms = snapshot_ms(options.at)?
     let projects = nf.store.list_projects()?
     let selected: Option<nf.contracts.Project> = if options.project_id is .Some(id) { .Some(nf.store.get_project(id)?) } else { .None }
     let included: Vec<nf.contracts.Project> = if selected is .Some(project) { [project.clone()] } else { projects.clone() }
     let generation = nf.store.generation()?
     let boards = open_boards(cache, included, options, now_ms, generation)?
+    let inbox: Result<nf.contracts.InboxView, nf.contracts.NfError> = try open_inbox(boards, projects, options)
+    match move inbox {
+        .Ok(inbox) => OpenPage { now_ms, projects, selected, generation, inbox: move inbox, time_zone: machine_time_zone(), boards: move boards },
+        .Err(e) => {
+            close_boards(move boards)
+            fail e
+        }
+    }
+}
+
+fn OpenPage.close(move page: OpenPage) {
+    let OpenPage { boards, .. } = move page
+    close_boards(move boards)
+}
+
+/// Changes whenever the page would, its time and the state of the sync aside. What it is made of is read each time or
+/// says by itself that it changed: the store with its generation, git and GitHub with the turn of their answers.
+/// `prices` is the mark of the price chain, taken before the chain itself is read.
+fn OpenPage.mark(page: OpenPage, prices: str) -> str needs { Located, std.sys.Clock } {
+    let roots: Vec<str> = [open.board.project.root_path.clone() for open in page.boards]
+    let out = "${page.generation}\n${Located.mark(roots)}\n${page.time_zone}\n$prices\n${nf.contracts.encode(page.inbox)}\n"
+    for open in page.boards { out.push(open.records.with(|own: ProjectRecords| -> str { open.board.mark(own, page.now_ms) })) }
+    nf.board.sha256_hex(out)
+}
+
+/// `prices` are the machine's price chain, for the cache savings.
+fn OpenPage.finish(move page: OpenPage, cache: BoardCache, options: BoardOptions, prices: nf.sources.PriceBook) -> BoardPage needs { BoardReads } fails { nf.contracts.NfError } {
+    let OpenPage { now_ms, projects, selected, generation, inbox, time_zone, boards } = move page
     let tasks = all_views(boards, now_ms, options.artifact_base)
     let stages = stage_union(boards)
-    let no_deep_links: Set<str> = Set.new()
-    for open in boards { if !open.board.config.t3_deep_links { no_deep_links.insert(open.board.project.id.clone()) } }
     close_boards(move boards)
-    let task_titles: Map<str, str> = Map.new()
-    for task in tasks { task_titles.insert(task.id.clone(), task.title.clone()) }
     BoardPage {
-        telemetry: cache.telemetry(options.project_id, options.at, options.prices, generation)?,
-        inbox: inbox_view(InboxOptions {
-            project_id: options.project_id.clone(),
-            projects: projects.clone(),
-            at: options.at.clone(),
-            t3_state: options.t3_state.clone(),
-            task_titles,
-            no_deep_links,
-        })?,
+        telemetry: cache.telemetry(options.project_id, options.at, prices, generation)?,
+        inbox,
         sync: nf.usage.sync_view(options.sync)?,
         tasks,
         stages,
         project: if selected is .Some(project) { .Some(project.prefix.clone()) } else { .None },
         projects: [BoardProject { prefix: project.prefix.clone(), name: project.name.clone() } for project in projects],
         generatedAt: options.at.clone(),
-        timeZone: machine_time_zone(),
+        timeZone: time_zone,
     }
+}
+
+/// Everything the board page shows. `nf board` embeds it in a snapshot and `nf serve` answers it per
+/// request, so both render the same page.
+pub fn board_data(cache: BoardCache, options: BoardOptions, prices: nf.sources.PriceBook) -> BoardPage needs { BoardReads } fails { nf.contracts.NfError } {
+    let page = open_page(cache, options)?
+    page.finish(cache, options, prices)?
 }

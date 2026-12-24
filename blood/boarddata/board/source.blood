@@ -83,20 +83,37 @@ priv fn read_projects(board: LiveBoard) -> Vec<nf.board.ProjectRef> needs { Shar
 
 priv fn read_board(board: LiveBoard, query: nf.board.BoardQuery) -> nf.board.BoardAnswer needs { SharedStore, nf.store.Connection, nf.sources.Git, Located, Icu, std.tasks.Tasks } fails { nf.contracts.NfError } {
     board.open()?
-    let at = wall_iso()
-    let prices = board.prices.load(board.options.prices)?
-    let page = provide { nf.sqlite.Through } {
-        board_data(board.cache, BoardOptions {
-            project_id: query.project_id.clone(),
-            at,
-            home: board.options.store.home.clone(),
-            t3_state: board.options.t3_state.clone(),
-            artifact_base: .Some(query.artifact_base.clone()),
-            prices,
-            sync: board.scheduler.report(),
-        })?
+    let options = BoardOptions {
+        project_id: query.project_id.clone(),
+        at: wall_iso(),
+        home: board.options.store.home.clone(),
+        t3_state: board.options.t3_state.clone(),
+        artifact_base: .Some(query.artifact_base.clone()),
+        sync: board.scheduler.report(),
     }
-    page_text(page)
+    provide { nf.sqlite.Through } { answer_board(board.cache, options, board.prices, board.options.prices, query.if_none_match)? }
+}
+
+/// The page, or only that `known` is still its ETag, which is said without building it while its mark holds.
+fn answer_board(cache: BoardCache, options: BoardOptions, memory: nf.usage.PriceMemory, files: nf.usage.PriceFiles, known: Option<str>) -> nf.board.BoardAnswer needs { BoardReads } fails { nf.contracts.NfError } {
+    let page = open_page(cache, options)?
+    let mark = page.mark(nf.usage.price_mark(files))
+    if cache.page_etag(options.project_id, mark) is .Some(etag) && nf.board.is_etag_of(known, etag) {
+        page.close()
+        return .Same { etag }
+    }
+    let chain: Result<nf.sources.PriceBook, nf.contracts.NfError> = try memory.load(files)
+    let prices = match move chain {
+        .Ok(prices) => prices,
+        .Err(e) => {
+            page.close()
+            fail e
+        }
+    }
+    let text = page_text(page.finish(cache, options, prices)?)
+    let etag = text.etag()
+    cache.keep_page(options.project_id, mark, etag)
+    if nf.board.is_etag_of(known, etag) { .Same { etag } } else { .Whole { etag, body: text.body } }
 }
 
 priv fn read_attachment(board: LiveBoard, id: str) -> Option<nf.board.AttachmentRef> needs { SharedStore } fails { nf.contracts.NfError } {

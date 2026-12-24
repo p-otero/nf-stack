@@ -143,11 +143,11 @@ priv fn single_view(item: Sourced) -> nf.contracts.AttachmentView {
 /// Screenshots of one screen pair by name and theme; every other attachment stays on its own. With
 /// `base`, images are addressed as `base/id` and served whole by `nf serve`; without it the strip gets
 /// a downscaled data URI and the full-size image stays a `file://` link. `remaining` is what is left
-/// of a snapshot's `MAX_THUMBNAILS_BYTES`.
-fn attachment_views(rows: Vec<nf.contracts.AttemptAttachment>, attempt_key: str, base: Option<str>, mut remaining: u64) -> Vec<nf.contracts.AttachmentView> needs { std.sys.Fs } {
+/// of a snapshot's `MAX_THUMBNAILS_BYTES`, and `missing` the paths whose file is not there.
+fn attachment_views(rows: Vec<nf.contracts.AttemptAttachment>, attempt_key: str, missing: Set<str>, base: Option<str>, mut remaining: u64) -> Vec<nf.contracts.AttachmentView> needs { std.sys.Fs } {
     let all: Vec<Sourced> = []
     for row in rows {
-        let present = nf.sources.path_exists(row.path)
+        let present = !missing.contains(row.path)
         all.push(Sourced { row: row.clone(), image: image_source(row, base, mut remaining), present })
     }
     let paired: Set<str> = Set.new()

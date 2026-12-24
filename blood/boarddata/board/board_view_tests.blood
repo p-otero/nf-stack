@@ -3,7 +3,7 @@ namespace nf.boarddata
 priv fn page_of(cache: BoardCache, home: str, t3_state: str, at: str) -> BoardPage needs { BoardReads, std.sys.Clock } fails { nf.contracts.NfError } {
     if !nf.sources.path_exists("$home/traits.yaml") { let _ = try std.sys.write_text("$home/traits.yaml", "version: 1\nprofiles: [bounded]\nlimit: 4\nmodels: []\n") }
     let prices = provide { nf.sources.OpenRouter.Unreachable("offline") } { nf.usage.load_price_chain(nf.usage.PriceFiles { home: home.clone(), litellm_file: "$home/rates.json", traits_file: "$home/traits.yaml", offline: true })? }
-    board_data(cache, BoardOptions { project_id: .None, at: at.clone(), home: home.clone(), t3_state: t3_state.clone(), artifact_base: .Some("/artifacts"), prices })?
+    board_data(cache, BoardOptions { project_id: .None, at: at.clone(), home: home.clone(), t3_state: t3_state.clone(), artifact_base: .Some("/artifacts") }, prices)?
 }
 
 priv fn page_json(page: BoardPage) -> str { page_text(page).body.clone() }

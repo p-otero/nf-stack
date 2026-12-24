@@ -14,7 +14,7 @@ priv fn with_range(view: nf.contracts.TelemetryView, rest: str) -> str { "{\"ran
 
 /// The page as JSON, and the same text as its ETag sees it: the render time and this server's own
 /// sync are not data.
-fn page_text(page: BoardPage) -> nf.board.BoardAnswer {
+fn page_text(page: BoardPage) -> nf.board.BoardText {
     let head = "{\"tasks\":${nf.contracts.encode(page.tasks)},\"stages\":${nf.contracts.encode(page.stages)},\"telemetry\":{\"strategy\":"
     let strategy = after_range(page.telemetry.strategy)
     let model = after_range(page.telemetry.model)
@@ -22,7 +22,7 @@ fn page_text(page: BoardPage) -> nf.board.BoardAnswer {
     let middle = ",\"inbox\":${nf.contracts.encode(page.inbox)},\"project\":${nf.contracts.encode(page.project)},\"projects\":${nf.contracts.encode(page.projects)},\"generatedAt\":"
     let tail = ",\"timeZone\":${nf.contracts.encode(page.timeZone)}}"
     let quiet = nf.contracts.SyncView { lastRunAt: page.sync.lastRunAt.clone(), running: false, error: .None, skipped: .None }
-    nf.board.BoardAnswer {
+    nf.board.BoardText {
         body: "$head${with_range(page.telemetry.strategy, strategy)},\"model\":${with_range(page.telemetry.model, model)},\"coordinator\":${with_range(page.telemetry.coordinator, coordinator)}},\"sync\":${nf.contracts.encode(page.sync)}$middle${nf.contracts.encode(page.generatedAt)}$tail",
         stable: "$head$NO_RANGE$strategy,\"model\":$NO_RANGE$model,\"coordinator\":$NO_RANGE$coordinator},\"sync\":${nf.contracts.encode(quiet)}$middle\"\"$tail",
     }

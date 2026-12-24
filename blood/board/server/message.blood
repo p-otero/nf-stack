@@ -133,9 +133,11 @@ pub fn wrong_method(ask: Ask, allow: str, error: str) -> Reply {
 pub fn not_modified(etag: str) -> Reply { Reply { status: 304, headers: [header("ETag", etag)] } }
 
 pub fn matches_etag(ask: Ask, etag: str) -> bool {
-    let given = ask.header("if-none-match")
-    given == .Some(etag.clone()) || given == .Some("*")
+    is_etag_of(ask.header("if-none-match"), etag)
 }
+
+/// Whether an `If-None-Match` names `etag`.
+pub fn is_etag_of(given: Option<str>, etag: str) -> bool { given == .Some(etag.clone()) || given == .Some("*") }
 
 pub fn sha256_hex(text: str) -> str { bytes_hex(text) }
 

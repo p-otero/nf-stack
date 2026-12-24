@@ -435,10 +435,12 @@ priv fn board_reply(ask: Ask, ref: Option<str>) -> Reply needs { BoardSource } f
         }
         project_id = .Some(project.id.clone())
     }
-    let board = BoardSource.board(BoardQuery { project_id, artifact_base: ARTIFACT_BASE })?
-    let etag = "\"${sha256_hex(board.stable)}\""
-    if matches_etag(ask, etag) { return not_modified(etag) }
-    reply_encoded(ask, 200, board.body, [header("Cache-Control", "no-store"), header("ETag", etag)])
+    match BoardSource.board(BoardQuery { project_id, artifact_base: ARTIFACT_BASE, if_none_match: ask.header("if-none-match") })? {
+        .Same { etag } => not_modified(etag),
+        .Whole { etag, body } => if matches_etag(ask, etag) { not_modified(etag) } else {
+            reply_encoded(ask, 200, body, [header("Cache-Control", "no-store"), header("ETag", etag)])
+        },
+    }
 }
 
 @derive(std.Json)
