@@ -345,7 +345,7 @@ test "a long interval does not keep an attempt that ends from being synced" {
                 let running = fork { scheduler.run(.Some(60_000), 10, stopping) }
                 rest(80)
                 runs.push(counted(passes).runs)
-                passes.with_mutex(|mut it: Passes| -> () { it.ended = .Some("2026-01-02T11:00:00Z") })
+                passes.with_mutex(|mut it: Passes| -> () { it.ended = .Some(now_iso()) })
                 rest(150)
                 runs.push(counted(passes).runs)
                 stopping.close()

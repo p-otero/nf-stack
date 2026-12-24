@@ -89,7 +89,7 @@ test "reads answer with their status and text" {
 
 /// The body and what a browser may keep of the patches asked for with `query`.
 priv fn patches(query: str) -> (str, str) needs { std.sys.Fs, std.sys.Clock } {
-    provide { BoardSource.Memory(memory("/h")), Errands.Direct, PrivateAccess.Off } {
+    provide { BoardSource.Memory(memory("/h")), Errands.Direct, PhoneAccess.Never, PrivateAccess.Off } {
         let reply = respond(get("/api/git/patch?$query"), site("/h"))
         (std.text.from_utf8_lossy(reply.body.view_of()), reply.header("cache-control") ?? "")
     }

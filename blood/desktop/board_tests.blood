@@ -38,11 +38,11 @@ priv layer Counted(times: std.sync.Shared<std.sync.Atomic<u64>>): nf.board.Erran
 test "the window asks for git and GitHub again after it answers, as the server does" {
     let times = std.sync.Shared.new(std.sync.Atomic.new(0u64))
     defer std.sync.Shared.release(move times)
-    provide { std.sys.SystemFs, std.sys.Clock.Live, nf.board.BoardSource.Memory(nf.board.MemoryBoard {}), Counted(times), nf.board.PrivateAccess.Off } {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, nf.board.BoardSource.Memory(nf.board.MemoryBoard {}), Counted(times), nf.board.PhoneAccess.Never, nf.board.PrivateAccess.Off } {
         let site = nf.board.Site { home: "/h", port: 0, token: "t", page: "", health: nf.board.Health { app: "nf", version: "1.0.0", nfHome: "/h", background: .None, pid: .None } }
         provide { Board.Inside(site) } {
-            let _ = Board.ask(asked(1, "GET", "/api/board"))
-            assert Board.ask(asked(2, "GET", "/api/board")).status == 304
+            let first = Board.ask(asked(1, "GET", "/api/board"))
+            assert Board.ask(asked(2, "GET", "/api/board", first.etag)).status == 304
         }
     }
     assert times.with(|own: std.sync.Atomic<u64>| -> u64 { own.load(.Acquire) }) == 2
