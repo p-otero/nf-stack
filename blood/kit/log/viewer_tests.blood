@@ -15,20 +15,292 @@ struct Page {
     h: f32 = 400.0
     touch: bool = false
     dark: bool = false
-    focus: ui.Id = ui.Id.none()
 }
 
-priv fn draw(p: Page, mut v: ui.View<Msg>) {
+struct Bench {
+    w: ui.Scene<Msg>
+    p: Page
+    sh: ui.FakeShell
+}
+
+fn draw(p: Page, mut v: ui.View<Msg>) {
     let t = nf.page.theme.Theme.of(p.dark, nf.page.theme.Space.of(false).touched(p.touch), .Default, true)
     nf.kit.log_viewer.draw(mut v, "log", p.s, t, p.w, p.h, nf.kit.log_viewer.Frame { base: t.page, title: "Logs" })
 }
 
-test "it draws" {
-    let p = Page { s: nf.kit.log_viewer.LogViewer.open(nf.kit.log_viewer.LogStore {}, labels()) }
-    let scene = ui.Scene.open<Msg>(4096u64, 900.0, 400.0)
-    let sh = ui.FakeShell {}
-    let _ = scene.step_with(p, mut sh, ui.OutlineText {}, draw)
-    assert scene.slab.v.node_count() > 10u64
+fn turn(mut p: Page, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match move msg {
+        .Log(act) => p.s.on("log", act.clone(), mut cmds),
+        .Kit(.Focus(id)) => cmds.focus(id),
+        .Kit(_) => {},
+        .Both(all) => for own in all { turn(mut p, own.clone(), mut cmds) },
+    }
+}
+
+priv fn open(lines: Vec<nf.kit.log_viewer.LogInput>, w: f32 = 900.0, touch: bool = false) -> Bench {
+    let store = nf.kit.log_viewer.LogStore {}
+    store.append(lines)
+    let b = Bench { w: ui.Scene.open<Msg>(4096u64, w, 400.0), p: Page { s: nf.kit.log_viewer.LogViewer.open(move store, labels()), w, touch }, sh: ui.FakeShell {} }
+    b.w.prefer(.Instant)
+    b.look()
+    move b
+}
+
+priv fn Bench.look(mut b: Bench) {
+    b.w.invalidate()
+    let _ = b.w.step_with(b.p, mut b.sh, ui.OutlineText {}, draw)
+}
+
+priv fn Bench.act(mut b: Bench, ev: ui.Input) {
+    b.w.input_with(mut b.p, ev, draw, on)
+    b.look()
+}
+
+priv fn Bench.key(mut b: Bench, key: ui.KeyIn, shift: bool = false) { b.act(.Key { key, mods: ui.Mods { shift } }) }
+
+priv fn Bench.click(mut b: Bench, id: ui.Id) -> bool {
+    let .Some(r) = b.w.rect_of(id) else { return false }
+    let (x, y) = (r.x + r.w / 2.0, r.y + r.h / 2.0)
+    b.act(.Move { x, y })
+    b.act(.Down { x, y })
+    b.act(.Up { x, y })
+    true
+}
+
+priv fn Bench.add(mut b: Bench, lines: Vec<nf.kit.log_viewer.LogInput>) {
+    let cmds = ui.Cmds.new<Msg>()
+    b.p.s.append("log", lines, mut cmds)
+    b.look()
+}
+
+priv fn Bench.wheel(mut b: Bench, dy: f32, dx: f32 = 0.0) { b.act(.Wheel { x: 300.0, y: 300.0, dy, dx }) }
+
+priv fn Bench.name(b: Bench, id: ui.Id) -> str {
+    let .Some(at) = b.w.a11y.curr.find(id) else { return "" }
+    let own = b.w.a11y.curr.nodes[at]
+    let from = own.label_at.to_u64()
+    std.text.from_utf8_lossy(b.w.a11y.curr.bytes[from..from + own.label_len.to_u64()])
+}
+
+/// What a screen reader adds to the node at `id`.
+priv fn Bench.spoken(b: Bench, id: ui.Id) -> str {
+    let .Some(at) = b.w.a11y.curr.find(id) else { return "" }
+    let own = b.w.a11y.curr.nodes[at]
+    let from = own.value_at.to_u64()
+    std.text.from_utf8_lossy(b.w.a11y.curr.bytes[from..from + own.value_len.to_u64()])
+}
+
+priv fn input(text: str, source: str = "", level: str = "", time: str = "") -> nf.kit.log_viewer.LogInput {
+    nf.kit.log_viewer.LogInput { text: "$text", source: "$source", level: "$level", time: "$time" }
+}
+
+priv fn many(count: u64, from: u64 = 1u64) -> Vec<nf.kit.log_viewer.LogInput> { [input("line $i") for i in from..from + count] }
+
+priv fn lines_id() -> ui.Id { ui.key("log").child("lines") }
+
+priv fn row_id(id: u64) -> ui.Id { lines_id().child("across").child("rows").child("line$id") }
+
+priv fn tool(key: str) -> ui.Id { ui.key("log").child("bar").child("all").child(key).child("hit") }
+
+priv fn end_id() -> ui.Id { lines_id().child("under").child("to-end").child("hit") }
+
+priv fn Bench.sees(b: Bench, id: u64) -> bool {
+    let .Some(r) = b.w.rect_of(row_id(id)) else { return false }
+    let .Some(area) = b.w.rect_of(lines_id()) else { return false }
+    r.y >= area.y - 0.5 && r.y + r.h <= area.y + area.h + 0.5
+}
+
+priv fn Bench.top(b: Bench, id: u64) -> f32 { match b.w.rect_of(row_id(id)) { .Some(r) => r.y, .None => -1.0 } }
+
+priv fn on(mut p: Page, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    turn(mut p, move msg, mut cmds)
+    move cmds
+}
+
+test "it opens at the end and follows it" {
+    let b = open(many(200u64))
+    assert b.sees(200u64)
+    assert !b.sees(1u64)
+    b.add(many(3u64, 201u64))
+    assert b.sees(203u64)
+    assert b.w.rect_of(end_id()) is .None
+}
+
+test "going up lets go of the end, counts what arrives, and the way back follows again" {
+    let b = open(many(200u64))
+    b.wheel(-900.0)
+    assert !b.p.s.follows()
+    let .Line { id, .. } = b.p.s.spot else { return assert false }
+    let y = b.top(id + 2u64)
+    b.add(many(7u64, 201u64))
+    assert b.top(id + 2u64) == y
+    assert b.p.s.fresh == 7u64
+    assert b.name(end_id()) == "Jump to end, 7 new"
+    assert b.click(end_id())
+    assert b.p.s.follows() && b.p.s.fresh == 0u64 && b.sees(207u64)
+    assert b.w.focused() == lines_id()
+    b.wheel(-90.0)
+    b.wheel(5000.0)
+    assert b.p.s.follows()
+}
+
+test "lines that leave do not move what is read" {
+    let b = open([])
+    b.p.s.store.most = 300u64
+    b.add(many(300u64))
+    b.wheel(-1800.0)
+    let .Line { id, .. } = b.p.s.spot else { return assert false }
+    let y = b.top(id + 1u64)
+    b.add(many(100u64, 301u64))
+    assert b.p.s.store.first() == 101u64
+    assert b.top(id + 1u64) == y
+    b.add(many(290u64, 401u64))
+    assert b.p.s.store.first() > id
+    assert b.sees(b.p.s.store.first())
+}
+
+test "only the lines in sight are drawn" {
+    let few = open(many(100u64))
+    let all = open(many(10_000u64))
+    assert all.w.node_count() <= few.w.node_count() + 8u64
+    assert all.w.node_count() < 160u64
+}
+
+test "the sources are switches and the search narrows what is left" {
+    let b = open([input("GET /map", "web"), input("GET /tides", "api"), input("booking saved", "web"), input("a plain line", "api")])
+    assert b.w.rect_of(row_id(1u64)) is .Some(_)
+    let web = ui.key("log").child("bar").child("all").child("source0").child("hit")
+    assert b.name(web) == "web"
+    assert b.click(web)
+    assert b.w.rect_of(row_id(1u64)) is .None && b.w.rect_of(row_id(2u64)) is .Some(_)
+    assert b.p.s.text() == "[api] GET /tides\n[api] a plain line"
+    assert b.click(web)
+    let cmds = ui.Cmds.new<Msg>()
+    b.p.s.on("log", .Query("get /"), mut cmds)
+    b.look()
+    assert b.p.s.shown() == 2u64
+    assert b.p.s.text() == "[web] GET /map\n[api] GET /tides"
+    assert b.w.slab.v.decl.paints.len() >= 2u64
+    b.add([input("GET /new", "web"), input("nothing", "web")])
+    assert b.p.s.shown() == 3u64
+    let clear = ui.key("log").child("bar").child("all").child("search").child("find").child("clear").child("hit")
+    assert b.name(clear) == "Clear search"
+    assert b.click(clear)
+    assert b.p.s.query == "" && b.p.s.shown() == 6u64
+}
+
+test "a log without lines and a search without lines say so" {
+    let b = open([])
+    assert b.name(lines_id().child("nothing").child("text")) == "No lines yet"
+    b.add([input("one")])
+    let cmds = ui.Cmds.new<Msg>()
+    b.p.s.on("log", .Query("two"), mut cmds)
+    b.look()
+    assert b.name(lines_id().child("nothing").child("text")) == "No lines match"
+}
+
+test "the errors are counted, and F8 and the buttons go from one to another" {
+    let lines = many(200u64)
+    lines[19u64] = input("no berth", "", "error")
+    lines[99u64] = input("ERROR no tide")
+    lines[149u64] = input("Error: no map")
+    let b = open(lines)
+    assert b.p.s.errors() == 3u64
+    assert b.click(tool("previous"))
+    assert b.p.s.current == 150u64 && b.sees(150u64) && !b.p.s.follows()
+    b.key(.F { n: 8u8 }, true)
+    assert b.p.s.current == 100u64 && b.sees(100u64)
+    b.key(.F { n: 8u8 }, true)
+    assert b.p.s.current == 20u64 && b.sees(20u64)
+    assert b.click(tool("next"))
+    assert b.p.s.current == 100u64
+    assert b.spoken(row_id(100u64)) == "Error: ERROR no tide"
+    assert b.name(tool("next")) == "Next error"
+}
+
+test "it wraps lines, or moves sideways" {
+    let long = "word ".repeat(100u64)
+    let b = open([input("first"), input(long), input("last")])
+    let .Some(tall) = b.w.rect_of(row_id(2u64)) else { return assert false }
+    assert tall.h > 60.0
+    assert b.click(tool("wrap"))
+    let .Some(flat) = b.w.rect_of(row_id(2u64)) else { return assert false }
+    assert flat.h < 20.0 && flat.w > 3000.0
+    b.wheel(0.0, 400.0)
+    assert b.p.s.x == 400.0
+    assert b.click(tool("wrap"))
+    assert b.p.s.x == 0.0
+}
+
+test "the keyboard moves it, and shows where it is" {
+    let b = open(many(400u64))
+    ui.dispatch_with(mut b.w, mut b.p, .Kit(.Focus(lines_id())), draw, on)
+    b.look()
+    assert b.w.rect_of(lines_id().child("ring")) is .Some(_)
+    b.key(.Home)
+    assert b.sees(1u64) && !b.p.s.follows()
+    b.key(.Down)
+    assert !b.sees(1u64) && b.sees(8u64)
+    b.key(.PageDown)
+    assert !b.sees(8u64)
+    b.key(.PageUp)
+    b.key(.Up)
+    assert b.sees(1u64)
+    b.key(.End)
+    assert b.p.s.follows() && b.sees(400u64)
+}
+
+test "a press gives the keyboard to the lines without a ring" {
+    let b = open(many(400u64))
+    assert b.click(row_id(398u64))
+    assert b.w.focused() == lines_id()
+    assert b.w.rect_of(lines_id().child("ring")) is .None
+}
+
+test "the copy takes what is shown as plain text, and says so for a while" {
+    let b = open([input("\x1b[31mred\x1b[0m and plain"), input("two")])
+    assert b.click(tool("copy"))
+    assert b.p.s.take_asks() == [.Copy("red and plain\ntwo")]
+    assert b.name(tool("copy")) == "Copied"
+    b.act(.Tick { now_ns: 2_100_000_000u64 })
+    assert b.name(tool("copy")) == "Copy log"
+}
+
+test "new errors are told at once and then no more than every five seconds" {
+    let s = nf.kit.log_viewer.LogViewer.open(nf.kit.log_viewer.LogStore {}, labels())
+    let cmds = ui.Cmds.new<Msg>()
+    s.append("log", [input("ERROR one"), input("fine")], mut cmds)
+    assert s.take_asks() == [.Say("1 new error")]
+    s.append("log", [input("ERROR two")], mut cmds)
+    s.append("log", [input("ERROR three")], mut cmds)
+    assert s.take_asks().is_empty()
+    let .Some(.After { delay_ns, msg: .Log(act) }) = cmds.pop() else { return assert false }
+    assert delay_ns == 5_000_000_000u64
+    s.on("log", move act, mut cmds)
+    assert s.take_asks() == [.Say("2 new errors")]
+    let .Some(.After { msg: .Log(again), .. }) = cmds.pop() else { return assert false }
+    s.on("log", move again, mut cmds)
+    assert s.take_asks().is_empty() && cmds.is_empty()
+    s.append("log", [input("fine")], mut cmds)
+    assert s.take_asks().is_empty()
+}
+
+test "on a phone everything pressed is 44 points and the bar fits" {
+    let lines = many(200u64)
+    for i in 0u64..lines.len() { lines[i].source = if i % 2u64 == 0u64 { "web" } else { "api" } }
+    lines.push(input("ERROR one", "api"))
+    let b = open(lines, 390.0, true)
+    b.wheel(-900.0)
+    let count: u64 = 0u64
+    for own in b.w.a11y.curr.nodes {
+        if !(own.role is .Button) && !(own.role is .Switch) && !(own.role is .TextField) { continue }
+        let .Some(r) = b.w.rect_of(own.id) else { continue }
+        count += 1u64
+        assert r.x >= 0.0 && r.x + r.w <= 390.0
+        if own.role is .TextField { continue }
+        assert r.w >= 44.0 && r.h >= 44.0
+    }
+    assert count >= 7u64
 }
 
 fn labels() -> nf.kit.log_viewer.Labels {

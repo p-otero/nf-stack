@@ -203,7 +203,10 @@ pub fn LogViewer.on<M: Listens>(mut s: LogViewer, name: str, move act: Act, mut 
             if spot is .End { s.fresh = 0u64 }
         }
         .Hold(hold) => s.held = move hold,
-        .Press => s.pressed = true,
+        .Press => {
+            s.pressed = !s.focused
+            s.ring = false
+        }
         .Focus(focused) => {
             s.focused = focused
             s.ring = focused && !s.pressed

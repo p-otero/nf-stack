@@ -197,7 +197,7 @@ fn heard<M: Listens>(name: str, s: LogViewer, p: Plan, event: ui.InputEvent) -> 
     let act: Option<Act> = match event.kind {
         .Focus => .Some(.Focus(true)),
         .Blur => .Some(.Focus(false)),
-        .Down { .. } => return if s.focused { .Pass } else { .Send(say<M>(name, .Press)) },
+        .Down { .. } => return if s.focused && !s.ring { .Pass } else { .Send(say<M>(name, .Press)) },
         .Wheel { .. } => match p.area.wheeled(p.from, event) { .Some(to) => p.moved(s, to), .None => .None },
         .Key { key, .. } => {
             if event.mods.cmd || event.mods.ctrl || event.mods.opt { return .Pass }

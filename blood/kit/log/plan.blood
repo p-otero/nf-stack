@@ -112,14 +112,15 @@ fn LogViewer.plan(s: LogViewer, name: str, t: nf.page.theme.Theme, w: f32, h: f3
     let columns = std.num.max<i64>(((w - text_x - sp.inline) / ch).floor().to_i64(), FEWEST.to_i64()).to_u64()
     let count = s.shown()
     let tops: Vec<f32> = Vec.with_capacity<f32>(count + 1u64)
-    tops.push(0.0)
+    let edge = sp.inline
+    tops.push(edge)
     let lines: u64 = 0u64
     for i in 0u64..count {
         lines += if s.wrap { pieces_of(s.store.line(s.index.shown.at(i)), columns) } else { 1u64 }
-        tops.push(lines.to_f32() * kind.line)
+        tops.push(edge + lines.to_f32() * kind.line)
     }
     let inner_w = if s.wrap { w } else { w.max(text_x + s.index.longest.to_f32() * ch + sp.inline) }
-    let area = nf.page.scroller.Area { name: "$name", label: "${s.labels.log}", w, h, inner_w, inner_h: lines.to_f32() * kind.line }
+    let area = nf.page.scroller.Area { name: "$name", label: "${s.labels.log}", w, h, inner_w, inner_h: lines.to_f32() * kind.line + 2.0 * edge }
     let p = Plan { area: move area, from: nf.page.scroller.Offset {}, rows: nf.page.scroller.Rows { tops: move tops }, kind, ch, time_x, dot_x, text_x, names, timed, sourced, columns, wrap: s.wrap }
     p.from = p.area.within(nf.page.scroller.Offset { x: s.x, y: p.top_of(s) })
     move p
