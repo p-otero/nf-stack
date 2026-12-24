@@ -36,11 +36,11 @@ pub struct DiffFile {
     highest_line: i64,
 }
 
-priv fn DiffHunk.last_old(hunk: DiffHunk) -> i64 {
+fn DiffHunk.last_old(hunk: DiffHunk) -> i64 {
     if hunk.old_lines == 0 { hunk.old_start } else { hunk.old_start + hunk.old_lines - 1 }
 }
 
-priv fn DiffHunk.last_new(hunk: DiffHunk) -> i64 {
+fn DiffHunk.last_new(hunk: DiffHunk) -> i64 {
     if hunk.new_lines == 0 { hunk.new_start } else { hunk.new_start + hunk.new_lines - 1 }
 }
 
@@ -134,6 +134,9 @@ pub fn view_files(move diffs: Vec<FileDiff>, groups: Vec<str> = []) -> Vec<DiffF
 pub struct DiffGroup {
     pub label: str,
     pub patch: str,
+    /// Where the patches that did not come with it are asked for, and every file it has.
+    @std.Json(omit_empty: true) pub ask: str = "",
+    @std.Json(omit_empty: true) pub files: Vec<nf.contracts.GitFileChange> = [],
 }
 
 /// The files of several patches, one after another and each under its section.
@@ -152,12 +155,20 @@ pub fn grouped_files(groups: Vec<DiffGroup>) -> Vec<DiffFile> {
 /// The sections a checkout's changes show, without the empty ones.
 pub fn worktree_groups(worktree: nf.contracts.GitWorktree) -> Vec<DiffGroup> {
     let out: Vec<DiffGroup> = []
-    for (label, patch) in [
-        ("Staged", worktree.staged.patch.clone()),
-        ("Unstaged", worktree.unstaged.patch.clone()),
-        ("Untracked", worktree.untracked.patch.clone()),
-    ] {
-        if patch.len() > 0 { out.push(DiffGroup { label: label.clone(), patch: patch.clone() }) }
+    for (label, set) in [("Staged", worktree.staged.clone()), ("Unstaged", worktree.unstaged.clone()), ("Untracked", worktree.untracked.clone())] {
+        if set.patch.len() > 0 || set.truncated { out.push(DiffGroup { label: label.clone(), patch: set.patch.clone() }) }
+    }
+    out
+}
+
+/// As [[worktree_groups]], with every file of those whose patch did not come whole. `href` is the address of the worktree.
+pub fn worktree_parts(worktree: nf.contracts.GitWorktree, href: str) -> Vec<DiffGroup> {
+    let out = worktree_groups(worktree)
+    for group in mut out {
+        let set = if group.label == "Staged" { worktree.staged.clone() } else if group.label == "Unstaged" { worktree.unstaged.clone() } else { worktree.untracked.clone() }
+        if !set.truncated { continue }
+        group.ask = patch_address(href, "group=${nf.domain.js_lower(group.label)}")
+        group.files = set.files.clone()
     }
     out
 }
@@ -197,6 +208,8 @@ pub enum DiffRowKind {
     @std.Json(rename: "line") Line,
     /// A line of the split layout: `left` is the old side and `right` the new one.
     @std.Json(rename: "pair") Pair,
+    /// What is still to come of a file, as high as its lines are expected to be.
+    @std.Json(rename: "rest") Rest,
 }
 
 /// A row of the view, as where its lines are: in a hunk, or in an open gap. -1 is none.
@@ -227,6 +240,7 @@ pub fn DiffFile.row_key(file: DiffFile, row: DiffRow) -> str {
     match row.kind {
         .File => "$path:file",
         .Notice => "$path:notice",
+        .Rest => "$path:rest",
         .Gap => "$path:gap${row.gap}",
         .Line => {
             let .Some(line) = file.line(row, row.left) else { return path.clone() }
@@ -258,6 +272,7 @@ priv struct RowShape {
     layout: DiffLayout,
     headers: bool,
     closed: bool,
+    rest: bool,
 }
 
 priv fn push_rows(mut rows: Vec<DiffRow>, base: DiffRow, lines: Vec<DiffLine>, layout: DiffLayout) {
@@ -322,6 +337,12 @@ priv fn rows_of_file(file: DiffFile, index: u64, shape: RowShape, open: Set<u64>
         rows.push(row)
     }
     if shape.closed { return FileRows { rows, hunk_rows: [-1 for _ in 0..file.diff.hunks.len()] } }
+    if shape.rest && file.diff.hunks.len() == 0 {
+        let row = base
+        row.kind = .Rest
+        rows.push(row)
+        return FileRows { hunk_rows: [rows.len().to_i64() - 1], rows }
+    }
     if file.diff.notice() is .Some(_) {
         let row = base
         row.kind = .Notice
@@ -339,5 +360,10 @@ priv fn rows_of_file(file: DiffFile, index: u64, shape: RowShape, open: Set<u64>
         push_rows(mut rows, row, lines, shape.layout)
     }
     for i in file.diff.hunks.len()..file.gaps.len() { push_gap(mut rows, base, file.gaps[i], i, open, shape.layout) }
+    if shape.rest {
+        let row = base
+        row.kind = .Rest
+        rows.push(row)
+    }
     FileRows { rows, hunk_rows }
 }

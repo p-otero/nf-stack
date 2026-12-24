@@ -14,27 +14,27 @@ pub struct DiffDocument {
     pub highest_line: i64,
     pub layout: DiffLayout,
     pub headers: bool,
+    /// What is still to come of each file.
+    pub rests: Vec<DiffRest>,
     priv closed: Vec<bool>,
     priv open_gaps: Vec<Set<u64>>,
     priv made: Vec<FileRows>,
 }
 
-pub fn DiffDocument.new(move files: Vec<DiffFile>, layout: DiffLayout = .Unified, headers: bool = true) -> DiffDocument {
-    let (longest, highest_line) = (0i64, 0i64)
-    for file in files {
-        longest = max_i64(longest, file.longest)
-        highest_line = max_i64(highest_line, file.highest_line)
-    }
+pub fn DiffDocument.new(move files: Vec<DiffFile>, layout: DiffLayout = .Unified, headers: bool = true, move rests: Vec<DiffRest> = []) -> DiffDocument {
     let count = files.len()
+    let parts = move rests
+    while parts.len() < count { parts.push(DiffRest {}) }
     let doc = DiffDocument {
         files,
         rows: [],
         file_start: [],
         hunk_rows: [],
-        longest,
-        highest_line,
+        longest: 0,
+        highest_line: 0,
         layout,
         headers,
+        rests: move parts,
         closed: [false for _ in 0..count],
         open_gaps: [Set.new() for _ in 0..count],
         made: [FileRows { rows: [], hunk_rows: [] } for _ in 0..count],
@@ -44,8 +44,14 @@ pub fn DiffDocument.new(move files: Vec<DiffFile>, layout: DiffLayout = .Unified
     doc
 }
 
+/// Makes the rows of some files again, after their lines changed.
+pub fn DiffDocument.refresh(mut doc: DiffDocument, files: Vec<u64>) {
+    for file in files { DiffDocument.make(mut doc, file) }
+    DiffDocument.gather(mut doc)
+}
+
 priv fn DiffDocument.make(mut doc: DiffDocument, index: u64) {
-    let shape = RowShape { layout: doc.layout, headers: doc.headers, closed: doc.closed[index] }
+    let shape = RowShape { layout: doc.layout, headers: doc.headers, closed: doc.closed[index], rest: !(doc.rests[index].state is .None) }
     let made = rows_of_file(doc.files[index], index, shape, doc.open_gaps[index])
     doc.made[index] = made
 }
@@ -54,6 +60,10 @@ priv fn DiffDocument.gather(mut doc: DiffDocument) {
     let rows: Vec<DiffRow> = []
     let file_start: Vec<u64> = []
     let hunk_rows: Vec<Vec<i64>> = []
+    for file in doc.files {
+        doc.longest = max_i64(doc.longest, file.longest)
+        doc.highest_line = max_i64(doc.highest_line, file.highest_line)
+    }
     for file in doc.made {
         let start = rows.len()
         file_start.push(start)
@@ -172,8 +182,16 @@ pub fn DiffMetrics.height(metrics: DiffMetrics, kind: DiffRowKind) -> f64 {
         .Notice => metrics.notice,
         .Line => metrics.line,
         .Pair => metrics.line,
+        .Rest => metrics.gap,
     }
 }
+
+/// How high what is still to come of a file is expected to be.
+pub fn DiffMetrics.rest(metrics: DiffMetrics, rest: DiffRest) -> f64 {
+    max_f64(rest.lines.to_f64() * metrics.line + rest.gaps.to_f64() * metrics.gap, metrics.gap)
+}
+
+priv fn max_f64(a: f64, b: f64) -> f64 { if a > b { a } else { b } }
 
 /// The lines that changed on both sides of a diff.
 pub fn change_totals(files: Vec<DiffFile>) -> (i64, i64) {
@@ -203,7 +221,7 @@ pub fn DiffDocument.findable(doc: DiffDocument, row: u64) -> Vec<str> {
             for offset in 0..gap.count { if file.line(at, offset) is .Some(line) { lines.push(line.text.clone()) } }
             [std.text.join(lines, "\n")]
         },
-        .Notice => [""],
+        .Notice | .Rest => [""],
         .Line => [text_of(file.line(at, at.left))],
         .Pair => [text_of(file.line(at, at.left)), text_of(file.line(at, at.right))],
     }

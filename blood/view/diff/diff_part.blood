@@ -1,0 +1,164 @@
+/// Diffs whose patches come in parts: the files are all known from the start, and each one says what of its patch is
+/// still to come.
+namespace nf.view
+
+/// What is missing of a file's patch.
+@derive(Eq, Copy, Show)
+pub enum DiffRestState { None, Waiting, Failed }
+
+@derive(Eq, Show)
+pub struct DiffRest {
+    pub state: DiffRestState = .None,
+    /// How many lines and gaps are expected.
+    pub lines: i64 = 0,
+    pub gaps: i64 = 0,
+    /// Where the rest of the patch starts, or 0 while nothing has come.
+    pub next: i64 = 0,
+    /// What came of a line that is not whole.
+    pub tail: str = "",
+    /// The lines here are those of the file before its last change.
+    pub stale: bool = false,
+}
+
+/// The lines around the changes of a file that is not here: those of one hunk.
+priv const AROUND: i64 = 6
+
+pub fn change_kind(status: nf.contracts.GitFileStatus) -> FileChangeKind {
+    match status {
+        .Added => .Added,
+        .Deleted => .Deleted,
+        .Renamed => .Renamed,
+        .Copied => .Copied,
+        _ => .Modified,
+    }
+}
+
+/// A file as the list of changes knows it, without its patch.
+pub fn listed_diff(file: nf.contracts.GitFileChange) -> FileDiff {
+    let kind = change_kind(file.status)
+    FileDiff {
+        old_path: if kind == .Added { .None } else { .Some((file.from ?? file.path).clone()) },
+        new_path: if kind == .Deleted { .None } else { .Some(file.path.clone()) },
+        status: kind,
+        binary: file.additions is .None && file.deletions is .None,
+        additions: file.additions ?? 0,
+        deletions: file.deletions ?? 0,
+        ..empty_file()
+    }
+}
+
+/// What to expect of a file that is not here.
+pub fn DiffRest.expected(file: nf.contracts.GitFileChange) -> DiffRest {
+    let lines = (file.additions ?? 0) + (file.deletions ?? 0)
+    let one_side = file.status is .Added | .Deleted
+    DiffRest { state: .Waiting, lines: if lines == 0 || one_side { lines } else { lines + AROUND }, gaps: 1 }
+}
+
+/// What to expect of a file whose lines are let go.
+pub fn DiffRest.of_file(diff: FileDiff) -> DiffRest {
+    let lines: i64 = 0
+    for hunk in diff.hunks { lines += hunk.lines.len().to_i64() }
+    DiffRest { state: .Waiting, lines, gaps: diff.hunks.len().to_i64() }
+}
+
+/// A group of a diff whose patch has only some of the files listed.
+pub fn DiffGroup.is_partial(group: DiffGroup) -> bool { group.ask != "" }
+
+/// The patches of each path. A file that changes its kind has two, which read as one.
+pub fn sections_of(patch: str) -> Map<str, FileDiff> {
+    let out: Map<str, FileDiff> = Map.new()
+    for file in parse_patch(patch) {
+        let path = file.path()
+        if out.remove(path) is .Some(first) {
+            let both = first.clone()
+            both.status = .Modified
+            both.old_path = .Some(path.clone())
+            both.new_path = .Some(path.clone())
+            for hunk in file.hunks { both.hunks.push(hunk.clone()) }
+            out.insert(path, both)
+        } else { out.insert(path, file.clone()) }
+    }
+    out
+}
+
+/// Puts the patch of a file in its place, with the counts of the list.
+pub fn DiffFile.take(mut file: DiffFile, move diff: FileDiff) {
+    diff.additions = file.diff.additions
+    diff.deletions = file.diff.deletions
+    file.diff = move diff
+    file.measure(0)
+}
+
+/// Lets the lines of a file go.
+pub fn DiffFile.drop_lines(mut file: DiffFile) {
+    file.diff.hunks = []
+    file.gaps = []
+}
+
+/// Works out what the view needs of the hunks from `from` on.
+priv fn DiffFile.measure(mut file: DiffFile, from: u64) {
+    file.gaps = gaps_of(file.diff.hunks, false, 0)
+    for i in from..file.diff.hunks.len() {
+        let hunk = file.diff.hunks[i]
+        for line in hunk.lines { file.longest = max_i64(file.longest, columns_of(line.text)) }
+        file.highest_line = max_i64(file.highest_line, max_i64(hunk.last_old(), hunk.last_new()))
+    }
+}
+
+/// Goes on with a patch that was cut at the end of a line.
+pub fn DiffFile.go_on(mut file: DiffFile, text: str) {
+    let patch = without_last_feed(text)
+    let lines = line_spans(patch)
+    let counts = (file.diff.additions, file.diff.deletions)
+    let from = std.num.max(file.diff.hunks.len(), 1) - 1
+    let index: u64 = 0
+    if file.diff.hunks.len() > 0 { index = file.diff.resume(patch, lines) }
+    while index < lines.from.len() {
+        let line = "${patch[lines.from[index]..lines.to[index]]}"
+        index += 1
+        if hunk_header(line) is .Some(hunk) { index = read_hunk(patch, lines, index, hunk.clone(), mut file.diff) }
+    }
+    file.diff.additions = counts.0
+    file.diff.deletions = counts.1
+    file.measure(from)
+}
+
+priv fn without_last_feed(text: str) -> str { if text.ends_with("\n") { "${text[..text.len() - 1]}" } else { text.clone() } }
+
+/// Reads on the last hunk, and says which line follows it.
+priv fn FileDiff.resume(mut diff: FileDiff, patch: str, lines: LineSpans) -> u64 {
+    let last = diff.hunks.len() - 1
+    let hunk = std.mem.replace(mut diff.hunks[last], DiffHunk { old_start: 0, old_lines: 0, new_start: 0, new_lines: 0, heading: "", lines: [] })
+    diff.hunks.truncate(last)
+    read_hunk(patch, lines, 0, move hunk, mut diff)
+}
+
+/// Cuts what came at its last whole line, unless nothing follows it: the rest waits for what does.
+pub fn whole_lines(text: str, follows: bool) -> (str, str) {
+    if !follows || text.ends_with("\n") { return (text.clone(), "") }
+    let at = (text.rfind("\n") ?? return ("", text.clone())) + 1
+    ("${text[..at]}", "${text[at..]}")
+}
+
+/// Asks for the patches of some files of a diff that `ask` names.
+pub fn patch_request(ask: str, paths: Vec<str>, was: Vec<str>, at: i64) -> str {
+    let out = ask.clone()
+    for path in was { out.push("&was=${nf.domain.encode_uri_component(path)}") }
+    for path in paths { out.push("&path=${nf.domain.encode_uri_component(path)}") }
+    if at > 0 { out.push("&at=$at") }
+    out
+}
+
+/// Where the patches of a diff are asked for, from the address of its list of files.
+pub fn patch_address(href: str, of: str) -> str {
+    let start = (href.find("?") ?? href.len()) + 1
+    let kept: Vec<str> = []
+    if start < href.len() {
+        for piece in "${href[start..]}".split("&") {
+            let name = "${piece[..piece.find("=") ?? piece.len()]}"
+            if name != "base" && name != "head" && name != "sha" { kept.push("$piece") }
+        }
+    }
+    kept.push(of.clone())
+    "/api/git/patch?${std.text.join(kept, "&")}"
+}

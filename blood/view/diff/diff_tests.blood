@@ -36,7 +36,7 @@ priv fn document_text(doc: DiffDocument) -> str {
         let key = doc.key(at)
         let (left, right) = (file.line(row, if row.kind == .Line || row.kind == .Pair { row.left } else { -1 }), file.line(row, if row.kind == .Line || row.kind == .Pair { row.right } else { -1 }))
         lines.push(match row.kind {
-            .File => key.clone(),
+            .File | .Rest => key.clone(),
             .Notice => "$key ${json(file.diff.notice()).replace("\"", "")}",
             .Gap => "$key gap ${file.gaps[row.gap.to_u64()].old_start} ${file.gaps[row.gap.to_u64()].new_start} ${file.gaps[row.gap.to_u64()].count} ${file.gaps[row.gap.to_u64()].expandable}",
             .Line => "$key line ${side_text(left)} ${side_text(right)} ${text_of_side(left)}",
@@ -64,15 +64,7 @@ priv fn tree_rows(rows: Vec<DiffTreeRow>) -> str { items([items([json(r.key), js
 
 priv fn pieces_text(text: str, spans: Vec<CodeSpan>, changed: Vec<TextRange>) -> str { items([items([json(p.from), json(p.to), json(p.tone), json(p.changed)]) for p in code_pieces(text, spans, changed)]) }
 
-priv fn cut_text(set: nf.contracts.GitChangeSet) -> str {
-    let notice = ""
-    if Truncation.of(set.files, set.patch, set.truncated) is .Some(cut) {
-        let (first, second) = cut.text("The staged diff")
-        notice = if second.len() > 0 { "$first|$second" } else { first }
-    }
-    let (files, additions, deletions) = PatchTotals.of(set.files).text()
-    items([json(notice), json("$files$additions$deletions")])
-}
+priv fn set_totals(set: nf.contracts.GitChangeSet) -> str { totals_text(.Some(PatchTotals.of(set.files))) }
 
 test "a patch as files" {
     let wrong = ""
@@ -587,10 +579,7 @@ test "colours and changes cut a line" {
 
 test "what the API cut" {
     let wrong = ""
-    wrong.push(differs(r##"cut_text(read<nf.contracts.GitChangeSet>(r##"{"files":[{"path":"src/a.ts","status":"modifi…"##, cut_text(read<nf.contracts.GitChangeSet>(r##"{"files":[{"path":"src/a.ts","status":"modified","from":null,"additions":1,"deletions":2}],"patch":"From abc\nSubject: x\n\ndiff --git a/src/a.ts b/src/a.ts\nindex 1234567..89abcde 100644\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1,4 +1,5 @@ export function ñandú() {\n one\n-two 😀\n+two 😀!\n+2.5\n three\n four\n@@ -20,2 +21 @@\n last\n--- not a header\n","truncated":false}"##)), r##"["","1 files+1−2"]"##))
-    wrong.push(differs(r##"cut_text(read<nf.contracts.GitChangeSet>(r##"{"files":[{"path":"src/a.ts","status":"modifi…"##, cut_text(read<nf.contracts.GitChangeSet>(r##"{"files":[{"path":"src/a.ts","status":"modified","from":null,"additions":1,"deletions":2},{"path":"b.ts","status":"modified","from":null,"additions":null,"deletions":null}],"patch":"From abc\nSubject: x\n\ndiff --git a/src/a.ts b/src/a.ts\nindex 1234567..89abcde 100644\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1,4 +1,5 @@ export function ñandú() {\n one\n-two 😀\n+two 😀!\n+2.5\n three\n four\n@@ -20,2 +21 @@\n last\n--- not a header\n","truncated":true}"##)), r##"["The staged diff stops at the git API's size limit: showing 1 of 2 files.|Not shown: b.ts.","2 files+1−2"]"##))
-    wrong.push(differs(r##"cut_text(read<nf.contracts.GitChangeSet>(r##"{"files":[{"path":"src/a.ts","status":"modifi…"##, cut_text(read<nf.contracts.GitChangeSet>(r##"{"files":[{"path":"src/a.ts","status":"modified","from":null,"additions":1,"deletions":2}],"patch":"From abc\nSubject: x\n\ndiff --git a/src/a.ts b/src/a.ts\nindex 1234567..89abcde 100644\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1,4 +1,5 @@ export function ñandú() {\n one\n-two 😀\n+two 😀!\n+2.5\n three\n four\n@@ -20,2 +21 @@\n last\n--- not a header\n","truncated":true}"##)), r##"["The staged diff stops at the git API's size limit: part of it is not shown.","1 files+1−2"]"##))
-    wrong.push(differs(r##"cut_text(read<nf.contracts.GitChangeSet>(r##"{"files":[{"path":"f0.ts","status":"modified"…"##, cut_text(read<nf.contracts.GitChangeSet>(r##"{"files":[{"path":"f0.ts","status":"modified","from":null,"additions":1,"deletions":2},{"path":"f1.ts","status":"modified","from":null,"additions":1,"deletions":2},{"path":"f2.ts","status":"modified","from":null,"additions":1,"deletions":2},{"path":"f3.ts","status":"modified","from":null,"additions":1,"deletions":2},{"path":"f4.ts","status":"modified","from":null,"additions":1,"deletions":2},{"path":"f5.ts","status":"modified","from":null,"additions":1,"deletions":2},{"path":"f6.ts","status":"modified","from":null,"additions":1,"deletions":2},{"path":"f7.ts","status":"modified","from":null,"additions":1,"deletions":2},{"path":"f8.ts","status":"modified","from":null,"additions":1,"deletions":2}],"patch":"","truncated":true}"##)), r##"["The staged diff stops at the git API's size limit: showing 0 of 9 files.|Not shown: f0.ts, f1.ts, f2.ts, f3.ts, f4.ts and 4 more.","9 files+9−18"]"##))
-    wrong.push(differs(r##"cut_text(read<nf.contracts.GitChangeSet>(r##"{"files":[{"path":"caf\\303\\251.txt","status…"##, cut_text(read<nf.contracts.GitChangeSet>(r##"{"files":[{"path":"caf\\303\\251.txt","status":"modified","from":null,"additions":1,"deletions":2},{"path":"x","status":"modified","from":null,"additions":1,"deletions":2}],"patch":"diff --git \"a/caf\\303\\251.txt\" \"b/caf\\303\\251.txt\"\nindex 1..2 100644\n--- \"a/caf\\303\\251.txt\"\n+++ \"b/caf\\303\\251.txt\"\n@@ -1 +1 @@\n-a\n+b\ndiff --git a/x \"b/tab\\there\"\nrename from x\nrename to \"tab\\there\"\ndiff --git \"a/q\\\"q\" \"b/q\\\"q\"\nnew file mode 100644\ndiff --git \"a/open b/open","truncated":true}"##)), r##"["The staged diff stops at the git API's size limit: showing 1 of 2 files.|Not shown: x.","2 files+2−4"]"##))
+    wrong.push(differs(r##"set_totals(read<nf.contracts.GitChangeSet>(r##"{"files":[{"path":"src/a.ts","status":"modifi…"##, set_totals(read<nf.contracts.GitChangeSet>(r##"{"files":[{"path":"src/a.ts","status":"modified","from":null,"additions":1,"deletions":2}],"patch":"From abc\nSubject: x\n\ndiff --git a/src/a.ts b/src/a.ts\nindex 1234567..89abcde 100644\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1,4 +1,5 @@ export function ñandú() {\n one\n-two 😀\n+two 😀!\n+2.5\n three\n four\n@@ -20,2 +21 @@\n last\n--- not a header\n","truncated":false}"##)), "1 files+1−2"))
+    wrong.push(differs(r##"set_totals(read<nf.contracts.GitChangeSet>(r##"{"files":[{"path":"f0.ts","status":"modified"…"##, set_totals(read<nf.contracts.GitChangeSet>(r##"{"files":[{"path":"f0.ts","status":"modified","from":null,"additions":1,"deletions":2},{"path":"f1.ts","status":"modified","from":null,"additions":1,"deletions":2},{"path":"f2.ts","status":"modified","from":null,"additions":1,"deletions":2},{"path":"f3.ts","status":"modified","from":null,"additions":1,"deletions":2},{"path":"f4.ts","status":"modified","from":null,"additions":1,"deletions":2},{"path":"f5.ts","status":"modified","from":null,"additions":1,"deletions":2},{"path":"f6.ts","status":"modified","from":null,"additions":1,"deletions":2},{"path":"f7.ts","status":"modified","from":null,"additions":1,"deletions":2},{"path":"f8.ts","status":"modified","from":null,"additions":1,"deletions":2}],"patch":"","truncated":true}"##)), "9 files+9−18"))
     assert wrong == ""
 }

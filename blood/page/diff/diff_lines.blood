@@ -11,11 +11,15 @@ priv const TAB: u64 = 4u64
 priv const LONGEST: u64 = 2000u64
 priv const BAR: f32 = 3.0
 priv const RING: f32 = 2.0
+/// What the button takes beside the words of a file that did not load.
+priv const RETRY: f32 = 80.0
 
 /// Where everything of a diff goes in a box `w` wide.
 pub struct Plan {
     pub rows: nf.page.scroller.Rows
     pub inner: f32
+    sizes: nf.view.DiffMetrics
+    turn: u64
     w: f32
     kind: nf.page.theme.Type
     ch: f32
@@ -43,28 +47,51 @@ pub fn State.plan(d: State, t: nf.page.theme.Theme, w: f32) -> Plan {
     let split = d.doc.layout is .Split
     let code = number + 2.0 * ch + d.doc.longest.to_f32() * ch + 2.0 * sp.inline
     let inner = if d.wrap { w } else if split { w.max(2.0 * code) } else { w.max(number + code) }
-    let p = Plan { rows: nf.page.scroller.Rows { tops: [0.0] }, inner, w, kind, ch, number, pad: sp.inline, wrap: d.wrap, split }
-    let sizes = heights(sp)
+    let p = Plan { rows: nf.page.scroller.Rows { tops: [0.0] }, inner, sizes: heights(sp), turn: d.turn, w, kind, ch, number, pad: sp.inline, wrap: d.wrap, split }
+    let sizes = p.sizes
     let y: f32 = 0.0
-    let tops: Vec<f32> = [0.0f32]
+    let tops: Vec<f32> = Vec.with_capacity(d.doc.rows.len() + 1u64)
+    tops.push(0.0f32)
+    let rooms = if d.wrap { [p.columns(lone(d, file) is .Some(_)) for file in 0..d.doc.files.len()] } else { [] }
     for row in d.doc.rows {
-        y += if d.wrap { d.wrapped_height(p, row, sizes) } else { sizes.height(row.kind).to_f32() }
+        y += match row.kind {
+            .Rest => sizes.rest(d.doc.rests[row.file]).to_f32(),
+            .Line | .Pair => if d.wrap { d.wrapped_lines(row, rooms[row.file]).to_f32() * kind.line } else { sizes.height(row.kind).to_f32() },
+            _ => sizes.height(row.kind).to_f32(),
+        }
         tops.push(y)
     }
     p.rows = nf.page.scroller.Rows { tops: move tops }
     move p
 }
 
-priv fn State.wrapped_height(d: State, p: Plan, row: nf.view.DiffRow, sizes: nf.view.DiffMetrics) -> f32 {
-    if !(row.kind is .Line) && !(row.kind is .Pair) { return sizes.height(row.kind).to_f32() }
-    let file = d.doc.files[row.file]
-    let room = p.columns(lone(d, row.file) is .Some(_))
-    let most: u64 = 1u64
-    for at in if row.kind is .Pair { [row.left, row.right] } else { [row.left, -1] } {
-        if file.line(row, at) is .Some(line) { most = std.num.max(most, broken(line.text, room).len()) }
-    }
-    most.to_f32() * p.kind.line
+/// Whether the rows are still these, in a box `w` wide.
+fn Plan.fits(p: Plan, d: State, t: nf.page.theme.Theme, w: f32) -> bool {
+    p.turn == d.turn && p.w == w && p.sizes == heights(t.space) && p.kind == t.space.dense() && p.pad == t.space.inline
 }
+
+/// A plan that fits nothing.
+fn no_plan() -> Plan {
+    let kind = nf.page.theme.TEXT
+    Plan { rows: nf.page.scroller.Rows { tops: [0.0] }, inner: 0.0, sizes: nf.view.DiffMetrics {}, turn: 0, w: -1.0, kind, ch: 0.0, number: 0.0, pad: 0.0, wrap: false, split: false }
+}
+
+/// The lines that a row of code takes when each one has `room` columns.
+priv fn State.wrapped_lines(d: State, row: nf.view.DiffRow, room: u64) -> u64 {
+    let left = d.doc.files[row.file].lines_taken(row, row.left, room)
+    if row.kind is .Pair && row.right != row.left { std.num.max(left, d.doc.files[row.file].lines_taken(row, row.right, room)) } else { left }
+}
+
+priv fn nf.view.DiffFile.lines_taken(file: nf.view.DiffFile, row: nf.view.DiffRow, at: i64, room: u64) -> u64 {
+    if at < 0 { return 1u64 }
+    if row.gap >= 0 { return if file.line(row, at) is .Some(line) { pieces_of(line.text, room) } else { 1u64 } }
+    pieces_of(file.diff.hunks[row.hunk.to_u64()].lines[at.to_u64()].text, room)
+}
+
+/// How many pieces [[broken]] makes.
+priv fn pieces_of(text: str, room: u64) -> u64 { if fits_whole(text, room) { 1u64 } else { broken(text, room).len() } }
+
+priv fn fits_whole(text: str, room: u64) -> bool { text.len() <= room && !text.contains("\t") }
 
 /// The columns of code that fit in a side.
 priv fn Plan.columns(p: Plan, alone: bool) -> u64 {
@@ -89,7 +116,7 @@ priv fn lone(d: State, file: u64) -> Option<u64> {
 /// The pieces of a line that is wrapped: at a space where it can, and anywhere when a word is too long.
 priv fn broken(text: str, room: u64) -> Vec<(u64, u64)> {
     let out: Vec<(u64, u64)> = []
-    if text.len() <= room && !text.contains("\t") { return [(0u64, text.len())] }
+    if fits_whole(text, room) { return [(0u64, text.len())] }
     let start: u64 = 0u64
     let col: u64 = 0u64
     let after: u64 = 0u64
@@ -117,12 +144,16 @@ priv fn broken(text: str, room: u64) -> Vec<(u64, u64)> {
 
 /// The box of the rows, with its own scroll and its keys.
 pub fn lines(mut v: ui.View<nf.page.Msg>, s: nf.page.State, name: str, d: State, p: Plan, t: nf.page.theme.Theme, h: f32) {
+    d.drawn(p.w, h)
     let area = nf.page.scroller.Area { name: "$name", label: "${d.source.label}", w: p.w, h, inner_w: p.inner, inner_h: p.rows.height() }
     let from = area.at(s)
     let home = d.active ?? d.first_stop(p, from.y)
-    nf.page.scroller.silent_list(mut v, s, area, t, p.rows) { mut v, i => row(mut v, s, name, d, p, t, from, home, i) }
+    nf.page.scroller.silent_list(mut v, s, area, t, p.rows) { mut v, i => row(mut v, s, name, d, p, t, from, h, home, i) }
     v.on_input { move event => heard(name, d, p, area, from, home, event) }
     if !d.focused { return }
+    if !d.doc.rows.is_empty() && d.doc.rows[d.doc.rows.len() - 1u64].kind is .Rest {
+        v.key(ui.KeyIn.End, ui.Mods { cmd: true }, .Piece(.Scroll("$name", nf.page.scroller.Offset { x: from.x, y: area.last().y })))
+    }
     for (key, cell) in [(ui.KeyIn.Home, d.edge(false)), (ui.KeyIn.End, d.edge(true))] {
         if cell is .Some(to) { v.key(key, ui.Mods { cmd: true }, .Piece(.Diff("$name", go(area, p, from, to, false)))) }
     }
@@ -177,6 +208,10 @@ priv fn State.jump(d: State, p: Plan, area: nf.page.scroller.Area, from: nf.page
     }
     if key == 'j' || key == 'k' {
         let row = d.doc.next_hunk(current, key == 'k') ?? return .None
+        if d.doc.rows[row].kind is .Rest {
+            let file = d.doc.rows[row].file
+            return .Some(.Open { file, y: area.within(nf.page.scroller.Offset { x: from.x, y: p.rows.tops[d.doc.file_start[file]] }).y })
+        }
         let middle = p.rows.tops[row] + (p.rows.tops[row + 1u64] - p.rows.tops[row]) / 2.0 - area.h / 2.0
         let at = area.within(nf.page.scroller.Offset { x: from.x, y: middle })
         return .Some(.Go { cell: d.side_of(row), x: at.x, y: at.y, extend: false })
@@ -287,13 +322,14 @@ priv fn State.lit(d: State, home: Cell, cell: Cell) -> Lit {
 
 priv fn row(
     mut v: ui.View<nf.page.Msg>, s: nf.page.State, name: str, d: State, p: Plan, t: nf.page.theme.Theme
-    from: nf.page.scroller.Offset, home: Cell, i: u64,
+    from: nf.page.scroller.Offset, tall: f32, home: Cell, i: u64,
 ) {
     let at = d.doc.rows[i]
     let h = p.rows.tops[i + 1u64] - p.rows.tops[i]
     match at.kind {
         .File => header(mut v, s, name, d, p, t, from.x, at.file, h),
         .Notice => notice(mut v, d, p, t, from.x, at.file, h),
+        .Rest => rest(mut v, name, d, p, t, from.x, from.y - p.rows.tops[i], tall, at.file, h),
         .Gap => gap(mut v, name, d, p, t, from.x, i, h, d.lit(home, Cell { row: i, col: 0u64 })),
         .Line => {
             let file = d.doc.files[at.file]
@@ -392,7 +428,7 @@ priv fn changed(own: nf.view.DiffLine, partner: Option<nf.view.DiffLine>) -> Vec
 /// Paints the coloured pieces of a line, or with `mark` what goes behind those that changed, only where they are
 /// in view. In a browser each rectangle over a text painted before it costs a copy of the whole window.
 priv fn pieces(
-    mut v: ui.View<nf.page.Msg>, spans: Vec<nf.view.CodeSpan>, marks: Vec<nf.view.TextRange>, text: str, parts: Vec<(u64, u64)>
+    mut v: ui.View<nf.page.Msg>, spans: [nf.view.CodeSpan], marks: Vec<nf.view.TextRange>, text: str, parts: Vec<(u64, u64)>
     p: Plan, t: nf.page.theme.Theme, mark: Option<ui.Color>, x: f32,
 ) {
     let code = p.code_x()
@@ -492,6 +528,28 @@ priv fn gap(mut v: ui.View<nf.page.Msg>, name: str, d: State, p: Plan, t: nf.pag
             nf.page.controls.gap_w(mut v, "after", sp.inline)
         }
         if text != "" { nf.page.controls.line(mut v, "gutter", text, p.kind.size, MONO, t.quiet, p.kind.line) }
+    }
+}
+
+/// What stands for the lines still to come, where it can be seen. `y` is how far its top is above the view, `tall` high.
+priv fn rest(mut v: ui.View<nf.page.Msg>, name: str, d: State, p: Plan, t: nf.page.theme.Theme, x: f32, y: f32, tall: f32, file: u64, h: f32) {
+    let sp = t.space
+    let line = p.sizes.gap.to_f32()
+    let seen = (y.max(0.0), (y + tall).min(h))
+    let at = (seen.0 + ((seen.1 - seen.0).min(tall / 2.0) - line).max(0.0) / 2.0).min(h - line).max(0.0)
+    let failed = d.doc.rests[file].state is .Failed
+    v.col("rest$file", ui.Box { w: .Fixed(p.inner), h: .Fixed(h), style: v.style(ui.Style { bg: .Some(nf.page.theme.over(t.page, t.muted, 0.5)) }) }) { mut v =>
+        nf.page.controls.gap_h(mut v, "above", at)
+        v.row("line", ui.Box { w: .Fill, h: .Fixed(line), gap: sp.items, align: .Center }) { mut v =>
+            nf.page.controls.gap_w(mut v, "lead", x + sp.item_pad_x - sp.items)
+            let room = p.w - 2.0 * sp.item_pad_x - (if failed { RETRY } else { 0.0 })
+            let text = nf.page.metrics.fit(d.rest_text(file), p.kind.size, REGULAR, room)
+            nf.page.controls.line(mut v, "text", text, p.kind.size, REGULAR, if failed { t.tint(.Destructive).solid } else { t.quiet }, p.kind.line)
+            if failed {
+                let skin = nf.page.controls.Skin.outline(t, t.page, t.shape.control_at(sp.control_small))
+                nf.page.controls.text_button(mut v, "again", "Load the changes in ${d.doc.files[file].path} again", "Retry", sp.control_small, sp.control_pad, t.ink, skin, .Piece(.Diff("$name", .Again)))
+            }
+        }
     }
 }
 

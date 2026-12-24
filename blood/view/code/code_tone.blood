@@ -156,10 +156,14 @@ priv fn page_colours(lines: Vec<str>, language: CodeLanguage) -> Vec<Vec<CodeSpa
 /// The colours of one side of a file, by line number: of the whole text when it is known, or of the
 /// lines its hunks show, read one after another.
 pub struct SideColours {
-    priv spans: Map<i64, Vec<CodeSpan>>,
+    /// The lines in order, and where the spans of each one start.
+    priv numbers: Vec<i64>,
+    priv starts: Vec<u64>,
+    priv spans: Vec<CodeSpan>,
 }
 
-pub fn SideColours.of(file: DiffFile, old: bool) -> SideColours {
+/// The colours of a side from the hunk `from` on, passing over its first `skip` lines.
+pub fn SideColours.of(file: DiffFile, old: bool, from: u64 = 0, skip: u64 = 0) -> SideColours {
     let numbers: Vec<i64> = []
     let lines: Vec<str> = []
     let text = if old { file.diff.old_text.clone() } else { file.diff.new_text.clone() }
@@ -167,18 +171,40 @@ pub fn SideColours.of(file: DiffFile, old: bool) -> SideColours {
         lines = split_lines(whole)
         numbers = [i.to_i64() + 1 for i in 0..lines.len()]
     } else {
-        for hunk in file.diff.hunks {
-            for line in hunk.lines {
+        for i in from..file.diff.hunks.len() {
+            let own = file.diff.hunks[i].lines
+            for at in (if i == from { std.num.min(skip, own.len()) } else { 0 })..own.len() {
+                let line = own[at]
                 if line.kind == (if old { .Added } else { .Removed }) { continue }
                 numbers.push(if old { line.old_line } else { line.new_line })
                 lines.push(line.text.clone())
             }
         }
     }
-    let colours = code_colours(lines, CodeLanguage.of(file.language))
-    let spans: Map<i64, Vec<CodeSpan>> = Map.new()
-    for i in 0..numbers.len() { spans.insert(numbers[i], colours[i].clone()) }
-    SideColours { spans }
+    let starts: Vec<u64> = Vec.with_capacity(numbers.len() + 1)
+    let spans: Vec<CodeSpan> = []
+    for line in code_colours(lines, CodeLanguage.of(file.language)) {
+        starts.push(spans.len())
+        for span in line { spans.push(span) }
+    }
+    starts.push(spans.len())
+    SideColours { numbers, starts, spans }
 }
 
-pub fn SideColours.line(colours: SideColours, number: i64) -> Vec<CodeSpan> { colours.spans.lookup(number) ?? [] }
+pub fn SideColours.line(colours: SideColours, number: i64) -> [CodeSpan] {
+    let spans: [CodeSpan] = colours.spans
+    let at = colours.place(number) ?? return spans[..0]
+    spans[colours.starts[at]..colours.starts[at + 1]]
+}
+
+/// Whether the line is one of these.
+pub fn SideColours.has(colours: SideColours, number: i64) -> bool { colours.place(number) is .Some(_) }
+
+priv fn SideColours.place(colours: SideColours, number: i64) -> Option<u64> {
+    let (low, high) = (0u64, colours.numbers.len())
+    while low < high {
+        let mid = (low + high) / 2
+        if colours.numbers[mid] < number { low = mid + 1 } else { high = mid }
+    }
+    if low < colours.numbers.len() && colours.numbers[low] == number { .Some(low) } else { .None }
+}

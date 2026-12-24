@@ -7,13 +7,13 @@ priv fn diff_page(s: nf.page.State, mut v: ui.View<nf.page.Msg>) {
     v.col("page", ui.Box { w: .Fill, h: .Fill }) { mut v => nf.page.diff.draw(mut v, s, DIFF, s.theme(), v.width(), v.height(), v.width() < 760.0, .Own) }
 }
 
-priv struct Bench {
+struct Bench {
     w: ui.Scene<nf.page.Msg>
     s: nf.page.State
     sh: ui.FakeShell
 }
 
-priv fn Bench.open(width: f32, height: f32, move source: nf.page.diff.Source) -> Bench {
+fn Bench.open(width: f32, height: f32, move source: nf.page.diff.Source) -> Bench {
     let b = Bench { w: ui.Scene.open<nf.page.Msg>(4096u64, width, height), s: nf.page.State.open(.None), sh: ui.FakeShell {} }
     b.w.prefer(.Instant)
     b.s.pieces.show_diff(DIFF, move source)
@@ -21,38 +21,38 @@ priv fn Bench.open(width: f32, height: f32, move source: nf.page.diff.Source) ->
     move b
 }
 
-priv fn Bench.look(mut b: Bench) { let _ = b.w.step_with(b.s, mut b.sh, ui.OutlineText {}, diff_page) }
+fn Bench.look(mut b: Bench) { let _ = b.w.step_with(b.s, mut b.sh, ui.OutlineText {}, diff_page) }
 
-priv fn Bench.send(mut b: Bench, move act: nf.page.diff.Act) {
+fn Bench.send(mut b: Bench, move act: nf.page.diff.Act) {
     ui.dispatch_with(mut b.w, mut b.s, .Piece(.Diff("$DIFF", act)), diff_page, on)
     b.look()
 }
 
-priv fn Bench.act(mut b: Bench, ev: ui.Input) {
+fn Bench.act(mut b: Bench, ev: ui.Input) {
     b.w.input_with(mut b.s, ev, diff_page, on)
     b.look()
 }
 
-priv fn Bench.key(mut b: Bench, key: ui.KeyIn, mods: ui.Mods) { b.act(.Key { key, mods }) }
+fn Bench.key(mut b: Bench, key: ui.KeyIn, mods: ui.Mods) { b.act(.Key { key, mods }) }
 
-priv fn Bench.press(mut b: Bench, x: f32, y: f32) {
+fn Bench.press(mut b: Bench, x: f32, y: f32) {
     b.act(.Move { x, y })
     b.act(.Down { x, y })
     b.act(.Up { x, y })
 }
 
-priv fn Bench.click(mut b: Bench, id: ui.Id) -> bool {
+fn Bench.click(mut b: Bench, id: ui.Id) -> bool {
     let .Some(r) = b.w.rect_of(id) else { return false }
     b.press(r.x + r.w / 2.0, r.y + r.h / 2.0)
     true
 }
 
-priv fn Bench.focus(mut b: Bench, id: ui.Id) {
+fn Bench.focus(mut b: Bench, id: ui.Id) {
     ui.dispatch_with(mut b.w, mut b.s, .Focus(id), diff_page, on)
     b.look()
 }
 
-priv fn Bench.name(b: Bench, id: ui.Id) -> str {
+fn Bench.name(b: Bench, id: ui.Id) -> str {
     let .Some(at) = b.w.a11y.curr.find(id) else { return "" }
     let own = b.w.a11y.curr.nodes[at]
     let from = own.label_at.to_u64()
@@ -60,16 +60,16 @@ priv fn Bench.name(b: Bench, id: ui.Id) -> str {
 }
 
 /// What a screen reader adds to the node at `id`.
-priv fn Bench.said(b: Bench, id: ui.Id) -> str {
+fn Bench.said(b: Bench, id: ui.Id) -> str {
     let .Some(at) = b.w.a11y.curr.find(id) else { return "" }
     let own = b.w.a11y.curr.nodes[at]
     let from = own.value_at.to_u64()
     std.text.from_utf8_lossy(b.w.a11y.curr.bytes[from..from + own.value_len.to_u64()])
 }
 
-priv fn Bench.diff(b: Bench) -> view nf.page.diff.State from { b } { b.s.pieces.diffs[0].1 }
+fn Bench.diff(b: Bench) -> view nf.page.diff.State from { b } { b.s.pieces.diffs[0].1 }
 
-priv fn Bench.cell(b: Bench) -> (u64, u64) {
+fn Bench.cell(b: Bench) -> (u64, u64) {
     match b.diff().active { .Some(cell) => (cell.row, cell.col), .None => (9999u64, 9999u64) }
 }
 

@@ -119,7 +119,7 @@ pub fn State.settle(mut s: State) {
 pub fn State.show_diff(mut s: State, name: str, move source: nf.page.diff.Source) {
     let at = s.diffs.len()
     for i in 0..s.diffs.len() { if s.diffs[i].0 == name { at = i } }
-    if at == s.diffs.len() { s.diffs.push(("$name", nf.page.diff.State {})) }
+    if at == s.diffs.len() { s.diffs.push(("$name", nf.page.diff.empty())) }
     if s.diffs[at].1.show(move source) {
         s.scroll(name, nf.page.scroller.Offset {})
         s.scroll(nf.page.diff.tree_name(name), nf.page.scroller.Offset {})
@@ -129,8 +129,50 @@ pub fn State.show_diff(mut s: State, name: str, move source: nf.page.diff.Source
 /// Has the files that wait for their colours take them after what is shown now.
 pub fn State.colour_later(mut s: State, mut cmds: ui.Cmds<nf.page.Msg>) {
     if s.colouring { return }
-    for (_, diff) in s.diffs { if diff.waits_for_colours() { s.colouring = true } }
+    for i in 0..s.diffs.len() { if s.diffs[i].1.waits_for_colours() { s.colouring = true } }
     if s.colouring { cmds.after(std.time.millis(COLOUR_MS), .Piece(.Colour)) }
+}
+
+/// Forgets the files of a diff that nobody looks at any more; how the person likes to see it stays.
+pub fn State.empty_diff(mut s: State, name: str) {
+    if s.diff(name) is .Some(_) { s.show_diff(name, nf.page.diff.Source { key: "", label: "", groups: [] }) }
+}
+
+/// Asks for the patches near what the last frame showed. A host calls it after its frames; says whether the page has
+/// to be drawn again.
+pub fn look(mut s: nf.page.State) -> bool {
+    let moved = false
+    for i in 0..s.pieces.diffs.len() { if look_at(mut s, i) { moved = true } }
+    moved
+}
+
+priv fn look_at(mut s: nf.page.State, i: u64) -> bool {
+    let box = s.pieces.diffs[i].1.take_box() ?? return false
+    let t = s.theme()
+    let name = "${s.pieces.diffs[i].0}"
+    let y = s.pieces.offset(name).y
+    let (to, gone) = s.pieces.diffs[i].1.look(box, y, t)
+    s.pieces.move_diff(name, y, to)
+    while s.pieces.diffs[i].1.next_call(to) is .Some((call, path)) { s.asks.push(.Call { key: "diff:$name:$call", method: "GET", path: "$path", body: "" }) }
+    gone
+}
+
+/// Leaves a diff where it was after the rows above changed; the person moved nothing.
+priv fn State.move_diff(mut s: State, name: str, from: f32, to: f32) {
+    if to == from { return }
+    let at = s.offset_at(ui.key(name))
+    s.offsets[at].1.y = to
+}
+
+/// Takes the server's answer to a request of [[look]].
+pub fn answered(mut s: nf.page.State, key: str, status: i64, body: str) {
+    let split = key.rfind(":") ?? return
+    let name = "${key[0u64..split]}"
+    let at = s.pieces.diff(name) ?? return
+    let t = s.theme()
+    let y = s.pieces.offset(name).y
+    let to = s.pieces.diffs[at].1.take("${key[split + 1u64..key.len]}", status, body, y, t)
+    s.pieces.move_diff(name, y, to)
 }
 
 pub fn State.diff(s: State, name: str) -> Option<u64> {

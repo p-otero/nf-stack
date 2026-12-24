@@ -276,6 +276,7 @@ priv fn answered(mut s: State, key: str, status: i64, said: str, mut cmds: ui.Cm
     match key[0u64..split] {
         "git" => git.on(mut s, .Answered("$rest", status, "$body"), mut cmds),
         "telemetry" => telemetry.on(mut s, .Answered("$rest", status, "$body"), mut cmds),
+        "diff" => pieces.answered(mut s, rest, status, body),
         "task" => detail.on(mut s, .Answered("$rest", status, "$body"), mut cmds),
         "phone" => phone.on(mut s, .Answered(status, "$body")),
         _ => {},

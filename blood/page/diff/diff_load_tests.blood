@@ -1,0 +1,291 @@
+/// A diff whose patches come as somebody gets near them, against a server that answers when it is told to.
+namespace nf.page.tests
+
+/// The files of the server: each one has `lines` new lines.
+priv struct Depot {
+    b: Bench
+    files: u64
+    lines: u64
+    mark: str = "m1"
+    broken: bool = false
+    /// How much of a patch goes in an answer.
+    most: u64 = 1_000_000
+    asked: Vec<str> = []
+}
+
+priv fn file_name(i: u64) -> str { if i < 10u64 { "f00$i.ts" } else if i < 100u64 { "f0$i.ts" } else { "f$i.ts" } }
+
+priv fn added_patch(name: str, lines: u64) -> str {
+    let out = "diff --git a/$name b/$name\nnew file mode 100644\n--- /dev/null\n+++ b/$name\n@@ -0,0 +1,$lines @@\n"
+    for i in 0u64..lines { out.push("+const line$i = \"$name\"\n") }
+    move out
+}
+
+priv fn listed(files: u64, lines: u64, mark: str) -> nf.page.diff.Source {
+    let list = [nf.contracts.GitFileChange { path: file_name(i), status: .Added, from: .None, additions: .Some(lines.to_i64()), deletions: .Some(0), mark: .Some(if i == 0u64 { "$mark" } else { "same" }) } for i in 0u64..files]
+    nf.page.diff.Source { key: "listed", label: "Changes", groups: [nf.view.DiffGroup { label: "", patch: "", ask: "/api/git/patch?of=all", files: move list }] }
+}
+
+priv fn Depot.open(files: u64, lines: u64) -> Depot { Depot { b: Bench.open(1000.0, 600.0, listed(files, lines, "m1")), files, lines } }
+
+priv fn Depot.tell(mut d: Depot, move msg: nf.page.Msg) {
+    ui.dispatch_with(mut d.b.w, mut d.b.s, move msg, diff_page, on)
+    d.b.look()
+}
+
+/// A frame after the state changed without a message.
+priv fn Depot.draw(mut d: Depot) { d.tell(.Clock(0)) }
+
+priv fn Depot.scroll(mut d: Depot, y: f32) { d.tell(.Piece(.Scroll("$DIFF", nf.page.scroller.Offset { x: 0.0, y }))) }
+
+priv fn Depot.show(mut d: Depot, move source: nf.page.diff.Source) {
+    d.b.s.pieces.show_diff(DIFF, move source)
+    d.draw()
+}
+
+/// One frame, and what the host asks for after it.
+priv fn Depot.look(mut d: Depot) -> Vec<(str, str)> {
+    d.b.look()
+    if nf.page.pieces.look(mut d.b.s) { d.draw() }
+    let out: Vec<(str, str)> = []
+    for ask in d.b.s.take_asks() {
+        let .Call { key, path, .. } = ask else { continue }
+        d.asked.push("$path")
+        out.push(("$key", "$path"))
+    }
+    move out
+}
+
+priv fn Depot.answer(mut d: Depot, key: str, path: str) {
+    if d.broken { d.tell(.Answered("$key", 500, "")); return }
+    let patch = ""
+    let at: u64 = 0u64
+    for part in path.split("&") {
+        if part.starts_with("path=") { patch.push(added_patch("${part[5u64..]}", d.lines)) }
+        if part.starts_with("at=") { at = ((try std.num.parse_i64("${part[3u64..]}")).ok() ?? 0).to_u64() }
+    }
+    let to = std.num.min(at + d.most, patch.len())
+    let told = nf.contracts.GitPatchPart { patch: "${patch[at..to]}", next: if to < patch.len() { .Some(to.to_i64()) } else { .None }, more: false }
+    d.tell(.Answered("$key", 200, std.json.encode(told)))
+}
+
+/// Frames and answers until nothing else is asked for.
+priv fn Depot.serve(mut d: Depot) {
+    loop {
+        let calls = d.look()
+        if calls.is_empty() { break }
+        for (key, path) in calls { d.answer(key, path) }
+    }
+}
+
+priv fn Depot.go(mut d: Depot, y: f32) {
+    d.scroll(y)
+    d.serve()
+}
+
+priv fn Depot.y(d: Depot) -> f32 { d.b.s.pieces.offset(DIFF).y }
+
+priv fn Depot.is_here(d: Depot, file: u64) -> bool { !d.b.diff().doc.files[file].diff.hunks.is_empty() }
+
+priv fn Depot.here(d: Depot) -> u64 {
+    let out: u64 = 0u64
+    for i in 0u64..d.files { if d.is_here(i) { out += 1u64 } }
+    out
+}
+
+/// The file at the top of the view and how far into it the view is.
+priv fn Depot.top(d: Depot) -> (u64, f32) {
+    let own = d.b.diff()
+    let file = own.doc.rows[own.made.rows.at(d.y())].file
+    (file, d.y() - own.made.rows.tops[own.doc.file_start[file]])
+}
+
+priv fn Depot.times(d: Depot, words: str) -> u64 {
+    let out: u64 = 0u64
+    for path in d.asked { if path.contains(words) { out += 1u64 } }
+    out
+}
+
+test "every file is listed from the start and only the patches near the view are asked for" {
+    let d = Depot.open(200u64, 30u64)
+    assert d.b.diff().doc.files.len() == 200u64
+    let first = d.look()
+    assert first.len() == 1u64
+    assert first[0].1.starts_with("/api/git/patch?of=all&path=f000.ts&path=f001.ts")
+    assert d.b.name(line_id("rest0").child("line").child("text")) == "Loading f000.ts"
+    d.answer(first[0].0, first[0].1)
+    d.serve()
+    assert d.is_here(0u64)
+    assert d.here() < 10u64
+    assert !d.is_here(199u64)
+}
+
+test "what came is not asked for again" {
+    let d = Depot.open(40u64, 30u64)
+    d.serve()
+    for y in [3000.0f32, 0.0, 6000.0, 1500.0, 0.0] { d.go(y) }
+    for i in 0u64..d.files { assert d.times("path=${file_name(i)}") <= 1u64 }
+}
+
+test "at most two requests are on their way, and each file is in one of them" {
+    let d = Depot.open(400u64, 400u64)
+    let first = d.look()
+    assert first.len() <= 2u64
+    d.scroll(400_000.0)
+    let second = d.look()
+    assert first.len() + second.len() <= 2u64
+    d.scroll(900_000.0)
+    assert (d.look()).is_empty()
+}
+
+test "a patch that cannot be read says so in its place and is asked for again" {
+    let d = Depot.open(3u64, 30u64)
+    d.broken = true
+    d.serve()
+    assert d.b.name(line_id("rest0").child("line").child("text")) == "Couldn't load f000.ts"
+    let asked = d.asked.len()
+    d.serve()
+    assert d.asked.len() == asked
+    d.broken = false
+    assert d.b.click(line_id("rest0").child("line").child("again").child("hit"))
+    d.serve()
+    assert d.here() == 3u64
+}
+
+test "a file far away is loaded when somebody goes to it, and the view stays on it" {
+    let d = Depot.open(300u64, 50u64)
+    d.serve()
+    let found: Option<nf.page.diff.Act> = .None
+    if nf.page.diff.open(d.b.s, DIFF, d.b.s.theme(), 1000.0, "f250.ts") is .Some(.Piece(.Diff(_, act))) { found = .Some(act) }
+    assert found is .Some(.Open { file: 250u64, .. })
+    if move found is .Some(act) { d.b.send(act) }
+    d.serve()
+    assert d.is_here(250u64)
+    let (file, into) = d.top()
+    assert file == 250u64
+    assert into.abs() < 1.0
+    assert !d.is_here(100u64)
+}
+
+test "the view does not move when the files above it come with another height than expected" {
+    let d = Depot.open(60u64, 30u64)
+    d.lines = 45u64
+    d.serve()
+    d.scroll(12_000.0)
+    let before = d.top()
+    let calls = d.look()
+    d.answer(calls[0].0, calls[0].1)
+    assert d.top().0 == before.0
+    d.serve()
+    let still = d.top()
+    d.scroll(d.y() - 900.0)
+    let above = d.top()
+    d.serve()
+    assert d.top().0 == above.0
+    assert (d.top().1 - above.1).abs() < 1.0
+    assert still.0 >= above.0
+}
+
+test "the files left far behind are let go and come back when they are near again" {
+    let d = Depot.open(12u64, 9_000u64)
+    for file in 0u64..12u64 { d.go(d.b.diff().made.rows.tops[d.b.diff().doc.file_start[file]]) }
+    assert d.b.diff().doc.rows.len() <= 60_000u64
+    assert !d.is_here(0u64)
+    assert d.is_here(11u64)
+    let end = d.top()
+    assert end.0 == 11u64
+    d.go(0.0)
+    assert d.is_here(0u64)
+    assert d.times("path=f000.ts") == 2u64
+}
+
+test "a patch of many parts comes whole, a part each time the view gets near its end" {
+    let d = Depot.open(1u64, 4_000u64)
+    d.most = 20_001u64
+    d.serve()
+    let first = d.b.diff().doc.files[0].diff.hunks[0].lines.len()
+    assert first > 500u64
+    assert first < 1_500u64
+    let steps: u64 = 0u64
+    while !(d.b.diff().doc.rests[0].state is .None) && steps < 50u64 {
+        d.go(d.b.diff().made.rows.height() - 600.0)
+        steps += 1u64
+    }
+    let whole = d.b.diff().doc.files[0].diff
+    assert whole.hunks.len() == 1u64
+    assert whole.hunks[0].lines.len() == 4_000u64
+    for i in 0u64..4_000u64 { assert whole.hunks[0].lines[i].text == "const line$i = \"f000.ts\"" }
+}
+
+test "reading the list again keeps what came and asks only for the file that changed" {
+    let d = Depot.open(6u64, 8u64)
+    d.serve()
+    assert d.here() == 6u64
+    d.asked = []
+    d.show(listed(6u64, 8u64, "m1"))
+    d.serve()
+    assert d.asked.is_empty()
+    d.show(listed(6u64, 8u64, "m2"))
+    assert d.is_here(0u64)
+    d.serve()
+    assert d.asked == ["/api/git/patch?of=all&path=f000.ts"]
+    assert d.here() == 6u64
+}
+
+test "an answer for a list that is not shown any more changes nothing" {
+    let d = Depot.open(6u64, 8u64)
+    let calls = d.look()
+    d.show(two())
+    d.answer(calls[0].0, calls[0].1)
+    assert d.b.diff().doc.files.len() == 3u64
+    assert d.b.name(line_id("line2").child("code0")) == "const one = 1"
+}
+
+test "a closed file is not asked for until it opens" {
+    let d = Depot.open(3u64, 30u64)
+    d.b.send(.View(1u64))
+    d.serve()
+    assert d.is_here(0u64)
+    assert !d.is_here(1u64)
+    assert d.is_here(2u64)
+    d.b.send(.Toggle(1u64))
+    d.serve()
+    assert d.is_here(1u64)
+}
+
+test "Split and Wrap work with files still to come" {
+    let d = Depot.open(80u64, 30u64)
+    d.serve()
+    d.b.send(.Layout(.Split))
+    d.b.send(.Wrap)
+    d.go(20_000.0)
+    let (file, _) = d.top()
+    assert d.is_here(file)
+    assert !d.is_here(79u64)
+    d.b.send(.Layout(.Unified))
+    d.serve()
+    assert d.is_here(d.top().0)
+}
+
+test "Ctrl+End reaches the last file while it is still to come" {
+    let d = Depot.open(100u64, 30u64)
+    d.serve()
+    d.b.focus(box_id())
+    d.lines = 80u64
+    d.b.key(.End, ui.Mods { cmd: true })
+    d.serve()
+    assert d.is_here(99u64)
+    assert d.b.w.rect_of(line_id("line${d.b.diff().doc.rows.len() - 1u64}")) is .Some(_)
+}
+
+test "a diff that is emptied keeps how the person likes to see it" {
+    let d = Depot.open(6u64, 8u64)
+    d.b.send(.Layout(.Split))
+    d.serve()
+    d.b.s.pieces.empty_diff(DIFF)
+    assert d.b.diff().doc.files.is_empty()
+    d.show(listed(6u64, 8u64, "m1"))
+    d.serve()
+    assert d.here() == 6u64
+    assert d.b.diff().doc.layout is .Split
+}

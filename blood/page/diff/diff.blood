@@ -12,8 +12,6 @@ pub struct Source {
     pub groups: Vec<nf.view.DiffGroup>
     /// Whether the groups have a name to show, as "Staged".
     pub named: bool = false
-    /// The two lines of each notice about what the server left out.
-    pub cuts: Vec<(str, str)> = []
 }
 
 pub fn Source.of(key: str, label: str, patch: str) -> Source {
@@ -31,8 +29,47 @@ priv struct Sides {
     new: nf.view.SideColours
 }
 
+/// The colours of a file, by the parts it came in.
+priv struct Colours {
+    sides: Vec<Sides> = []
+    /// Where the lines without colours start.
+    hunk: u64 = 0
+    line: u64 = 0
+    done: bool = false
+}
+
+@overflow(wrap)
+priv fn mixed(hash: u64, text: str) -> u64 {
+    let bytes: [u8] = text
+    let out: u64 = hash ^ bytes.len()
+    let at: u64 = 0
+    while at + 8u64 <= bytes.len() {
+        out = (out ^ std.bytes.load_u64_le(bytes, at)) * 0xff51afd7ed558ccdu64
+        out ^= out >> 32u64
+        at += 8u64
+    }
+    while at < bytes.len() {
+        out = (out ^ bytes[at].to_u64()) * 0x100000001b3u64
+        at += 1u64
+    }
+    out ^ (out >> 29u64)
+}
+
+/// A number that changes with anything the source says.
+priv fn Source.print(own: Source) -> u64 {
+    let out = mixed(mixed(1u64, own.key), "${own.label}${own.named}")
+    for group in own.groups {
+        out = mixed(mixed(mixed(out, group.label), group.ask), group.patch)
+        for file in group.files { out = mixed(mixed(out, file.path), "${file.mark ?? ""} ${file.additions ?? -1} ${file.deletions ?? -1}") }
+    }
+    out
+}
+
 /// The lines coloured at a time: a long patch shows its first screen without waiting for the rest.
 priv const LINES_AT_A_TIME: u64 = 2000
+
+/// A diff nothing has been shown in yet.
+fn empty() -> State { State { seen: std.sync.Atomic.new(0u64), box: (0.0, 0.0), made: no_plan() } }
 
 priv fn nothing() -> nf.view.DiffDocument { nf.view.DiffDocument.new([]) }
 
@@ -54,12 +91,23 @@ pub struct State {
     pub focused: bool = false
     pub ring: bool = false
     pressed: bool = false
-    /// None for the files that wait for their colours: those from `plain` on, but for the ones opened.
-    colours: Vec<Option<Sides>> = []
+    /// The files that wait for their colours are those from `plain` on, but for the ones opened.
+    colours: Vec<Colours> = []
+    bare: Vec<nf.view.CodeSpan> = []
     plain: u64 = 0
     folded: Vec<bool> = []
     /// The file opened last, and where that left the diff: it is the current one until the diff moves.
     opened: Option<(u64, f32)> = .None
+    /// How each file is asked for, and the requests on their way.
+    parts: Vec<Part> = []
+    calls: Vec<Call> = []
+    asked: u64 = 0
+    print: u64 = 0
+    seen: Atomic<u64>
+    /// The box it was last drawn in, and where its rows go in it. `turn` changes with the rows.
+    box: (f32, f32)
+    made: Plan
+    turn: u64 = 0
 }
 
 @derive(Eq, Show)
@@ -75,6 +123,8 @@ pub enum Act {
     Toggle(u64)
     View(u64)
     Gap(u64)
+    /// Asks again for what failed.
+    Again
     /// Moves to a cell, and picks the lines up to it when `extend`.
     Go { cell: Cell, x: f32, y: f32, extend: bool }
     /// Picks one line, or up to it when `extend`.
@@ -95,26 +145,22 @@ pub fn State.current(d: State, rows: nf.page.scroller.Rows, y: f32) -> Option<u6
 }
 
 pub fn State.show(mut d: State, move source: Source) -> bool {
-    if d.source == source { return false }
+    let print = source.print()
+    if d.print == print { return false }
     let same = d.source.key == source.key
     let kept: Vec<(str, bool, bool)> = []
     if same { for i in 0..d.doc.files.len() { kept.push(("${d.doc.files[i].path}", d.doc.is_closed(i), d.viewed[i])) } }
-    let files: Vec<nf.view.DiffFile> = []
-    d.groups = []
-    if source.named {
-        files = nf.view.grouped_files(source.groups)
-        for group in source.groups { d.groups.push("${group.label}") }
-    } else {
-        for group in source.groups { for file in nf.view.view_files(nf.view.parse_patch(group.patch)) { files.push(file.clone()) } }
-    }
+    d.groups = if source.named { ["${group.label}" for group in source.groups] } else { [] }
     let active: Option<(str, u64)> = if same { d.spot(d.active) } else { .None }
+    let layout = d.doc.layout
+    if !same { d.calls = [] }
+    let (files, rests) = d.gather(source.groups, same)
     d.tree = nf.view.diff_tree(files, d.groups)
     d.folded = [false for _ in 0..d.tree.len()]
-    d.colours = [.None for _ in 0..files.len()]
+    d.colours = [Colours {} for _ in 0..files.len()]
     d.plain = 0
     d.viewed = [false for _ in 0..files.len()]
-    let layout = d.doc.layout
-    d.doc = nf.view.DiffDocument.new(move files, layout)
+    d.doc = nf.view.DiffDocument.new(move files, layout, true, move rests)
     for (path, closed, viewed) in kept {
         if d.doc.file_at(path) is .Some(file) {
             if closed { d.doc.close_file(file, true) }
@@ -122,12 +168,66 @@ pub fn State.show(mut d: State, move source: Source) -> bool {
         }
     }
     d.source = move source
+    for group in mut d.source.groups { group.patch = "" }
+    d.print = print
+    d.turn += 1u64
     d.opened = .None
     d.anchor = .None
     d.reach = .None
     d.active = d.found(active)
     d.colour_more()
     !same
+}
+
+/// The files of some groups. Of those whose patch did not come, what was here stays while it is the same, and
+/// until the new one comes when it is another.
+priv fn State.gather(mut d: State, groups: Vec<nf.view.DiffGroup>, same: bool) -> (Vec<nf.view.DiffFile>, Vec<nf.view.DiffRest>) {
+    let known: std.Map<str, u64> = std.Map.new()
+    if same { for i in 0..d.parts.len() { if d.parts[i].ask != "" { known.insert("${d.parts[i].group}\0${d.parts[i].path}", i) } } }
+    let diffs: Vec<nf.view.FileDiff> = []
+    let labels: Vec<str> = []
+    let rests: Vec<nf.view.DiffRest> = []
+    let parts: Vec<Part> = []
+    for group in groups {
+        if !group.is_partial() {
+            for file in nf.view.parse_patch(group.patch) {
+                diffs.push(file.clone())
+                labels.push("${group.label}")
+                rests.push(nf.view.DiffRest {})
+                parts.push(Part {})
+            }
+            continue
+        }
+        let came = nf.view.sections_of(group.patch)
+        for file in group.files {
+            let part = Part.of(group, file)
+            let diff = nf.view.listed_diff(file)
+            let rest = nf.view.DiffRest {}
+            let counts = (diff.additions, diff.deletions)
+            if came.remove(file.path) is .Some(own) { diff = own.clone() }
+            else if known.lookup("${part.group}\0${part.path}") is .Some(at) && !d.doc.files[at].diff.hunks.is_empty() {
+                let new = part.mark == "" || part.mark != d.parts[at].mark
+                if new && !(d.doc.rests[at].state is .None) { rest = nf.view.DiffRest.expected(file) } else {
+                    rest = std.mem.replace(mut d.doc.rests[at], nf.view.DiffRest {})
+                    diff = std.mem.replace(mut d.doc.files[at].diff, move diff)
+                    rest.stale = new
+                    part.call = if new { 0u64 } else { d.parts[at].call }
+                }
+            } else if !diff.binary {
+                rest = nf.view.DiffRest.expected(file)
+                if known.lookup("${part.group}\0${part.path}") is .Some(at) { if d.parts[at].mark == part.mark { part.call = d.parts[at].call } }
+            }
+            diff.additions = counts.0
+            diff.deletions = counts.1
+            diffs.push(move diff)
+            labels.push("${group.label}")
+            rests.push(move rest)
+            parts.push(move part)
+        }
+    }
+    d.parts = move parts
+    if d.groups.is_empty() { labels = [] }
+    (nf.view.view_files(move diffs, labels), move rests)
 }
 
 /// Whether some file still waits for its colours.
@@ -138,27 +238,34 @@ pub fn State.colour_more(mut d: State) {
     let lines: u64 = 0
     while d.waits_for_colours() && lines < LINES_AT_A_TIME {
         let file = d.plain
-        for hunk in d.doc.files[file].diff.hunks { lines += hunk.lines.len() }
+        if !d.colours[file].done { for hunk in d.doc.files[file].diff.hunks { lines += hunk.lines.len() } }
         d.colour(file)
         d.plain += 1
     }
 }
 
 priv fn State.colour(mut d: State, file: u64) {
-    if d.colours[file] is .Some(_) { return }
+    if d.colours[file].done { return }
     let own = d.doc.files[file]
-    let found = Sides { old: nf.view.SideColours.of(own, true), new: nf.view.SideColours.of(own, false) }
-    d.colours[file] = .Some(found)
+    let (hunk, line) = (d.colours[file].hunk, d.colours[file].line)
+    let found = Sides { old: nf.view.SideColours.of(own, true, hunk, line), new: nf.view.SideColours.of(own, false, hunk, line) }
+    let count = own.diff.hunks.len()
+    if count > 0u64 {
+        d.colours[file].hunk = count - 1u64
+        d.colours[file].line = own.diff.hunks[count - 1u64].lines.len()
+    }
+    d.colours[file].sides.push(move found)
+    d.colours[file].done = true
 }
 
 /// A cell by what it shows, to find it again after the rows change.
-priv fn State.spot(d: State, cell: Option<Cell>) -> Option<(str, u64)> {
+fn State.spot(d: State, cell: Option<Cell>) -> Option<(str, u64)> {
     let .Some(own) = cell else { return .None }
     if own.row >= d.doc.rows.len() { return .None }
     .Some((d.doc.key(own.row), own.col))
 }
 
-priv fn State.found(d: State, spot: Option<(str, u64)>) -> Option<Cell> {
+fn State.found(d: State, spot: Option<(str, u64)>) -> Option<Cell> {
     let .Some((key, col)) = spot else { return .None }
     let row = d.doc.row_of(key) ?? return .None
     if d.stops(Cell { row, col }) { .Some(Cell { row, col }) } else { .None }
@@ -171,7 +278,7 @@ pub fn State.stops(d: State, cell: Cell) -> bool {
     match row.kind {
         .Gap | .Line => cell.col == 0u64,
         .Pair => (if cell.col == 0u64 { row.left } else { row.right }) >= 0,
-        .File | .Notice => false,
+        .File | .Notice | .Rest => false,
     }
 }
 
@@ -210,6 +317,7 @@ pub fn State.picked_lines(d: State) -> Vec<nf.view.DiffLine> {
 
 /// Changes the rows and leaves the cells on the lines they were.
 priv fn State.change(mut d: State, act: Act) {
+    d.turn += 1u64
     let spots = (d.spot(d.active), d.spot(d.anchor), d.spot(d.reach))
     match act {
         .Layout(layout) => d.doc.set_layout(layout),
@@ -248,7 +356,8 @@ pub fn State.on(mut d: State, act: Act) -> Option<nf.page.scroller.Offset> {
     if !d.holds(act) { return .None }
     match act {
         .Layout(_) | .Toggle(_) | .View(_) | .Gap(_) => d.change(act),
-        .Wrap => d.wrap = !d.wrap,
+        .Wrap => { d.wrap = !d.wrap; d.turn += 1u64 }
+        .Again => for rest in mut d.doc.rests { if rest.state is .Failed { rest.state = .Waiting } },
         .Beside => d.beside = !d.beside,
         .Over => d.over = !d.over,
         .Fold(row) => d.folded[row] = !d.folded[row],
@@ -256,6 +365,7 @@ pub fn State.on(mut d: State, act: Act) -> Option<nf.page.scroller.Offset> {
             d.change(act)
             d.colour(file)
             d.opened = .Some((file, y))
+            if !(d.doc.rests[file].state is .None) { d.active = .None }
             return .Some(nf.page.scroller.Offset { x: 0.0, y })
         }
         .Go { cell, x, y, extend } => {
@@ -288,7 +398,11 @@ pub fn State.on(mut d: State, act: Act) -> Option<nf.page.scroller.Offset> {
 }
 
 /// The colours of a line on its side, none while its file waits for them.
-pub fn State.spans(d: State, file: u64, line: nf.view.DiffLine) -> Vec<nf.view.CodeSpan> {
-    let .Some(colours) = d.colours[file] else { return [] }
-    if line.kind is .Removed { colours.old.line(line.old_line) } else { colours.new.line(line.new_line) }
+pub fn State.spans(d: State, file: u64, line: nf.view.DiffLine) -> [nf.view.CodeSpan] {
+    for i in 0..d.colours[file].sides.len() {
+        if line.kind is .Removed {
+            if d.colours[file].sides[i].old.has(line.old_line) { return d.colours[file].sides[i].old.line(line.old_line) }
+        } else if d.colours[file].sides[i].new.has(line.new_line) { return d.colours[file].sides[i].new.line(line.new_line) }
+    }
+    d.bare.view_of()
 }

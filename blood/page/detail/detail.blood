@@ -272,11 +272,15 @@ priv fn accepted(mut s: nf.page.State, task: str, status: i64, body: str, mut cm
 }
 
 priv fn notified(mut s: nf.page.State, task: str, status: i64, body: str) {
-    for i in 0..s.detail.again.len() {
-        if s.detail.again[i].task != task { continue }
-        s.detail.again[i].answered = true
-        if nf.view.notice_retry_outcome(status, body) is .Failed(why) { s.detail.again[i].press.failed(why) } else { s.effects.push(.Reload) }
-    }
+    let at = s.detail.again.find_index({ own => own.task == task }) ?? return
+    if s.detail.again[at].take(nf.view.notice_retry_outcome(status, body)) { s.effects.push(.Reload) }
+}
+
+/// Takes the answer to a press; says whether it did its work.
+priv fn Again.take(mut own: Again, outcome: nf.view.WriteOutcome) -> bool {
+    own.answered = true
+    if outcome is .Failed(why) { own.press.failed(why); return false }
+    true
 }
 
 priv fn answered(mut s: nf.page.State, key: str, status: i64, body: str, mut cmds: ui.Cmds<nf.page.Msg>) {

@@ -160,6 +160,7 @@ priv fn Feed.wrote(mut f: Feed) {
 /// Takes what the page asked for since the last turn, and reads the board when it is time.
 pub fn Feed.turn(mut f: Feed, mut s: nf.page.State, now_ms: i64) -> Vec<Errand> {
     let out: Vec<Errand> = []
+    if nf.page.pieces.look(mut s) { f.stirred = true }
     for effect in s.take_effects() {
         let errand: Option<Errand> = match effect {
             .Reload => {

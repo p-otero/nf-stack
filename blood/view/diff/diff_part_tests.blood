@@ -1,0 +1,61 @@
+namespace nf.view
+
+priv fn changed_file(path: str, additions: i64, deletions: i64) -> nf.contracts.GitFileChange {
+    nf.contracts.GitFileChange { path: path.clone(), status: .Modified, from: .None, additions: .Some(additions), deletions: .Some(deletions) }
+}
+
+priv const PATCH: str = "diff --git a/a.ts b/a.ts\nindex 1..2 100644\n--- a/a.ts\n+++ b/a.ts\n@@ -1,3 +1,4 @@ top\n one\n-two\n+dos\n+tres\n four\n@@ -20,2 +21,2 @@\n-ñandú\n+año\n end\n\\ No newline at end of file\n"
+
+test "a patch cut at any byte reads the same as whole" {
+    let whole = parse_patch(PATCH)[0].clone()
+    let bytes: [u8] = PATCH
+    let first = PATCH.find("@@") ?? 0
+    for cut in first..bytes.len() {
+        if bytes[cut] >= 0x80 && bytes[cut] < 0xC0 { continue }
+        let (start, tail) = whole_lines("${PATCH[..cut]}", true)
+        let diff = parse_patch(if start.ends_with("\n") { "${start[..start.len() - 1]}" } else { start.clone() })
+        let file = view_files([listed_diff(changed_file("a.ts", 3, 2))])[0].clone()
+        if diff.len() > 0 { file.take(diff[0].clone()) }
+        let (rest, none) = whole_lines("$tail${PATCH[cut..]}", false)
+        assert none == ""
+        file.go_on(rest)
+        assert file.diff.hunks == whole.hunks
+        assert file.gaps == view_files([whole.clone()])[0].gaps && file.highest_line == 22
+    }
+}
+
+test "a file that is not here takes the room its lines will need" {
+    let listed = [changed_file("a.ts", 3, 2), changed_file("b.ts", 40, 2)]
+    let doc = DiffDocument.new(view_files([listed_diff(file) for file in listed]), .Unified, true, [DiffRest.expected(file) for file in listed])
+    assert [row.kind for row in doc.rows] == [.File, .Rest, .File, .Rest]
+    assert change_totals(doc.files) == (43i64, 4i64)
+    assert DiffMetrics {}.rest(doc.rests[1]) == 48.0 * 20.0 + 36.0
+    doc.files[0].take(parse_patch(PATCH)[0].clone())
+    doc.rests[0] = DiffRest {}
+    doc.refresh([0])
+    assert doc.file_start[1] == 11u64 && doc.rows[1].kind == .Gap
+    assert change_totals(doc.files) == (43i64, 4i64)
+    let away = DiffRest.of_file(doc.files[0].diff)
+    assert (away.lines, away.gaps) == (8i64, 2i64)
+}
+
+test "a file that changes its kind is one file with both patches" {
+    let found = sections_of("diff --git a/x b/x\ndeleted file mode 100644\n--- a/x\n+++ /dev/null\n@@ -1 +0,0 @@\n-text\ndiff --git a/x b/x\nnew file mode 120000\n--- /dev/null\n+++ b/x\n@@ -0,0 +1 @@\n+target\n")
+    let .Some(file) = found.lookup("x") else { assert false; return }
+    assert file.status == .Modified && file.hunks.len() == 2u64 && file.path() == "x"
+}
+
+test "patches are asked for where the list came from" {
+    let base = patch_address("/api/git/compare?project=DM&repo=a%2Fb&base=main&head=x", "from=1&to=2")
+    assert base == "/api/git/patch?project=DM&repo=a%2Fb&from=1&to=2"
+    assert patch_request(base, ["a b.ts", "c&d.ts"], ["old.ts"], 0) == "$base&was=old.ts&path=a%20b.ts&path=c%26d.ts"
+    assert patch_request("/api/git/patch?group=staged", ["a"], [], 9) == "/api/git/patch?group=staged&path=a&at=9"
+}
+
+test "the parts of a worktree name the files that did not come" {
+    let set = nf.contracts.GitChangeSet { files: [changed_file("a.ts", 1, 1)], patch: "", truncated: true }
+    let none = nf.contracts.GitChangeSet { files: [], patch: "", truncated: false }
+    let tree = nf.contracts.GitWorktree { repo: "r", path: "/r", branch: .None, head: .None, staged: none.clone(), unstaged: set, untracked: none, untrackedTruncated: false }
+    let parts = worktree_parts(tree, "/api/git/worktree?task=DM-001")
+    assert parts.len() == 1u64 && parts[0].ask == "/api/git/patch?task=DM-001&group=unstaged" && parts[0].files.len() == 1u64
+}

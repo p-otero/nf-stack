@@ -154,8 +154,7 @@ priv fn fill(mut s: nf.page.State, own: Place, checkout: nf.view.GitCheckout, pr
         if s.git.opened == state { return }
         let at = s.git.reads.commit(own.commit) ?? return
         let .Some(.Commit(detail)) = s.git.reads.reads[at].answer else { return }
-        let source = nf.page.git_panes.commit_source(detail)
-        source.cuts = []
+        let source = nf.page.git_panes.commit_source(detail, own.commit)
         s.git.tree.show(detail)
         s.pieces.show_diff(FULL, move source)
         s.git.opened = move state
@@ -166,13 +165,13 @@ priv fn fill(mut s: nf.page.State, own: Place, checkout: nf.view.GitCheckout, pr
         .Changes => {
             let at = s.git.reads.changes(own.changes) ?? return
             let .Some(.Changes(tree)) = s.git.reads.reads[at].answer else { return }
-            let source = nf.page.git_panes.worktree_source(tree)
+            let source = nf.page.git_panes.worktree_source(tree, own.changes)
             s.pieces.show_diff(PANE, move source)
         }
         .Commit(_) => {
             let at = s.git.reads.commit(own.commit) ?? return
             let .Some(.Commit(detail)) = s.git.reads.reads[at].answer else { return }
-            let source = nf.page.git_panes.commit_source(detail)
+            let source = nf.page.git_panes.commit_source(detail, own.commit)
             s.pieces.show_diff(PANE, move source)
         }
         _ => return,

@@ -301,8 +301,13 @@ priv fn read_extended(line: str, mut file: FileDiff) {
 /// Reads the lines of a hunk. Its counts say where it ends, and not the marks: a removed line can
 /// start with `--`.
 priv fn read_hunk(patch: str, lines: LineSpans, start: u64, move hunk: DiffHunk, mut file: FileDiff) -> u64 {
-    let (old_line, new_line) = (hunk.old_start, hunk.new_start)
-    let (old_left, new_left) = (hunk.old_lines, hunk.new_lines)
+    let (olds, news) = (0i64, 0i64)
+    for line in hunk.lines {
+        if !(line.kind == .Added) { olds += 1 }
+        if !(line.kind == .Removed) { news += 1 }
+    }
+    let (old_line, new_line) = (hunk.old_start + olds, hunk.new_start + news)
+    let (old_left, new_left) = (hunk.old_lines - olds, hunk.new_lines - news)
     let index = start
     while index < lines.from.len() {
         let (from, to) = (lines.from[index], lines.to[index])

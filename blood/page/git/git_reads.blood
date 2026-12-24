@@ -2,6 +2,11 @@
 /// to ask for: what it never had, or what has got old since it was last needed.
 namespace nf.page.git_reads
 
+/// The bytes from which an answer is not kept for later.
+priv const HEAVY: u64 = 65_536
+/// What a file of a list takes, more or less.
+priv const FILE_WEIGHT: u64 = 256
+
 @derive(Eq)
 pub enum Answer {
     Repositories(Vec<nf.contracts.GitRepo>)
@@ -91,6 +96,21 @@ priv fn State.forget(mut r: State, now: i64) {
     }
 }
 
+/// Drops the answers that take a lot of memory: a small one stays, for whoever comes back soon.
+pub fn State.lighten(mut r: State) { r.reads.retain({ own => own.clock.reading || own.weight() < HEAVY }) }
+
+priv fn Read.weight(own: Read) -> u64 {
+    let .Some(answer) = own.answer else { return 0u64 }
+    match answer {
+        .Compare(told) => weight_of(told.files.len(), told.patch),
+        .Commit(told) => weight_of(told.files.len() + told.tree.len(), told.patch),
+        .Changes(told) => weight_of(told.staged.files.len(), told.staged.patch) + weight_of(told.unstaged.files.len(), told.unstaged.patch) + weight_of(told.untracked.files.len(), told.untracked.patch),
+        _ => 0u64,
+    }
+}
+
+priv fn weight_of(files: u64, patch: str) -> u64 { files * FILE_WEIGHT + patch.len }
+
 /// Reads everything in view again; the rest is read when it is next needed.
 pub fn State.refresh(mut r: State, now: i64) -> Vec<str> {
     let out: Vec<str> = []
@@ -121,8 +141,16 @@ priv fn Read.start(mut own: Read, now: i64) -> str {
     if own.answer is .None { own.error = .None }
     own.log.start_refresh()
     own.clock.started(now)
-    own.sent = "${own.href}"
-    "${own.href}"
+    own.sent = first_address(own.href)
+    "${own.sent}"
+}
+
+/// The address of a read. Those with patches ask for the first ones: `diff.State` asks for the rest.
+priv fn first_address(href: str) -> str {
+    match route(href) {
+        "commit" | "compare" | "worktree" => "$href&patches=first",
+        _ => "$href",
+    }
 }
 
 priv fn Read.next_page(own: Read) -> Option<str> {

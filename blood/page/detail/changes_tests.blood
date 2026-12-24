@@ -150,7 +150,7 @@ test "the section starts closed, opens on everything and goes to each part" {
     assert b.asked.is_empty()
     assert b.reads("Uncommitted changes")
     assert b.click(change_at(TOP))
-    assert b.asked == ["/api/git/commit?project=TDW&repo=web&sha=$TOP"]
+    assert b.asked == ["/api/git/commit?project=TDW&repo=web&sha=$TOP&patches=first"]
     assert b.flags(change_at(TOP)) & ui.SELECTED != 0u8
     assert b.reads("Commit c1aaaaa")
     assert b.click(change_at(nf.view.ALL_CHANGES))
@@ -203,6 +203,25 @@ test "it reads again while the detail is open and stops when it closes" {
     assert b.s.git.task.task == ""
 }
 
+priv fn Slip.weight(b: Slip) -> u64 {
+    let out: u64 = 0u64
+    for i in 0..b.s.pieces.diffs.len() { out += b.s.pieces.diffs[i].1.doc.rows.len() }
+    out
+}
+
+test "closing the detail lets the diff go, and coming back shows it again" {
+    let b = Slip.whole()
+    assert b.click(fold_at())
+    assert b.weight() > 0u64
+    nf.page.changes.hide(mut b.s)
+    assert b.weight() == 0u64
+    begin(mut b.s)
+    b.look()
+    b.serve()
+    assert b.click(fold_at())
+    assert b.reads("Show changes in src/a.ts")
+}
+
 test "nobody asks while the page is out of view, and what it shows is read again when it comes back" {
     let b = Slip.whole()
     b.send(.Seen(false))
@@ -234,7 +253,7 @@ test "each part of the changes fails by itself" {
     let retry = own_at().child("task-changes").child("body").child("parts").child("failed").child("retry").child("hit")
     b.broken = ["/worktree?", "/commit?"]
     assert b.click(retry)
-    assert b.asked == ["/api/git/compare?project=TDW&repo=web&base=main&head=$TOP"]
+    assert b.asked == ["/api/git/compare?project=TDW&repo=web&base=main&head=$TOP&patches=first"]
     assert b.reads("Show changes in src/a.ts")
     assert b.click(change_at(TOP))
     assert b.reads("Couldn't read the commit: git is locked")

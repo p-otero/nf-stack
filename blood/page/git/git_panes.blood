@@ -6,30 +6,29 @@ priv const REGULAR: u8 = nf.page.metrics.REGULAR
 priv const MEDIUM: u8 = nf.page.metrics.MEDIUM
 priv const ICON: f32 = 16.0
 
-priv fn cut_of(what: str, files: Vec<nf.contracts.GitFileChange>, patch: str, truncated: bool) -> Vec<(str, str)> {
-    match nf.view.Truncation.of(files, patch, truncated) { .Some(cut) => [cut.text(what)], .None => [] }
+/// A diff between two commits. `href` is where its files were read, and `from` is none for a first commit.
+priv fn commits_source(
+    key: str, label: str, patch: str, truncated: bool, files: Vec<nf.contracts.GitFileChange>, href: str, from: Option<str>, to: str,
+) -> nf.page.diff.Source {
+    if !truncated { return nf.page.diff.Source.of(key, label, patch) }
+    let start = if from is .Some(own) { "from=${nf.domain.encode_uri_component(own)}&" } else { "" }
+    let ask = nf.view.patch_address(href, "${start}to=${nf.domain.encode_uri_component(to)}")
+    nf.page.diff.Source { key: "$key", label: "$label", groups: [nf.view.DiffGroup { label: "", patch: "$patch", ask, files: files.clone() }] }
 }
 
-pub fn commit_source(own: nf.contracts.GitCommitDetail) -> nf.page.diff.Source {
+pub fn commit_source(own: nf.contracts.GitCommitDetail, href: str) -> nf.page.diff.Source {
     let hash = nf.view.short_hash(own.commit.sha)
-    let out = nf.page.diff.Source.of(own.commit.sha, "Changes in $hash", own.patch)
-    out.cuts = cut_of("Commit $hash", own.files, own.patch, own.truncated)
-    move out
+    commits_source(own.commit.sha, "Changes in $hash", own.patch, own.truncated, own.files, href, own.parent, own.commit.sha)
 }
 
 /// Everything a branch changes against its base.
-pub fn compare_source(own: nf.contracts.GitCompare, key: str, label: str, what: str) -> nf.page.diff.Source {
-    let out = nf.page.diff.Source.of(key, label, own.patch)
-    out.cuts = cut_of(what, own.files, own.patch, own.truncated)
-    move out
+pub fn compare_source(own: nf.contracts.GitCompare, key: str, label: str, href: str) -> nf.page.diff.Source {
+    let head = if own.commits.is_empty() { "${own.head}" } else { "${own.commits[0].sha}" }
+    commits_source(key, label, own.patch, own.truncated, own.files, href, .Some("${own.mergeBase ?? own.base}"), head)
 }
 
-pub fn worktree_source(own: nf.contracts.GitWorktree) -> nf.page.diff.Source {
-    let cuts: Vec<(str, str)> = []
-    for (what, set) in [("The staged diff", own.staged.clone()), ("The unstaged diff", own.unstaged.clone()), ("The untracked diff", own.untracked.clone())] {
-        for cut in cut_of(what, set.files, set.patch, set.truncated) { cuts.push(cut.clone()) }
-    }
-    nf.page.diff.Source { key: "worktree ${own.path}", label: "Uncommitted changes", groups: nf.view.worktree_groups(own), named: true, cuts: move cuts }
+pub fn worktree_source(own: nf.contracts.GitWorktree, href: str) -> nf.page.diff.Source {
+    nf.page.diff.Source { key: "worktree ${own.path}", label: "Uncommitted changes", groups: nf.view.worktree_parts(own, href), named: true }
 }
 
 pub fn head_style(t: nf.page.theme.Theme, h: f32) -> ui.Style {
@@ -62,7 +61,7 @@ pub fn changes(mut v: ui.View<nf.page.Msg>, s: nf.page.State, own: nf.contracts.
             nf.page.git_marks.sentence(mut v, "counts", counts, room, t, t.card)
         }
         let rest = h - tall - sp.items
-        if own.staged.patch == "" && own.unstaged.patch == "" && own.untracked.patch == "" {
+        if nf.view.worktree_groups(own).is_empty() {
             note(mut v, "none", nf.view.NO_PATCH, t, w, rest)
         } else {
             nf.page.diff.draw(mut v, s, diff, t, w, rest, narrow, .Own)

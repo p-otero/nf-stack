@@ -58,6 +58,8 @@ pub fn show(mut s: nf.page.State, task: str, live: bool, mut cmds: ui.Cmds<nf.pa
 pub fn hide(mut s: nf.page.State) {
     let turn = s.git.task.turn + 1u64
     s.git.task = State { reads: std.mem.replace(mut s.git.task.reads, reads()), turn }
+    s.git.task.reads.lighten()
+    s.pieces.empty_diff(PANE)
 }
 
 priv fn arm(turn: u64, mut cmds: ui.Cmds<nf.page.Msg>) {
@@ -141,13 +143,13 @@ priv fn fill(mut s: nf.page.State) {
     let .Some(own) = g.changes else { return }
     let task = "${g.task}"
     match own.pane(g.asked) {
-        .Diff { label, what } => {
+        .Diff { label, .. } => {
             let href = g.compare_href()
             let state = g.stamp(href)
             if g.shown == state { return }
             let at = g.reads.compare(href) ?? return
             let .Some(.Compare(told)) = g.reads.reads[at].answer else { return }
-            let source = nf.page.git_panes.compare_source(told, "task $task", label, what)
+            let source = nf.page.git_panes.compare_source(told, "task $task", label, href)
             s.pieces.show_diff(PANE, move source)
             s.git.task.shown = move state
         }
@@ -157,7 +159,7 @@ priv fn fill(mut s: nf.page.State) {
             if g.shown == state { return }
             let at = g.reads.changes(href) ?? return
             let .Some(.Changes(told)) = g.reads.reads[at].answer else { return }
-            let source = nf.page.git_panes.worktree_source(told)
+            let source = nf.page.git_panes.worktree_source(told, href)
             s.pieces.show_diff(PANE, move source)
             s.git.task.shown = move state
         }
@@ -167,7 +169,7 @@ priv fn fill(mut s: nf.page.State) {
             if g.shown == state { return }
             let at = g.reads.commit(href) ?? return
             let .Some(.Commit(told)) = g.reads.reads[at].answer else { return }
-            let source = nf.page.git_panes.commit_source(told)
+            let source = nf.page.git_panes.commit_source(told, href)
             s.pieces.show_diff(PANE, move source)
             s.git.task.shown = move state
         }

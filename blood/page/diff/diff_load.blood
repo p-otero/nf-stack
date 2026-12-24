@@ -1,0 +1,285 @@
+/// The patches of a diff that did not come with its list of files: they are asked for as the person gets near them,
+/// some at a time, and those left far behind are let go.
+namespace nf.page.diff
+
+/// Requests on their way at once: what is in view waits for two answers at most.
+priv const MOST_CALLS: u64 = 2
+/// The files and the lines that one request aims at.
+priv const CALL_FILES: u64 = 40
+priv const CALL_LINES: i64 = 6_000
+/// The rows from which files far from the view are let go, and how many stay.
+priv const MOST_ROWS: u64 = 60_000
+priv const KEPT_ROWS: u64 = 40_000
+/// How far from the view a file is asked for, and how far it has to be to let it go, in heights of the view.
+priv const AHEAD: f32 = 2.0
+priv const BEHIND: f32 = 1.0
+priv const FAR: f32 = 6.0
+
+/// How a file is asked for.
+priv struct Part {
+    /// Empty for a file that came with the list.
+    ask: str = ""
+    group: str = ""
+    path: str = ""
+    /// Its path before, when it has another name now.
+    was: str = ""
+    mark: str = ""
+    /// Its patch can only come by itself.
+    alone: bool = false
+    /// The request it is in, or 0.
+    call: u64 = 0u64
+}
+
+fn Part.of(group: nf.view.DiffGroup, file: nf.contracts.GitFileChange) -> Part {
+    let moved = file.status is .Renamed | .Copied
+    Part {
+        ask: "${group.ask}", group: "${group.label}", path: "${file.path}", mark: "${file.mark ?? ""}"
+        was: if moved { "${file.from ?? ""}" } else { "" }, alone: file.status is .TypeChanged
+    }
+}
+
+priv struct Call {
+    call: u64
+    parts: Vec<Part>
+    at: i64
+}
+
+/// The box a diff was drawn in, as the bits of its two sides: drawing changes nothing else.
+fn State.drawn(d: State, w: f32, h: f32) { d.seen.store((w.to_bits().to_u64() << 32u64) | h.to_bits().to_u64(), .Relaxed) }
+
+/// The box since the last time somebody looked.
+pub fn State.take_box(d: State) -> Option<(f32, f32)> {
+    let bits = d.seen.load(.Relaxed)
+    if bits == 0u64 { return .None }
+    d.seen.store(0u64, .Relaxed)
+    .Some((f32.from_bits((bits >> 32u64).to_u32()), f32.from_bits((bits & 0xFFFF_FFFFu64).to_u32())))
+}
+
+/// Keeps the place of every row for the frames to come.
+priv fn State.place(mut d: State, t: nf.page.theme.Theme) {
+    if d.box.0 <= 0.0 || d.made.fits(d, t, d.box.0) { return }
+    let own = d.plan(t, d.box.0)
+    d.made = move own
+}
+
+/// Takes note of the box, and says where the view is once what is far from it is let go, and whether something was.
+pub fn State.look(mut d: State, box: (f32, f32), y: f32, t: nf.page.theme.Theme) -> (f32, bool) {
+    d.box = box
+    d.place(t)
+    let turn = d.turn
+    let to = d.let_go(y, t)
+    (to, d.turn != turn)
+}
+
+/// Where the view is, to find it again after the rows above it change.
+@derive(Copy)
+priv struct Spot {
+    file: u64
+    into: f32
+    /// How much of the file is here, and how high it is with the rest.
+    solid: f32
+    tall: f32
+}
+
+priv fn State.file_box(d: State, file: u64) -> (f32, f32, f32) {
+    let start = d.doc.file_start[file]
+    let end = if file + 1u64 < d.doc.files.len() { d.doc.file_start[file + 1u64] } else { d.doc.rows.len() }
+    let last = if end > start && d.doc.rows[end - 1u64].kind is .Rest { end - 1u64 } else { end }
+    (d.made.rows.tops[start], d.made.rows.tops[last], d.made.rows.tops[end])
+}
+
+priv fn State.view_spot(d: State, y: f32) -> Option<Spot> {
+    if d.made.turn != d.turn || d.doc.rows.is_empty() { return .None }
+    let file = d.doc.rows[d.made.rows.at(y)].file
+    let (top, solid, end) = d.file_box(file)
+    .Some(Spot { file, into: y - top, solid: solid - top, tall: end - top })
+}
+
+/// The offset that leaves the view where it was.
+priv fn State.back_to(d: State, spot: Spot) -> f32 {
+    let (top, _, end) = d.file_box(spot.file)
+    if spot.into <= spot.solid || spot.tall <= spot.solid { return top + spot.into }
+    top + spot.solid + (spot.into - spot.solid) * (end - top - spot.solid).max(0.0) / (spot.tall - spot.solid)
+}
+
+/// The offset that shows the end.
+priv fn State.last_y(d: State) -> f32 { (d.made.rows.height() - d.box.1).max(0.0) }
+
+/// Changes some files and says where the view is after that. `files` are those whose lines are others now.
+priv fn State.changed(mut d: State, files: Vec<u64>, y: f32, t: nf.page.theme.Theme) -> f32 {
+    let spot = d.view_spot(y)
+    let at_end = spot is .Some(_) && y > 0.0 && y >= d.last_y() - 1.0
+    let went: Option<u64> = .None
+    if d.opened is .Some((file, at)) { if at == y { went = .Some(file) } }
+    let spots = (d.spot(d.active), d.spot(d.anchor), d.spot(d.reach))
+    d.doc.refresh(files)
+    d.turn += 1u64
+    d.active = d.found(spots.0)
+    d.anchor = d.found(spots.1)
+    d.reach = d.found(spots.2)
+    d.place(t)
+    if went is .Some(file) {
+        let to = d.file_box(file).0.min(d.last_y())
+        d.opened = .Some((file, to))
+        return to
+    }
+    if at_end { return d.last_y() }
+    if spot is .Some(own) { d.back_to(own) } else { y }
+}
+
+/// The files between two heights.
+priv fn State.files_in(d: State, from: f32, to: f32) -> (u64, u64) {
+    if d.doc.rows.is_empty() { return (0u64, 0u64) }
+    (d.doc.rows[d.made.rows.at(from.max(0.0))].file, d.doc.rows[d.made.rows.at(to)].file + 1u64)
+}
+
+/// Whether what is missing of a file is between two heights.
+priv fn State.misses(d: State, file: u64, from: f32, to: f32) -> bool {
+    let own = d.parts[file]
+    let rest = d.doc.rests[file]
+    if own.ask == "" || own.call != 0u64 || d.doc.is_closed(file) { return false }
+    if rest.stale { return true }
+    if !(rest.state is .Waiting) { return false }
+    let (_, solid, end) = d.file_box(file)
+    end > from && solid < to
+}
+
+/// What to ask for now, and by which number: first what is in view, then what comes after it and what is before.
+pub fn State.next_call(mut d: State, y: f32) -> Option<(u64, str)> {
+    if d.calls.len() >= MOST_CALLS { return .None }
+    let h = d.box.1
+    let picked: Vec<u64> = []
+    let lines: i64 = 0
+    for (from, to) in [(y, y + h), (y + h, y + h + AHEAD * h), (y - BEHIND * h, y)] {
+        let (first, end) = d.files_in(from, to)
+        for file in first..end {
+            if picked.contains(file) || !d.misses(file, from, to) { continue }
+            let own = d.parts[file]
+            let size = std.num.min<i64>(d.doc.rests[file].lines, d.doc.files[file].diff.additions + d.doc.files[file].diff.deletions)
+            let single = own.alone || d.doc.rests[file].next > 0
+            if !picked.is_empty() {
+                let lead = d.parts[picked[0]]
+                if single || lead.ask != own.ask || (lead.was == "") != (own.was == "") || lines + size > CALL_LINES { continue }
+            }
+            picked.push(file)
+            lines += size
+            if single || picked.len() >= CALL_FILES { return .Some(d.call(picked)) }
+        }
+    }
+    if picked.is_empty() { .None } else { .Some(d.call(picked)) }
+}
+
+priv fn State.call(mut d: State, files: Vec<u64>) -> (u64, str) {
+    d.asked += 1u64
+    let at = if d.doc.rests[files[0]].stale { 0 } else { d.doc.rests[files[0]].next }
+    let (paths, was): (Vec<str>, Vec<str>) = ([], [])
+    let parts: Vec<Part> = []
+    for file in files {
+        d.parts[file].call = d.asked
+        let own = d.parts[file]
+        paths.push("${own.path}")
+        if own.was != "" { was.push("${own.was}") }
+        parts.push(Part { group: "${own.group}", path: "${own.path}", mark: "${own.mark}" })
+    }
+    d.calls.push(Call { call: d.asked, parts: move parts, at })
+    (d.asked, nf.view.patch_request(d.parts[files[0]].ask, paths, was, at))
+}
+
+/// Lets the files farthest from the view go when there are too many rows.
+priv fn State.let_go(mut d: State, y: f32, t: nf.page.theme.Theme) -> f32 {
+    if d.doc.rows.len() <= MOST_ROWS { return y }
+    let reach = FAR * d.box.1
+    let (first, end) = d.files_in(y - reach, y + d.box.1 + reach)
+    let far: Vec<(u64, u64)> = []
+    for file in 0u64..d.doc.files.len() {
+        if d.parts[file].ask == "" || file >= first && file < end || d.doc.files[file].diff.hunks.is_empty() { continue }
+        far.push((if file < first { first - file } else { file - end + 1u64 }, file))
+    }
+    far.sort_by({ a, b => b.0.cmp(a.0) })
+    let left = d.doc.rows.len()
+    let gone: Vec<u64> = []
+    for (_, file) in far {
+        if left <= KEPT_ROWS { break }
+        let rest = nf.view.DiffRest.of_file(d.doc.files[file].diff)
+        left -= std.num.min(rest.lines.to_u64(), left)
+        d.doc.rests[file] = rest
+        d.doc.files[file].drop_lines()
+        d.colours[file] = Colours {}
+        gone.push(file)
+    }
+    if gone.is_empty() { y } else { d.changed(gone, y, t) }
+}
+
+/// The file that a request named, unless it is another one by now.
+priv fn State.part_at(d: State, own: Part) -> Option<u64> {
+    for i in 0..d.parts.len() { if d.parts[i].path == own.path && d.parts[i].group == own.group { return if d.parts[i].mark == own.mark { .Some(i) } else { .None } } }
+    .None
+}
+
+/// Takes what the server says to a request, and gives the offset that leaves the view where it was.
+pub fn State.take(mut d: State, name: str, status: i64, body: str, y: f32, t: nf.page.theme.Theme) -> f32 {
+    let at = d.calls.find_index({ own => "${own.call}" == name }) ?? return y
+    let own = d.calls.swap_remove(at) ?? return y
+    for part in mut d.parts { if part.call == own.call { part.call = 0u64 } }
+    let told: Option<nf.contracts.GitPatchPart> = if status >= 200 && status < 300 { (try std.json.decode<nf.contracts.GitPatchPart>(body)).ok() } else { .None }
+    let files: Vec<u64> = []
+    let .Some(part) = told else {
+        for name in own.parts {
+            let file = d.part_at(name) ?? continue
+            if d.doc.rests[file].stale {
+                d.doc.rests[file] = nf.view.DiffRest.of_file(d.doc.files[file].diff)
+                d.doc.files[file].drop_lines()
+                d.paint_from(file, true)
+            }
+            d.doc.rests[file].state = .Failed
+            files.push(file)
+        }
+        return d.changed(files, y, t)
+    }
+    if own.at > 0 {
+        let file = d.part_at(own.parts[0]) ?? return y
+        if d.doc.rests[file].next != own.at { return y }
+        let (text, tail) = nf.view.whole_lines("${d.doc.rests[file].tail}${part.patch}", part.next is .Some(_))
+        if text != "" { d.doc.files[file].go_on(text) }
+        d.doc.rests[file] = d.rest_of(file, part.next, tail)
+        d.paint_from(file, false)
+        return d.changed([file], y, t)
+    }
+    let (text, tail) = nf.view.whole_lines(part.patch, part.next is .Some(_))
+    let came = nf.view.sections_of(if part.next is .Some(_) && text.ends_with("\n") { "${text[..text.len() - 1u64]}" } else { text })
+    for name in own.parts {
+        let file = d.part_at(name) ?? continue
+        if came.remove(name.path) is .Some(diff) {
+            d.doc.files[file].take(diff.clone())
+            d.doc.rests[file] = d.rest_of(file, part.next, tail)
+        } else if part.more { continue } else {
+            d.doc.files[file].drop_lines()
+            d.doc.rests[file] = nf.view.DiffRest {}
+        }
+        d.paint_from(file, true)
+        files.push(file)
+    }
+    d.changed(files, y, t)
+}
+
+/// What is still to come of a file whose patch goes on at `next`.
+priv fn State.rest_of(d: State, file: u64, next: Option<i64>, tail: str) -> nf.view.DiffRest {
+    let .Some(from) = next else { return nf.view.DiffRest {} }
+    let own = d.doc.files[file].diff
+    let left = own.additions + own.deletions
+    for hunk in own.hunks { for line in hunk.lines { if !(line.kind is .Context) { left -= 1 } } }
+    nf.view.DiffRest { state: .Waiting, lines: std.num.max<i64>(left, 1), next: from, tail: "$tail" }
+}
+
+/// Has the lines of a file that are new take their colours, or all of them.
+priv fn State.paint_from(mut d: State, file: u64, whole: bool) {
+    if whole { d.colours[file] = Colours {} } else { d.colours[file].done = false }
+    d.plain = std.num.min(d.plain, file)
+}
+
+/// The words that stand for the lines still to come.
+fn State.rest_text(d: State, file: u64) -> str {
+    let own = d.doc.rests[file]
+    let path = d.doc.files[file].path
+    if own.state is .Failed { "Couldn't load $path" } else if own.next > 0 { "Loading more of $path" } else { "Loading $path" }
+}
