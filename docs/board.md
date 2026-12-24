@@ -160,6 +160,13 @@ signed in to the same account, with MagicDNS on (the tailnet default).
    while it does.
 3. Open that address on the phone, with Tailscale connected. Approve and Reject work there as on the
    computer.
+4. To keep it as an app, on an iPhone choose **Share** → **Add to Home Screen** in Safari. It opens
+   from its icon without Safari's bars.
+
+When the computer does not answer (it sleeps, Tailscale is off, the board is stopped), the page keeps
+the last board it read and says how old it is. It asks again ever less often, up to once a minute,
+and at once when you come back to it. Without the computer the page cannot be opened from scratch:
+over plain HTTP a phone keeps no copy of it.
 
 How it works:
 
@@ -169,7 +176,8 @@ How it works:
   `tailscale funnel`, and refuses to turn on when the port is already published with Funnel.
 - It is plain HTTP inside the tailnet. WireGuard already encrypts the traffic, and an HTTPS
   certificate would write the machine's name in the public certificate logs. The page works without
-  a secure context; only its copy buttons do nothing there.
+  a secure context, its copy buttons included. What browsers keep for HTTPS is missing: notifications
+  and opening the page while the computer is off.
 - Tailscale tells the server who is asking: `tailscale serve` adds the `Tailscale-User-Login` header
   and removes any copy a client sent. The board answers its tailnet address, reads included, only
   when that login is the one that owns this machine. Anyone else on the tailnet, a user you shared
@@ -262,7 +270,8 @@ it never expires and has no try limit: one not delivered is retried with the not
 arrives. It stops only when T3 says the thread is gone or refuses the message; an error `t3` prints
 that NF does not recognise is retried. **Notify again** sends it at once. Every send, automatic or
 not, first checks whether an earlier try landed, so a send that timed out but arrived is not sent
-twice. A message to a thread that is gone stays listed but leaves the count.
+twice. The window and the server share the store, so only one of them sends each message. A message to
+a thread that is gone stays listed but leaves the count.
 
 A question is answered and delivered only on the machine it was asked on: the board refuses an answer
 to another machine's question, and neither the drain nor **Notify again** sends another machine's
@@ -275,7 +284,8 @@ History searches the closed ones.
 While it runs, `nf serve` does the same work as `nf sync --source all` every ten minutes
 ([`sync.intervalMinutes`](configuration.md#machine-config), `0` stops the timer), and again after an
 attempt finishes, which it notices by watching the newest recorded attempt end. It never runs two
-passes at once: a refresh that arrives during one joins it. A machine with neither a T3 database nor a
+passes at once: a refresh that arrives during one joins it. The window of `nf app` and the server take
+turns, so having both open does not repeat the work. A machine with neither a T3 database nor a
 Pi sessions directory skips quietly instead of failing.
 
 The Telemetry tab's Refresh runs a pass, shows it in progress and puts a failed pass's message inline.
@@ -329,6 +339,8 @@ The routes exist for the page alone and are not a public API.
 | `POST /api/messages/<id>/retry` | Send a message of answers again |
 | `GET /api/questions?project=&state=closed\|waiting&search=&before=` | The Inbox history, newest first, 50 at a time |
 | `POST /api/sync` | Refresh the telemetry and retry undelivered messages |
+| `GET /api/phone` | Private access as this machine sees it: `{ state, url, port, trouble }`; `state` is `off`, `on`, `retrying` or `stopped`, and `trouble` is `null` or `{ code, message }` |
+| `POST /api/phone/on`, `POST /api/phone/off` | Turn private access on, starting the background board, or off, leaving the board running. They answer the new state |
 
 ### Writes
 
@@ -339,6 +351,9 @@ is on),
 the body must be JSON of at most 16 KiB, and no CORS header is ever sent. Approve and Reject answer the
 gate's own message with 409 when it refuses, and 409 with `"code": "task_changed"` when the task is no
 longer what the page showed.
+
+The `/api/phone` routes answer only on this machine: through the tailnet they get 403 with
+`"code": "only_here"`, so a phone cannot turn its own access on or off.
 
 ### Reads
 
@@ -366,8 +381,9 @@ facts stale still answers from them, and one background refresh warms their repl
 first request after a start waits for them. A merge outside NF shows up that much later, or after a
 restart.
 
-Every answer carries an `ETag` over the data, not over its render time, so an unchanged board can
-revalidate with `304` and a running sync does not invalidate the page.
+Every answer carries an `ETag` over the data, not over its render time. The page sends it back every
+five seconds, so an unchanged board costs a `304` without a body, and a running sync does not
+invalidate the page.
 
 Attachments are not inlined over HTTP: their `src`, `srcDark` and `href` point at `/artifacts/<id>`,
 which checks that the file is inside `$NF_HOME/artifacts` and answers 404 for anything else. The git

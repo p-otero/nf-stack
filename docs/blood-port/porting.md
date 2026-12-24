@@ -245,6 +245,28 @@ fuentes, las skills, los precios por modelo y los avisos, cada uno con gzip. `nf
 - `libvcruntime` va primero en `libs`: así el `.exe` no necesita instalar Visual C++.
 - Una prueba con el `.exe` empaquetado lleva también un `LOCALAPPDATA` temporal.
 
+## La página en el navegador y en el móvil
+
+- `build.mjs` junta el código del navegador en `host.js`. `early.js` va aparte y antes: pide el tablero mientras baja
+  el WebAssembly. `nf board --out` quita ese bloque, porque un fichero suelto no pide nada.
+- `nf.words.feed` decide cuándo preguntar: cada 5 s si contestan; si no, a los 2, 5, 10, 20, 40 y 60 s, y al momento
+  cuando la página vuelve a verse. Nunca con la página oculta.
+- La página del móvil no es un contexto seguro: ni `navigator.clipboard`, ni service worker, ni WebGPU. Copiar usa
+  `execCommand` y el dibujo, Canvas 2D.
+- Los iconos salen de `node blood/web/icons.mjs`. En iOS mandan las etiquetas `meta` y `apple-touch-icon`; el
+  manifiesto lo bloquea la política de contenido mientras no lleve `manifest-src 'self'`.
+- `nf.page.phone` tiene los estados y mensajes para encender y apagar la entrada del móvil, y `code` dibuja su QR. Cada
+  `Look` ejecuta Tailscale: se pide al abrir la pantalla, no en cada sondeo.
+
+Sus comprobaciones, además de `page.mjs`:
+
+| Orden | Qué comprueba |
+| --- | --- |
+| `node blood/web/check/live.mjs CARPETA` | La página contra un servidor inventado: sondeo, cortes, copiar, enlaces |
+| `node blood/web/check/real.mjs x NF_EXE CARPETA` | La página contra `nf serve`. Crear los datos necesita `node_modules` |
+| `node --no-warnings blood/web/check/phone.mjs NF_EXE` | Encender y apagar con el programa real y un Tailscale falso |
+| `node blood/view/dev/qr.mjs` | Los QR, leídos por un lector ajeno |
+
 ## La barra de la ventana
 
 `pkg/ui` crea siempre el marco normal de Windows. `blood/desktop/frame.blood` se engancha a la ventana, le quita la

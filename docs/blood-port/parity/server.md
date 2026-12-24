@@ -360,7 +360,7 @@ Sin marcar quedan los puntos que no aplican a un programa nativo y los que cambi
 - [x] Solo sondeo: no hay SSE ni WebSocket — `B/src/components/nf/board-page.tsx:44` → `web/page/server.js` · web/check/live.mjs «reads the board every five seconds…»; las rutas, WIRE
 - [x] `/api/board` cada 5.000 ms, no con la pestaña en segundo plano — `B/src/components/nf/board-page.tsx:44-45` → `view/reads` · BT view/reads «when each read is asked again», web/check/live.mjs «reads the board every five seconds, and not while hidden»
 - [x] Git de la tarea abierta cada 15.000 ms — `B/src/components/nf/task-git-state.ts:16`, `:83-119` → `view/reads` · BT view/reads «when each read is asked again», BT page/changes «it reads again while the detail is open…»
-- [x] La página manda `Accept: application/json`, no `If-None-Match`; con `no-store` el navegador tampoco revalida, así que el 304 solo sirve a clientes propios — `B/src/board-data.ts:163-164`, `S/serve.ts:188` → `web/page/server.js` · web/check/live.mjs (cabeceras de la primera lectura)
+- [x] La página manda `Accept: application/json`, no `If-None-Match`; con `no-store` el navegador tampoco revalida, así que el 304 solo sirve a clientes propios. **Cambiado a propósito**: la de Blood manda el `ETag` y un tablero igual cuesta un 304 — `B/src/board-data.ts:163-164`, `S/serve.ts:188` → `web/page/server.js` · web/check/live.mjs (cabeceras de la primera lectura)
 - [x] Un sondeo fallido se muestra al momento, sin reintento interno — `B/src/main.tsx:20-21` → `view/reads` · BT page/page «a board that cannot be read says so…»
 
 ---

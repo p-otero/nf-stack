@@ -232,7 +232,7 @@ test "a board stays in view while its server is away, with its age, and Retry do
         let d = Desk.open(width, 844.0)
         d.send(.Clock(1_000_000))
         assert !d.words().contains("does not answer")
-        d.send(.Away(.Some(990_000)))
+        d.send(.Away(.Some(1_000_000)))
         assert d.words().contains("This is from a moment ago.")
         d.send(.Away(.Some(880_000)))
         assert d.words().contains("The board's server does not answer. This is from 2 minutes ago.")
