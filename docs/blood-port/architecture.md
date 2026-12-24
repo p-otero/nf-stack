@@ -63,6 +63,7 @@ sin abrir la tarea (P). El cambio de tarea enseña solo las del proyecto abierto
 Los que no saben nada de NF (botones, campos, diálogos, tablas, desplazamiento, visor de registros, visor de cambios,
 tema) van en un paquete propio que solo depende de `pkg/ui`. Así se podrán sacar a una biblioteca, quizá como segundo
 lenguaje de Eskais UI (P). De momento solo quedan listos: ni biblioteca, ni repositorio, ni publicación.
+El paquete es [`blood/kit`](../../blood/kit/README.md), que dice qué hay y qué falta por mover.
 
 - No nombran tareas, intentos ni ningún tipo de `nf.*`; reciben texto y datos, y valen para cualquier mensaje.
 - Se llaman como en Eskais UI cuando son lo mismo, y toman de su tema los colores, las esquinas y la densidad.

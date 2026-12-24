@@ -19,7 +19,8 @@ El código TS se queda en `packages/` como referencia hasta que haya paridad. El
 | `nf.usage` | `blood/usage` | Sincronización del consumo, estadísticas, telemetría, operaciones de política y bloqueos | `nf.store`, `nf.sources` |
 | `nf.board` | `blood/board` | Datos del tablero, servidor HTTP y acceso privado | `nf.work`, `nf.usage`, `http` |
 | `nf.view` | `blood/view` | Lógica del front sin pantalla: diffs, historia, bandeja, gráficas y peticiones | `nf.domain`, `syntax` |
-| `nf.page` | `blood/page` | Vistas y estado del front con `pkg/ui`, para ventana nativa y navegador | `nf.contracts`, `ui` |
+| `nf.kit` | `blood/kit` | [Componentes que no saben nada de NF](../../blood/kit/README.md): tema, controles y visor de registros | `ui` |
+| `nf.page` | `blood/page` | Vistas y estado del front con `pkg/ui`, para ventana nativa y navegador | `nf.kit`, `nf.contracts`, `ui` |
 | `nf.packed` | `blood/packed` | Los ficheros que viajan al final del programa | `std` |
 | `nf.desktop` | `blood/desktop` | La ventana: dibuja `nf.page` y responde a sus peticiones en el mismo proceso | `nf.page`, `nf.board`, `ui` |
 | `nf` | `blood/cli` | Comandos, ayuda y `main` | todos |
@@ -199,7 +200,7 @@ Trampas de `pkg/ui` ya conocidas:
   ancho entero: con 1,5 quedan puntos en las uniones de la ventana.
 - Los números de línea llevan la clave `gutter` y los títulos `heading`: así la copia en el navegador los distingue.
 - `node blood/web/check/page.mjs CARPETA` prueba la página en un Chrome propio; `node blood/samples/run.mjs` compila
-  los ejemplos de dibujo y diff.
+  los ejemplos de dibujo, diff y registros, y `check.mjs` los prueba.
 - `blood check` no ve un fichero de tests roto; `lint` y `test` sí. `blood test PAQUETE` no pasa sus tests: da la ruta.
 - `provide { ui.WindowHost }` solo se admite en la función de entrada.
 - Un `Runner` sin ventana espera 2 s por vuelta si no llamas a `set_idle_wait_ms(0)`.
