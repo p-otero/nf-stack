@@ -119,6 +119,7 @@ Pablo eligió la dirección con puerto. Las dos opciones usan un nombre por tare
 
 Comprobado en Chrome y en este PC: el puerto 80 se abre sin administrador, y las dos opciones valen por HTTP, cookies
 `Secure` incluidas. No hace falta certificado. El proxy se puede añadir después sin rehacer lo demás.
+
 ## Base de datos
 
 Una común para todas las tareas, y una propia en la que toque migraciones (P): se cambia `DATABASE_URL` solo en su
