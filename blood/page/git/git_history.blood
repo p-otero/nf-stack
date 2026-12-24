@@ -181,8 +181,7 @@ pub fn draw(
         }
         let list = tall - around(h, sp)
         let rows = h.rows(room, sp)
-        let reach: Option<nf.page.Msg> = if h.more && !h.coming { .Some(.Git(.More)) } else { .None }
-        let area = nf.page.scroller.Area { name: "${look.name}", label: "${look.label}", w: room, h: list, inner_w: room, inner_h: rows.height(), reach: move reach }
+        let area = nf.page.scroller.Area { name: "${look.name}", label: "${look.label}", w: room, h: list, inner_w: room, inner_h: rows.height(), reach: h.more && !h.coming }
         let own = Walked {
             walk: nf.page.rows.Walk {
                 scope: v.scope_id().child(look.name).child("across").child("rows"), names: [h.name(row) for row in 0..h.count()]

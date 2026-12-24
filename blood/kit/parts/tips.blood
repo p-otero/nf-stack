@@ -28,7 +28,7 @@ pub enum Act {
 
 priv const REST_MS: i64 = 450
 
-pub fn State.on(mut s: State, move act: Act, mut cmds: ui.Cmds<nf.page.Msg>) {
+pub fn State.on<M: nf.kit.Hears>(mut s: State, move act: Act, mut cmds: ui.Cmds<M>) {
     match move act {
         .Over(text, spot) => {
             if s.text == text && s.spot == spot { return }
@@ -36,7 +36,7 @@ pub fn State.on(mut s: State, move act: Act, mut cmds: ui.Cmds<nf.page.Msg>) {
             s.text = move text
             s.spot = spot
             s.timer += 1u64
-            if !warm { cmds.after(std.time.millis(REST_MS), .Piece(.Tip(.Rested(s.timer)))) }
+            if !warm { cmds.after(std.time.millis(REST_MS), M.heard(.Tip(.Rested(s.timer)))) }
         }
         .Out(spot) => if s.spot == spot { s.text = ""; s.shown = false; s.timer += 1u64 },
         .Away => if s.text != "" || s.shown { s.text = ""; s.shown = false; s.timer += 1u64 },
@@ -51,8 +51,8 @@ pub fn State.hide(mut s: State) {
 }
 
 /// Gives the press target just declared a tooltip.
-pub fn attach(mut v: ui.View<nf.page.Msg>, text: str) {
-    v.on_input { move event => match heard(text, event) { .Some(act) => .Send(.Piece(.Tip(act))), .None => .Pass } }
+pub fn attach<M: nf.kit.Hears>(mut v: ui.View<M>, text: str) {
+    v.on_input { move event => match heard(text, event) { .Some(act) => .Send(M.heard(.Tip(act))), .None => .Pass } }
 }
 
 /// What an event over a target called `text` does to its tooltip.
@@ -69,7 +69,7 @@ priv const WIDEST: f32 = 320.0
 priv const APART: f32 = 4.0
 
 /// The tooltip in view, above its target or below it where there is no room, inside the window.
-pub fn draw(mut v: ui.View<nf.page.Msg>, s: State, t: nf.page.theme.Theme, w: f32) {
+pub fn draw<M: nf.kit.Hears>(mut v: ui.View<M>, s: State, t: nf.page.theme.Theme, w: f32) {
     if !s.shown || s.text == "" { return }
     let sp = t.space
     let kind = nf.page.theme.SMALL

@@ -1,0 +1,30 @@
+/// The theme's colours for changes, and the sizes of code.
+namespace nf.page.theme
+
+/// A line added or removed: its background, the words that changed in it, the cell of its sign and
+/// the ink of its counts.
+@derive(Copy)
+pub struct Change {
+    pub line: ui.Color
+    pub strong: ui.Color
+    pub gutter: ui.Color
+    pub ink: ui.Color
+}
+
+priv fn change(line: u32, strong: u32, gutter: u32, ink: u32) -> Change {
+    Change { line: hex(line), strong: hex(strong), gutter: hex(gutter), ink: hex(ink) }
+}
+
+pub fn Theme.added(t: Theme) -> Change {
+    if t.dark { change(0x111F18u32, 0x143829u32, 0x132B20u32, 0x91ECB2u32) } else { change(0xEAF1EBu32, 0xD0DFD3u32, 0xDEE9E0u32, 0x02642Bu32) }
+}
+
+pub fn Theme.removed(t: Theme) -> Change {
+    if t.dark { change(0x271616u32, 0x4A2423u32, 0x381D1Cu32, 0xF9C1BCu32) } else { change(0xFDEEECu32, 0xFAD9D4u32, 0xFCE3E0u32, 0xB31319u32) }
+}
+
+/// The type of dense lists: code, files, commits.
+pub fn Space.dense(s: Space) -> Type { if s.control < ROOMY.control { Type { size: 12.0, line: 16.0 } } else { Type { size: 13.0, line: 18.0 } } }
+
+/// A mark so small that its corners do not follow the page's: the squares of a count, a changed word.
+pub const TINY_ROUND: f32 = 2.0

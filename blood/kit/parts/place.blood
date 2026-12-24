@@ -121,13 +121,13 @@ pub fn Place.leaf(p: Place, back: bool) -> Vec<Shift> {
 
 /// What a control in this place does with an event. The press of a mouse gives a control the keyboard
 /// too, and the page must not move under it: over the pointer (`under`) the look waits.
-pub fn Place.answer(p: Place, event: ui.InputEvent, under: bool) -> ui.Reply<nf.page.Msg> {
+pub fn Place.answer<M: nf.kit.Hears>(p: Place, event: ui.InputEvent, under: bool) -> ui.Reply<M> {
     match event.kind {
         .Wheel { dx, dy, .. } => {
             let moves = p.wheel(event.rect.x + event.x, event.rect.y + event.y, dx, dy, event.mods.shift)
-            if moves.is_empty() { .Pass } else { .Send(.Piece(.Shift(move moves))) }
+            if moves.is_empty() { .Pass } else { .Send(M.heard(.Shift(move moves))) }
         }
-        .Focus => .Send(.Piece(.Look { owner: p.owner, moves: p.reveal(event.rect), late: under })),
+        .Focus => .Send(M.heard(.Look { owner: p.owner, moves: p.reveal(event.rect), late: under })),
         _ => .Pass,
     }
 }
@@ -139,7 +139,7 @@ priv fn pointed(areas: Vec<Axis>, near: Option<Axis>, event: ui.InputEvent) -> O
 }
 
 /// Puts the press target just declared in its place, with a tooltip if `tip` says something.
-pub fn hold(mut v: ui.View<nf.page.Msg>, p: Place, tip: str = "") {
+pub fn hold<M: nf.kit.Hears>(mut v: ui.View<M>, p: Place, tip: str = "") {
     if p.is_empty() {
         if tip != "" { nf.page.tips.attach(mut v, tip) }
         return
@@ -147,10 +147,10 @@ pub fn hold(mut v: ui.View<nf.page.Msg>, p: Place, tip: str = "") {
     let under = v.is_hovered(v.last_id())
     v.on_input { move event =>
         let shown: Option<nf.page.tips.Act> = if tip == "" { .None } else { nf.page.tips.heard(tip, event) }
-        match (p.answer(event, under), shown) {
-            (.Send(own), .Some(over)) => .Send(.All([own, .Piece(.Tip(over))])),
+        match (p.answer<M>(event, under), shown) {
+            (.Send(own), .Some(over)) => .Send(M.both(own, M.heard(.Tip(over)))),
             (.Send(own), .None) => .Send(own),
-            (_, .Some(over)) => .Send(.Piece(.Tip(over))),
+            (_, .Some(over)) => .Send(M.heard(.Tip(over))),
             _ => .Pass,
         }
     }
@@ -160,10 +160,8 @@ pub fn hold(mut v: ui.View<nf.page.Msg>, p: Place, tip: str = "") {
 /// word, what is past 4096 boxes or 32768 letters; a view full of text reaches its letters first, at about 10,000 nodes.
 pub const MOST: u64 = 8000u64
 
-/// Whether a list that grows with the window has to stop, which it says with [[TOO_MANY]].
-pub fn full(v: ui.View<nf.page.Msg>) -> bool { v.node_count() > MOST }
-
-pub const TOO_MANY: str = "This window cannot draw what comes from here on. Make it smaller, or filter the list."
+/// Whether a list that grows with the window has to stop, which it has to say.
+pub fn full<M>(v: ui.View<M>) -> bool { v.node_count() > MOST }
 
 /// The controls on both sides of a page's own node and of a backdrop, which have no name and pass on the keyboard.
 @derive(Copy)
@@ -173,17 +171,17 @@ pub struct Ends {
 }
 
 /// A nameless node that got the keyboard hands it to the control on that side.
-pub fn Ends.pass(e: Ends, event: ui.InputEvent, moves: Vec<Shift>) -> ui.Reply<nf.page.Msg> {
+pub fn Ends.pass<M: nf.kit.Hears>(e: Ends, event: ui.InputEvent, moves: Vec<Shift>) -> ui.Reply<M> {
     if !(event.kind is .Focus) { return .Pass }
     let to = if event.mods.shift { e.before } else { e.first }
     if to.is_none() { return .Pass }
-    .Send(.Piece(.Jump(moves.clone(), to)))
+    .Send(M.heard(.Jump(moves.clone(), to)))
 }
 
 /// The place of a screen `inner` tall in the box `at` of the window, for the node `key` of the open
 /// container. `pieces` keeps how far it has moved under `name`.
-pub fn on_page(v: ui.View<nf.page.Msg>, s: nf.page.State, key: str, name: str, at: ui.Rect, inner: f32) -> Place {
-    Place.in_box(ui.key(name), at, inner, s.pieces.offset(name).y, v.scope_id().child(key))
+pub fn on_page<M, S: nf.kit.Keeps>(v: ui.View<M>, s: S, key: str, name: str, at: ui.Rect, inner: f32) -> Place {
+    Place.in_box(ui.key(name), at, inner, s.offset(name).y, v.scope_id().child(key))
 }
 
 /// The place of something `inner` tall that shows in the box `at` and has moved `from`. `ground` is the node with that box.
@@ -197,13 +195,13 @@ pub fn Place.beside(p: Place, near: Option<Axis>) -> Place { Place { near, ..p }
 
 /// Draws that screen. It moves by the wheel, by the page keys and by what takes the keyboard in it.
 /// `whole` is its place with the areas in it, and `body` draws with a theme that has a place.
-pub fn page(mut v: ui.View<nf.page.Msg>, key: str, whole: Place, ends: Ends, body: |mut ui.View<nf.page.Msg>| -> ()) {
+pub fn page<M: nf.kit.Hears>(mut v: ui.View<M>, key: str, whole: Place, ends: Ends, body: |mut ui.View<M>| -> ()) {
     page_with(mut v, key, whole, [], ends, body)
 }
 
 /// What is in an area that has moved, in one node as tall as all of it. It is a list with one row
 /// because the hosts know exactly how far a list has moved; without an area nothing moves.
-pub fn moved(mut v: ui.View<nf.page.Msg>, area: Option<Axis>, h: f32, body: |mut ui.View<nf.page.Msg>| -> ()) {
+pub fn moved<M>(mut v: ui.View<M>, area: Option<Axis>, h: f32, body: |mut ui.View<M>| -> ()) {
     let from = if area is .Some(own) { own.from } else { 0.0 }
     if area is .Some(own) && own.inner > own.h {
         let at = ui.ListAt { first: 0u64, end: 1u64, anchor: 0u64, top: 0.0 - from, sticky: .None, count: 1u64 }
@@ -214,13 +212,13 @@ pub fn moved(mut v: ui.View<nf.page.Msg>, area: Option<Axis>, h: f32, body: |mut
 }
 
 /// As [[page]] for a screen with several areas side by side: the wheel moves the one under the pointer.
-pub fn page_with(mut v: ui.View<nf.page.Msg>, key: str, whole: Place, areas: Vec<Axis>, ends: Ends, body: |mut ui.View<nf.page.Msg>| -> ()) {
+pub fn page_with<M: nf.kit.Hears>(mut v: ui.View<M>, key: str, whole: Place, areas: Vec<Axis>, ends: Ends, body: |mut ui.View<M>| -> ()) {
     let .Some(own) = whole.page else { return }
     let moves = own.inner > own.h
     let clip = v.style(ui.Style { clip_children: true })
     v.stack(key, ui.Box { w: .Fixed(own.w), h: .Fixed(own.h), style: clip }) { mut v =>
         if moves {
-            for (press, back) in [(ui.KeyIn.PageDown, false), (ui.KeyIn.PageUp, true)] { v.key(press, ui.Mods {}, .Piece(.Shift(whole.leaf(back)))) }
+            for (press, back) in [(ui.KeyIn.PageDown, false), (ui.KeyIn.PageUp, true)] { v.key(press, ui.Mods {}, M.heard(.Shift(whole.leaf(back)))) }
         }
         moved(mut v, whole.page, own.h) { mut v => body(mut v) }
     }
@@ -228,7 +226,7 @@ pub fn page_with(mut v: ui.View<nf.page.Msg>, key: str, whole: Place, areas: Vec
 }
 
 /// What the page's own node does with an event: it is what the pointer is over where there is no control.
-pub fn Place.bare(p: Place, ends: Ends, event: ui.InputEvent) -> ui.Reply<nf.page.Msg> {
+pub fn Place.bare<M: nf.kit.Hears>(p: Place, ends: Ends, event: ui.InputEvent) -> ui.Reply<M> {
     if !(event.kind is .Focus) { return p.answer(event, false) }
     let .Some(own) = p.page else { return .Pass }
     ends.pass(event, [Shift { name: own.name, down: true, to: if event.mods.shift { own.from } else { 0.0 } }])

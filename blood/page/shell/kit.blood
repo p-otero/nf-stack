@@ -1,0 +1,22 @@
+/// How the pieces of `blood/kit` reach this page.
+namespace nf.page
+
+impl nf.kit.Hears for Msg {
+    fn heard(move act: nf.kit.Act) -> Msg {
+        match move act {
+            .Scroll(name, to) => .Piece(.Scroll(name, to)),
+            .Hold(hold) => .Piece(.Hold(hold)),
+            .Near(_) => .Git(.More),
+            .Shift(moves) => .Piece(.Shift(moves)),
+            .Jump(moves, to) => .Piece(.Jump(moves, to)),
+            .Look { owner, moves, late } => .Piece(.Look { owner, moves, late }),
+            .Tip(own) => .Piece(.Tip(own)),
+        }
+    }
+    fn both(move first: Msg, move second: Msg) -> Msg { .All([move first, move second]) }
+}
+
+impl nf.kit.Keeps for State {
+    fn offset(s: State, name: str) -> scroller.Offset { s.pieces.offset(name) }
+    fn held(s: State) -> Option<scroller.Hold> { s.pieces.held.clone() }
+}

@@ -1,0 +1,57 @@
+/// The kit stands on its own. `package.blood` does not see to it: inside a workspace the compiler takes a
+/// name of any other member, declared or not.
+namespace nf.kit.tests
+
+priv const FOLDER: str = "blood/kit"
+
+priv fn is_name(c: u8) -> bool { c == '_' || c == '.' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' }
+
+/// The names in `text` that begin with `nf.`.
+priv fn names(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let at: u64 = 0u64
+    while at < text.len {
+        if !is_name(text.byte(at)) { at += 1u64; continue }
+        let start = at
+        while at < text.len && is_name(text.byte(at)) { at += 1u64 }
+        if text[start..at].starts_with("nf.") { out.push("${text[start..at]}") }
+    }
+    out
+}
+
+priv fn is_within(name: str, space: str) -> bool { name == space || name.starts_with("$space.") }
+
+/// The names of `sources` that are of none of their own namespaces.
+priv fn strangers(sources: Vec<str>) -> Vec<str> {
+    let own: Vec<str> = []
+    for text in sources { for line in text.split("\n") { if line.starts_with("namespace ") { own.push("${line[10u64..line.len].trim()}") } } }
+    let out: Vec<str> = []
+    for text in sources {
+        for name in names(text) {
+            let known = false
+            for space in own { if is_within(name, space) { known = true } }
+            if !known { out.push(name.clone()) }
+        }
+    }
+    out
+}
+
+test "a name of another package is found" {
+    assert strangers(["namespace nf.kit\n\nfn a() { nf.kit.b(); nf.page.on(1) }"]) == ["nf.page.on"]
+    assert strangers(["namespace nf.kit.log", "namespace nf.kit\nlet a = nf.kit.logs"]) == []
+}
+
+test "the kit uses only its own names, pkg/ui and the standard library" {
+    provide { std.sys.SystemFs } {
+        let sources: Vec<str> = []
+        for entry in std.fs_ops.walk_dir(FOLDER)? {
+            if entry.path.ends_with("package.blood") {
+                for name in names(std.text.from_utf8_lossy(std.sys.Fs.read(entry.path)?)) { assert name == "nf.kit" }
+            } else if entry.path.ends_with(".blood") && !entry.path.ends_with("kit_tests.blood") {
+                sources.push(std.text.from_utf8_lossy(std.sys.Fs.read(entry.path)?))
+            }
+        }
+        assert sources.len() > 5u64
+        assert strangers(sources) == []
+    }
+}

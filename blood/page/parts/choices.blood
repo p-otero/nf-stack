@@ -1,0 +1,127 @@
+/// The controls that choose among several, which need the page's own menus. The others are in `blood/kit`.
+namespace nf.page.controls
+
+/// A row's place in a menu, for its arrow keys and for the letters that go to an option.
+pub struct Row {
+    pub menu: ui.Id
+    pub at: u64
+    pub count: u64
+    /// Left and Right walk it instead of Up and Down.
+    pub across: bool = false
+    /// What each row says, and the letters typed so far.
+    pub names: Vec<str> = []
+    pub typed: str = ""
+}
+
+pub fn Row.of(menu: ui.Id, at: u64, names: Vec<str>, typed: str) -> Row {
+    Row { menu, at, count: names.len(), names: [own.clone() for own in names], typed: "$typed" }
+}
+
+/// A [[pressable]] that is one row of a menu.
+pub fn menu_row(
+    mut v: ui.View<nf.page.Msg>, key: str, label: str, w: f32, h: f32, skin: Skin, move msg: nf.page.Msg,
+    flags: u8, menu: Option<Row>, face: |mut ui.View<nf.page.Msg>| -> (),
+) {
+    keyed(mut v, key, label, w, h, skin, move msg, flags, { mut v => if menu is .Some(row) { nf.page.menu_keys(mut v, row) } }, face)
+}
+
+/// One option of a segmented control.
+@derive(Eq)
+pub struct Segment {
+    pub label: str
+    pub mark: Option<str> = .None
+    pub picked: bool
+    pub msg: nf.page.Msg
+}
+
+pub fn segment_width(s: Segment, pad: f32, gap: f32) -> f32 {
+    text_button_width(s.label, pad) + (if s.mark is .Some(_) { 16.0 + gap } else { 0.0 })
+}
+
+pub fn segmented_width(options: Vec<Segment>, sp: nf.page.theme.Space) -> f32 {
+    let w = 2.0 * sp.control_inset() + 2.0
+    for option in options { w += segment_width(option, sp.control_pad, sp.inline) }
+    w
+}
+
+/// Options side by side in a track. `width` spreads them evenly; without it each takes its own.
+pub fn segmented(
+    mut v: ui.View<nf.page.Msg>, key: str, t: nf.page.theme.Theme, base: ui.Color, h: f32, pad: f32,
+    inset: f32, width: Option<f32>, options: Vec<Segment>,
+) {
+    let inner = h - 2.0 * inset - 2.0
+    let around = 2.0 * inset + 2.0
+    let lines = segment_lines(options, pad, t.space.inline, (width ?? 100000.0) - around)
+    let across = lines[0].len()
+    let natural: f32 = 0.0
+    for i in lines[0] { natural += segment_width(options[i], pad, t.space.inline) }
+    let total = width ?? natural + around
+    let track = nf.page.theme.over(base, t.muted, 0.6)
+    let style = v.style(ui.Style {
+        bg: .Some(track), border_w: 1.0, border: .Some(t.edge_on(base)), radius: t.shape.control_at(h), pad: ui.Insets.all(inset + 1.0)
+    })
+    v.col(key, ui.Box { w: .Fixed(total), h: .Fixed(around + inner * lines.len().to_f32()), style }) { mut v =>
+        for line in 0..lines.len() {
+            v.row_at("line", line, ui.Box { w: .Fill, h: .Fixed(inner) }) { mut v =>
+                for i in lines[line] {
+                    let own = segment_width(options[i], pad, t.space.inline)
+                    let w = if lines.len() > 1u64 { (total - around) / across.to_f32() } else { own + (total - around - natural) / across.to_f32() }
+                    segment(mut v, options[i], t, track, w, own, inner, pad)
+                }
+            }
+        }
+    }
+}
+
+/// Every option in one line, or lines of the same number when they need more than `room`.
+priv fn segment_lines(options: Vec<Segment>, pad: f32, gap: f32, room: f32) -> Vec<Vec<u64>> {
+    for lines in 1u64..options.len() + 1u64 {
+        let across = (options.len() + lines - 1u64) / lines
+        let widest: f32 = 0.0
+        let total: f32 = 0.0
+        for option in options {
+            widest = widest.max(segment_width(option, pad, gap))
+            total += segment_width(option, pad, gap)
+        }
+        if (if lines == 1u64 { total } else { widest * across.to_f32() }) > room && across > 1u64 { continue }
+        let out: Vec<Vec<u64>> = []
+        for i in 0..options.len() {
+            if i % across == 0u64 { out.push([]) }
+            out[out.len() - 1u64].push(i)
+        }
+        return move out
+    }
+    [[]]
+}
+
+priv fn segment(mut v: ui.View<nf.page.Msg>, option: Segment, t: nf.page.theme.Theme, track: ui.Color, w: f32, own: f32, inner: f32, pad: f32) {
+    let round = t.shape.control_at(inner)
+    let skin = if option.picked { Skin.primary(t, round) } else { Skin.ghost(t, track, round) }
+    let ink = if option.picked { t.primary_ink } else { t.quiet }
+    let flags = ui.SELECTABLE | (if option.picked { ui.SELECTED } else { 0u8 })
+    pressable(mut v, option.label, option.label, w, inner, skin, option.msg.clone(), flags) { mut v =>
+        gap_w(mut v, "lead", (w - own) / 2.0 + pad)
+        if option.mark is .Some(mark) {
+            glyph(mut v, "icon", mark, 16.0, ink)
+            gap_w(mut v, "gap", t.space.inline)
+        }
+        line(mut v, "text", option.label, TEXT, nf.page.metrics.MEDIUM, ink, 20.0)
+    }
+}
+
+/// The trigger of a single-choice menu; its options open as an overlay.
+pub fn trigger(
+    mut v: ui.View<nf.page.Msg>, key: str, name: str, value: str, w: f32, h: f32, pad: f32, size: f32,
+    t: nf.page.theme.Theme, open: bool, overlay: nf.page.Overlay, landing: ui.Id,
+) {
+    let skin = Skin { fill: t.field, hover: t.hover(t.field), edge: .Some(t.input), radius: t.shape.control_at(h), place: t.place }
+    let hit = v.scope_id().child(key).child("hit")
+    pressable(mut v, key, "$name: $value", w, h, skin, .Open(overlay, hit, landing), if open { ui.EXPANDED } else { 0u8 }) { mut v =>
+        gap_w(mut v, "lead", pad + 1.0)
+        let room = w - 2.0 * pad - 2.0 - 16.0 - 6.0
+        clipped(mut v, "value", value, size, nf.page.metrics.REGULAR, t.ink, 24.0, room)
+        v.spacer("rest", .Fill, .Fixed(1.0))
+        glyph(mut v, "chevron", nf.page.icon.CHEVRON_DOWN, 16.0, t.quiet)
+        gap_w(mut v, "trail", pad + 1.0)
+    }
+}

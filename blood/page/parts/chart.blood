@@ -121,7 +121,7 @@ priv fn ring(mut v: ui.View<nf.page.Msg>, id: ui.Id, inset: f32, radius: f32) {
 
 /// The page brings a chart that takes the keyboard into view, and gets the wheel that moved nothing in it.
 priv fn in_place(place: nf.page.place.Place, event: ui.InputEvent, move own: ui.Reply<nf.page.Msg>) -> ui.Reply<nf.page.Msg> {
-    match (move own, place.answer(event, false)) {
+    match (move own, place.answer<nf.page.Msg>(event, false)) {
         (.Send(msg), .Send(look)) => if event.kind is .Focus { .Send(.All([msg, look])) } else { .Send(msg) },
         (.Send(msg), _) => .Send(msg),
         (_, .Send(look)) => .Send(look),

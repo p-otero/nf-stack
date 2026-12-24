@@ -30,38 +30,8 @@ priv const MEDIUM: u8 = nf.page.metrics.MEDIUM
 priv const REGULAR: u8 = nf.page.metrics.REGULAR
 priv const SMALL: nf.page.theme.Type = nf.page.theme.SMALL
 priv const META: nf.page.theme.Type = nf.page.theme.META
-priv const DOT: f32 = 6.0
 
-pub const PILL: f32 = 22.0
 pub const CHIP: f32 = 20.0
-
-pub fn pill_width(text: str, dotted: bool, sp: nf.page.theme.Space) -> f32 {
-    (nf.page.metrics.width(text, SMALL.size, MEDIUM) + (if dotted { DOT + sp.inline } else { 0.0 }) + 2.0 * sp.chip_pad + 2.0).round()
-}
-
-priv fn pill_face(mut v: ui.View<nf.page.Msg>, text: str, tint: nf.page.theme.Tint, dotted: bool, sp: nf.page.theme.Space) {
-    nf.page.controls.gap_w(mut v, "lead", sp.chip_pad + 1.0)
-    if dotted {
-        nf.page.controls.dot(mut v, "dot", DOT, tint.ink)
-        nf.page.controls.gap_w(mut v, "gap", sp.inline)
-    }
-    nf.page.controls.line(mut v, "text", text, SMALL.size, MEDIUM, tint.ink, SMALL.line)
-}
-
-/// A state in its tint: a task's status, an attempt's result, a stage.
-pub fn pill(mut v: ui.View<nf.page.Msg>, key: str, w: f32, text: str, tint: nf.page.theme.Tint, dotted: bool, t: nf.page.theme.Theme, sp: nf.page.theme.Space) {
-    let style = v.style(ui.Style { bg: .Some(tint.soft), border_w: 1.0, border: .Some(tint.edge), radius: t.shape.control_at(PILL) })
-    v.row(key, ui.Box { w: .Fixed(w), h: .Fixed(PILL), align: .Center, style }) { mut v => pill_face(mut v, text, tint, dotted, sp) }
-}
-
-/// A [[pill]] that leads somewhere, named for where.
-pub fn link_pill(
-    mut v: ui.View<nf.page.Msg>, key: str, name: str, w: f32, text: str, tint: nf.page.theme.Tint, dotted: bool
-    t: nf.page.theme.Theme, sp: nf.page.theme.Space, move msg: nf.page.Msg,
-) {
-    let skin = nf.page.controls.Skin { fill: tint.soft, hover: tint.soft, edge: .Some(tint.edge), radius: t.shape.control_at(PILL), place: t.place }
-    nf.page.controls.pressable(mut v, key, name, w, PILL, skin, move msg, 0u8) { mut v => pill_face(mut v, text, tint, dotted, sp) }
-}
 
 pub fn chip_width(text: str, sp: nf.page.theme.Space) -> f32 { (nf.page.metrics.width(text, SMALL.size, REGULAR) + 2.0 * sp.chip_pad + 2.0).ceil() }
 

@@ -19,7 +19,7 @@ from fontTools.varLib import instancer
 BUN = Path(sys.argv[1])
 HERE = Path(__file__).parent
 FONTS = HERE / "fonts"
-PAGE = HERE.parent / "page"
+LOOK = HERE.parent / "kit" / "look"
 WEIGHTS = [400, 500, 600, 650]
 UPM = 960
 
@@ -198,7 +198,7 @@ def build_icons():
     fb.font["head"].created = fb.font["head"].modified = 0
     fb.save(FONTS / "nf-icons.ttf")
     lines = [f'pub const {n}: str = "\\u{{{0xE000 + i:X}}}"' for i, n in enumerate(glyphs)]
-    (PAGE / "icons.blood").write_text("namespace nf.page.icon\n\n" + "\n".join(lines) + "\n", "utf8", newline="\n")
+    (LOOK / "icons.blood").write_text("namespace nf.page.icon\n\n" + "\n".join(lines) + "\n", "utf8", newline="\n")
     return len(glyphs)
 
 
@@ -267,11 +267,11 @@ def build_text():
         array("CHARS", "u32", chars), array("KERN_LEFT", "u8", left), array("KERN_RIGHT", "u8", right),
         array("ADVANCES", "u16", [v for a in advances for v in a]), array("KERNING", "i16", cells),
     ])
-    (PAGE / "metrics_data.blood").write_text(text, "utf8", newline="\n")
+    (LOOK / "metrics_data.blood").write_text(text, "utf8", newline="\n")
     print(len(chars), "characters,", len(row_ids), "x", len(col_ids), "kerning classes")
 
 
 FONTS.mkdir(exist_ok=True)
-PAGE.mkdir(exist_ok=True)
+LOOK.mkdir(exist_ok=True)
 build_text()
 print(build_icons(), "icons")

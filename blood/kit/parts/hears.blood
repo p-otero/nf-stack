@@ -1,0 +1,29 @@
+/// What joins the pieces to whoever uses them: the messages they send and what is remembered for them.
+namespace nf.kit
+
+/// What a piece does by itself, apart from the message its user gives it.
+@derive(Eq, Show)
+pub enum Act {
+    Scroll(str, nf.page.scroller.Offset)
+    Hold(Option<nf.page.scroller.Hold>)
+    /// An area that asked for it is near its end.
+    Near(str)
+    Shift(Vec<nf.page.place.Shift>)
+    /// Moves what has to move and then gives a control the keyboard.
+    Jump(Vec<nf.page.place.Shift>, ui.Id)
+    /// A control took the keyboard and `moves` bring it into view, after a moment if it is `late`.
+    Look { owner: ui.Id, moves: Vec<nf.page.place.Shift>, late: bool }
+    Tip(nf.page.tips.Act)
+}
+
+/// The messages of a program that uses the pieces.
+pub trait Hears {
+    fn heard(move act: Act) -> Self
+    fn both(move first: Self, move second: Self) -> Self
+}
+
+/// Where a program remembers how far its areas have moved and which scroll thumb is held.
+pub trait Keeps {
+    fn offset(s: Self, name: str) -> nf.page.scroller.Offset
+    fn held(s: Self) -> Option<nf.page.scroller.Hold>
+}

@@ -1,0 +1,254 @@
+/// The board's own controls over `ui.View`: exact text boxes, icon buttons, pills and fields.
+namespace nf.page.controls
+
+pub const TEXT: f32 = 14.0
+pub const CAPTION: f32 = 12.0
+
+pub fn ink_style(size: f32, face: u8, ink: ui.Color) -> ui.Style {
+    ui.Style { font: ui.Font.sized(size, face), color: .Some(ink), skip_text_measure: true }
+}
+
+/// One line of text in a box exactly as wide as the text.
+pub fn line<M>(mut v: ui.View<M>, key: str, text: str, size: f32, face: u8, ink: ui.Color, height: f32) {
+    let style = v.style(ink_style(size, face, ink))
+    v.text_box(key, text, .Fixed(nf.page.metrics.width(text, size, face)), .Fixed(height), style)
+}
+
+/// The title of a screen.
+pub fn heading<M>(mut v: ui.View<M>, key: str, text: str, t: nf.page.theme.Theme) {
+    line(mut v, key, text, t.space.display.size, nf.page.metrics.DISPLAY, t.ink, t.space.display.line)
+}
+
+/// One line that gives up its end when it is wider than `room`.
+pub fn clipped<M>(mut v: ui.View<M>, key: str, text: str, size: f32, face: u8, ink: ui.Color, height: f32, room: f32) {
+    line(mut v, key, nf.page.metrics.fit(text, size, face, room), size, face, ink, height)
+}
+
+/// Too little to see or to move anything; what takes no room at all is not told to assistive tools.
+pub const SPECK: f32 = 0.01
+
+/// Words a sighted reader gets from a mark: named for assistive tools, painted nowhere.
+pub fn hidden<M>(mut v: ui.View<M>, key: str, text: str) {
+    let style = v.style(ui.Style { font: ui.Font.sized(1.0, nf.page.metrics.REGULAR), color: .Some(ui.Color.clear()), skip_text_measure: true })
+    v.text_box(key, text, .Fixed(SPECK), .Fixed(1.0), style)
+}
+
+/// Too faint to see, and still text for a selection and for the browser's find.
+pub const FAINT: f32 = 0.001
+
+pub fn faint(ink: ui.Color) -> ui.Color { ui.Color { r: ink.r, g: ink.g, b: ink.b, a: FAINT } }
+
+/// The words of something that is not drawn, where they would be in its `w` by `h` box.
+pub fn away<M>(mut v: ui.View<M>, key: str, w: f32, h: f32, at: ui.canvas.Pt, lines: Vec<str>, line: f32, t: nf.page.theme.Theme) {
+    let style = v.style(ink_style(14.0, nf.page.metrics.REGULAR, faint(t.ink)))
+    v.col(key, ui.Box { w: .Fixed(w), h: .Fixed(h), pad: ui.Insets { left: at.x, right: 0.0, top: at.y, bottom: 0.0 } }) { mut v =>
+        for i in 0..lines.len() {
+            v.text_box("line$i", lines[i], .Fixed((w - at.x).max(1.0)), .Fixed(line), style)
+            v.decorative()
+        }
+    }
+}
+
+pub fn glyph<M>(mut v: ui.View<M>, key: str, mark: str, size: f32, ink: ui.Color) {
+    let style = v.style(ink_style(size, nf.page.metrics.ICONS, ink))
+    v.text_box(key, mark, .Fixed(size), .Fixed(size), style)
+    v.decorative()
+}
+
+/// A mark in sight only while the control it is on has the keyboard, which its host sees to.
+pub fn veiled<M>(mut v: ui.View<M>, key: str, mark: str, size: f32, ink: ui.Color) {
+    let style = v.style(ui.Style { hover_color: .Some(ink), ..ink_style(size, nf.page.metrics.ICONS, ui.Color.clear()) })
+    v.text_box(key, mark, .Fixed(size), .Fixed(size), style)
+    v.decorative()
+}
+
+pub fn dot<M>(mut v: ui.View<M>, key: str, size: f32, fill: ui.Color) {
+    let style = v.style(ui.Style { bg: .Some(fill), radius: nf.page.theme.circle(size) })
+    v.rect(key, ui.Box { w: .Fixed(size), h: .Fixed(size), style })
+    v.decorative()
+}
+
+pub fn ring<M>(mut v: ui.View<M>, key: str, size: f32, edge: ui.Color) {
+    let style = v.style(ui.Style { bg: .Some(ui.Color.clear()), border_w: 1.0, border: .Some(edge), radius: nf.page.theme.circle(size) })
+    v.rect(key, ui.Box { w: .Fixed(size), h: .Fixed(size), style })
+    v.decorative()
+}
+
+pub fn gap_w<M>(mut v: ui.View<M>, key: str, w: f32) { v.spacer(key, .Fixed(w), .Fixed(1.0)) }
+
+pub fn gap_h<M>(mut v: ui.View<M>, key: str, h: f32) { v.spacer(key, .Fixed(1.0), .Fixed(h)) }
+
+/// The look of a control's box, at rest and under the pointer.
+@derive(Copy)
+pub struct Skin {
+    pub fill: ui.Color
+    pub hover: ui.Color
+    pub edge: Option<ui.Color> = .None
+    pub radius: f32 = 0.0
+    pub place: nf.page.place.Place = nf.page.place.Place {}
+}
+
+pub fn Skin.ghost(t: nf.page.theme.Theme, base: ui.Color, radius: f32) -> Skin {
+    Skin { fill: base, hover: t.hover(base), radius, place: t.place }
+}
+
+pub fn Skin.outline(t: nf.page.theme.Theme, base: ui.Color, radius: f32) -> Skin {
+    Skin { fill: base, hover: t.hover(base), edge: .Some(t.input_on(base)), radius, place: t.place }
+}
+
+pub fn Skin.primary(t: nf.page.theme.Theme, radius: f32) -> Skin {
+    Skin { fill: t.primary, hover: nf.page.theme.over(t.page, t.primary, 0.9), radius, place: t.place }
+}
+
+pub fn Skin.destructive(t: nf.page.theme.Theme, radius: f32) -> Skin {
+    let red = t.tint(.Destructive).solid
+    Skin { fill: red, hover: nf.page.theme.over(t.page, red, 0.9), radius, place: t.place }
+}
+
+pub fn Skin.style(k: Skin) -> ui.Style {
+    ui.Style {
+        bg: .Some(k.fill), hover_bg: .Some(k.hover), pressed_bg: .Some(k.hover), radius: k.radius
+        border_w: if k.edge is .Some(_) { 1.0 } else { 0.0 }
+        border: k.edge
+        font: ui.Font.sized(TEXT, nf.page.metrics.MEDIUM)
+        color: .Some(ui.Color.clear())
+        skip_text_measure: true
+    }
+}
+
+/// The open containers of a press target, for a generic piece: it cannot hand another one a block that
+/// uses its own names, which the compiler refuses.
+pub struct Press {
+    box: ui.Group
+    face: ui.Group
+}
+
+/// Opens a press target named `label`; what is drawn until [[Press.close]] goes over it. The target's id is `key/hit`.
+pub fn press<M: nf.kit.Hears>(
+    mut v: ui.View<M>, key: str, label: str, w: f32, h: f32, skin: Skin, move msg: M, flags: u8, tip: str = "",
+) -> Press {
+    let box = v.open_stack(key, ui.Box { w: .Fixed(w), h: .Fixed(h) })
+    hit(mut v, label, skin, move msg, flags)
+    nf.page.place.hold(mut v, skin.place, tip)
+    front(mut v, move box)
+}
+
+pub fn Press.close<M>(move p: Press, mut v: ui.View<M>) {
+    let Press { box, face } = move p
+    v.end(move face)
+    v.end(move box)
+}
+
+priv fn hit<M>(mut v: ui.View<M>, label: str, skin: Skin, move msg: M, flags: u8) {
+    v.button_box("hit", label, .Fill, .Fill, v.style(skin.style()), move msg)
+    if flags != 0u8 { v.describe(flags, "") }
+}
+
+priv fn front<M>(mut v: ui.View<M>, move box: ui.Group) -> Press {
+    let face = v.open_row("face", ui.Box { w: .Fill, h: .Fill, align: .Center })
+    v.decorative()
+    Press { box: move box, face: move face }
+}
+
+/// A press target named `label` with `face` drawn over it. The target's id is `key/hit`.
+pub fn pressable<M: nf.kit.Hears>(
+    mut v: ui.View<M>, key: str, label: str, w: f32, h: f32, skin: Skin, move msg: M,
+    flags: u8, face: |mut ui.View<M>| -> (),
+) {
+    let own = press(mut v, key, label, w, h, skin, move msg, flags)
+    face(mut v)
+    own.close(mut v)
+}
+
+/// A [[pressable]] with a tooltip.
+pub fn hinted<M: nf.kit.Hears>(
+    mut v: ui.View<M>, key: str, label: str, w: f32, h: f32, skin: Skin, move msg: M,
+    flags: u8, tip: str, face: |mut ui.View<M>| -> (),
+) {
+    let own = press(mut v, key, label, w, h, skin, move msg, flags, tip)
+    face(mut v)
+    own.close(mut v)
+}
+
+/// A [[pressable]] whose `keys` declares the keys it answers to beyond those of a button.
+pub fn keyed<M: nf.kit.Hears>(
+    mut v: ui.View<M>, key: str, label: str, w: f32, h: f32, skin: Skin, move msg: M,
+    flags: u8, keys: |mut ui.View<M>| -> (), face: |mut ui.View<M>| -> (),
+) {
+    let box = v.open_stack(key, ui.Box { w: .Fixed(w), h: .Fixed(h) })
+    hit(mut v, label, skin, move msg, flags)
+    keys(mut v)
+    nf.page.place.hold(mut v, skin.place)
+    let own = front(mut v, move box)
+    face(mut v)
+    own.close(mut v)
+}
+
+/// A button that shows only a mark; its name comes up as a tooltip.
+pub fn icon_button<M: nf.kit.Hears>(
+    mut v: ui.View<M>, key: str, label: str, mark: str, box: f32, ink: ui.Color, skin: Skin, move msg: M,
+    flags: u8 = 0u8, size: f32 = 16.0,
+) {
+    let own = press(mut v, key, label, box, box, skin, move msg, flags, label)
+    gap_w(mut v, "lead", (box - size) / 2.0)
+    glyph(mut v, "icon", mark, size, ink)
+    own.close(mut v)
+}
+
+pub fn text_button_width(text: str, pad: f32) -> f32 { (nf.page.metrics.width(text, TEXT, nf.page.metrics.MEDIUM) + 2.0 * pad).round() }
+
+/// A button whose name may say more than its text, as "Approve TDW-005" for "Approve".
+pub fn text_button<M: nf.kit.Hears>(
+    mut v: ui.View<M>, key: str, label: str, text: str, h: f32, pad: f32, ink: ui.Color, skin: Skin, move msg: M,
+) {
+    let own = press(mut v, key, label, text_button_width(text, pad), h, skin, move msg, 0u8)
+    gap_w(mut v, "lead", pad)
+    line(mut v, "text", text, TEXT, nf.page.metrics.MEDIUM, ink, 20.0)
+    own.close(mut v)
+}
+
+pub fn badge_width(count: u64, pad: f32) -> f32 {
+    (nf.page.metrics.width("$count", CAPTION, nf.page.metrics.MEDIUM) + 2.0 * pad + 2.0).round()
+}
+
+/// A count on a quiet pill.
+pub fn badge<M>(mut v: ui.View<M>, key: str, t: nf.page.theme.Theme, count: u64, pad: f32) {
+    let w = badge_width(count, pad)
+    let style = v.style(ui.Style { bg: .Some(t.muted), radius: t.shape.control_at(22.0) })
+    v.row(key, ui.Box { w: .Fixed(w), h: .Fixed(22.0), align: .Center, justify: .Center, style }) { mut v =>
+        line(mut v, "count", "$count", CAPTION, nf.page.metrics.MEDIUM, if t.dark { t.ink } else { t.primary }, 16.0)
+    }
+}
+
+/// A search box with its icon. `pkg/ui` shows a field's label while it is empty, in the field's own
+/// ink, so the label is the hint and the ink follows the value. The browser takes the field away
+/// under an overlay; `still` leaves its words as plain text meanwhile.
+pub fn search<M: nf.kit.Hears>(
+    mut v: ui.View<M>, key: str, hint: str, value: str, w: f32, h: f32, pad: f32, gap: f32, size: f32,
+    t: nf.page.theme.Theme, boxed: bool, trail: f32, still: bool, send: |move str| -> M,
+) {
+    let lead = pad + 1.0 + 16.0 + gap
+    v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
+        if boxed {
+            let frame = v.style(ui.Style { bg: .Some(t.field), border_w: 1.0, border: .Some(t.input), radius: t.shape.control_at(h) })
+            v.rect("frame", ui.Box { w: .Fill, h: .Fill, style: frame })
+            v.decorative()
+        }
+        v.row("find", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+            gap_w(mut v, "lead", pad + 1.0)
+            glyph(mut v, "icon", nf.page.icon.SEARCH, 16.0, t.quiet)
+            gap_w(mut v, "gap", gap)
+            let style = v.style(ui.Style {
+                font: ui.Font.sized(size, nf.page.metrics.REGULAR), color: .Some(if value == "" { t.quiet } else { t.ink })
+                bg: .Some(ui.Color.clear()), pad: ui.Insets.zero()
+            })
+            if still {
+                let words = if value == "" { hint } else { value }
+                line(mut v, "words", words, size, nf.page.metrics.REGULAR, if value == "" { t.quiet } else { t.ink }, 24.0)
+                return
+            }
+            v.field("field", hint, value, ui.FieldSpec { w: .Fixed(w - lead - pad - 1.0 - trail), h: .Fixed(std.num.min(h - 4.0, 28.0)), style }, send)
+            if boxed && value != "" { v.on_key(.Escape, ui.Mods {}, send("")) }
+        }
+    }
+}

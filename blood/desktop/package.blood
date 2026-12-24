@@ -7,6 +7,7 @@ Package {
         Dep { name: "nf.board", source: .Path { path: "../board" }, allow_ffi: true, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
         Dep { name: "nf.contracts", source: .Path { path: "../contracts" }, caps: [] }
         Dep { name: "nf.packed", source: .Path { path: "../packed" }, caps: [.Fs] }
+        Dep { name: "nf.kit", source: .Path { path: "../kit" }, allow_ffi: true }
         Dep { name: "nf.page", source: .Path { path: "../page" }, allow_ffi: true }
         Dep { name: "nf.view", source: .Path { path: "../view" } }
         Dep { name: "nf.words", source: .Path { path: "../words" }, allow_ffi: true }

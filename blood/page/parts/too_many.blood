@@ -1,0 +1,4 @@
+namespace nf.page.place
+
+/// What a list says where [[full]] stops it.
+pub const TOO_MANY: str = "This window cannot draw what comes from here on. Make it smaller, or filter the list."
