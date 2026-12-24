@@ -4,7 +4,10 @@ namespace nf
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Stdio } {
     let argv: Vec<str> = []
     while std.sys.Env.arg(argv.len()) is .Some(word) { argv.push(word) }
-    provide { std.tasks.PoolTasks, nf.sqlite.Sys, nf.boarddata.Icu, nf.board.ErrorStream, std.sys.Net.Live, std.sys.Poll.Live, std.sys.TlsRoots.Live, std.sys.Dns.Live, http.DnsLookup } {
+    provide { std.tasks.PoolTasks, nf.sqlite.Sys, nf.boarddata.Icu, nf.board.ErrorStream, std.sys.Net.Live, std.sys.Poll.Live, std.sys.TlsRoots.Live, std.sys.Dns.Live, http.DnsLookup, Console } {
+        if is_window(argv) {
+            return provide { nf.sources.Git.Direct(nf.sources.read_only_env()), nf.desktop.Links, nf.desktop.Registry, nf.desktop.Windows, nf.desktop.Zones, ui.WindowHost } { run_window(argv) }
+        }
         if std.sys.Env.var("NF_GIT") == .Some("installed") {
             provide { nf.sources.Git.Installed(nf.sources.read_only_env()) } { run(argv) }
         } else {

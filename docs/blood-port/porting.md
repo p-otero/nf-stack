@@ -20,6 +20,8 @@ El código TS se queda en `packages/` como referencia hasta que haya paridad. El
 | `nf.board` | `blood/board` | Datos del tablero, servidor HTTP y acceso privado | `nf.work`, `nf.usage`, `http` |
 | `nf.view` | `blood/view` | Lógica del front sin pantalla: diffs, historia, bandeja, gráficas y peticiones | `nf.domain`, `syntax` |
 | `nf.page` | `blood/page` | Vistas y estado del front con `pkg/ui`, para ventana nativa y navegador | `nf.contracts`, `ui` |
+| `nf.packed` | `blood/packed` | Los ficheros que viajan al final del programa | `std` |
+| `nf.desktop` | `blood/desktop` | La ventana: dibuja `nf.page` y responde a sus peticiones en el mismo proceso | `nf.page`, `nf.board`, `ui` |
 | `nf` | `blood/cli` | Comandos, ayuda y `main` | todos |
 
 Las dependencias van solo en ese sentido. `nf.page` no puede depender de nada que toque el sistema.
@@ -131,6 +133,11 @@ Comprobado con `blood 0.0.19` en Windows:
 - Un servicio `shareable` no puede necesitar otro que no lo sea.
 - Un fallo no sale de un `with_mutex`: devuelve un `Result` y falla fuera.
 - Un `Option<Option<T>>` con JSON derivado lee `null` como ausente.
+- Una función no puede llamar a un `main`. Un servicio de otro paquete solo se da en `main` y en los tests.
+- Una función anónima no se guarda en un struct ni pide servicios.
+- Lo que devuelve `Cursor.next_doc` sigue prestado del cursor: no puedes preguntarle nada más hasta soltarlo.
+- `std.json.Cursor.skip_value` valida una línea entera sin reservar memoria.
+- `std.sys.MemFs` da a los tests un disco en memoria sin pedir más permisos.
 - `std.path.join_in` pierde la primera carpeta si la segunda parte empieza por barra.
 - No hay patrones de lista en un `let`: usa una tupla.
 - `http.DnsLookup` solo se puede dar en `main` o en un test.
@@ -224,6 +231,19 @@ Trampas de `pkg/ui` ya conocidas:
 - Los packs se abren solo mientras dura una respuesta, para que git pueda borrarlos al compactar.
 - Los diffs aplican igual que los de git y nunca marcan más líneas, pero pueden elegir otras cuando hay empate.
 - `NF_GIT=installed` manda todo a `git.exe`. Lo usan las comparaciones que miran qué se le pide o lo hacen fallar.
+
+## Un solo ejecutable
+
+`python blood/pack/pack.py SALIDA.exe` compila el programa y la página, y añade al final del `.exe` la página, las
+fuentes, las skills, los precios por modelo y los avisos, cada uno con gzip. `nf.packed` los lee de ahí.
+
+- `nf serve` manda la página tal como viaja, ya comprimida. `nf board` monta con ella el fichero suelto.
+- Windows solo admite fuentes en ficheros: la ventana las deja en `%LOCALAPPDATA%\nf-stack\fonts`. Las skills, en
+  `%LOCALAPPDATA%\nf-stack\files`, adonde apuntan los enlaces de `nf setup`.
+- En un checkout, `nf` usa las skills y `target/web` del checkout.
+- Las bibliotecas de la ventana van con `/DELAYLOAD`. Sin eso, cada comando tarda 6 ms más en arrancar.
+- `libvcruntime` va primero en `libs`: así el `.exe` no necesita instalar Visual C++.
+- Una prueba con el `.exe` empaquetado lleva también un `LOCALAPPDATA` temporal.
 
 ## Comprobar
 

@@ -4,18 +4,25 @@ Package {
     src: "."
     entry: "nf.main"
     caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
-    ffi: Ffi { symbols: [] }
+    ffi: Ffi {
+        symbols: ["GetConsoleProcessList", "FreeConsole", "GetStdHandle", "GetFileType", "MessageBoxW"]
+        // `libvcruntime` goes first so that the program does not need `VCRUNTIME140.dll`.
+        windows: Link { libs: ["libvcruntime", "delayimp", "user32"] }
+    }
     deps: [
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
         Dep { name: "sql", source: .Blood, caps: [.Clock] }
         Dep { name: "nf.contracts", source: .Path { path: "../contracts" }, caps: [] }
         Dep { name: "nf.domain", source: .Path { path: "../domain" }, caps: [] }
+        Dep { name: "nf.packed", source: .Path { path: "../packed" }, caps: [.Fs] }
         Dep { name: "nf.sqlite", source: .Path { path: "../sqlite" }, allow_ffi: true, caps: [.Clock] }
         Dep { name: "nf.store", source: .Path { path: "../store" }, allow_ffi: true, caps: [.Clock, .Fs, .Random, .Stdio] }
         Dep { name: "nf.sources", source: .Path { path: "../sources" }, allow_ffi: true, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
         Dep { name: "nf.usage", source: .Path { path: "../usage" }, allow_ffi: true, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
         Dep { name: "nf.work", source: .Path { path: "../work" }, allow_ffi: true, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
         Dep { name: "nf.board", source: .Path { path: "../board" }, allow_ffi: true, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+        Dep { name: "nf.desktop", source: .Path { path: "../desktop" }, allow_ffi: true, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
         Dep { name: "nf.boarddata", source: .Path { path: "../boarddata" }, allow_ffi: true, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
     ]
 }

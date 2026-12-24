@@ -27,11 +27,9 @@ describe("the published package", () => {
     });
   });
 
-  test("ships the built CLI, board, skills, licence and notices only", () => {
+  test("ships the program, the licence and the notices only", () => {
     expect(shipped["files"]).toEqual([
       "bin/nf.exe",
-      "dist",
-      "skills",
       "LICENSE",
       "THIRD-PARTY-NOTICES.md",
       "README.md",

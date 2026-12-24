@@ -96,6 +96,9 @@ priv fn spawn_detached(program: str, args: Vec<str>, home: str, env: Vec<EnvEntr
     }
 }
 
+/// Starts this program again with other words, apart from the terminal and the program that called it.
+pub fn start_apart(caller: Caller, args: Vec<str>) -> Option<i64> needs { std.sys.Process } { spawn_detached(caller.program, args, caller.cwd, caller.env, .Null) }
+
 /// The server's working directory is the NF home, so it outlives the shell and the worktree it was
 /// started from. On Windows it also leaves the job object T3 ends an agent with, which a detached
 /// process alone does not.

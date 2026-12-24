@@ -25,7 +25,7 @@ Algunas reglas salen en más de una lista, así que los totales no se pueden sum
 
 - [x] Las cinco skills `nf-*` siguen igual: `nf-autoconfigure`, `nf-direct`, `nf-meta`, `nf-review`, `nf-worker` (`skills/`)
 - [x] `nf skills link` las enlaza en `~/.agents/skills` y `~/.claude/skills`
-- [x] El paquete lleva `model-traits.yaml`, la página del tablero, las skills, `LICENSE`, `THIRD-PARTY-NOTICES.md` y `README.md` (`packages/nf/scripts/build.mjs`)
+- [x] El paquete lleva `model-traits.yaml`, la página del tablero, las skills y los avisos dentro de `nf.exe` (`blood/pack/pack.py`), y al lado `LICENSE`, `THIRD-PARTY-NOTICES.md` y `README.md` (`packages/nf/scripts/build.mjs`)
 - [x] `npm i -g @p.otero/nf-stack` deja `nf` en el `PATH`, también con el tablero en marcha, que pasa solo a la versión nueva
 - [x] La instalación limpia pasa las comprobaciones de `packages/nf/scripts/clean-install.mjs`
 - [x] `sharp` deja de ser dependencia
@@ -88,7 +88,7 @@ ejecutarlo aquí.
 | 14 | `std` no convierte fechas a la zona local, aunque sí da su diferencia horaria (`std.sys.Clock.zone_offset`) | Fechas sin zona en `nf route block --reset-at` y en `tasks.json` importados | `nf.usage.instant_ms` lee la fecha y aplica esa diferencia. Las formas sueltas como `Jan 2 2026` no se aceptan, y antes de 1996 puede variar | Resuelto. 35.976 fechas iguales a Node |
 | 15 | `std` no tiene el orden de `Intl.Collator` por idioma | En este PC Node ordena con `es-ES`, que coloca la `ñ` de otra forma | Orden raíz fijo, igual en todas las máquinas | Probado |
 | 16 | No se puede incluir un fichero dentro del programa | Fuentes, `model-traits.yaml` y skills | La CLI lee `model-traits.yaml` y las skills de la carpeta del paquete: sube desde el ejecutable hasta la que contiene `skills/nf-meta`. La ventana lleva sus fuentes al final del ejecutable | Resuelto |
-| 17 | `ld_flags` no deja crear un `.exe` sin consola ([#353](https://github.com/anomalyco/blood/issues/353)) | La ventana de NF abriría una consola | `blood/desktop/build.mjs` cambia el tipo de programa después de compilar | Resuelto |
+| 17 | `ld_flags` no deja crear un `.exe` sin consola ([#353](https://github.com/anomalyco/blood/issues/353)) | La ventana de NF abriría una consola | `blood/pack/pack.py` añade `consoleAllocationPolicy` al manifiesto: `nf.exe` sigue siendo de consola, y con el ratón se abre sin ella (Windows 11 24H2; antes, la suelta al arrancar) | Resuelto |
 | 18 | `pkg/http` fija el máximo de cabeceras en 8 KiB y 32 líneas, sin ajuste | El servidor TS admite 16 KiB. Las cookies de `localhost` se comparten entre puertos: con muchas, el tablero respondería 431 | Se conserva `localhost`, como la TS. Caben unos 7,5 KB de cookies; con más, responde 431 y sirve abrir `http://127.0.0.1:<puerto>/`, que no recibe las cookies de `localhost` | Aceptado |
 | 19 | `pkg/http` contesta en texto plano y sin las cabeceras del tablero a peticiones mal formadas | Rutas con `%2F` o `\\`, sin `Host` o con cuerpos troceados de más de 64 KiB. Se rechazan igual, con otro texto o código | Aceptar la diferencia | Probado |
 | 20 | Un fallo interno de Blood en un proceso sin consola no se escribe en ningún sitio | `serve.log` no guardaría la causa de una caída | La salida de errores del servidor va a `serve.log`: queda el fallo, su fichero, su línea y la pila. Sin la hora ni la línea `pid N crashed` de la TS | Resuelto |
@@ -274,8 +274,7 @@ Contra el paquete de npm, con el PC libre (del 5 al 10 % de CPU) y las dos versi
 | Memoria de `nf serve` en reposo (en uso / privada) | 69 / 55 MiB | 14 / 41 MiB |
 | Memoria tras unas 250 peticiones | 86 / 59 MiB | 56 / 116 MiB |
 | Memoria tras unas 1.250 peticiones | 235 / 210 MiB | 65 / 130 MiB |
-| Ejecutable, con el servidor | | 10,6 MB |
-| Tamaño instalado, sin contar Node | 34 MB | 18,8 MB |
+| Tamaño instalado, sin contar Node | 34 MB | 16,3 MB, un solo fichero con la ventana |
 | Descarga de npm, sin las dependencias de la TS | 1,2 MB | 8,9 MB |
 
 ### Con git leído en el proceso
@@ -294,8 +293,29 @@ Medianas de cinco peticiones por turnos, después de una primera sin contar. Son
 | Cambios sin confirmar | 141 ms | 40 ms | 630 ms | 222 ms |
 | Memoria del servidor al acabar (en uso / privada) | 104 / 106 MB | 23 / 67 MB | 116 / 137 MB | 48 / 98 MB |
 
-El ejecutable sube a 11,7 MB. En el front, un parche de 2 MB se abre en unos 10 ms y se colorea por partes; antes
+En el front, un parche de 2 MB se abre en unos 10 ms y se colorea por partes; antes
 esperaba a los colores de todos los ficheros, unos 40 ms (código nativo).
+
+### Un solo ejecutable, con la ventana
+
+`nf.exe` lleva la CLI, el servidor, la página, la ventana, las skills y los avisos. Las bibliotecas que solo usa la
+ventana se cargan al usarlas, así que `nf --version` sigue en 9 ms. `nf app` devuelve la terminal en 17 ms.
+
+| Ventana (`nf app`) | Almacén vacío | Copia de la base real |
+|---|---|---|
+| Hasta verse | 0,4–0,5 s | 0,3–0,4 s |
+| CPU en reposo, de un núcleo | 0,2 % | 0,3 % |
+| Memoria (en uso / privada) | 181 / 202 MB | 205 / 260 MB |
+
+La ventana suelta de antes, que además necesitaba `nf serve`, gastaba 165 / 187 MB con la misma medida. Casi todo es de
+Direct3D y de `pkg/ui`.
+
+Un proceso abierto (`nf serve` o la ventana) ya no repite trabajo:
+
+- Los precios se vuelven a leer solo si cambia su fichero. Eran el 70 % de cada consulta del tablero, cada 5 s.
+- Las sesiones de Pi se vuelven a leer solo si cambia alguna. Con 1,1 GB de sesiones, cada pasada costaba unos 4 s de
+  CPU cada 10 minutos.
+- `nf sync --source pi` con esas sesiones tarda 2,9 s (la TypeScript, 5,0 s). Antes de este cambio, 7,8 s.
 
 Se repiten con `blood/cli/fixtures/time-cli.mjs`, `blood/board/fixtures/measure-home.mjs` (con `NF_TS_LAUNCHER` en el
 paquete) y `blood/web/check/time-load.mjs`.

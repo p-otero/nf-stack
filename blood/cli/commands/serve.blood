@@ -44,21 +44,32 @@ priv fn serve_args(argv: Vec<str>) -> Args fails { UsageError } {
     a
 }
 
+/// What the board keeps current while it is open.
+priv fn sync_target(cli: Cli, caller: nf.board.Caller) -> nf.usage.SyncTarget needs { System } fails { nf.contracts.NfError } {
+    nf.usage.SyncTarget {
+        store: nf.store.Options { home: cli.home.clone(), keep: nf.sources.backup_keep(), program: caller.program.clone() }
+        machine: nf.store.machine_id(cli.home)?
+        prices: price_files(cli.home, true)
+        t3_state: nf.sources.t3_state_path()
+        pi_sessions: pi_sessions()
+    }
+}
+
+priv fn new_live_board(target: nf.usage.SyncTarget, sync_interval_ms: Option<i64>) -> nf.boarddata.LiveBoard {
+    nf.boarddata.LiveBoard.new(nf.boarddata.LiveOptions { store: target.store.clone(), t3_state: target.t3_state.clone(), prices: target.prices.clone(), sync_interval_ms })
+}
+
 /// Serves the store of this home until it is told to end.
 priv fn serve_store(cli: Cli, caller: nf.board.Caller, request: nf.board.ServeRequest, sync_interval_ms: Option<i64>) needs { Serving, nf.board.Announcer, nf.board.Launcher } fails { nf.contracts.NfError } {
-    let store = nf.store.Options { home: cli.home.clone(), keep: nf.sources.backup_keep(), program: caller.program.clone() }
-    let machine = nf.store.machine_id(cli.home)?
-    let prices = price_files(cli.home, true)
-    let t3_state = nf.sources.t3_state_path()
-    let target = nf.usage.SyncTarget { store: store.clone(), machine: machine.clone(), prices: prices.clone(), t3_state: t3_state.clone(), pi_sessions: pi_sessions() }
-    let live = nf.boarddata.LiveBoard.new(nf.boarddata.LiveOptions { store, t3_state, prices, sync_interval_ms })
+    let target = sync_target(cli, caller)?
+    let live = new_live_board(target, sync_interval_ms)
     defer nf.boarddata.LiveBoard.release(move live)
     let locations = nf.boarddata.LocationCache.new(nf.boarddata.LOCATION_TTL_MS)
     defer nf.boarddata.LocationCache.release(move locations)
     provide {
         nf.boarddata.Gh.Installed(nf.sources.read_only_env()),
         nf.sqlite.SharedDb.File(nf.store.db_path(cli.home), nf.store.connection()),
-        nf.store.Records.Live(machine),
+        nf.store.Records.Live(target.machine),
         nf.work.T3Sender.Cli(nf.work.t3_cli()),
         nf.usage.SyncWork.OfStore(target),
     } {
@@ -74,9 +85,10 @@ priv fn serve_store(cli: Cli, caller: nf.board.Caller, request: nf.board.ServeRe
 }
 
 priv fn run_server(cli: Cli, caller: nf.board.Caller, port: i64, move loaded: Option<str>) needs { Serving, nf.board.Announcer, nf.board.Launcher } fails { nf.contracts.NfError } {
-    let template = board_template("index.html")?
+    let files = page_files()
+    let template = board_template(files)?
     let machine = nf.sources.load_machine_config(cli.home)?
-    serve_store(cli, caller, nf.board.ServeRequest { port, loaded: move loaded, template, page_folder: page_folder() }, machine.sync_interval_ms)?
+    serve_store(cli, caller, nf.board.ServeRequest { port, loaded: move loaded, template, files }, machine.sync_interval_ms)?
 }
 
 priv fn serve(cli: Cli, argv: Vec<str>) needs { System } fails { UsageError, nf.contracts.NfError } {

@@ -1,0 +1,62 @@
+namespace nf.packed
+
+priv fn padded(n: u64) -> str {
+    let out = "$n"
+    while out.len() < 8 { out = "0$out" }
+    out
+}
+
+/// A program with files after its end, as `blood/pack/pack.py` leaves it.
+priv fn program_with(id: str, files: [(str, str)]) -> Vec<u8> {
+    let out: Vec<u8> = std.slice.to_vec(std.bytes.of_str("MZ the program"))
+    let table = "$id"
+    let total: u64 = 0
+    for (name, text) in files {
+        let body = std.compress.gzip.compress(std.bytes.of_str(text))
+        table.push("\n$name ${body.len()} ${text.len()} hash-of-$name")
+        total += body.len()
+        for byte in body { out.push(byte) }
+    }
+    for byte in std.bytes.of_str("$table$FOOTER${padded(table.len())}${padded(total)}") { out.push(byte) }
+    out
+}
+
+priv fn text_of(bytes: Vec<u8>) -> str { std.text.from_utf8_lossy(bytes.view_of()) }
+
+test "the files after the end of the program are read and unpacked" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/bin")?
+        let program = "/bin/nf.exe"
+        std.sys.Fs.write(program, program_with("one", [("page/a.js", "ñ = 1"), ("page/fonts/b.ttf", ""), ("files/c", "last")]))?
+        let .Some(pack) = open(program) else { assert false; return }
+        assert pack.id == "one" && pack.files.len() == 3
+        let .Some(last) = pack.find("files/c") else { assert false; return }
+        assert text_of(pack.read(last)?) == "last" && last.hash == "hash-of-files/c" && last.size == 4
+        assert text_of(std.compress.gzip.decompress(pack.gzip(last)?.view_of(), 10)?) == "last"
+        assert pack.find("files") is .None
+        let folder = "/bin/out"
+        pack.unpack("page/", folder)?
+        assert text_of(std.sys.Fs.read("$folder/a.js")?) == "ñ = 1" && std.sys.Fs.read("$folder/fonts/b.ttf")?.len() == 0
+        assert !std.sys.Fs.exists("$folder/c")?
+        // The same files are not written twice; those of another program are.
+        std.sys.Fs.write("$folder/a.js", [])?
+        pack.unpack("page/", folder)?
+        assert std.sys.Fs.read("$folder/a.js")?.len() == 0
+        std.sys.Fs.write(program, program_with("two", [("page/a.js", "2")]))?
+        let .Some(newer) = open(program) else { assert false; return }
+        newer.unpack("page/", folder)?
+        assert text_of(std.sys.Fs.read("$folder/a.js")?) == "2" && !std.sys.Fs.exists("$folder/.packed-one")?
+    }
+}
+
+test "a program without files has none" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/bin")?
+        let program = "/bin/nf.exe"
+        for content in ["", "short", "a program longer than the footer of the files is"] {
+            std.sys.Fs.write(program, std.slice.to_vec(std.bytes.of_str(content)))?
+            assert open(program) is .None
+        }
+        assert open("/bin/none.exe") is .None
+    }
+}

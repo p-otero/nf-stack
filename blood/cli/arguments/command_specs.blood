@@ -177,6 +177,7 @@ priv fn command_options(path: str) -> Option<Vec<OptionSpec>> {
         "route unblock" => [text_option("provider"), text_option("model"), flag_option("all")],
         "route list" => [],
         "board" => [text_option("out"), flag_option("json-only")],
+        "app" => [flag_option("window")],
         "serve" => [
             text_option("port"),
             flag_option("background"),
@@ -207,6 +208,7 @@ priv fn command_options(path: str) -> Option<Vec<OptionSpec>> {
 priv fn hidden_flags(path: str) -> Vec<str> {
     match path {
         "attempt update" => ["diff-location", "add-check"],
+        "app" => ["window"],
         "serve" => ["unless-stopped", "background-server"],
         "task add" | "task set" => ["design-ref", "source"],
         "task approve" => ["approved-by-user"],

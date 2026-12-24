@@ -21,7 +21,7 @@ pub struct Site {
     pub token: str,
     pub page: str,
     /// The folder of the page made in Blood.
-    pub page_folder: str = "",
+    pub files: PageFiles = .Folder(""),
     pub health: Health,
 }
 

@@ -23,13 +23,13 @@ priv fn write_board(path: str, text: str) needs { std.sys.Fs } fails { nf.contra
 }
 
 /// How many tasks the board has, and its page or their JSON.
-priv fn board_text(cache: nf.boarddata.BoardCache, options: nf.boarddata.BoardOptions, json_only: bool) -> (u64, str) needs { nf.boarddata.BoardReads, std.sys.Process } fails { nf.contracts.NfError } {
+priv fn board_text(cache: nf.boarddata.BoardCache, options: nf.boarddata.BoardOptions, json_only: bool) -> (u64, str) needs { nf.boarddata.BoardReads, std.sys.Env, std.sys.Process } fails { nf.contracts.NfError } {
     if json_only {
         let views = nf.boarddata.board_views(cache, options)?
         return (views.len(), "${nf.contracts.encode_pretty(views)}\n")
     }
     let data = nf.boarddata.board_data(cache, options)?
-    (data.tasks.len(), nf.sources.render_board_snapshot(board_template("snapshot.html")?, data))
+    (data.tasks.len(), nf.sources.render_board_snapshot(snapshot_template(page_files())?, data))
 }
 
 /// `nf board`: one page with the data of now inside, or only its tasks with `--json-only`.

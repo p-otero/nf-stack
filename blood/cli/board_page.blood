@@ -1,17 +1,64 @@
 namespace nf
 
-/// The board's page: the one an install carries in `dist/board`, else what `node blood/web/build.mjs`
-/// leaves in the checkout.
-priv fn page_folder() -> str needs { std.sys.Fs, std.sys.Process } {
-    let shipped = shipped_page_folder()
-    if nf.sources.path_exists(shipped) { shipped } else { child_path(child_path(package_root(), "target"), "web") }
+/// The board's page: the one the program carries, else what `node blood/web/build.mjs` leaves in the checkout.
+priv fn page_files() -> nf.board.PageFiles needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if nf.packed.open(own_program()) is .Some(pack) { return .Program(pack) }
+    .Folder(child_path(child_path(package_root(), "target"), "web"))
 }
 
-priv fn shipped_page_folder() -> str needs { std.sys.Fs, std.sys.Process } { child_path(child_path(package_root(), "dist"), "board") }
+/// `index.html`, where the server or a saved board put their data.
+priv fn board_template(files: nf.board.PageFiles) -> str needs { std.sys.Fs } fails { nf.contracts.NfError } {
+    let (place, remedy) = match files {
+        .Folder(folder) => (child_path(folder, "index.html"), "run 'node blood/web/build.mjs' in the NF checkout"),
+        .Program(_) => ("the board's page", "download nf again"),
+    }
+    nf.sources.check_board_page(files.read("index.html"), place, remedy)?
+}
 
-/// `index.html` is the page a server gives, and `snapshot.html` the whole page in one file.
-priv fn board_template(name: str) -> str needs { std.sys.Fs, std.sys.Process } fails { nf.contracts.NfError } {
-    let folder = page_folder()
-    let remedy = if folder == shipped_page_folder() { "reinstall @p.otero/nf-stack" } else { "run 'node blood/web/build.mjs' in the NF checkout" }
-    nf.sources.read_board_page(child_path(folder, name), remedy)?
+priv fn data_url(kind: str, bytes: [u8]) -> str { "data:$kind;base64,${std.enc.base64_str(bytes, .Standard)}" }
+
+priv fn page_part(files: nf.board.PageFiles, name: str) -> Vec<u8> needs { std.sys.Fs } fails { nf.contracts.NfError } {
+    files.read(name) ?? { fail nf.contracts.NfError { code: "board_not_built", message: "the board's page has no $name" } }
+}
+
+priv fn page_text(files: nf.board.PageFiles, name: str) -> str needs { std.sys.Fs } fails { nf.contracts.NfError } {
+    std.text.from_utf8_lossy(page_part(files, name)?.view_of())
+}
+
+/// A module of the page that finds the others by the names of the page's import map.
+priv fn mapped_module(text: str) -> str {
+    text.replace("from './", "from 'nf/").replace("new URL('ui.wgsl', import.meta.url)", "'ui.wgsl'")
+}
+
+/// Puts `to` in the place of `from`, which the page has once.
+priv fn put_once(page: str, from: str, to: str) -> str fails { nf.contracts.NfError } {
+    let parts: Vec<str> = [part.clone() for part in page.split(from)]
+    if parts.len() != 2 { fail nf.contracts.NfError { code: "board_not_built", message: "the board's page does not have this text once: $from" } }
+    "${parts[0]}$to${parts[1]}"
+}
+
+priv const FONTS: str = "fonts/"
+
+/// The whole page in one file that opens from the disk.
+priv fn snapshot_template(files: nf.board.PageFiles) -> str needs { std.sys.Fs } fails { nf.contracts.NfError } {
+    let page = board_template(files)?
+    let modules: Vec<str> = []
+    for name in files.names() {
+        if !name.ends_with(".js") || name == "scheme.js" { continue }
+        modules.push("\"nf/$name\":\"${data_url("text/javascript", mapped_module(page_text(files, name)?))}\"")
+    }
+    loop {
+        let next: Option<u64> = try page.find("url($FONTS")
+        let .Some(at) = next else { break }
+        let rest = "${page[at + 4..]}"
+        let name = "${rest[..rest.find(")") ?? rest.len()]}"
+        page = page.replace("url($name)", "url(${data_url("font/ttf", page_part(files, name)?.view_of())})")
+    }
+    let inside = ""
+    for name in ["surface.wasm", "ui.wgsl"] {
+        let packed = std.compress.gzip.compress(page_part(files, name)?.view_of())
+        inside.push("<script type=\"application/octet-stream\" id=\"$name\">${std.enc.base64_str(packed.view_of(), .Standard)}</script>\n")
+    }
+    page = put_once(page, "<script src=\"scheme.js\"></script>", "<script>${page_text(files, "scheme.js")?}</script>\n<script type=\"importmap\">{\"imports\":{${std.text.join(modules, ",")}}}</script>")?
+    put_once(page, "<script type=\"module\" src=\"host.js\"></script>", "$inside<script type=\"module\">import 'nf/host.js'</script>")?
 }

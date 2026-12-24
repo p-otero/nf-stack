@@ -8,5 +8,6 @@ Package {
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "nf.contracts", source: .Path { path: "../contracts" }, caps: [] }
         Dep { name: "nf.domain", source: .Path { path: "../domain" }, caps: [] }
+        Dep { name: "nf.packed", source: .Path { path: "../packed" }, caps: [.Fs] }
     ]
 }

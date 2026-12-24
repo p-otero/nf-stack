@@ -15,30 +15,34 @@ priv fn own_program() -> str needs { std.sys.Fs, std.sys.Process } {
     nf.sources.real_path(program)
 }
 
-/// The folder that holds nf's skills: the installed package or the checkout the program lies in. A Blood
-/// program cannot carry files, so they are read from there.
-priv fn package_root() -> str needs { std.sys.Fs, std.sys.Process } {
-    let folder = parent_folder(own_program())
+/// The checkout the program lies in, or the folder where it leaves the skills and the model traits it carries.
+priv fn package_root() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let program = own_program()
+    let folder = parent_folder(program)
     let start = folder.clone()
     loop {
         if nf.sources.path_exists(child_path(child_path(folder, "skills"), "nf-meta")) { return folder }
         let above = parent_folder(folder)
-        if above == folder || above.is_empty() { return start }
+        if above == folder || above.is_empty() { break }
         folder = above
     }
+    let .Some(pack) = nf.packed.open(program) else { return start }
+    let own = child_path(child_path(std.sys.Env.var("LOCALAPPDATA") ?? std.sys.Env.var("TEMP") ?? start, "nf-stack"), "files")
+    let written: Option<()> = try pack.unpack("files/", own)
+    if written is .Some(_) { own } else { start }
 }
 
-priv fn skills_dir() -> str needs { std.sys.Fs, std.sys.Process } { child_path(package_root(), "skills") }
+priv fn skills_dir() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } { child_path(package_root(), "skills") }
 
 /// The policy a machine starts from, which ships with the skills.
-priv fn policy_template() -> str needs { std.sys.Fs, std.sys.Process } {
+priv fn policy_template() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     child_path(child_path(child_path(skills_dir(), "nf-meta"), "references"), "policy.example.yaml")
 }
 
-/// `dist/model-traits.yaml` of an installed package, or the file itself in a checkout.
-priv fn model_traits_file() -> str needs { std.sys.Fs, std.sys.Process } {
+/// `model-traits.yaml` beside the skills, or the file itself in a checkout.
+priv fn model_traits_file() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     let root = package_root()
-    let shipped = child_path(child_path(root, "dist"), "model-traits.yaml")
+    let shipped = child_path(root, "model-traits.yaml")
     if nf.sources.path_exists(shipped) { return shipped }
     let path = root
     for name in ["packages", "core", "src", "policy", "model-traits.yaml"] { path = child_path(path, name) }

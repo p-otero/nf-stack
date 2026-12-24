@@ -15,6 +15,15 @@ priv fn system_help() -> Vec<HelpEntry> {
             ],
         },
         HelpEntry {
+            path: "app",
+            summary: "open the live board in its own window",
+            usage: "nf app [--project <name>]",
+            flags: [],
+            notes: [
+                "The window reads the store by itself, so it needs no nf serve. Opening nf with the mouse does the same.",
+            ],
+        },
+        HelpEntry {
             path: "serve",
             summary: "serve the live board of every project",
             usage: "nf serve [--port <port>] [--background]   nf serve --private on|off|status   nf serve status|stop",

@@ -6,13 +6,13 @@ this tree resolves and the copyright line its own package states; the license te
 
 ## Published package
 
-`bin/nf.exe` and the board's page in `dist/board` are built with Blood 0.0.19 and its packages — MIT —
-Copyright (c) 2026 Anomaly. `dist/notices` carries its license, its own third-party notices and the
-Unicode license.
+`nf.exe` is built with Blood 0.0.19 and its packages — MIT — Copyright (c) 2026 Anomaly. It carries
+this file, the license of Blood, Blood's own third-party notices and the Unicode license, and leaves
+them in `%LOCALAPPDATA%\nf-stack\files` with the skills.
 
 SQLite is not in the package: `nf` uses the one Windows ships.
 
-### `dist/board/fonts`
+### Fonts inside `nf.exe`
 
 - Geist and Geist Mono, OFL-1.1 — Copyright 2024 The Geist Project Authors
   (https://github.com/vercel/geist-font)

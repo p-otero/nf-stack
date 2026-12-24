@@ -1,0 +1,35 @@
+/// The board of a store in a window, without a server: this process answers, sends the notices, tries
+/// them again and keeps the telemetry current while the window is open.
+namespace nf.desktop
+
+/// What the window takes from Windows.
+pub bundle Screen = { Links, Registry, Windows, Zones, ui.WindowHost }
+
+pub fn open_store(caller: nf.board.Caller, project: Option<str>) needs {
+    Screen, nf.board.BoardSource, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.tasks.Tasks
+} fails { nf.contracts.NfError } {
+    let site = nf.board.Site { home: caller.home.clone(), port: 0, token: nf.board.new_token()?, page: "", health: nf.board.own_health(caller.version, caller.home, false) }
+    let queue = nf.board.ErrandQueue.new()
+    let stopping: std.sync.Channel<bool> = std.sync.Channel.new(1)
+    provide { nf.board.PrivateAccess.Off, nf.board.Errands.Queued(queue) } {
+        provide { Board.Inside(site) } {
+            scope {
+                let first = fork { queue.run_sends() }
+                let second = fork { queue.run_sends() }
+                let retries = fork { queue.run_retries() }
+                let refreshes = fork { queue.run_refreshes() }
+                let current = fork { nf.board.BoardSource.keep_current(stopping) }
+                open(true, project)
+                stopping.close()
+                queue.close()
+                let _ = std.tasks.Task.join(move current)
+                let _ = std.tasks.Task.join(move first)
+                let _ = std.tasks.Task.join(move second)
+                let _ = std.tasks.Task.join(move retries)
+                let _ = std.tasks.Task.join(move refreshes)
+            }
+        }
+    }
+    nf.board.ErrandQueue.release(move queue)
+    std.sync.Channel.release(move stopping)
+}

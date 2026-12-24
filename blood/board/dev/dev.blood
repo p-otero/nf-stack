@@ -110,7 +110,7 @@ priv fn run(caller: nf.board.Caller, words: Vec<str>) -> Option<nf.board.Printed
         port: given ?? nf.board.DEFAULT_PORT,
         loaded: options.value("--${nf.board.BACKGROUND_SERVER_FLAG}"),
         template: page_of(caller.env),
-        page_folder: nf.board.env_value(caller.env, "NF_DEV_PAGE_FOLDER") ?? "",
+        files: .Folder(nf.board.env_value(caller.env, "NF_DEV_PAGE_FOLDER") ?? ""),
     }
     provide { nf.board.BoardSource.Memory(board_of(parsed ?? Fixture {})) } { nf.board.serve_board(caller, request)? }
     .None

@@ -24,6 +24,7 @@ priv fn commands() -> Vec<Group> {
         group("sync", []),
         group("stats", []),
         group("board", []),
+        group("app", []),
         group("serve", ["status", "stop"]),
         group("t3", ["init"]),
         group("policy", ["show", "check", "propose", "apply", "status", "resolve"]),
@@ -69,6 +70,7 @@ priv fn dispatch(command: str, rest: Vec<str>) -> Dispatched fails { UsageError 
 
 priv fn run_command(cli: Cli, path: str, argv: Vec<str>) needs { System } fails { UsageError, ExitStatus, nf.contracts.NfError } {
     match path {
+        "app" => app(cli, argv)?,
         "serve" => serve(cli, argv)?,
         "serve status" => serve_status(cli, argv)?,
         "serve stop" => serve_stop(cli, argv)?,

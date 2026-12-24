@@ -2,7 +2,6 @@ import { execFileSync } from "node:child_process"
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs"
 import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
-import { writeSnapshot } from "./snapshot.mjs"
 
 const here = dirname(fileURLToPath(import.meta.url))
 const root = resolve(here, "../..")
@@ -106,5 +105,4 @@ copyFileSync(join(packageWith("linux/shaders.wgsl.inc"), "linux/shaders.wgsl.inc
 for (const file of readdirSync(join(here, "page"))) copyFileSync(join(here, "page", file), join(out, file))
 for (const file of readdirSync(join(root, "blood/assets/fonts"))) copyFileSync(join(root, "blood/assets/fonts", file), join(out, "fonts", file))
 copyFileSync(join(root, "blood/page/fixtures/board.json"), join(out, "board.json"))
-writeSnapshot(out)
 console.log(out)

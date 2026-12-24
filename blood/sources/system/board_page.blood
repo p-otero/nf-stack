@@ -19,7 +19,13 @@ pub fn render_board_source<T: std.Json>(template: str, source: T) -> str { embed
 
 /// A page to put data in. A missing one, or another file in its place, is a failure that says what to do.
 pub fn read_board_page(path: str, remedy: str) -> str needs { std.sys.Fs } fails { nf.contracts.NfError } {
-    let page = try { read_file(path)? } catch { _ => fail nf_error("board_not_built", "$path cannot be read; $remedy") }
+    let bytes: Option<Vec<u8>> = try std.sys.Fs.read(path)
+    check_board_page(bytes, path, remedy)?
+}
+
+pub fn check_board_page(bytes: Option<Vec<u8>>, path: str, remedy: str) -> str fails { nf.contracts.NfError } {
+    let .Some(found) = bytes else { fail nf_error("board_not_built", "$path cannot be read; $remedy") }
+    let page = std.text.from_utf8_lossy(found.view_of())
     if !page.contains(BOARD_DATA_MARKER) { fail nf_error("board_not_built", "$path is not an NF Board page; $remedy") }
     page
 }

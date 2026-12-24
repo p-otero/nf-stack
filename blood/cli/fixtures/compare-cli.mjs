@@ -62,6 +62,12 @@ const files = { "source.md": "Do it.\nNever touch the port.\n", "same.md": "- Ne
 for (const [name, text] of Object.entries(files)) writeFileSync(join(repo, name), text);
 writeFileSync(join(repo, "bad.md"), Buffer.from([0x4e, 0x65, 0x76, 0x65, 0x72, 0x20, 0xff, 0xfe, 0x0a]));
 
+/** The window is only in the Blood program: its lines leave the help before it is compared. */
+const withoutApp = (text) => text
+  .replace(/^  app +open the live board in its own window\n/m, "")
+  .replace(/^nf app - [\s\S]*?\n(?=nf serve - )/m, "")
+  .replace(/,?\{"path":"app",.*?\}(?=,\{"path":"serve")/, "");
+
 /** Command lines both must answer alike. */
 const cases = [];
 const add = (args, options = {}) => cases.push({ args, ...options });
@@ -192,6 +198,7 @@ const throughLauncher = each(launched, 3, async ({ one, ts }) => {
 });
 await each(answers, 4, async ({ one, ts }) => {
   const found = settled(await run(exe, one.args, { env: envOf(homes.blood), input: one.input }), homes.blood);
+  if (one.args.some((word) => /help|^-h$/.test(word)) || one.args.length === 0) found.out = withoutApp(found.out);
   if (!same(found, ts)) differences.push({ args: one.args, wanted: ts, found });
   else heard(one.args.join(" ").slice(0, 200), [ts.out, ts.err], []);
 });

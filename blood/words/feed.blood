@@ -3,6 +3,7 @@
 namespace nf.words.feed
 
 pub const POLL_MS: i64 = 5_000
+priv const NOT_MODIFIED: i64 = 304
 /// How often the texts like "2 min. ago" are told the time between two boards.
 pub const TICK_MS: i64 = 30_000
 /// How many projects keep their last board at hand.
@@ -220,6 +221,7 @@ pub fn Feed.answer(mut f: Feed, id: i64, status: i64, body: str, now_ms: i64) {
         f.give(flight.path, body)
         return
     }
+    if status == NOT_MODIFIED { f.tell_time(now_ms) }
     if f.board(flight.path) is .Some(_) { return }
     let said = (try std.json.decode<Complaint>(body)).ok() ?? Complaint {}
     f.news.push(.Fail(said.error ?? (if status == 0 { "$body" } else { "the board API answered $status" })))

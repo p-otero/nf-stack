@@ -267,7 +267,7 @@ test "the page's own files are served, and nothing else of the disk" {
         let dir = std.r#test.TempDir.with_prefix("nf-page-")?
         defer std.r#test.TempDir.close_quiet(move dir)
         write_file(child_path(dir.path(), "host.js"), "start()")?
-        let here = Site { page_folder: dir.path().clone(), ..site("/h") }
+        let here = Site { files: .Folder(dir.path().clone()), ..site("/h") }
         assert page_file_reply(get("/host.js"), here, "/host.js") is .Some(_)
         for path in ["/gone.js", "/", "/index.html", "/api/health", "/../host.js"] { assert page_file_reply(get(path), here, path) is .None }
         assert answer_to(get("/"), "/h") == "200 <html>board</html>"

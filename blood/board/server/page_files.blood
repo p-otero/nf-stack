@@ -1,4 +1,4 @@
-/// The board's page: a folder of files that is read at each request, so a page built again needs no
+/// The board's page. From a folder it is read at each request, so a page built again needs no
 /// other server. Its first file goes with the server's token, so it is read when the server starts.
 namespace nf.board
 
@@ -38,17 +38,54 @@ priv fn page_reply(site: Site) -> Reply {
     }
 }
 
-/// A file of the page, or none when the path is another's.
+/// Where the page's files are: a folder that is read at each request, or the program itself.
+@derive(Eq, Show)
+pub enum PageFiles {
+    Folder(str)
+    Program(nf.packed.Pack)
+}
+
+/// The folder of the page inside a program.
+priv const PACKED: str = "page/"
+
+/// A file of the page, or none when there is not one.
+pub fn PageFiles.read(files: PageFiles, name: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    match files {
+        .Folder(folder) => try std.sys.Fs.read(child_path(folder, name)),
+        .Program(pack) => {
+            let .Some(file) = pack.find("$PACKED$name") else { return .None }
+            try pack.read(file)
+        }
+    }
+}
+
+/// The names of the page's files.
+pub fn PageFiles.names(files: PageFiles) -> Vec<str> needs { std.sys.Fs } {
+    match files {
+        .Folder(folder) => {
+            let found: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(folder)
+            [entry.name.clone() for entry in found ?? []]
+        }
+        .Program(pack) => ["${file.name[PACKED.len()..]}" for file in pack.files if file.name.starts_with(PACKED)],
+    }
+}
+
+/// A file of the page, or none when the path is another's. A program has them packed with gzip already.
 priv fn page_file_reply(ask: Ask, site: Site, path: str) -> Option<Reply> needs { std.sys.Fs } {
     let name = "${path[1..]}"
     let .Some(kind) = page_file_type(name) else { return .None }
     if !is_page_file(name) { return .None }
-    let bytes: Option<Vec<u8>> = try std.sys.Fs.read(child_path(site.page_folder, name))
-    let .Some(found) = move bytes else { return .None }
-    let etag = "\"${bytes_hex(found.view_of())}\""
+    let inside: Option<nf.packed.File> = if site.files is .Program(pack) { pack.find("$PACKED$name") } else { .None }
+    let read: Option<Vec<u8>> = if inside is .Some(_) { .None } else { site.files.read(name) }
+    let hash = if inside is .Some(file) { file.hash.clone() } else if read is .Some(found) { bytes_hex(found.view_of()) } else { return .None }
+    let etag = "\"$hash\""
     if matches_etag(ask, etag) { return .Some(not_modified(etag)) }
     let headers: Vec<Header> = [header("Content-Type", kind), header("Cache-Control", "no-cache"), header("ETag", etag), header("Vary", "Accept-Encoding")]
-    if !accepts_gzip(ask) { return .Some(Reply { status: 200, headers, body: move found }) }
-    headers.push(header("Content-Encoding", "gzip"))
-    .Some(Reply { status: 200, headers, body: std.compress.gzip.compress(found.view_of()) })
+    let gzip = accepts_gzip(ask)
+    if gzip { headers.push(header("Content-Encoding", "gzip")) }
+    let body: Option<Vec<u8>> = .None
+    if read is .Some(found) { body = .Some(if gzip { std.compress.gzip.compress(found.view_of()) } else { found.clone() }) }
+    if site.files is .Program(pack) && inside is .Some(file) { body = if gzip { try pack.gzip(file) } else { try pack.read(file) } }
+    let .Some(own) = move body else { return .None }
+    .Some(Reply { status: 200, headers, body: own })
 }

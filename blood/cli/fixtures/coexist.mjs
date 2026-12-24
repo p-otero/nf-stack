@@ -2,7 +2,7 @@
  * A TypeScript nf and a Blood one that share a home and its `server.json`, with an older, an equal and a
  * newer version on either side, against two TypeScript ones of the same versions.
  *
- *   node --no-warnings blood/cli/fixtures/coexist.mjs <nf executable> <page folder> [--show]
+ *   node --no-warnings blood/cli/fixtures/coexist.mjs <nf executable> [--show]
  *
  * Every run has a temporary home, a user folder and a port of its own, and a fake Tailscale.
  */
@@ -14,7 +14,7 @@ import { join, resolve } from "node:path";
 import { fakeTailscale } from "../../../packages/cli/test/fake-tailscale.ts";
 
 const ROOT = resolve(import.meta.dirname, "../../..");
-const [exe, page] = process.argv.slice(2, 4).map((path) => resolve(path));
+const exe = resolve(process.argv[2]);
 const show = process.argv.includes("--show");
 const dir = realpathSync.native(mkdtempSync(join(tmpdir(), "nf-coexist-")));
 const BLOOD_VERSION = execFileSync(exe, ["--version"], { encoding: "utf8" }).trim().split(" ")[1];
@@ -24,15 +24,14 @@ execFileSync("bun", ["build", "packages/cli/src/main.ts", "--target=node", "--fo
 
 /** Fills a folder as an npm install of that program would. */
 function put(folder, side, version) {
-  for (const name of ["bin", "dist/board"]) mkdirSync(join(folder, name), { recursive: true });
-  cpSync(join(ROOT, "skills"), join(folder, "skills"), { recursive: true });
-  cpSync(join(ROOT, "packages/core/src/policy/model-traits.yaml"), join(folder, "dist/model-traits.yaml"));
+  for (const name of side === "blood" ? ["bin"] : ["bin", "dist/board"]) mkdirSync(join(folder, name), { recursive: true });
   writeFileSync(join(folder, "package.json"), JSON.stringify({ name: "nf", version, type: "module" }));
   if (side === "blood") {
     cpSync(exe, join(folder, "bin/nf.exe"));
-    cpSync(page, join(folder, "dist/board"), { recursive: true });
     return [join(folder, "bin/nf.exe")];
   }
+  cpSync(join(ROOT, "skills"), join(folder, "skills"), { recursive: true });
+  cpSync(join(ROOT, "packages/core/src/policy/model-traits.yaml"), join(folder, "dist/model-traits.yaml"));
   writeFileSync(join(folder, "bin/nf.js"), LAUNCHER);
   cpSync(join(dir, "main.js"), join(folder, "dist/main.js"));
   cpSync(join(ROOT, "packages/board/dist/index.html"), join(folder, "dist/board/index.html"));

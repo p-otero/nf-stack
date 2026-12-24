@@ -212,3 +212,10 @@ test "an attempt goes from its start to the acceptance of its task" {
         assert ran(["task", "list", "--project", "havana"], home, "")?.out.starts_with("HV-001  done")
     }
 }
+
+test "only the window's own words open the window from a terminal" {
+    provide { Console } {
+        assert is_window(["app", "--window"]) && is_window(["app", "--project=x", "--window"])
+        assert !is_window(["app"]) && !is_window(["help", "--window"]) && !is_window(["serve"])
+    }
+}

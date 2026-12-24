@@ -1,0 +1,28 @@
+namespace nf.desktop
+
+priv fn asked(id: i64, method: str, path: str) -> nf.words.feed.Request { nf.words.feed.Request { id, method: method.clone(), path: path.clone(), body: "" } }
+
+test "the window's own answers are those of the server, and a board that did not change is not sent again" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, nf.board.BoardSource.Memory(nf.board.MemoryBoard { board: "{\"tasks\":1}" }), nf.board.Errands.Direct, nf.board.PrivateAccess.Off } {
+        let site = nf.board.Site { home: "/h", port: 0, token: "t", page: "", health: nf.board.Health { app: "nf", version: "1.0.0", nfHome: "/h", background: .None, pid: .None } }
+        provide { Board.Inside(site) } {
+            let first = Board.ask(asked(1, "GET", "/api/board"))
+            assert first.status == 200 && first.body.contains("\"tasks\":1")
+            let again = Board.ask(asked(2, "GET", "/api/board"))
+            assert (again.status, again.body) == (304, "")
+            // A project that is not there leaves the last board as the one in view.
+            assert Board.ask(asked(3, "GET", "/api/board?project=BX")).status == 404
+            assert Board.ask(asked(4, "GET", "/api/board")).status == 304
+            assert Board.ask(asked(5, "GET", "/api/nothing")).status == 404
+        }
+    }
+}
+
+test "the picture of a board answers only with the board" {
+    provide { std.sys.SystemFs } {
+        provide { Board.Picture("blood/page/fixtures/none.json") } {
+            assert Board.ask(asked(1, "POST", "/api/board")).body == STILL
+            assert Board.ask(asked(2, "GET", "/api/board")).body == "blood/page/fixtures/none.json cannot be read."
+        }
+    }
+}

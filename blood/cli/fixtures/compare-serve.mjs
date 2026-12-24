@@ -237,19 +237,17 @@ function crowdedRepository(at) {
   }
 }
 
-/** Presses Ctrl+C in the console of `pid`, which is not this one. */
+/** Presses Ctrl+C in a console of its own, where the server runs as in a terminal. */
 const PRESS_CTRL_C = `
 $console = Add-Type -PassThru -Name Console -Namespace Fixture -MemberDefinition '
-[DllImport("kernel32.dll")] public static extern bool FreeConsole();
-[DllImport("kernel32.dll")] public static extern bool AttachConsole(uint pid);
 [DllImport("kernel32.dll")] public static extern bool SetConsoleCtrlHandler(IntPtr handler, bool add);
 [DllImport("kernel32.dll")] public static extern bool GenerateConsoleCtrlEvent(uint kind, uint group);'
 # A process that ignores Ctrl+C passes it on to what it starts.
 $null = $console::SetConsoleCtrlHandler([IntPtr]::Zero, $false)
-$server = Start-Process -FilePath $env:SERVER -ArgumentList $env:SERVER_ARGS -WorkingDirectory $env:SERVER_CWD -WindowStyle Hidden -RedirectStandardOutput $env:SERVER_OUT -RedirectStandardError $env:SERVER_ERR -PassThru
+$server = Start-Process -FilePath $env:SERVER -ArgumentList $env:SERVER_ARGS -WorkingDirectory $env:SERVER_CWD -NoNewWindow -RedirectStandardOutput $env:SERVER_OUT -RedirectStandardError $env:SERVER_ERR -PassThru
 $null = $server.Handle
 while (-not (Test-Path $env:READY)) { Start-Sleep -Milliseconds 50 }
-$null = $console::FreeConsole(); $null = $console::AttachConsole($server.Id); $null = $console::SetConsoleCtrlHandler([IntPtr]::Zero, $true)
+$null = $console::SetConsoleCtrlHandler([IntPtr]::Zero, $true)
 $null = $console::GenerateConsoleCtrlEvent(0, 0)
 $left = $server.WaitForExit(20000)
 [IO.File]::WriteAllText($env:ENDED, "left $left with $($server.ExitCode)")

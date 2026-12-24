@@ -1,0 +1,93 @@
+/// `blood/pack/pack.py` puts the files after the end of the program, each one packed with gzip:
+/// the files, a table with a line `name bytes size hash` for each, and a footer with the size of both.
+namespace nf.packed
+
+priv const FOOTER: str = "NF-FILES"
+priv const FOOTER_BYTES: u64 = 24
+priv const MOST_BYTES: u64 = 64 * 1024 * 1024
+
+@derive(Eq, Show)
+pub struct File {
+    pub name: str
+    /// Of its content, for whoever asks if it changed.
+    pub hash: str
+    pub size: u64
+    from: u64
+    bytes: u64
+}
+
+@derive(Eq, Show)
+pub struct Pack {
+    pub files: Vec<File>
+    /// The same for two programs that carry the same files.
+    pub id: str
+    program: str
+}
+
+priv fn part(path: str, from: u64, len: u64) -> std.bytes.Bytes needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Read)?
+    let out = std.bytes.Bytes.with_capacity(len)
+    let read = try std.sys.Fs.read_at(fd, from, len, mut out)
+    std.sys.Fs.close(move fd)?
+    let _ = read?
+    out
+}
+
+priv fn number(text: str) -> u64 { ((try std.num.parse_i64(text)).ok() ?? 0).to_u64() }
+
+priv fn read_table(program: str) -> Option<Pack> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let end = std.sys.Fs.stat(program)?.len
+    if end < FOOTER_BYTES { return .None }
+    let footer = std.text.from_utf8_lossy(part(program, end - FOOTER_BYTES, FOOTER_BYTES)?.view_of())
+    if !footer.starts_with(FOOTER) { return .None }
+    let table_bytes = number("${footer[8..16]}")
+    let table_at = end - FOOTER_BYTES - table_bytes
+    let at = table_at - number("${footer[16..24]}")
+    let table = std.text.from_utf8_lossy(part(program, table_at, table_bytes)?.view_of())
+    let pack = Pack { files: [], id: "", program: program.clone() }
+    for line in table.split("\n") {
+        let words: Vec<str> = [word.clone() for word in line.split(" ")]
+        if words.len() == 1 { pack.id = words[0].clone() }
+        if words.len() != 4 { continue }
+        let bytes = number(words[1])
+        pack.files.push(File { name: words[0].clone(), hash: words[3].clone(), size: number(words[2]), from: at, bytes })
+        at += bytes
+    }
+    .Some(pack)
+}
+
+/// None when the program was built without files.
+pub fn open(program: str) -> Option<Pack> needs { std.sys.Fs } {
+    let found: Option<Option<Pack>> = try read_table(program)
+    found ?? .None
+}
+
+pub fn Pack.find(pack: Pack, name: str) -> Option<File> {
+    for file in pack.files { if file.name == name { return .Some(file.clone()) } }
+    .None
+}
+
+/// The file as it travels, packed with gzip.
+pub fn Pack.gzip(pack: Pack, file: File) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.slice.to_vec(part(pack.program, file.from, file.bytes)?.view_of())
+}
+
+pub fn Pack.read(pack: Pack, file: File) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError, std.compress.gzip.Error } {
+    std.compress.gzip.decompress(pack.gzip(file)?.view_of(), MOST_BYTES)?
+}
+
+/// Writes in `folder` the files whose name starts with `prefix`, without it. A file is named only when it is whole.
+pub fn Pack.unpack(pack: Pack, prefix: str, folder: str) needs { std.sys.Fs } fails { std.sys.IoError, std.compress.gzip.Error } {
+    let mark = "$folder/.packed-${pack.id}"
+    if std.sys.Fs.exists(mark)? { return }
+    std.sys.Fs.make_dir_all(folder)?
+    for entry in std.sys.Fs.list(folder)? { if entry.name.starts_with(".packed-") { std.sys.Fs.remove("$folder/${entry.name}")? } }
+    for file in pack.files {
+        if !file.name.starts_with(prefix) { continue }
+        let path = "$folder/${file.name[prefix.len()..]}"
+        std.sys.Fs.make_dir_all(std.path.parent_in(std.path.host_flavor(), path) ?? folder)?
+        std.sys.Fs.write("$path.new", pack.read(file)?)?
+        std.sys.Fs.rename("$path.new", path)?
+    }
+    std.sys.Fs.write(mark, [])?
+}

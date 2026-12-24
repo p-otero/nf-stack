@@ -1,0 +1,36 @@
+/// The console Windows gives a program that is opened with the mouse, which a window does not want.
+namespace nf
+
+priv const STD_OUTPUT: i32 = -11
+priv const FILE_IS_PIPE: u32 = 3
+priv const FILE_IS_DISK: u32 = 1
+priv const OK_WITH_ERROR_SIGN: u32 = 0x10
+
+pub shareable extern service Console {
+    priv fn processes(@ptr mut list: [u32], count: u32) -> u32 = "GetConsoleProcessList";
+    priv fn leave() -> i32 = "FreeConsole";
+    priv fn std_handle(which: i32) -> u64 = "GetStdHandle";
+    priv fn file_type(handle: u64) -> u32 = "GetFileType";
+    priv fn message_box(owner: u64, @ptr text: [u16], @ptr title: [u16], kind: u32) -> i32 = "MessageBoxW";
+}
+
+/// Nobody else is in the console, or there is none, and what the program says goes to no other program.
+priv fn opened_from_desktop() -> bool needs { Console } {
+    let kind = Console.file_type(Console.std_handle(STD_OUTPUT))
+    if kind == FILE_IS_PIPE || kind == FILE_IS_DISK { return false }
+    let list: Vec<u32> = [0, 0]
+    Console.processes(mut list[..], 2) <= 1
+}
+
+priv fn leave_console() needs { Console } { let _ = Console.leave() }
+
+priv fn wide(text: str) -> Vec<u16> {
+    let out: Vec<u16> = std.utf16.utf8_to_utf16(text)
+    out.push(0)
+    out
+}
+
+priv fn tell_in_window(text: str) needs { Console } {
+    let (said, title) = (wide(text), wide("NF"))
+    let _ = Console.message_box(0, said.view_of(), title.view_of(), OK_WITH_ERROR_SIGN)
+}

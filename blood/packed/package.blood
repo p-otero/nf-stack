@@ -1,0 +1,7 @@
+/// The files that travel inside the program: the board's page, its fonts, the skills and the model traits.
+Package {
+    name: "nf.packed"
+    src: "."
+    caps: [.Fs]
+    deps: []
+}

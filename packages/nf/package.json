@@ -9,8 +9,6 @@
   },
   "files": [
     "bin/nf.exe",
-    "dist",
-    "skills",
     "LICENSE",
     "THIRD-PARTY-NOTICES.md",
     "README.md"

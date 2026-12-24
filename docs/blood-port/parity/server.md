@@ -664,7 +664,7 @@ Sin marcar quedan los puntos que no aplican a un programa nativo y los que cambi
 - [x] `--json-only` también genera miniaturas (no pasa `artifactBase`) — `S/board.ts:29`, `C/board/attachment-view.ts:171` → `cli/commands/board` · SRV «thumbnails: board»
 - [x] Sin token, sondeo, escrituras ni pestaña Git; `sync` = `{lastRunAt,running:false,error:null,skipped:null}` — `C/board/board-data.ts:123`, `B/src/board-data.ts:136-151` → `boarddata/board_data` · CMD «board: the page of every kind of task», BT page/telemetry «a page saved as a file shows the last sync…»
 - [x] Sin cachés: cada `nf board` consulta git y `gh` — `S/board.ts:35-41`, `C/board/code-location.ts:175-181` → `cli/commands/board` · SRV «gh: …» (cada orden vuelve a preguntar a `gh`)
-- [x] El HTML se abre desde `file://` sin red; en `serve` siempre es la página viva — `B/scripts/page-checks.mjs:1-3` → `web/snapshot.mjs` · TS board «writes one self-contained snapshot…»
+- [x] El HTML se abre desde `file://` sin red; en `serve` siempre es la página viva — `B/scripts/page-checks.mjs:1-3` → `cli/board_page.blood` · TS board «writes one self-contained snapshot…»
 
 ---
 

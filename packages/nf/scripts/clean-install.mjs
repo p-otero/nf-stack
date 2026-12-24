@@ -95,12 +95,6 @@ function checkTarball(name) {
   for (const path of [
     "package/package.json",
     "package/bin/nf.exe",
-    "package/dist/model-traits.yaml",
-    "package/dist/board/index.html",
-    "package/dist/board/snapshot.html",
-    "package/dist/board/surface.wasm",
-    "package/dist/notices/BLOOD-LICENSE.txt",
-    "package/skills/nf-meta/SKILL.md",
     "package/LICENSE",
     "package/THIRD-PARTY-NOTICES.md",
     "package/README.md",
@@ -171,6 +165,7 @@ function checkServe(installedBin) {
             status: response.status,
             type: response.headers.get("content-type") ?? "",
             html: await response.text(),
+            drawing: (await fetch(new URL("/surface.wasm", origin))).status,
           }),
         ),
       ]).then(([health, page]) => {
@@ -184,6 +179,7 @@ function checkServe(installedBin) {
           check(page.status === 200, `/ answered ${String(page.status)}`);
           check(page.type.includes("text/html"), `/ is ${page.type}, not HTML`);
           check(html.includes('id="board-source"'), "/ is not the live nf board");
+          check(page.drawing === 200, `/surface.wasm answered ${String(page.drawing)}`);
           out(`  /api/health  app=nf nfHome=${String(health.nfHome)}`);
           out(`  /            ${String(html.length)} bytes, ${page.type}`);
         } catch (error) {
@@ -208,6 +204,8 @@ async function main() {
   out("");
   out("pack");
   run("npm pack", "npm", ["pack", "--pack-destination", WORK], { cwd: PACKAGE, shell: SHELL });
+  // Only now: the compiler keeps its packages there.
+  env.LOCALAPPDATA = join(WORK, "local");
   const tarballs = readdirSync(WORK).filter((name) => name.endsWith(".tgz"));
   check(tarballs.length === 1, `npm pack left ${String(tarballs.length)} tarballs`);
   const tarball = join(WORK, tarballs[0]);
@@ -234,6 +232,10 @@ async function main() {
   run("git init", "git", ["init", "-q"], { cwd: REPO });
   run("nf init", NF, ["init"], { cwd: REPO, shell: SHELL });
   run("nf status", NF, ["status"], { cwd: REPO, shell: SHELL });
+
+  const saved = join(WORK, "board.html");
+  run("nf board", NF, ["board", "--out", saved], { cwd: REPO, shell: SHELL });
+  check(statSync(saved).size > 1_000_000, "nf board saved a page without its drawing");
 
   out("");
   out("setup, twice");

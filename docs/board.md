@@ -1,11 +1,13 @@
 # Board
 
 The board shows a project's tasks, attempts, checks, dependencies, usage, cost, liveness, screenshots
-and where the code is. It comes in two forms:
+and where the code is. It comes in three forms:
 
 - `nf board` writes a **snapshot**: one HTML file that works offline.
 - `nf serve` runs the **live board** of every project, which follows the store and records review
   decisions.
+- `nf app` opens the same live board in its own window, without a server. Opening `nf.exe` with the
+  mouse does the same.
 
 ![The board of an invented project, with tasks in five columns](images/board.png)
 
