@@ -147,3 +147,27 @@ test "a refusal inside a transaction undoes only its own level, and a commit tha
         assert new_task(id, "after")? == "T-002"
     }
 }
+
+test "many tasks read at once are what each one reads alone" {
+    provide { nf.sqlite.Sys, nf.sqlite.Open(":memory:", journal_wal: false), std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, Records.Live("m") } {
+        let id = demo()?
+        let other = register_project(RegisterProjectInput { name: .Some("other"), root_path: "C:/other" })?.project.id
+        let last = new_task(id, "first")?
+        for i in 0..FEW_TASKS {
+            let key = add_task(id, AddTaskInput { title: "task $i", goal: "g", acceptance: ["one $i", "two $i"], depends_on: if i % 3 == 0 { [last.clone()] } else { [] } })?.key.clone()
+            if i % 4 == 0 { let _ = update_task(id, key, TaskPatch { superseded_by: .Some(.Some(last.clone())) }, .User)? }
+            last = key
+        }
+        let far = child_task(other, "far", new_task(other, "parent")?)?
+        let own = list_tasks(.Some(id.clone()), .None)?
+        assert own.len() == FEW_TASKS + 1 && own.any { task => task.superseded_by is .Some(_) } && own.any { task => task.depends_on.len() > 0 }
+        for task in own { assert task == get_task(id, task.key)? }
+        let all = list_tasks(.None, .Some(.Todo))?
+        assert all.len() == own.len() + 2
+        for task in all { assert find_task_by_key(task.key)? == .Some(task.clone()) }
+        assert all.any { task => task.key == far && task.dependencies.len() == 1 }
+        let ready = ready_tasks(id)?
+        assert ready.len() > 0
+        for task in ready { assert task == get_task(id, task.key)? }
+    }
+}

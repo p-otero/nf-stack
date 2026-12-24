@@ -163,7 +163,12 @@ priv fn load_task(row: TaskRow) -> nf.contracts.Task needs { sql.Db, nf.sqlite.I
     task_of(row, acceptance, dependencies, successor)
 }
 
-priv fn load_tasks(found: Vec<TaskRow>) -> Vec<nf.contracts.Task> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+/// Up to this many tasks, asking for what each owns is faster than reading what all of the project own.
+priv const FEW_TASKS: u64 = 16
+
+/// `scope` holds every task of `found`, and may hold more.
+priv fn load_tasks(scope: sql.Query, found: Vec<TaskRow>) -> Vec<nf.contracts.Task> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    if found.len() > FEW_TASKS { return tasks_within(scope, found)? }
     let out: Vec<nf.contracts.Task> = []
     for row in found { out.push(load_task(row)?) }
     out
@@ -184,7 +189,8 @@ pub fn list_tasks(project_id: Option<str>, status: Option<nf.contracts.TaskStatu
     let parts: Vec<sql.Query> = []
     if given(project_id) is .Some(id) { parts.push(sql"project_id = $id") }
     if status is .Some(wanted) { parts.push(sql"status = ${wanted.text()}") }
-    load_tasks(rows<TaskRow>(sql"SELECT * FROM tasks ${sql.where_all(parts)} ORDER BY project_id, seq")?)?
+    let scope = if given(project_id) is .Some(id) { sql"t.project_id = $id" } else { sql"1 = 1" }
+    load_tasks(scope, rows<TaskRow>(sql"SELECT * FROM tasks ${sql.where_all(parts)} ORDER BY project_id, seq")?)?
 }
 
 priv fn touch(task_id: str) needs { sql.Db, nf.sqlite.Info, std.sys.Clock } fails { nf.contracts.NfError } {
@@ -254,7 +260,7 @@ priv fn insert_task(project_id: str, input: AddTaskInput) -> nf.contracts.Task n
 }
 
 pub fn ready_tasks(project_id: str) -> Vec<nf.contracts.Task> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
-    load_tasks(rows<TaskRow>(sql"SELECT * FROM tasks t WHERE ${ready_task(project_id)} ORDER BY t.seq")?)?
+    load_tasks(sql"t.project_id = $project_id", rows<TaskRow>(sql"SELECT * FROM tasks t WHERE ${ready_task(project_id)} ORDER BY t.seq")?)?
 }
 
 pub fn update_task(project_id: str, ref_text: str, patch: TaskPatch, actor: nf.contracts.ActorRole) -> nf.contracts.Task needs { Store } fails { nf.contracts.NfError } {

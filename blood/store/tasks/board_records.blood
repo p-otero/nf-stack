@@ -55,7 +55,7 @@ pub fn select_board_records(project_id: str) -> BoardRecords needs { sql.Db, nf.
     let ready_keys: Set<str> = Set.new()
     for key in cells(sql"SELECT t.key AS cell FROM tasks t WHERE ${ready_task(project_id)}")? { let _ = ready_keys.insert(key.clone()) }
     BoardRecords {
-        tasks: board_tasks(project_id, found)?,
+        tasks: tasks_within(sql"t.project_id = $project_id", found)?,
         ready_keys,
         attempts: board_attempts(project_id, found)?,
         attachments: board_attachments(project_id)?,
@@ -63,17 +63,18 @@ pub fn select_board_records(project_id: str) -> BoardRecords needs { sql.Db, nf.
     }
 }
 
-priv fn board_tasks(project_id: str, found: Vec<TaskRow>) -> Vec<nf.contracts.Task> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+/// `found` with what each task owns, read at once for all the tasks `t` of `scope`.
+priv fn tasks_within(scope: sql.Query, found: Vec<TaskRow>) -> Vec<nf.contracts.Task> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
     let acceptance: Map<str, Vec<nf.contracts.AcceptanceItem>> = Map.new()
-    for row in acceptance_rows(sql"t.project_id = $project_id")? { gather(mut acceptance, row.task_id, acceptance_item(row)) }
+    for row in acceptance_rows(scope)? { gather(mut acceptance, row.task_id, acceptance_item(row)) }
     let dependencies: Map<str, Vec<nf.contracts.TaskDependency>> = Map.new()
     for row in rows<OwnedDependencyRow>(sql"SELECT d.task_id AS owner, dt.key, d.kind FROM task_deps d
         JOIN tasks t ON t.id = d.task_id JOIN tasks dt ON dt.id = d.depends_on_task_id
-        WHERE t.project_id = $project_id ORDER BY d.task_id, dt.seq")? {
+        WHERE $scope ORDER BY d.task_id, dt.seq")? {
         gather(mut dependencies, row.owner, nf.contracts.TaskDependency { key: row.key.clone(), kind: row.kind.value })
     }
     let successors = pairs(sql"SELECT t.id AS owner, s.key AS value FROM tasks t JOIN tasks s ON s.id = t.superseded_by
-        WHERE t.project_id = $project_id")?
+        WHERE $scope")?
     [task_of(row, acceptance.lookup(row.id) ?? [], dependencies.lookup(row.id) ?? [], successors.lookup(row.id)) for row in found]
 }
 
