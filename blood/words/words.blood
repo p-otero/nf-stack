@@ -119,6 +119,15 @@ priv fn seen(style: ui.Style) -> bool {
     if style.color is .Some(c) { c.a > 0.0 } else { true }
 }
 
+/// Whether `node` holds, as a text too faint to see, what it paints: that text is the one to select.
+priv fn has_faint<Msg>(scene: ui.Scene<Msg>, node: u64) -> bool {
+    let decl = scene.slab.v.decl
+    for i in node + 1u64..decl.end[node].to_u64() {
+        if decl.kind[i] is .Text && scene.slab.shown.style[i].color is .Some(ink) && ink.a > 0.0 && ink.a <= nf.page.controls.FAINT { return true }
+    }
+    false
+}
+
 priv fn align_of(style: ui.Style, font: ui.Font) -> u8 {
     let align = match style.text_align { .Some(a) => a, .None => font.align }
     match align { .Left => 0u8, .Center => 1u8, .Right => 2u8 }
@@ -298,11 +307,12 @@ pub fn TextFrame.gather<Msg>(mut f: TextFrame, scene: ui.Scene<Msg>, w: f32, h: 
             }
         }
         let nth: u64 = 0u64
+        let twice = mark < decl.paint_texts.len() && decl.paint_texts[mark].node.to_u64() == i && has_faint(scene, i)
         while mark < decl.paint_texts.len() && decl.paint_texts[mark].node.to_u64() == i {
             let it = decl.paint_texts[mark]
             mark += 1u64
             nth += 1u64
-            if it.byte_len == 0u32 || it.face == nf.page.metrics.ICONS || !(it.color_a > 0.0) { continue }
+            if twice || it.byte_len == 0u32 || it.face == nf.page.metrics.ICONS || !(it.color_a > 0.0) { continue }
             let px: f32 = match it.flags & 3u8 { 1u8 => (at.w - it.w) / 2.0, 2u8 => at.w - it.w, _ => 0.0 }
             let py: f32 = match (it.flags >> 2u8) & 3u8 { 1u8 => (at.h - it.h) / 2.0, 2u8 => at.h - it.h, _ => 0.0 }
             f.item(TextItem {
