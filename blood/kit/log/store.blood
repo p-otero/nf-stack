@@ -1,0 +1,165 @@
+/// The last lines of a log, apart from whatever shows them.
+namespace nf.kit.log_viewer
+
+/// A line to add. What is not known stays empty.
+@derive(Eq, Show)
+pub struct LogInput {
+    pub text: str
+    pub source: str = ""
+    pub level: str = ""
+    /// The time as it is to be read.
+    pub time: str = ""
+}
+
+pub struct LogLine {
+    /// Its place in the stream, from 1 and never used again.
+    pub id: u64
+    /// Without orders for a terminal.
+    pub text: str
+    pub level: Level
+    pub time: str
+    pub looks: Vec<Stretch>
+    /// The word that says the level, when there is one.
+    pub mark: Mark
+    /// Its place among [[LogStore.sources]].
+    source: u16
+    columns: u32
+}
+
+/// What a source has written of a line that has not ended, and the look it goes on with.
+priv struct Held {
+    source: str
+    bytes: Vec<u8> = []
+    look: Look = Look {}
+}
+
+pub struct LogStore {
+    /// The most lines kept. The oldest ones leave as new ones arrive.
+    pub most: u64 = 10_000u64
+    /// A line that comes without a level takes the one its text says.
+    pub reads_levels: bool = true
+    /// Where the lines come from, in the order they appeared. A line without a source has the empty one.
+    pub sources: Vec<str> = []
+    /// The id of the newest line, 0 before any.
+    pub last: u64 = 0u64
+    /// How many times it was emptied.
+    pub generation: u64 = 0u64
+    /// How many lines have left to make room.
+    pub dropped: u64 = 0u64
+    lines: Vec<LogLine> = []
+    head: u64 = 0u64
+    held: Vec<Held> = []
+}
+
+/// A line that does not end is cut here: a program that draws its progress may never end one.
+priv const MOST_HELD: u64 = 65_536u64
+
+pub fn LogStore.len(s: LogStore) -> u64 { s.lines.len() }
+
+/// The id of the oldest line kept; the next one's while there are none.
+pub fn LogStore.first(s: LogStore) -> u64 { s.last + 1u64 - s.lines.len() }
+
+pub fn LogStore.has(s: LogStore, id: u64) -> bool { id >= s.first() && id <= s.last }
+
+/// The line with an id that the store [[LogStore.has]].
+pub fn LogStore.line(s: LogStore, id: u64) -> view LogLine from { s } { s.lines[(s.head + id - s.first()) % s.lines.len()] }
+
+pub fn LogStore.source_of(s: LogStore, line: LogLine) -> view str from { s } { s.sources[line.source.to_u64()] }
+
+priv fn LogStore.source_at(mut s: LogStore, name: str) -> u16 {
+    for i in 0u64..s.sources.len() { if s.sources[i] == name { return i.to_u16() } }
+    if s.sources.len() == 65_535u64 { return 65_534u16 }
+    s.sources.push("$name")
+    (s.sources.len() - 1u64).to_u16()
+}
+
+priv fn LogStore.push(mut s: LogStore, raw: [u8], from: LogInput, look: Look) -> Look {
+    let own = plain(raw, look)
+    let after = own.after
+    let mark = Mark.of(own.text)
+    let level = if from.level != "" { Level.of(from.level) } else if s.reads_levels { mark.level } else { Level.Plain }
+    let source = s.source_at(from.source)
+    s.last += 1u64
+    let line = LogLine { id: s.last, text: own.text.clone(), level, time: from.time.clone(), looks: own.looks.clone(), mark, source, columns: own.columns }
+    if s.lines.len() < s.most {
+        s.lines.push(move line)
+    } else {
+        s.lines[s.head] = move line
+        s.head = (s.head + 1u64) % s.lines.len()
+        s.dropped += 1u64
+    }
+    after
+}
+
+/// Adds whole lines. A text with line breaks is several.
+pub fn LogStore.append(mut s: LogStore, lines: Vec<LogInput>) {
+    for own in lines {
+        let bytes: [u8] = own.text
+        let start: u64 = 0u64
+        for i in 0u64..bytes.len() {
+            if bytes[i] != '\n' { continue }
+            let _ = s.push(bytes[start..i], own, Look {})
+            start = i + 1u64
+        }
+        let _ = s.push(bytes[start..bytes.len()], own, Look {})
+    }
+}
+
+priv fn LogStore.held_at(mut s: LogStore, source: str) -> u64 {
+    for i in 0u64..s.held.len() { if s.held[i].source == source { return i } }
+    s.held.push(Held { source: "$source" })
+    s.held.len() - 1u64
+}
+
+/// Adds a piece of a program's output as it arrives, cut anywhere, even inside a character. What comes after the
+/// last line break waits for the rest, and a colour goes on from line to line as in a terminal.
+/// `from` says everything about its lines but their text.
+pub fn LogStore.write(mut s: LogStore, chunk: [u8], from: LogInput) {
+    let at = s.held_at(from.source)
+    let bytes = std.mem.take(mut s.held[at].bytes)
+    let look = s.held[at].look
+    let start: u64 = 0u64
+    for i in 0u64..chunk.len() {
+        if chunk[i] != '\n' { continue }
+        if bytes.is_empty() { look = s.push(chunk[start..i], from, look) } else {
+            for c in chunk[start..i] { bytes.push(c) }
+            look = s.push(bytes.view_of(), from, look)
+            bytes.clear()
+        }
+        start = i + 1u64
+    }
+    for c in chunk[start..chunk.len()] { bytes.push(c) }
+    if bytes.len() > MOST_HELD {
+        let again = last_return(bytes.view_of())
+        look = plain(bytes[0u64..again], look).after
+        let rest: Vec<u8> = []
+        for c in bytes[again..std.num.min<u64>(bytes.len(), again + MOST_HELD / 2u64)] { rest.push(c) }
+        bytes = move rest
+    }
+    s.held[at].bytes = move bytes
+    s.held[at].look = look
+}
+
+/// Where what is still to be seen of a line begins: after its last return, unless it is the end.
+priv fn last_return(bytes: [u8]) -> u64 {
+    for back in 2u64..bytes.len() + 1u64 { if bytes[bytes.len() - back] == '\r' { return bytes.len() - back + 1u64 } }
+    0u64
+}
+
+/// Adds the line a source left without an end, as when its program stops.
+pub fn LogStore.end(mut s: LogStore, from: LogInput) {
+    let at = s.held_at(from.source)
+    let bytes = std.mem.take(mut s.held[at].bytes)
+    let look = s.held[at].look
+    s.held[at].look = Look {}
+    if !bytes.is_empty() { let _ = s.push(bytes.view_of(), from, look) }
+}
+
+/// Empties it. The ids go on from where they were.
+pub fn LogStore.clear(mut s: LogStore) {
+    s.lines = []
+    s.head = 0u64
+    s.held = []
+    s.dropped = 0u64
+    s.generation += 1u64
+}

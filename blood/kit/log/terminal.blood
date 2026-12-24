@@ -1,0 +1,202 @@
+/// What a program prints for a terminal, as plain text with the stretches that had a colour.
+namespace nf.kit.log_viewer
+
+@derive(Copy, Eq, Show)
+pub enum Ink {
+    Plain
+    /// One of the sixteen colours of a terminal, whose exact look is the theme's.
+    Named(u8)
+    Exact(u8, u8, u8)
+}
+
+@derive(Copy, Eq, Show)
+pub struct Look {
+    pub ink: Ink = .Plain
+    pub dim: bool = false
+}
+
+priv const NONE: Look = Look {}
+
+/// The bytes `from..to` of a line, with the look they had.
+@derive(Copy, Eq, Show)
+pub struct Stretch {
+    pub from: u32
+    pub to: u32
+    pub look: Look
+}
+
+pub struct Plain {
+    pub text: str
+    pub looks: Vec<Stretch>
+    /// The look that goes on in the next line.
+    pub after: Look
+    /// How many characters `text` has.
+    pub columns: u32
+}
+
+/// The most characters of a line; a longer one is cut and ends with an ellipsis.
+pub const LONGEST: u32 = 10_000u32
+
+priv const ESCAPE: u8 = 27u8
+priv const BELL: u8 = 7u8
+priv const TAB: u32 = 8u32
+priv const ELLIPSIS: str = "…"
+
+/// Reads one line. A return to its start writes it again from there, and what tells a terminal anything but a
+/// colour is dropped, with the characters that turn the direction of the text.
+pub fn plain(raw: [u8], before: Look = Look {}) -> Plain {
+    let source = std.text.from_utf8_lossy(raw)
+    let bytes: [u8] = source
+    let end = bytes.len()
+    while end > 0u64 && bytes[end - 1u64] == '\r' { end -= 1u64 }
+    let out: Vec<u8> = Vec.with_capacity<u8>(end)
+    let looks: Vec<Stretch> = []
+    let look = before
+    let start: u64 = 0u64
+    let columns: u32 = 0u32
+    let at: u64 = 0u64
+    while at < end {
+        let c = bytes[at]
+        if c == ESCAPE || c == 0xC2u8 && at + 1u64 < end && bytes[at + 1u64] >= 0x80u8 && bytes[at + 1u64] < 0xA0u8 {
+            let (next, told) = order(bytes, at, end, look)
+            at = next
+            if told != look {
+                keep(mut looks, start, out.len(), look)
+                start = out.len()
+                look = told
+            }
+            continue
+        }
+        if c == '\r' {
+            out.clear()
+            looks.clear()
+            start = 0u64
+            columns = 0u32
+            at += 1u64
+            continue
+        }
+        let size = char_len(c)
+        if c < 32u8 && c != '\t' || c == 127u8 || turns(bytes, at, end) || columns >= LONGEST {
+            if columns == LONGEST && c >= 32u8 && c != 127u8 {
+                for own in std.bytes.of_str(ELLIPSIS) { out.push(own) }
+                columns += 1u32
+            }
+            at += size
+            continue
+        }
+        if c == '\t' {
+            for _ in 0u32..TAB - columns % TAB { out.push(' '); columns += 1u32 }
+        } else {
+            for i in at..std.num.min<u64>(at + size, end) { out.push(bytes[i]) }
+            columns += 1u32
+        }
+        at += size
+    }
+    keep(mut looks, start, out.len(), look)
+    Plain { text: std.text.from_utf8_lossy(out.view_of()), looks: move looks, after: look, columns }
+}
+
+priv fn keep(mut looks: Vec<Stretch>, from: u64, to: u64, look: Look) {
+    if to > from && look != NONE { looks.push(Stretch { from: from.to_u32(), to: to.to_u32(), look }) }
+}
+
+priv fn char_len(first: u8) -> u64 { if first < 0xC0u8 { 1u64 } else if first < 0xE0u8 { 2u64 } else if first < 0xF0u8 { 3u64 } else { 4u64 } }
+
+/// Whether a character turns the direction of the text, or marks the order of its bytes.
+priv fn turns(bytes: [u8], at: u64, end: u64) -> bool {
+    if at + 1u64 < end && bytes[at] == 0xD8u8 { return bytes[at + 1u64] == 0x9Cu8 }
+    if at + 2u64 >= end { return false }
+    let (a, b, c) = (bytes[at], bytes[at + 1u64], bytes[at + 2u64])
+    if a == 0xEFu8 { return b == 0xBBu8 && c == 0xBFu8 }
+    if a != 0xE2u8 { return false }
+    b == 0x80u8 && (c == 0x8Eu8 || c == 0x8Fu8 || c >= 0xAAu8 && c <= 0xAEu8) || b == 0x81u8 && c >= 0xA6u8 && c <= 0xA9u8
+}
+
+/// Where the order to the terminal at `at` ends, and the look after it.
+priv fn order(bytes: [u8], at: u64, end: u64, look: Look) -> (u64, Look) {
+    let wide = bytes[at] != ESCAPE
+    if at + 1u64 >= end { return (end, look) }
+    let kind = if wide { bytes[at + 1u64] - 0x40u8 } else { bytes[at + 1u64] }
+    let from = at + 2u64
+    if kind == '[' { return control(bytes, from, end, look) }
+    if kind == ']' || kind == 'P' || kind == 'X' || kind == '^' || kind == '_' { return (string_end(bytes, from, end), look) }
+    if wide { return (from, look) }
+    let to = at + 1u64
+    while to < end && bytes[to] >= 0x20u8 && bytes[to] < 0x30u8 { to += 1u64 }
+    if to >= end { return (end, look) }
+    // What cannot end an order is text again.
+    (if bytes[to] >= 0x30u8 && bytes[to] < 0x7Fu8 { to + 1u64 } else { to }, look)
+}
+
+priv fn control(bytes: [u8], from: u64, end: u64, look: Look) -> (u64, Look) {
+    let to = from
+    while to < end && bytes[to] >= 0x20u8 && bytes[to] < 0x40u8 { to += 1u64 }
+    if to >= end { return (end, look) }
+    if bytes[to] < 0x40u8 || bytes[to] > 0x7Eu8 { return (to, look) }
+    (to + 1u64, if bytes[to] == 'm' { painted(bytes[from..to], look) } else { look })
+}
+
+/// Where a string for the terminal ends: a link's address, a window's title.
+priv fn string_end(bytes: [u8], from: u64, end: u64) -> u64 {
+    let at = from
+    while at < end {
+        if bytes[at] == BELL { return at + 1u64 }
+        if at + 1u64 < end && (bytes[at] == ESCAPE && bytes[at + 1u64] == '\\' || bytes[at] == 0xC2u8 && bytes[at + 1u64] == 0x9Cu8) { return at + 2u64 }
+        at += 1u64
+    }
+    end
+}
+
+/// The look after `ESC [ codes m`.
+priv fn painted(codes: [u8], before: Look) -> Look {
+    let list: Vec<u32> = []
+    let own: u32 = 0u32
+    let colons = false
+    for c in codes {
+        if c == ':' { colons = true }
+        if c >= '0' && c <= '9' { own = std.num.min<u32>(own * 10u32 + (c - '0').to_u32(), 9999u32) } else if c == ';' || c == ':' { list.push(own); own = 0u32 } else { return before }
+    }
+    list.push(own)
+    let look = before
+    let at: u64 = 0u64
+    while at < list.len() {
+        let code = list[at]
+        at += 1u64
+        if code == 0u32 { look = Look {} }
+        if code == 2u32 { look.dim = true }
+        if code == 22u32 { look.dim = false }
+        if code >= 30u32 && code <= 37u32 { look.ink = .Named((code - 30u32).to_u8()) }
+        if code >= 90u32 && code <= 97u32 { look.ink = .Named((code - 82u32).to_u8()) }
+        if code == 39u32 { look.ink = .Plain }
+        if code != 38u32 && code != 48u32 && code != 58u32 || at >= list.len() { continue }
+        let mode = list[at]
+        at += 1u64
+        if mode == 5u32 && at < list.len() {
+            if code == 38u32 { look.ink = indexed(list[at]) }
+            at += 1u64
+        } else if mode == 2u32 {
+            // With colons there may be the name of a colour space before the three numbers.
+            if colons && list.len() - at > 3u64 { at += 1u64 }
+            if at + 2u64 >= list.len() { return look }
+            if code == 38u32 { look.ink = .Exact(byte_of(list[at]), byte_of(list[at + 1u64]), byte_of(list[at + 2u64])) }
+            at += 3u64
+        }
+    }
+    look
+}
+
+priv fn byte_of(value: u32) -> u8 { std.num.min<u32>(value, 255u32).to_u8() }
+
+/// A colour of the 256: the sixteen, a cube of six by six by six, and greys.
+priv fn indexed(at: u32) -> Ink {
+    if at < 16u32 { return .Named(at.to_u8()) }
+    if at > 255u32 { return .Plain }
+    if at >= 232u32 {
+        let grey = (8u32 + (at - 232u32) * 10u32).to_u8()
+        return .Exact(grey, grey, grey)
+    }
+    let own = at - 16u32
+    .Exact(step(own / 36u32), step(own / 6u32 % 6u32), step(own % 6u32))
+}
+
+priv fn step(at: u32) -> u8 { if at == 0u32 { 0u8 } else { (55u32 + at * 40u32).to_u8() } }

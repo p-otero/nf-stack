@@ -1,0 +1,91 @@
+/// Which lines a viewer shows. It reads only what is new since the last time.
+namespace nf.kit.log_viewer
+
+/// Ids in order, whose first ones leave often.
+struct Queue {
+    list: Vec<u64> = []
+    head: u64 = 0u64
+}
+
+fn Queue.len(q: Queue) -> u64 { q.list.len() - q.head }
+
+fn Queue.at(q: Queue, i: u64) -> u64 { q.list[q.head + i] }
+
+/// How many are before `id`.
+fn Queue.before(q: Queue, id: u64) -> u64 {
+    let low = q.head
+    let high = q.list.len()
+    while low < high {
+        let mid = (low + high) / 2u64
+        if q.list[mid] < id { low = mid + 1u64 } else { high = mid }
+    }
+    low - q.head
+}
+
+/// Forgets those before `id`. What is left moves only when the forgotten ones are as many.
+fn Queue.leave(mut q: Queue, id: u64) {
+    q.head += q.before(id)
+    if q.head == 0u64 || q.head * 2u64 < q.list.len() { return }
+    let kept: Vec<u64> = Vec.with_capacity<u64>(q.list.len())
+    for i in q.head..q.list.len() { kept.push(q.list[i]) }
+    q.list = move kept
+    q.head = 0u64
+}
+
+struct Index {
+    shown: Queue = Queue {}
+    /// The shown lines that are errors.
+    errors: Queue = Queue {}
+    read: u64 = 0u64
+    generation: u64 = 0u64
+    /// The most characters of a shown line, and of a time.
+    longest: u32 = 0u32
+    times: u32 = 0u32
+}
+
+/// What a reading brought.
+@derive(Copy, Eq, Show)
+struct News {
+    shown: u64 = 0u64
+    errors: u64 = 0u64
+}
+
+/// The words of a search, or nothing.
+priv fn wanted(query: str) -> str { std.text.lower(query.trim()) }
+
+fn Index.read(mut x: Index, s: LogStore, query: str, hidden: Vec<str>) -> News {
+    if x.generation != s.generation { x = Index { generation: s.generation, read: s.first() - 1u64 } }
+    x.shown.leave(s.first())
+    x.errors.leave(s.first())
+    let news = News {}
+    let words = wanted(query)
+    let away = [hidden.contains(name) for name in s.sources]
+    for id in std.num.max<u64>(x.read + 1u64, s.first())..s.last + 1u64 {
+        let line = s.line(id)
+        if away[line.source.to_u64()] || words != "" && !std.text.lower(line.text).contains(words) { continue }
+        x.shown.list.push(id)
+        news.shown += 1u64
+        x.longest = std.num.max<u32>(x.longest, line.columns)
+        x.times = std.num.max<u32>(x.times, line.time.len.to_u32())
+        if line.level is .Error {
+            x.errors.list.push(id)
+            news.errors += 1u64
+        }
+    }
+    x.read = s.last
+    news
+}
+
+/// Reads everything again, as another search or other sources ask.
+fn Index.again(mut x: Index, s: LogStore, query: str, hidden: Vec<str>) {
+    x = Index { generation: s.generation }
+    let _ = x.read(s, query, hidden)
+}
+
+/// The error after the line `from` or, with `back`, before it; past the last one the first follows.
+fn Index.error(x: Index, from: u64, back: bool) -> Option<u64> {
+    let count = x.errors.len()
+    if count == 0u64 { return .None }
+    let at = x.errors.before(if back { from } else { from + 1u64 })
+    .Some(x.errors.at(if back { (at + count - 1u64) % count } else { at % count }))
+}

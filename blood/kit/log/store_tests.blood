@@ -1,0 +1,108 @@
+namespace nf.kit.log_viewer.tests
+
+priv fn bytes(text: str) -> Vec<u8> { std.bytes.of_str(text) }
+
+priv fn read(text: str) -> nf.kit.log_viewer.Plain { nf.kit.log_viewer.plain(bytes(text).view_of()) }
+
+fn from(source: str) -> nf.kit.log_viewer.LogInput { nf.kit.log_viewer.LogInput { text: "", source: "$source" } }
+
+fn said(text: str) -> nf.kit.log_viewer.LogInput { nf.kit.log_viewer.LogInput { text: "$text" } }
+
+priv fn texts(s: nf.kit.log_viewer.LogStore) -> Vec<str> { ["${s.line(id).text}" for id in s.first()..s.last + 1u64] }
+
+priv const E: str = "\u{1b}"
+
+test "orders to a terminal leave no trace" {
+    assert read("${E}[32mready${E}[0m in 4 ms").text == "ready in 4 ms"
+    assert read("${E}[2K${E}[1Gdone${E}[?25h").text == "done"
+    assert read("${E}]8;;https://example.com${E}\\link${E}]8;;${E}\\ here").text == "link here"
+    assert read("${E}]0;a title\u{7}text").text == "text"
+    assert read("${E}(Bplain${E}7").text == "plain"
+    assert read("cut ${E}[38;5").text == "cut "
+    assert read("cut ${E}]0;never ends").text == "cut "
+    assert read("a\u{0}b\u{8}c\u{7f}d\u{202e}e\u{2066}f\u{9b}31mg").text == "abcdefg"
+}
+
+test "a return writes the line again, and the last one is no return" {
+    assert read("10%\r50%\r100%").text == "100%"
+    assert read("done\r").text == "done"
+    assert read("a\tb").text == "a       b"
+    assert read("ábc\td").text == "ábc     d"
+}
+
+test "colours keep their stretch, by bytes" {
+    let own = read("né ${E}[31mred${E}[39m ${E}[38;5;196mbright${E}[0m${E}[38;2;1;2;3mx${E}[38:2::4:5:6my")
+    assert own.text == "né red brightxy"
+    assert [("${own.text[look.from.to_u64()..look.to.to_u64()]}", look.look.ink) for look in own.looks]
+        == [("red", nf.kit.log_viewer.Ink.Named(1u8)), ("bright", nf.kit.log_viewer.Ink.Exact(255u8, 0u8, 0u8)), ("x", nf.kit.log_viewer.Ink.Exact(1u8, 2u8, 3u8)), ("y", nf.kit.log_viewer.Ink.Exact(4u8, 5u8, 6u8))]
+    assert own.columns == 15u32
+}
+
+test "a line too long is cut" {
+    let own = read("á".repeat(10_050u64))
+    assert own.columns == nf.kit.log_viewer.LONGEST + 1u32
+    assert own.text.ends_with("á…")
+}
+
+test "whole lines come at once, and a text with breaks is several" {
+    let s = nf.kit.log_viewer.LogStore {}
+    s.append([said("one\ntwo"), said("three")])
+    assert texts(s) == ["one", "two", "three"]
+    assert s.first() == 1u64 && s.last == 3u64
+}
+
+test "pieces join into lines wherever they are cut" {
+    let s = nf.kit.log_viewer.LogStore {}
+    let all = bytes("listening ✓ on 5173\r\n${E}[33mslow\nstill slow${E}[0m\nlast")
+    for i in 0u64..all.len() { s.write(all[i..i + 1u64], from("web")) }
+    assert texts(s) == ["listening ✓ on 5173", "slow", "still slow"]
+    assert s.line(3u64).looks.len() == 1u64
+    s.end(from("web"))
+    assert texts(s)[3] == "last"
+    s.end(from("web"))
+    assert s.last == 4u64
+}
+
+test "each source holds its own unfinished line" {
+    let s = nf.kit.log_viewer.LogStore {}
+    s.write(bytes("GET ").view_of(), from("web"))
+    s.write(bytes("query\n").view_of(), from("api"))
+    s.write(bytes("/map\n").view_of(), from("web"))
+    assert texts(s) == ["query", "GET /map"]
+    assert s.source_of(s.line(2u64)) == "web"
+    assert s.sources == ["api", "web"]
+}
+
+test "the oldest lines leave, and the others keep their id" {
+    let s = nf.kit.log_viewer.LogStore { most: 3u64 }
+    s.append([said("line $i") for i in 1u64..6u64])
+    assert texts(s) == ["line 3", "line 4", "line 5"]
+    assert s.first() == 3u64 && s.dropped == 2u64 && !s.has(2u64)
+    s.clear()
+    assert s.len() == 0u64 && s.first() == 6u64 && s.generation == 1u64
+    s.append([said("again")])
+    assert s.line(6u64).text == "again"
+}
+
+test "progress that never ends a line does not grow" {
+    let s = nf.kit.log_viewer.LogStore {}
+    for i in 0u64..20_000u64 { s.write(bytes("\r$i of 20000").view_of(), from("")) }
+    s.write(bytes("\n").view_of(), from(""))
+    assert texts(s) == ["19999 of 20000"]
+}
+
+test "the level is what the writer says, or a word near the start" {
+    let s = nf.kit.log_viewer.LogStore {}
+    s.append([
+        nf.kit.log_viewer.LogInput { text: "all fine", level: "fatal" }
+        said("12:04 WARN  slow query"), said("[error] no such file"), said("TypeError: x is not a function"), said("error: missing key")
+        said("the ERRORS table"), said("an error happened"), said("DEBUG cache hit"), said("terror: no"), said("pre-ERROR"), said("0 errors")
+    ])
+    let found = [s.line(id).level for id in 1u64..12u64]
+    assert found == [
+        nf.kit.log_viewer.Level.Error, .Warning, .Error, .Error, .Error, .Plain, .Plain, .Quiet, .Plain, .Plain, .Plain
+    ]
+    let plain = nf.kit.log_viewer.LogStore { reads_levels: false }
+    plain.append([said("ERROR here")])
+    assert plain.line(1u64).level is .Plain
+}

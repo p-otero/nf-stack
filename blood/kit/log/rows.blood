@@ -1,0 +1,215 @@
+/// The lines in view. Each is one text to select, with its colours, its time and its source painted over it.
+namespace nf.kit.log_viewer
+
+priv const MONO: u8 = nf.page.metrics.MONO
+/// No text to select takes more bytes than these.
+priv const PIECE: u64 = 2_000u64
+/// Lines kept ready past each edge.
+priv const SPARE: u64 = 4u64
+priv const RING: f32 = 2.0
+
+/// Bytes `from..to` of a line in an ink of their own.
+@derive(Copy)
+priv struct Coloured {
+    from: u64
+    to: u64
+    ink: ui.Color
+}
+
+/// The colour of the source `at`, over a page of either scheme.
+fn source_ink(t: nf.page.theme.Theme, at: u64) -> ui.Color { t.chart(at) }
+
+priv fn level_ink(t: nf.page.theme.Theme, level: Level) -> ui.Color {
+    match level {
+        .Error => t.tint(.Destructive).ink,
+        .Warning => t.tint(.Warning).ink,
+        .Quiet => t.quiet,
+        .Plain => t.ink,
+    }
+}
+
+priv fn painted_ink(t: nf.page.theme.Theme, look: Look, rest: ui.Color, base: ui.Color) -> ui.Color {
+    match look.ink {
+        .Plain => if look.dim { t.quiet } else { rest },
+        .Named(at) => t.terminal(at),
+        .Exact(r, g, b) => t.readable(ui.Color.srgb(r, g, b, 1.0), base),
+    }
+}
+
+priv fn LogViewer.colours(s: LogViewer, l: LogLine, t: nf.page.theme.Theme, rest: ui.Color, base: ui.Color) -> Vec<Coloured> {
+    let out: Vec<Coloured> = []
+    match s.highlight {
+        .None => {},
+        .Full => for own in l.looks { out.push(Coloured { from: own.from.to_u64(), to: own.to.to_u64(), ink: painted_ink(t, own.look, rest, base) }) },
+        .Levels => if !(l.mark.level is .Plain) && !(l.mark.level is .Quiet) {
+            out.push(Coloured { from: l.mark.from.to_u64(), to: l.mark.to.to_u64(), ink: level_ink(t, l.mark.level) })
+        },
+    }
+    out
+}
+
+/// Where a search is found, by bytes; nowhere when lower case is not as long.
+priv fn found(text: str, words: str) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    if words == "" { return out }
+    let own = std.text.lower(text)
+    if own.len != text.len { return out }
+    let at: u64 = 0u64
+    while (try own.find_from(words, at)).ok() is .Some(next) {
+        out.push((next, next + words.len))
+        at = next + words.len
+    }
+    out
+}
+
+/// Draws the lines in the open container, which has the box of the plan's area.
+fn rows<M: nf.kit.Hears + Listens>(mut v: ui.View<M>, s: LogViewer, p: Plan, t: nf.page.theme.Theme, base: ui.Color) {
+    let last = p.area.last()
+    let anchor = p.rows.at(p.from.y)
+    let first = if anchor > SPARE { anchor - SPARE } else { 0u64 }
+    let count = s.shown()
+    let end = std.num.min<u64>(p.rows.at(p.from.y + p.area.h) + 1u64 + SPARE, count)
+    let words = wanted(s.query)
+    v.row("across", ui.Box { w: .Fixed(if last.x > 0.0 { p.area.inner_w - p.from.x } else { p.area.w }), h: .Fill, justify: if last.x > 0.0 { .End } else { .Start } }) { mut v =>
+        let at = ui.ListAt { first, end, anchor, top: p.rows.tops[anchor] - p.from.y, sticky: .None, count }
+        v.list("rows", ui.Box { w: .Fixed(p.area.inner_w), h: .Fill }, at) { mut v =>
+            v.describe(0u8, p.area.label)
+            for i in first..end { row(mut v, s, p, t, base, words, i) }
+        }
+    }
+}
+
+priv fn row<M>(mut v: ui.View<M>, s: LogViewer, p: Plan, t: nf.page.theme.Theme, page: ui.Color, words: str, i: u64) {
+    let l = s.store.line(s.index.shown.at(i))
+    let h = p.rows.tops[i + 1u64] - p.rows.tops[i]
+    let bad = l.level is .Error
+    let here = bad && l.id == s.current
+    let red = t.tint(.Destructive)
+    let base = if here { red.soft } else if bad { nf.page.theme.over(page, red.soft, 0.5) } else { page }
+    let bg: Option<ui.Color> = if bad { .Some(base) } else { .None }
+    let style = v.style(ui.Style { bg, pad: ui.Insets { left: p.text_x, right: 0.0, top: 0.0, bottom: 0.0 } })
+    let pieces = p.pieces(l)
+    let rest = if l.level is .Quiet && s.highlight is .Levels { t.quiet } else { t.ink }
+    let source = s.store.source_of(l)
+    v.col("line${l.id}", ui.Box { w: .Fixed(p.area.inner_w), h: .Fixed(h), style }) { mut v =>
+        if bad || l.level is .Warning {
+            paint(mut v, p.from.x, 0.0, BAND, h, if here { red.solid } else if bad { red.edge } else { t.tint(.Warning).edge }, 0.0)
+        }
+        for (from, to) in found(l.text, words) { mark(mut v, l, p, pieces, from, to, t.tint(.Warning).soft) }
+        if p.sourced && source != "" {
+            paint(mut v, p.dot_x, (p.kind.line - DOT) / 2.0, DOT, DOT, source_ink(t, l.source.to_u64()), nf.page.theme.circle(DOT))
+            if p.names > 0u64 { write(mut v, shortened(source, p.names), p.dot_x + DOT + t.space.items, 0.0, p.names, p, t.quiet) }
+        }
+        if p.timed && l.time != "" { write(mut v, l.time, p.time_x, 0.0, l.time.len, p, t.quiet) }
+        let coloured = s.colours(l, t, rest, base)
+        for n in 0u64..pieces.len() { piece(mut v, l, p, coloured, pieces[n], n, rest) }
+        let named = if p.sourced && source != "" { "$source: " } else { "" }
+        v.describe(0u8, "$named${if bad { "${s.labels.error}: " } else { "" }}${l.text}")
+        selectable(mut v, l, p, pieces, t)
+    }
+}
+
+priv fn shortened(name: str, most: u64) -> str {
+    if std.text.char_count(name) <= most { return "$name" }
+    "${name[0u64..byte_after(name, 0u64, most - 1u64, false)]}…"
+}
+
+priv fn paint<M>(mut v: ui.View<M>, x: f32, y: f32, w: f32, h: f32, fill: ui.Color, radius: f32) {
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w, h), fill, radius })
+}
+
+priv fn write<M>(mut v: ui.View<M>, text: str, x: f32, y: f32, columns: u64, p: Plan, ink: ui.Color) {
+    let at = ui.Rect.new(x, y, (columns.to_f32() + 0.5) * p.ch, p.kind.line)
+    let _ = v.paint_text(text, ui.PaintText { at, color: ink, font: ui.Font.sized(p.kind.size, MONO) })
+}
+
+/// The columns of a line that are in view, which is all of them where lines wrap.
+priv fn Plan.window(p: Plan) -> (u64, u64) {
+    if p.wrap { return (0u64, LONGEST.to_u64() * 2u64) }
+    let first = ((p.from.x - p.text_x) / p.ch).floor().max(0.0).to_u64()
+    (first, first + (p.area.w / p.ch).ceil().to_u64() + 1u64)
+}
+
+/// Paints a piece of a line, each stretch in its ink.
+priv fn piece<M>(mut v: ui.View<M>, l: LogLine, p: Plan, coloured: Vec<Coloured>, own: (u64, u64), n: u64, rest: ui.Color) {
+    let (start, end) = own
+    let at = start
+    for c in coloured {
+        if c.to <= at || c.from >= end { continue }
+        if c.from > at { stretch(mut v, l, p, start, at, c.from, n, rest) }
+        let from = std.num.max<u64>(c.from, at)
+        at = std.num.min<u64>(c.to, end)
+        stretch(mut v, l, p, start, from, at, n, c.ink)
+    }
+    if at < end { stretch(mut v, l, p, start, at, end, n, rest) }
+}
+
+/// Paints the bytes `from..to` of the piece that starts at `start`, only where they are in view.
+priv fn stretch<M>(mut v: ui.View<M>, l: LogLine, p: Plan, start: u64, from: u64, to: u64, n: u64, ink: ui.Color) {
+    let ascii = l.is_ascii()
+    let (first, last) = p.window()
+    let column = columns_in(l.text, start, from, ascii)
+    let after = column + columns_in(l.text, from, to, ascii)
+    if after <= first || column >= last { return }
+    let begin = std.num.max<u64>(column, first)
+    let stop = std.num.min<u64>(after, last)
+    let a = byte_after(l.text, from, begin - column, ascii)
+    let b = byte_after(l.text, a, stop - begin, ascii)
+    write(mut v, l.text[a..b], p.text_x + begin.to_f32() * p.ch, n.to_f32() * p.kind.line, stop - begin, p, ink)
+}
+
+/// Paints what goes behind the bytes `from..to`, which may be in several pieces.
+priv fn mark<M>(mut v: ui.View<M>, l: LogLine, p: Plan, pieces: Vec<(u64, u64)>, from: u64, to: u64, fill: ui.Color) {
+    let ascii = l.is_ascii()
+    for n in 0u64..pieces.len() {
+        let (start, end) = pieces[n]
+        if to <= start || from >= end { continue }
+        let begin = std.num.max<u64>(from, start)
+        let column = columns_in(l.text, start, begin, ascii)
+        let wide = columns_in(l.text, begin, std.num.min<u64>(to, end), ascii)
+        paint(mut v, p.text_x + column.to_f32() * p.ch, n.to_f32() * p.kind.line, wide.to_f32() * p.ch, p.kind.line, fill, nf.page.theme.TINY_ROUND)
+    }
+}
+
+/// The line as text for the pointer to select, for a copy and for assistive tools.
+priv fn selectable<M>(mut v: ui.View<M>, l: LogLine, p: Plan, pieces: Vec<(u64, u64)>, t: nf.page.theme.Theme) {
+    let style = v.style(nf.page.controls.ink_style(p.kind.size, MONO, nf.page.controls.faint(t.ink)))
+    let ascii = l.is_ascii()
+    for n in 0u64..pieces.len() {
+        let (start, end) = pieces[n]
+        if end - start <= PIECE {
+            v.text_box("text$n", l.text[start..end], .Fixed((columns_in(l.text, start, end, ascii).to_f32() + 0.5) * p.ch), .Fixed(p.kind.line), style)
+            continue
+        }
+        v.row("text$n", ui.Box { w: .Hug, h: .Fixed(p.kind.line) }) { mut v =>
+            let from = start
+            while from < end {
+                let to = std.num.min<u64>(byte_after(l.text, from, PIECE / 4u64, ascii), end)
+                v.text_box("from$from", l.text[from..to], .Fixed(columns_in(l.text, from, to, ascii).to_f32() * p.ch), .Fixed(p.kind.line), style)
+                from = to
+            }
+        }
+    }
+}
+
+/// What the lines do with the wheel, the keys and the pointer.
+fn heard<M: Listens>(name: str, s: LogViewer, p: Plan, event: ui.InputEvent) -> ui.Reply<M> {
+    let act: Option<Act> = match event.kind {
+        .Focus => .Some(.Focus(true)),
+        .Blur => .Some(.Focus(false)),
+        .Down { .. } => return if s.focused { .Pass } else { .Send(say<M>(name, .Press)) },
+        .Wheel { .. } => match p.area.wheeled(p.from, event) { .Some(to) => p.moved(s, to), .None => .None },
+        .Key { key, .. } => {
+            if event.mods.cmd || event.mods.ctrl || event.mods.opt { return .Pass }
+            if key is .End { return .Send(say<M>(name, .Go(.End, p.from.x))) }
+            match p.area.keyed(p.from, key) { .Some(to) => p.moved(s, to), .None => .None }
+        }
+        _ => .None,
+    }
+    match act { .Some(own) => .Send(say<M>(name, own)), .None => .Pass }
+}
+
+fn ring<M>(mut v: ui.View<M>, t: nf.page.theme.Theme) {
+    v.rect("ring", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.clear()), border_w: RING, border: .Some(t.ring) }) })
+    v.decorative()
+}

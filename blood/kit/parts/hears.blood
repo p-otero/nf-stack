@@ -14,6 +14,7 @@ pub enum Act {
     /// A control took the keyboard and `moves` bring it into view, after a moment if it is `late`.
     Look { owner: ui.Id, moves: Vec<nf.page.place.Shift>, late: bool }
     Tip(nf.page.tips.Act)
+    Focus(ui.Id)
 }
 
 /// The messages of a program that uses the pieces.

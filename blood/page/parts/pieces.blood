@@ -10,6 +10,7 @@ pub struct State {
     pub held: Option<nf.page.scroller.Hold> = .None
     pub tip: nf.page.tips.State = nf.page.tips.State {}
     pub copied: str = ""
+    pub logs: Vec<(str, nf.kit.log_viewer.LogViewer)> = []
     /// The row or card that has the keyboard.
     pub owner: ui.Id = ui.Id.none()
     /// The control a dialog starts with, which its screen says when it opens it.
@@ -45,6 +46,7 @@ pub enum Act {
     CopyShown(u64)
     /// Colours some more of the diffs that still wait for it.
     Colour
+    Log(str, nf.kit.log_viewer.Act)
 }
 
 /// How long a copy button says that it copied.
@@ -180,6 +182,29 @@ pub fn State.diff(s: State, name: str) -> Option<u64> {
     .None
 }
 
+pub fn State.log(s: State, name: str) -> Option<u64> {
+    for i in 0..s.logs.len() { if s.logs[i].0 == name { return .Some(i) } }
+    .None
+}
+
+/// Shows in the log called `name` what `store` has.
+pub fn State.show_log(mut s: State, name: str, move store: nf.kit.log_viewer.LogStore) {
+    let own = nf.kit.log_viewer.LogViewer.open(move store, nf.page.log_labels())
+    if s.log(name) is .Some(at) { s.logs[at].1 = move own } else { s.logs.push(("$name", move own)) }
+}
+
+/// Adds lines to that log as they arrive.
+pub fn add_lines(mut s: nf.page.State, name: str, lines: Vec<nf.kit.log_viewer.LogInput>, mut cmds: ui.Cmds<nf.page.Msg>) {
+    let at = s.pieces.log(name) ?? return
+    s.pieces.logs[at].1.append(name, lines, mut cmds)
+    told(mut s, at)
+}
+
+/// Hands the page's host what a log asks for.
+priv fn told(mut s: nf.page.State, at: u64) {
+    for ask in s.pieces.logs[at].1.take_asks() { s.asks.push(match ask { .Copy(text) => nf.page.Ask.Copy("$text"), .Say(text) => nf.page.Ask.Say("$text") }) }
+}
+
 /// The text area whose words `act` changes, for a screen that keeps them somewhere else too.
 pub fn written_by(act: Act) -> Option<str> {
     let .Write(name, change) = act else { return .None }
@@ -234,6 +259,11 @@ pub fn on(mut s: nf.page.State, move act: Act, mut cmds: ui.Cmds<nf.page.Msg>) {
             s.pieces.copies += 1u64
             cmds.after(std.time.millis(COPIED_MS), .Piece(.CopyShown(s.pieces.copies)))
             s.asks.push(.Copy(move text))
+        }
+        .Log(name, change) => {
+            let at = s.pieces.log(name) ?? return
+            s.pieces.logs[at].1.on(name, change, mut cmds)
+            told(mut s, at)
         }
         .Colour => {
             s.pieces.colouring = false

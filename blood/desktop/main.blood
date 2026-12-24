@@ -231,6 +231,7 @@ priv fn show(live: bool, project: Option<str>, line: Line) needs { Screen, std.s
             match errand {
                 .Send { request } => { let _ = line.asks.try_send(request.clone()) }
                 .Copy { text } => copy(mut r, text),
+                .Say { text } => { let _ = r.with_window(Win {}) { mut own => let _ = own.a11y_announce(text, true) } }
                 .Keep { key, value } => choices.keep(key, value, now_ms),
                 .Link { href } => follow_link(mut r, mut state, mut f, href, browser),
                 _ => {},

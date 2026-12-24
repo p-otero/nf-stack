@@ -11,9 +11,21 @@ impl nf.kit.Hears for Msg {
             .Jump(moves, to) => .Piece(.Jump(moves, to)),
             .Look { owner, moves, late } => .Piece(.Look { owner, moves, late }),
             .Tip(own) => .Piece(.Tip(own)),
+            .Focus(id) => .Focus(id),
         }
     }
     fn both(move first: Msg, move second: Msg) -> Msg { .All([move first, move second]) }
+}
+
+impl nf.kit.log_viewer.Listens for Msg { fn log(name: str, move act: nf.kit.log_viewer.Act) -> Msg { .Piece(.Log("$name", move act)) } }
+
+pub fn log_labels() -> nf.kit.log_viewer.Labels {
+    nf.kit.log_viewer.Labels {
+        log: "Log", sources: "Sources", search: "Search the log", clear_search: "Clear search", copy: "Copy log", copied: "Copied"
+        wrap: "Wrap lines", next_error: "Next error", previous_error: "Previous error", error: "Error", one_error: "1 error", errors: "{n} errors"
+        jump_to_end: "Jump to end", new_below: "{n} new", empty: "No lines yet", no_matches: "No lines match"
+        one_new_error: "1 new error", new_errors: "{n} new errors"
+    }
 }
 
 impl nf.kit.Keeps for State {

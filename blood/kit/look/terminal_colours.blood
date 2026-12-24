@@ -1,0 +1,35 @@
+/// The colours of a terminal in the theme's own inks, readable over a page of either scheme.
+namespace nf.page.theme
+
+priv const MAGENTA: (u32, u32) = (0x9A1B71u32, 0xF1A1CEu32)
+priv const CYAN: (u32, u32) = (0x00666Cu32, 0x7BDAD9u32)
+priv const LEAST: f32 = 4.5
+
+/// One of a terminal's sixteen colours, the bright ones as the others.
+pub fn Theme.terminal(t: Theme, at: u8) -> ui.Color {
+    match at % 8u8 {
+        1u8 => t.tint(.Destructive).ink,
+        2u8 => t.tint(.Success).ink,
+        3u8 => t.tint(.Warning).ink,
+        4u8 => t.tint(.Info).ink,
+        5u8 => hex(if t.dark { MAGENTA.1 } else { MAGENTA.0 }),
+        6u8 => hex(if t.dark { CYAN.1 } else { CYAN.0 }),
+        _ => if at == 8u8 || at == 7u8 { t.quiet } else { t.ink },
+    }
+}
+
+priv fn light_of(c: ui.Color) -> f32 { 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b }
+
+priv fn contrast(a: ui.Color, b: ui.Color) -> f32 {
+    let (x, y) = (light_of(a), light_of(b))
+    (x.max(y) + 0.05) / (x.min(y) + 0.05)
+}
+
+/// `own` or, where it cannot be read over `base`, the nearest to it that can.
+pub fn Theme.readable(t: Theme, own: ui.Color, base: ui.Color) -> ui.Color {
+    for step in 0u32..10u32 {
+        let mixed = if step == 0u32 { own } else { over(own, t.ink, step.to_f32() * 0.1) }
+        if contrast(mixed, base) >= LEAST { return mixed }
+    }
+    t.ink
+}

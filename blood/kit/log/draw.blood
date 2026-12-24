@@ -1,0 +1,76 @@
+namespace nf.kit.log_viewer
+
+priv const NEWS: f32 = 20.0
+
+/// A log `w` by `h` in the node `name`, which its messages carry. `Ask`s wait in it for its host.
+pub fn draw<M: nf.kit.Hears + Listens>(mut v: ui.View<M>, name: str, s: LogViewer, t: nf.page.theme.Theme, w: f32, h: f32, frame: Frame) {
+    let b = s.bar(t, w, frame.title)
+    let room = (h - b.height() - 1.0).max(0.0)
+    let p = s.plan(name, t, w, room)
+    v.col(name, ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
+        bar(mut v, name, s, p, b, t, frame)
+        let area = v.scope_id().child("lines")
+        v.stack("lines", ui.Box { w: .Fixed(w), h: .Fixed(room), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+            if s.shown() == 0u64 { nothing(mut v, s, t) } else { rows(mut v, s, p, t, frame.base) }
+            let id = v.scope_id()
+            for own in p.area.bars(p.from) {
+                let thumb = nf.page.scroller.thumb(mut v, s.held, p.area, t.scrolling(nf.page.place.Place {}), own, p.from, id)
+                if thumb.listens {
+                    let start = thumb.start
+                    v.on_drag { event => dragged(name, s, p, own, start, event) }
+                }
+                thumb.close(mut v)
+            }
+            if s.ring { ring(mut v, t) }
+            if !s.follows() && s.shown() > 0u64 { to_end(mut v, name, s, t, area) }
+        }
+        v.on_input { move event => heard(name, s, p, event) }
+        for (mods, back) in [(ui.Mods {}, false), (ui.Mods { shift: true }, true)] {
+            if p.to_error(s, back) is .Some(act) { v.key(.F { n: 8u8 }, mods, say<M>(name, act)) }
+        }
+    }
+}
+
+priv fn dragged<M: Listens>(name: str, s: LogViewer, p: Plan, b: nf.page.scroller.Bar, start: nf.page.scroller.Offset, event: ui.DragEvent) -> Option<M> {
+    let act: Option<Act> = match p.area.pulled(b, p.from, start, event) {
+        .Take(hold) => .Some(.Hold(.Some(hold))),
+        .To(to) => p.moved(s, to),
+        .Leave => .Some(.Hold(.None)),
+    }
+    match act { .Some(own) => .Some(say<M>(name, own)), .None => .None }
+}
+
+priv fn nothing<M>(mut v: ui.View<M>, s: LogViewer, t: nf.page.theme.Theme) {
+    v.col("nothing", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        let text = if s.store.len() == 0u64 { s.labels.empty } else { s.labels.no_matches }
+        nf.page.controls.line(mut v, "text", text, TEXT.size, nf.page.metrics.REGULAR, t.quiet, TEXT.line)
+    }
+}
+
+/// The way back to the end, with how many lines have come since. The lines take the keyboard, for the button goes.
+priv fn to_end<M: nf.kit.Hears + Listens>(mut v: ui.View<M>, name: str, s: LogViewer, t: nf.page.theme.Theme, area: ui.Id) {
+    let sp = t.space
+    let news = if s.fresh > 0u64 { s.labels.new_below.replace("{n}", "${s.fresh}") } else { "" }
+    let more = if news == "" { 0.0 } else { (nf.page.metrics.width(news, SMALL.size, MEDIUM) + 2.0 * sp.chip_pad).ceil() }
+    let h = if sp.touch > 0.0 { sp.touch } else { sp.control_small }
+    let w = (2.0 * sp.control_pad + ICON + sp.inline + nf.page.metrics.width(s.labels.jump_to_end, TEXT.size, MEDIUM) + (if more > 0.0 { sp.items + more } else { 0.0 })).ceil()
+    v.col("under", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: 0.0, right: 0.0, top: 0.0, bottom: sp.group } }) { mut v =>
+        let hit = v.scope_id().child("to-end").child("hit")
+        let go: M = say<M>(name, .Go(.End, s.x))
+        let msg = landing(if v.is_hovered(hit) { both(say<M>(name, .Press), move go) } else { move go }, area)
+        let skin = nf.page.controls.Skin { place: nf.page.place.Place {}, ..nf.page.controls.Skin.primary(t, t.shape.control_at(h)) }
+        let label = if news == "" { "${s.labels.jump_to_end}" } else { "${s.labels.jump_to_end}, $news" }
+        let own = nf.page.controls.press(mut v, "to-end", label, w, h, skin, move msg, 0u8)
+        nf.page.controls.gap_w(mut v, "lead", sp.control_pad)
+        nf.page.controls.glyph(mut v, "icon", nf.page.icon.ARROW_DOWN, ICON, t.primary_ink)
+        nf.page.controls.gap_w(mut v, "gap", sp.inline)
+        nf.page.controls.line(mut v, "text", s.labels.jump_to_end, TEXT.size, MEDIUM, t.primary_ink, TEXT.line)
+        if more > 0.0 {
+            nf.page.controls.gap_w(mut v, "gap-2", sp.items)
+            v.row("news", ui.Box { w: .Fixed(more), h: .Fixed(NEWS), align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(t.page), radius: t.shape.control_at(NEWS) }) }) { mut v =>
+                nf.page.controls.line(mut v, "count", news, SMALL.size, MEDIUM, t.ink, SMALL.line)
+            }
+        }
+        own.close(mut v)
+    }
+}

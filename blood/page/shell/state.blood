@@ -34,6 +34,8 @@ pub enum Effect {
 @derive(std.Json, Eq, Show)
 pub enum Ask {
     Copy(str)
+    /// Something for assistive tools to say when they can.
+    Say(str)
     /// Keeps a choice between visits; `Msg.Choose` gives it back on the next one.
     Keep { key: str, value: str }
     /// Calls the board's server; the answer comes back as `Msg.Answered` with the same `key`.

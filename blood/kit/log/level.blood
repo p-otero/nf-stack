@@ -1,0 +1,74 @@
+/// How serious a line is, by what its writer says or by a word near its start.
+namespace nf.kit.log_viewer
+
+@derive(Copy, Eq, Show)
+pub enum Level { Plain, Quiet, Warning, Error }
+
+/// The word of a line that says its level, by its bytes.
+@derive(Copy, Eq, Show)
+pub struct Mark {
+    pub from: u8 = 0u8
+    pub to: u8 = 0u8
+    pub level: Level = .Plain
+}
+
+priv const WORDS: [(str, Level); 11] = [
+    ("trace", .Quiet), ("debug", .Quiet), ("warning", .Warning), ("warn", .Warning), ("error", .Error), ("err", .Error)
+    ("fatal", .Error), ("panic", .Error), ("critical", .Error), ("crit", .Error), ("exception", .Error)
+]
+/// How far into a line its level is looked for.
+priv const NEAR: u64 = 64u64
+
+/// The level that a name such as `warn` or `ERROR` means; any other says nothing.
+pub fn Level.of(name: str) -> Level {
+    let own = std.text.lower(name)
+    for (word, level) in WORDS { if own == word { return level } }
+    .Plain
+}
+
+priv fn joins(c: u8) -> bool { c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-' }
+
+priv fn upper(c: u8) -> u8 { if c >= 'a' && c <= 'z' { c - 32u8 } else { c } }
+
+/// Whether `text[at..]` begins with `word`, in capitals or, with `any`, however it is written.
+priv fn says(text: str, at: u64, word: str, any: bool) -> bool {
+    if at + word.len > text.len { return false }
+    for i in 0u64..word.len {
+        let c = text.byte(at + i)
+        if (if any { upper(c) } else { c }) != upper(word.byte(i)) { return false }
+    }
+    true
+}
+
+/// The first level in capitals (`WARN`), in brackets (`[warn]`), or before a colon where the line starts (`error:`,
+/// `TypeError:`), as a program says why it stops.
+pub fn Mark.of(text: str) -> Mark {
+    let last = std.num.min<u64>(text.len, NEAR)
+    let start: u64 = 0u64
+    while start < last && text.byte(start) == ' ' { start += 1u64 }
+    let first = start
+    while first < last && joins(text.byte(first)) { first += 1u64 }
+    if first < last && first > start && text.byte(first) == ':' {
+        for (word, level) in WORDS {
+            if first - start < word.len || !says(text, first - word.len, word, true) { continue }
+            let whole = first - start == word.len
+            // `TypeError:` and the like, and not `terror:`.
+            if whole || level is .Error && text.byte(first - word.len) < 'a' { return Mark { from: start.to_u8(), to: first.to_u8(), level } }
+        }
+    }
+    for at in 0u64..last {
+        let c = text.byte(at)
+        if c == '[' {
+            for (word, level) in WORDS {
+                let close = at + 1u64 + word.len
+                if says(text, at + 1u64, word, true) && close < text.len && text.byte(close) == ']' { return Mark { from: at.to_u8(), to: (close + 1u64).to_u8(), level } }
+            }
+        }
+        if c < 'A' || c > 'Z' || at > 0u64 && joins(text.byte(at - 1u64)) { continue }
+        for (word, level) in WORDS {
+            let to = at + word.len
+            if says(text, at, word, false) && (to == text.len || !joins(text.byte(to))) { return Mark { from: at.to_u8(), to: to.to_u8(), level } }
+        }
+    }
+    Mark {}
+}

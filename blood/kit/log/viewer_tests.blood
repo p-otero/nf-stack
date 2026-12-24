@@ -1,0 +1,41 @@
+namespace nf.kit.log_viewer.tests
+
+enum Msg { Log(nf.kit.log_viewer.Act), Kit(nf.kit.Act), Both(Vec<Msg>) }
+
+impl nf.kit.Hears for Msg {
+    fn heard(move act: nf.kit.Act) -> Msg { .Kit(move act) }
+    fn both(move first: Msg, move second: Msg) -> Msg { .Both([move first, move second]) }
+}
+
+impl nf.kit.log_viewer.Listens for Msg { fn log(name: str, move act: nf.kit.log_viewer.Act) -> Msg { .Log(move act) } }
+
+struct Page {
+    s: nf.kit.log_viewer.LogViewer
+    w: f32 = 900.0
+    h: f32 = 400.0
+    touch: bool = false
+    dark: bool = false
+    focus: ui.Id = ui.Id.none()
+}
+
+priv fn draw(p: Page, mut v: ui.View<Msg>) {
+    let t = nf.page.theme.Theme.of(p.dark, nf.page.theme.Space.of(false).touched(p.touch), .Default, true)
+    nf.kit.log_viewer.draw(mut v, "log", p.s, t, p.w, p.h, nf.kit.log_viewer.Frame { base: t.page, title: "Logs" })
+}
+
+test "it draws" {
+    let p = Page { s: nf.kit.log_viewer.LogViewer.open(nf.kit.log_viewer.LogStore {}, labels()) }
+    let scene = ui.Scene.open<Msg>(4096u64, 900.0, 400.0)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(p, mut sh, ui.OutlineText {}, draw)
+    assert scene.slab.v.node_count() > 10u64
+}
+
+fn labels() -> nf.kit.log_viewer.Labels {
+    nf.kit.log_viewer.Labels {
+        log: "Log", sources: "Sources", search: "Search the log", clear_search: "Clear search", copy: "Copy log", copied: "Copied"
+        wrap: "Wrap lines", next_error: "Next error", previous_error: "Previous error", error: "Error", one_error: "1 error", errors: "{n} errors"
+        jump_to_end: "Jump to end", new_below: "{n} new", empty: "No lines yet", no_matches: "No lines match"
+        one_new_error: "1 new error", new_errors: "{n} new errors"
+    }
+}

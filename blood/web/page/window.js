@@ -13,7 +13,7 @@ import { localZone } from './zone.js'
 
 const RELAY = '\uE800'
 const COMMAND = 1, SHIFT = 2
-const KEYS = { ArrowUp: 63232, ArrowDown: 63233, ArrowLeft: 63234, ArrowRight: 63235, Home: 63273, End: 63275, Delete: 63272, Enter: 13, Tab: 9 }
+const KEYS = { ArrowUp: 63232, ArrowDown: 63233, ArrowLeft: 63234, ArrowRight: 63235, Home: 63273, End: 63275, Delete: 63272, Enter: 13, Tab: 9, F8: 63243 }
 /** What stays with the browser and the fields even if a view asks for it. */
 const BROWSER = new Set([...'acfjlnoprtuvwxz0123456789+-='])
 const LINE = 40
@@ -104,7 +104,7 @@ const paintAround = scheme => {
 export async function openWindow(bytes, width, height, reduced) {
   const [ui] = await Promise.all([openSurface(bytes, width, height, reduced), ...[...document.fonts].map(face => face.load())])
   const { exports: blood, handle } = ui
-  const surface = document.getElementById('surface')
+  const surface = document.getElementById('surface'), spoken = document.getElementById('spoken')
   const pending = []
   const dark = matchMedia('(prefers-color-scheme: dark)'), still = matchMedia('(prefers-reduced-motion: reduce)'), finger = matchMedia('(pointer: coarse)')
   const room = size => ({ ptr: blood.blood_alloc(size, 16) >>> 0, size })
@@ -163,6 +163,7 @@ export async function openWindow(bytes, width, height, reduced) {
   const errands = {
     Send: ({ request: { id, method, path, body, etag } }) => server.ask(method, path, body, etag).then(reply => answer(id, reply)),
     Copy: ({ text }) => copy(text),
+    Say: ({ text }) => { spoken.textContent = text },
     Keep: ({ key, value }) => keep(key, value),
     Link: ({ href }) => { if (/^https?:/.test(href)) openLink(href) },
   }

@@ -1,0 +1,201 @@
+/// The bar over the lines: its sources, the search, the errors and what is done with the whole log.
+namespace nf.kit.log_viewer
+
+const MEDIUM: u8 = nf.page.metrics.MEDIUM
+priv const REGULAR: u8 = nf.page.metrics.REGULAR
+const TEXT: nf.page.theme.Type = nf.page.theme.TEXT
+const SMALL: nf.page.theme.Type = nf.page.theme.SMALL
+const ICON: f32 = 16.0
+priv const CHIP: f32 = 24.0
+priv const SEARCH_LEAST: f32 = 160.0
+priv const SEARCH_MOST: f32 = 320.0
+
+/// What a viewer is drawn on.
+pub struct Frame {
+    /// The colour under it.
+    pub base: ui.Color
+    /// Said at the start of the bar where there is room.
+    pub title: str = ""
+    /// Something covers it, so that a browser has no field there.
+    pub still: bool = false
+}
+
+/// The lines of the bar, which depend on the room.
+struct Bar {
+    w: f32
+    /// The side of a button.
+    side: f32
+    chip: f32
+    pad: f32
+    gap: f32
+    wide: bool
+    /// Whether the sources go in the line of the errors, or in lines of their own.
+    together: bool
+    /// The first source and the one after the last of each line of their own.
+    lines: Vec<(u64, u64)>
+}
+
+priv fn chip_width(name: str, sp: nf.page.theme.Space, side: f32) -> f32 {
+    (nf.page.metrics.width(name, SMALL.size, REGULAR) + DOT + sp.inline + 2.0 * sp.chip_pad + 2.0).ceil().max(if side >= nf.page.theme.TOUCH { side } else { 0.0 })
+}
+
+fn LogViewer.bar(s: LogViewer, t: nf.page.theme.Theme, w: f32, title: str) -> Bar {
+    let sp = t.space
+    let touch = sp.touch > 0.0
+    let side = if touch { sp.touch } else { sp.control_small }
+    let b = Bar { w, side, chip: if touch { side } else { CHIP }, pad: sp.items, gap: if touch { 0.0 } else { sp.inline }, wide: w >= NARROW, together: true, lines: [] }
+    if s.store.sources.len() < 2u64 { return move b }
+    let total: f32 = 0.0
+    for name in s.store.sources { total += chip_width(name, sp, side) + sp.inline }
+    let room = w - 2.0 * b.pad
+    let taken = if b.wide { s.title_width(title, sp) + SEARCH_LEAST + s.errors_width(sp, b) + 2.0 * (side + b.gap) + 2.0 * sp.items } else { s.errors_width(sp, b) + sp.items }
+    b.together = total <= room - taken
+    if b.together { return move b }
+    let start: u64 = 0u64
+    let used: f32 = 0.0
+    for i in 0u64..s.store.sources.len() {
+        let own = chip_width(s.store.sources[i], sp, side)
+        if used + own > room && i > start { b.lines.push((start, i)); start = i; used = 0.0 }
+        used += own + sp.inline
+    }
+    b.lines.push((start, s.store.sources.len()))
+    move b
+}
+
+priv fn LogViewer.title_width(s: LogViewer, title: str, sp: nf.page.theme.Space) -> f32 {
+    if title == "" { 0.0 } else { nf.page.metrics.width(title, TEXT.size, MEDIUM) + sp.group }
+}
+
+priv fn LogViewer.errors_width(s: LogViewer, sp: nf.page.theme.Space, b: Bar) -> f32 {
+    let count = s.errors()
+    2.0 * (b.side + b.gap) + (if count > 0u64 { nf.page.marks.pill_width("$count", false, sp) + sp.items } else { 0.0 })
+}
+
+priv fn Bar.line(b: Bar) -> f32 { b.side + 2.0 * b.pad.min(if b.side >= nf.page.theme.TOUCH { 4.0 } else { 6.0 }) }
+
+fn Bar.height(b: Bar) -> f32 { b.line() * (if b.wide { 1.0 } else { 2.0 }) + b.lines.len().to_f32() * (b.chip + 6.0) + 1.0 }
+
+fn bar<M: nf.kit.Hears + Listens>(mut v: ui.View<M>, name: str, s: LogViewer, p: Plan, b: Bar, t: nf.page.theme.Theme, frame: Frame) {
+    let sp = t.space
+    let inner = b.w - 2.0 * b.pad
+    let buttons = 2.0 * b.side + b.gap
+    v.col("bar", ui.Box { w: .Fixed(b.w), h: .Fixed(b.height()), pad: ui.Insets { left: b.pad, right: 0.0, top: 0.0, bottom: 0.0 } }) { mut v =>
+        if b.wide {
+            v.row("all", ui.Box { w: .Fixed(inner), h: .Fixed(b.line()), align: .Center }) { mut v =>
+                let rest = inner - s.title_width(frame.title, sp) - s.errors_width(sp, b) - buttons - b.gap - sp.items
+                if frame.title != "" {
+                    nf.page.controls.gap_w(mut v, "before", sp.inline)
+                    nf.page.controls.line(mut v, "title", frame.title, TEXT.size, MEDIUM, t.ink, TEXT.line)
+                    nf.page.controls.gap_w(mut v, "after", sp.group - sp.inline)
+                }
+                if b.together { rest -= sources(mut v, name, s, b, t, frame.base, 0u64, s.store.sources.len()) }
+                v.spacer("rest", .Fill, .Fixed(1.0))
+                search(mut v, name, s, t, (rest - sp.items).min(SEARCH_MOST), b.side, frame)
+                nf.page.controls.gap_w(mut v, "gap", sp.items)
+                errors(mut v, name, s, p, b, t, frame.base)
+                nf.page.controls.gap_w(mut v, "gap-2", b.gap)
+                whole(mut v, name, s, b, t, frame.base)
+            }
+        } else {
+            v.row("top", ui.Box { w: .Fixed(inner), h: .Fixed(b.line()), align: .Center }) { mut v =>
+                search(mut v, name, s, t, inner - buttons - sp.items, b.side, frame)
+                nf.page.controls.gap_w(mut v, "gap", sp.items)
+                whole(mut v, name, s, b, t, frame.base)
+            }
+            v.row("more", ui.Box { w: .Fixed(inner), h: .Fixed(b.line()), align: .Center }) { mut v =>
+                if b.together { let _ = sources(mut v, name, s, b, t, frame.base, 0u64, s.store.sources.len()) }
+                v.spacer("rest", .Fill, .Fixed(1.0))
+                errors(mut v, name, s, p, b, t, frame.base)
+            }
+        }
+        for i in 0u64..b.lines.len() {
+            let (from, to) = b.lines[i]
+            v.row_at("sources", i, ui.Box { w: .Fixed(inner), h: .Fixed(b.chip + 6.0) }) { mut v => let _ = sources(mut v, name, s, b, t, frame.base, from, to) }
+        }
+    }
+    v.rect("edge", ui.Box { w: .Fixed(b.w), h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(t.edge_on(frame.base)) }) })
+    v.decorative()
+}
+
+/// The switches of the sources from `from` to `to`, and the width they take.
+priv fn sources<M: nf.kit.Hears + Listens>(mut v: ui.View<M>, name: str, s: LogViewer, b: Bar, t: nf.page.theme.Theme, base: ui.Color, from: u64, to: u64) -> f32 {
+    if s.store.sources.len() < 2u64 { return 0.0 }
+    let sp = t.space
+    let taken: f32 = 0.0
+    for i in from..to {
+        let source = s.store.sources[i]
+        let on = !s.hidden.contains(source)
+        let w = chip_width(source, sp, b.side)
+        let round = t.shape.control_at(b.chip)
+        let skin = nf.page.controls.Skin.ghost(t, base, round)
+        if on { skin = nf.page.controls.Skin { fill: t.card, hover: t.hover(t.card), edge: .Some(t.edge_on(t.card)), ..skin } }
+        let own = nf.page.controls.press(mut v, "source$i", if source == "" { s.labels.log } else { source }, w, b.chip, skin, say<M>(name, .Source("$source")), 0u8, "", .Some(on))
+        nf.page.controls.gap_w(mut v, "lead", (w - chip_width(source, sp, 0.0)) / 2.0 + sp.chip_pad + 1.0)
+        if on { nf.page.controls.dot(mut v, "dot", DOT, source_ink(t, i)) } else { nf.page.controls.ring(mut v, "dot", DOT, source_ink(t, i)) }
+        nf.page.controls.gap_w(mut v, "gap", sp.inline)
+        nf.page.controls.line(mut v, "text", if source == "" { s.labels.log } else { source }, SMALL.size, REGULAR, if on { t.ink } else { t.quiet }, SMALL.line)
+        own.close(mut v)
+        nf.page.controls.gap_w(mut v, "after$i", sp.inline)
+        taken += w + sp.inline
+    }
+    taken
+}
+
+priv fn search<M: nf.kit.Hears + Listens>(mut v: ui.View<M>, name: str, s: LogViewer, t: nf.page.theme.Theme, w: f32, h: f32, frame: Frame) {
+    let sp = t.space
+    let kind = sp.entry()
+    let ink = if s.query == "" { t.quiet } else { t.ink }
+    let field = v.scope_id().child("search").child("find").child("field")
+    let lead = 2.0 * sp.items + ICON
+    let trail = if s.query == "" { sp.items } else { h }
+    v.stack("search", ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
+        let box = v.style(ui.Style { bg: .Some(t.field_on(frame.base)), border_w: 1.0, border: .Some(t.input_on(frame.base)), radius: t.shape.control_at(h) })
+        v.rect("frame", ui.Box { w: .Fill, h: .Fill, style: box })
+        v.decorative()
+        v.row("find", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+            nf.page.controls.gap_w(mut v, "lead", sp.items)
+            nf.page.controls.glyph(mut v, "icon", nf.page.icon.SEARCH, ICON, t.quiet)
+            nf.page.controls.gap_w(mut v, "gap", sp.items)
+            if frame.still {
+                nf.page.controls.line(mut v, "words", if s.query == "" { s.labels.search } else { s.query }, kind.size, REGULAR, ink, kind.line)
+                return
+            }
+            let style = v.style(ui.Style { font: ui.Font.sized(kind.size, REGULAR), color: .Some(ink), bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() })
+            v.field("field", s.labels.search, s.query, ui.FieldSpec { w: .Fixed(w - lead - trail), h: .Fixed((h - 4.0).min(28.0)), style }) { move text => say<M>(name, .Query(text)) }
+            if s.query == "" { return }
+            v.on_key(.Escape, ui.Mods {}, say<M>(name, .Query("")))
+            let msg = landing(say<M>(name, .Query("")), field)
+            nf.page.controls.icon_button(mut v, "clear", s.labels.clear_search, nf.page.icon.X, h, t.quiet, nf.page.controls.Skin { fill: ui.Color.clear(), hover: ui.Color.clear(), radius: t.shape.control_at(h), place: t.place }, move msg)
+        }
+    }
+}
+
+/// How many errors there are, and the buttons that go from one to another.
+priv fn errors<M: nf.kit.Hears + Listens>(mut v: ui.View<M>, name: str, s: LogViewer, p: Plan, b: Bar, t: nf.page.theme.Theme, base: ui.Color) {
+    let count = s.errors()
+    if count > 0u64 {
+        let said = counted(count, s.labels.one_error, s.labels.errors)
+        nf.page.controls.hidden(mut v, "said", said)
+        nf.page.marks.pill(mut v, "errors", nf.page.marks.pill_width("$count", false, t.space), "$count", t.tint(.Destructive), false, t, t.space)
+        v.decorative()
+        nf.page.controls.gap_w(mut v, "gap-e", t.space.items)
+    }
+    for (key, label, icon, back) in [("previous", "${s.labels.previous_error}", nf.page.icon.CHEVRON_UP, true), ("next", "${s.labels.next_error}", nf.page.icon.CHEVRON_DOWN, false)] {
+        let ghost = nf.page.controls.Skin.ghost(t, base, t.shape.control_at(b.side))
+        if p.to_error(s, back) is .Some(act) {
+            nf.page.controls.icon_button(mut v, key, label, icon, b.side, t.ink, ghost, say<M>(name, act))
+        } else {
+            let skin = nf.page.controls.Skin { hover: base, ..ghost }
+            nf.page.controls.icon_button(mut v, key, label, icon, b.side, nf.page.theme.over(base, t.ink, 0.3), skin, say<M>(name, .Rested), ui.DISABLED)
+        }
+        if back { nf.page.controls.gap_w(mut v, "between", b.gap) }
+    }
+}
+
+/// What is done with the whole log.
+priv fn whole<M: nf.kit.Hears + Listens>(mut v: ui.View<M>, name: str, s: LogViewer, b: Bar, t: nf.page.theme.Theme, base: ui.Color) {
+    nf.page.controls.toggle(mut v, "wrap", s.labels.wrap, nf.page.icon.WRAP_TEXT, b.side, s.wrap, t, base, say<M>(name, .Wrap))
+    nf.page.controls.gap_w(mut v, "gap-w", b.gap)
+    let (label, icon) = if s.copied { ("${s.labels.copied}", nf.page.icon.CHECK) } else { ("${s.labels.copy}", nf.page.icon.COPY) }
+    nf.page.controls.icon_button(mut v, "copy", label, icon, b.side, t.ink, nf.page.controls.Skin.ghost(t, base, t.shape.control_at(b.side)), say<M>(name, .Copy))
+}

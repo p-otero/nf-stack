@@ -1,0 +1,172 @@
+/// Where every line goes in a box, wrapped or not. A frame measures all of them, so a line costs a comparison
+/// while it fits and a look at each place where it breaks when it does not.
+namespace nf.kit.log_viewer
+
+priv const ADVANCE: f32 = 0.6
+/// The band before an error.
+const BAND: f32 = 2.0
+const DOT: f32 = 6.0
+/// A viewer narrower than this names its sources with their colour alone and has a bar of several lines.
+pub const NARROW: f32 = 560.0
+priv const LONGEST_NAME: u64 = 16u64
+priv const FEWEST: u64 = 8u64
+/// How far from the end still is the end.
+priv const NEAR_END: f32 = 4.0
+
+struct Plan {
+    area: nf.page.scroller.Area
+    from: nf.page.scroller.Offset
+    rows: nf.page.scroller.Rows
+    kind: nf.page.theme.Type
+    /// How wide a character is.
+    ch: f32
+    /// Where the time, the source and the text of a line start.
+    time_x: f32
+    dot_x: f32
+    text_x: f32
+    /// The characters shown of a source's name; none where only its colour is.
+    names: u64
+    timed: bool
+    sourced: bool
+    /// The characters that fit in a piece of a line.
+    columns: u64
+    wrap: bool
+}
+
+fn LogLine.is_ascii(l: LogLine) -> bool { l.text.len == l.columns.to_u64() }
+
+/// Where the character that is `count` after the byte `at` starts.
+fn byte_after(text: str, at: u64, count: u64, ascii: bool) -> u64 {
+    if ascii { return std.num.min<u64>(at + count, text.len) }
+    let own = at
+    for _ in 0u64..count {
+        if own >= text.len { return text.len }
+        own += std.text.decode_char(text, own).len
+    }
+    own
+}
+
+fn columns_in(text: str, from: u64, to: u64, ascii: bool) -> u64 {
+    if ascii { return to - from }
+    let count: u64 = 0u64
+    let at = from
+    while at < to {
+        if text.byte(at) < 0x80u8 || text.byte(at) >= 0xC0u8 { count += 1u64 }
+        at += 1u64
+    }
+    count
+}
+
+/// Where a piece that starts at `from` ends: after a space where it can, and anywhere when a word is too long.
+fn cut(text: str, from: u64, columns: u64, ascii: bool) -> u64 {
+    let limit = byte_after(text, from, columns, ascii)
+    if limit >= text.len { return text.len }
+    let to = limit
+    while to < text.len && text.byte(to) == ' ' { to += 1u64 }
+    if to > limit { return to }
+    let at = limit
+    while at > from && text.byte(at - 1u64) != ' ' { at -= 1u64 }
+    let words = at
+    while words > from && text.byte(words - 1u64) == ' ' { words -= 1u64 }
+    if words > from { at } else { limit }
+}
+
+fn Plan.pieces(p: Plan, l: LogLine) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let from: u64 = 0u64
+    let ascii = l.is_ascii()
+    while p.wrap && l.columns.to_u64() > p.columns && from < l.text.len {
+        let to = cut(l.text, from, p.columns, ascii)
+        out.push((from, to))
+        from = to
+    }
+    if out.is_empty() { out.push((0u64, l.text.len)) }
+    out
+}
+
+priv fn pieces_of(l: LogLine, columns: u64) -> u64 {
+    if l.columns.to_u64() <= columns { return 1u64 }
+    let count: u64 = 0u64
+    let from: u64 = 0u64
+    let ascii = l.is_ascii()
+    while from < l.text.len {
+        from = cut(l.text, from, columns, ascii)
+        count += 1u64
+    }
+    count
+}
+
+fn LogViewer.plan(s: LogViewer, name: str, t: nf.page.theme.Theme, w: f32, h: f32) -> Plan {
+    let sp = t.space
+    let kind = sp.dense()
+    let ch = kind.size * ADVANCE
+    let wide = w >= NARROW
+    let gap = sp.items
+    let time_x = BAND + sp.inline
+    let timed = s.index.times > 0u32 && wide
+    let dot_x = time_x + (if timed { s.index.times.to_f32() * ch + gap } else { 0.0 })
+    let sourced = s.store.sources.len() > 1u64
+    let names: u64 = 0u64
+    if sourced && wide { for own in s.store.sources { names = std.num.min<u64>(std.num.max<u64>(names, std.text.char_count(own)), LONGEST_NAME) } }
+    let text_x = dot_x + (if sourced { DOT + gap + (if names > 0u64 { names.to_f32() * ch + gap } else { 0.0 }) } else { 0.0 })
+    let columns = std.num.max<i64>(((w - text_x - sp.inline) / ch).floor().to_i64(), FEWEST.to_i64()).to_u64()
+    let count = s.shown()
+    let tops: Vec<f32> = Vec.with_capacity<f32>(count + 1u64)
+    tops.push(0.0)
+    let lines: u64 = 0u64
+    for i in 0u64..count {
+        lines += if s.wrap { pieces_of(s.store.line(s.index.shown.at(i)), columns) } else { 1u64 }
+        tops.push(lines.to_f32() * kind.line)
+    }
+    let inner_w = if s.wrap { w } else { w.max(text_x + s.index.longest.to_f32() * ch + sp.inline) }
+    let area = nf.page.scroller.Area { name: "$name", label: "${s.labels.log}", w, h, inner_w, inner_h: lines.to_f32() * kind.line }
+    let p = Plan { area: move area, from: nf.page.scroller.Offset {}, rows: nf.page.scroller.Rows { tops: move tops }, kind, ch, time_x, dot_x, text_x, names, timed, sourced, columns, wrap: s.wrap }
+    p.from = p.area.within(nf.page.scroller.Offset { x: s.x, y: p.top_of(s) })
+    move p
+}
+
+priv fn Plan.top_of(p: Plan, s: LogViewer) -> f32 {
+    let .Line { id, by } = s.spot else { return p.area.last().y }
+    if s.shown() == 0u64 || s.index.shown.at(0u64) > id { return 0.0 }
+    let at = std.num.min<u64>(s.index.shown.before(id), s.shown() - 1u64)
+    p.rows.tops[at] + (if s.index.shown.at(at) == id { by } else { 0.0 })
+}
+
+/// The spot of a reader whose view starts at `y`.
+fn Plan.spot(p: Plan, s: LogViewer, y: f32) -> Spot {
+    if s.shown() == 0u64 || y >= p.area.last().y - NEAR_END { .End } else { p.still(s, y) }
+}
+
+/// The same, and it does not follow the end even if it is there.
+priv fn Plan.still(p: Plan, s: LogViewer, y: f32) -> Spot {
+    let at = p.rows.at(y.max(0.0))
+    .Line { id: s.index.shown.at(at), by: y.max(0.0) - p.rows.tops[at] }
+}
+
+fn Plan.moved(p: Plan, s: LogViewer, to: nf.page.scroller.Offset) -> Option<Act> {
+    let own = p.area.within(to)
+    if own == p.from { return .None }
+    .Some(.Go(p.spot(s, own.y), own.x))
+}
+
+/// To the next error or the one before: from the one last gone to while it is in view, or else from what is in view.
+fn Plan.to_error(p: Plan, s: LogViewer, back: bool) -> Option<Act> {
+    if s.errors() == 0u64 { return .None }
+    let (first, end) = p.sight(s)
+    let near = s.current
+    if near < first || near > end || !s.store.has(near) { near = if back { end + 1u64 } else { first - 1u64 } }
+    let id = s.index.error(near, back) ?? return .None
+    let at = s.index.shown.before(id)
+    let middle = p.rows.tops[at] - (p.area.h - p.rows.tops[at + 1u64] + p.rows.tops[at]) / 2.0
+    .Some(.Error(id, p.still(s, p.area.within(nf.page.scroller.Offset { x: 0.0, y: middle }).y)))
+}
+
+/// The ids of the first and the last line whole in view.
+priv fn Plan.sight(p: Plan, s: LogViewer) -> (u64, u64) {
+    let last = s.shown() - 1u64
+    let first = p.rows.at(p.from.y)
+    if first < last && p.rows.tops[first] < p.from.y - 0.5 { first += 1u64 }
+    let end = std.num.min<u64>(p.rows.at(p.from.y + p.area.h), last)
+    if end > first && p.rows.tops[end + 1u64] > p.from.y + p.area.h + 0.5 { end -= 1u64 }
+    (s.index.shown.at(first), s.index.shown.at(end))
+}

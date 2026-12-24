@@ -60,11 +60,8 @@ pub fn Area.reveal(a: Area, from: Offset, top: f32, bottom: f32) -> Offset {
     a.within(Offset { x: from.x, y })
 }
 
-/// Inside a page's [[nf.page.place.Place]] the page answers for its areas and they are no stop of the Tab key.
-/// Elsewhere an area that can move is a stop of the Tab key, as in a browser, and the keys move it.
-priv fn answer<M: nf.kit.Hears>(a: Area, from: Offset, event: ui.InputEvent) -> ui.Reply<M> {
-    let .Key { key, .. } = event.kind else { return wheel(a, from, event) }
-    if event.mods.cmd || event.mods.ctrl || event.mods.opt { return .Pass }
+/// Where a key takes an area that has moved `from`, or none for a key that moves nothing.
+pub fn Area.keyed(a: Area, from: Offset, key: ui.KeyIn) -> Option<Offset> {
     let to = a.within(match key {
         .Left => Offset { x: from.x - STEP, y: from.y },
         .Right => Offset { x: from.x + STEP, y: from.y },
@@ -76,7 +73,15 @@ priv fn answer<M: nf.kit.Hears>(a: Area, from: Offset, event: ui.InputEvent) -> 
         .End => Offset { x: from.x, y: a.last().y },
         _ => from,
     })
-    if to == from { return .Pass }
+    if to == from { .None } else { .Some(to) }
+}
+
+/// Inside a page's [[nf.page.place.Place]] the page answers for its areas and they are no stop of the Tab key.
+/// Elsewhere an area that can move is a stop of the Tab key, as in a browser, and the keys move it.
+priv fn answer<M: nf.kit.Hears>(a: Area, from: Offset, event: ui.InputEvent) -> ui.Reply<M> {
+    let .Key { key, .. } = event.kind else { return wheel(a, from, event) }
+    if event.mods.cmd || event.mods.ctrl || event.mods.opt { return .Pass }
+    let .Some(to) = a.keyed(from, key) else { return .Pass }
     .Send(a.moving(to, M.heard(.Scroll("${a.name}", to))))
 }
 
@@ -84,15 +89,20 @@ priv const PAGE: f32 = 0.875
 
 priv fn Area.moves(a: Area) -> bool { a.last() != Offset {} }
 
-/// The mostly sideways part of a wheel moves the area sideways, with Shift too. What does not move it moves the page.
-pub fn wheel<M: nf.kit.Hears>(a: Area, from: Offset, event: ui.InputEvent) -> ui.Reply<M> {
-    let .Wheel { dx, dy, .. } = event.kind else { return .Pass }
+/// Where a wheel takes an area that has moved `from`: its mostly sideways part, or with Shift, moves it sideways.
+pub fn Area.wheeled(a: Area, from: Offset, event: ui.InputEvent) -> Option<Offset> {
+    let .Wheel { dx, dy, .. } = event.kind else { return .None }
     let turned = event.mods.shift && dx == 0.0
     let x: f32 = if turned { dy } else { dx }
     let y: f32 = if turned { 0.0 } else { dy }
     let across = x.abs() > y.abs()
     let to = a.within(Offset { x: from.x + (if across { x } else { 0.0 }), y: from.y + (if across { 0.0 } else { y }) })
-    if to == from { return .Pass }
+    if to == from { .None } else { .Some(to) }
+}
+
+/// What a wheel does to an area. One that does not move it moves the page.
+pub fn wheel<M: nf.kit.Hears>(a: Area, from: Offset, event: ui.InputEvent) -> ui.Reply<M> {
+    let .Some(to) = a.wheeled(from, event) else { return .Pass }
     .Send(a.moving(to, M.heard(.Scroll("${a.name}", to))))
 }
 
@@ -182,13 +192,14 @@ pub fn silent_list<M: nf.kit.Hears, S: nf.kit.Keeps>(mut v: ui.View<M>, s: S, a:
     }
 }
 
+/// One of the scroll bars of an area.
 @derive(Copy)
-priv struct Bar {
+pub struct Bar {
     length: f32
     at: f32
     room: f32
     last: f32
-    down: bool
+    pub down: bool
 }
 
 priv fn bar(room: f32, inner: f32, from: f32, down: bool) -> Bar {
@@ -197,56 +208,83 @@ priv fn bar(room: f32, inner: f32, from: f32, down: bool) -> Bar {
     Bar { length, at: (room - length) * from / last, room, last, down }
 }
 
+/// The bars of an area that has moved `from`, for the ways it can move.
+pub fn Area.bars(a: Area, from: Offset) -> Vec<Bar> {
+    let last = a.last()
+    let out: Vec<Bar> = []
+    if last.x > 0.0 { out.push(bar(a.w, a.inner_w, from.x, false)) }
+    if last.y > 0.0 { out.push(bar(a.h, a.inner_h, from.y, true)) }
+    out
+}
+
 /// The thumbs of an area that has moved `from`, over what is in the open container, which has the area's box.
 pub fn bars<M: nf.kit.Hears, S: nf.kit.Keeps>(mut v: ui.View<M>, s: S, a: Area, t: nf.page.theme.Theme, from: Offset) {
-    let last = a.last()
     let area = v.scope_id()
-    if last.x > 0.0 {
-        let own = bar(a.w, a.inner_w, from.x, false)
-        v.col("bar-x", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v =>
-            v.row("line", ui.Box { w: .Fill, h: .Fixed(BAR) }) { mut v =>
-                nf.page.controls.gap_w(mut v, "before", own.at)
-                thumb(mut v, s, a, t, own, from, area)
-            }
+    for b in a.bars(from) {
+        let own = thumb(mut v, s.held(), a, t, b, from, area)
+        if own.listens {
+            let start = own.start
+            v.on_drag { event => match a.pulled(b, from, start, event) {
+                .Take(hold) => .Some(M.heard(.Hold(.Some(hold)))),
+                .To(to) => .Some(a.moving(to, M.heard(.Scroll("${a.name}", to)))),
+                .Leave => .Some(M.heard(.Hold(.None))),
+            } }
         }
-    }
-    if last.y > 0.0 {
-        let own = bar(a.h, a.inner_h, from.y, true)
-        v.row("bar-y", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v =>
-            v.col("line", ui.Box { w: .Fixed(BAR), h: .Fill }) { mut v =>
-                nf.page.controls.gap_h(mut v, "before", own.at)
-                thumb(mut v, s, a, t, own, from, area)
-            }
-        }
+        own.close(mut v)
     }
 }
 
-priv fn thumb<M: nf.kit.Hears, S: nf.kit.Keeps>(mut v: ui.View<M>, s: S, a: Area, t: nf.page.theme.Theme, b: Bar, from: Offset, area: ui.Id) {
-    let held = s.held() is .Some(own) && own.name == a.name && own.down == b.down
-    let start = if s.held() is .Some(own) { own.from } else { from }
+/// The open containers of a thumb. While it `listens`, its last node takes an `on_drag`, which [[Area.pulled]] reads.
+pub struct Thumb {
+    pub listens: bool
+    /// Where the area was when the thumb was taken.
+    pub start: Offset
+    across: ui.Group
+    line: ui.Group
+    own: ui.Group
+}
+
+/// Opens the thumb of `b`, over what is in the open container, whose id is `area`.
+pub fn thumb<M>(mut v: ui.View<M>, held: Option<Hold>, a: Area, t: nf.page.theme.Theme, b: Bar, from: Offset, area: ui.Id) -> Thumb {
+    let across = if b.down { v.open_row("bar-y", ui.Box { w: .Fill, h: .Fill, justify: .End }) } else { v.open_col("bar-x", ui.Box { w: .Fill, h: .Fill, justify: .End }) }
+    let line = if b.down { v.open_col("line", ui.Box { w: .Fixed(BAR), h: .Fill }) } else { v.open_row("line", ui.Box { w: .Fill, h: .Fixed(BAR) }) }
+    if b.down { nf.page.controls.gap_h(mut v, "before", b.at) } else { nf.page.controls.gap_w(mut v, "before", b.at) }
+    let taken = held is .Some(own) && own.name == a.name && own.down == b.down
+    let start = if held is .Some(own) { own.from } else { from }
     let inset = (BAR - THUMB) / 2.0
     let near = t.place.page is .None || v.is_hovered(t.place.ground) || v.hover_within(area)
-    v.stack("thumb", ui.Box { w: .Fixed(if b.down { BAR } else { b.length }), h: .Fixed(if b.down { b.length } else { BAR }) }) { mut v =>
-        let fill = nf.page.theme.over(t.page, t.quiet, if held { 0.7 } else if v.hover_within(v.scope_id()) { 0.5 } else { 0.25 })
-        v.row("mark", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { pad: ui.Insets.all(inset) }) }) { mut v =>
-            v.rect("fill", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(fill), radius: nf.page.theme.circle(THUMB) }) })
-            v.decorative()
-        }
-        if !(held || near) { return }
+    let own = v.open_stack("thumb", ui.Box { w: .Fixed(if b.down { BAR } else { b.length }), h: .Fixed(if b.down { b.length } else { BAR }) })
+    let fill = nf.page.theme.over(t.page, t.quiet, if taken { 0.7 } else if v.hover_within(v.scope_id()) { 0.5 } else { 0.25 })
+    v.row("mark", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { pad: ui.Insets.all(inset) }) }) { mut v =>
+        v.rect("fill", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(fill), radius: nf.page.theme.circle(THUMB) }) })
+        v.decorative()
+    }
+    let listens = taken || near
+    if listens {
         v.rect("grip", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) })
         v.decorative()
-        v.on_drag { event => drag(a, b, from, start, event) }
     }
+    Thumb { listens, start, across: move across, line: move line, own: move own }
 }
 
-priv fn drag<M: nf.kit.Hears>(a: Area, b: Bar, from: Offset, start: Offset, event: ui.DragEvent) -> Option<M> {
+pub fn Thumb.close<M>(move own: Thumb, mut v: ui.View<M>) {
+    let Thumb { across, line, own: thumb, .. } = move own
+    v.end(move thumb)
+    v.end(move line)
+    v.end(move across)
+}
+
+/// What a drag of a thumb does.
+@derive(Eq, Show)
+pub enum Pull { Take(Hold), To(Offset), Leave }
+
+pub fn Area.pulled(a: Area, b: Bar, from: Offset, start: Offset, event: ui.DragEvent) -> Pull {
     match event.kind {
-        .Start => .Some(M.heard(.Hold(.Some(Hold { name: "${a.name}", down: b.down, from })))),
+        .Start => .Take(Hold { name: "${a.name}", down: b.down, from }),
         .Move => {
             let by = (if b.down { event.y - event.start_y } else { event.x - event.start_x }) * b.last / (b.room - b.length).max(1.0)
-            let to = a.within(if b.down { Offset { x: start.x, y: start.y + by } } else { Offset { x: start.x + by, y: start.y } })
-            .Some(a.moving(to, M.heard(.Scroll("${a.name}", to))))
+            .To(a.within(if b.down { Offset { x: start.x, y: start.y + by } } else { Offset { x: start.x + by, y: start.y } }))
         }
-        .End | .Cancel => .Some(M.heard(.Hold(.None))),
+        .End | .Cancel => .Leave,
     }
 }

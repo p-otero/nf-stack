@@ -397,6 +397,7 @@ priv fn key_code(key: ui.KeyIn) -> u32 {
         .Enter => 13u32,
         .Tab => 9u32,
         .Delete => 63272u32,
+        .F { n } => 63235u32 + n.to_u32(),
         .Char { ch } => ch,
         _ => 0u32,
     }

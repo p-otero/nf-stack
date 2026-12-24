@@ -1,0 +1,224 @@
+/// The log viewer's state: what it shows, where the reader is and what it asks of its host.
+namespace nf.kit.log_viewer
+
+/// The colours of a line: only its level, all those of its terminal, or none.
+@derive(Copy, Eq, Show)
+pub enum Highlight { Levels, Full, None }
+
+/// Every text of the viewer. Where one says `{n}` there goes a number.
+@derive(Eq, Show)
+pub struct Labels {
+    pub log: str
+    pub sources: str
+    pub search: str
+    pub clear_search: str
+    pub copy: str
+    pub copied: str
+    pub wrap: str
+    pub next_error: str
+    pub previous_error: str
+    /// Read before a line that is an error.
+    pub error: str
+    pub one_error: str
+    pub errors: str
+    pub jump_to_end: str
+    pub new_below: str
+    pub empty: str
+    pub no_matches: str
+    pub one_new_error: str
+    pub new_errors: str
+}
+
+fn counted(count: u64, one: str, many: str) -> str { if count == 1u64 { "$one" } else { many.replace("{n}", "$count") } }
+
+/// Where the reader is: at the end, which it follows, or `by` points past the top of a line. Lines that leave or
+/// arrive do not move it.
+@derive(Copy, Eq, Show)
+pub enum Spot {
+    End
+    Line { id: u64, by: f32 }
+}
+
+@derive(Eq, Show)
+pub enum Act {
+    Query(str)
+    /// Shows a source or stops showing it.
+    Source(str)
+    Wrap
+    Copy
+    CopyShown(u64)
+    Go(Spot, f32)
+    /// Shows a line that is an error, and marks it.
+    Error(u64, Spot)
+    Hold(Option<nf.page.scroller.Hold>)
+    Press
+    Focus(bool)
+    /// Enough time has passed to speak again.
+    Rested
+}
+
+/// What a host does for the viewer.
+@derive(Eq, Show)
+pub enum Ask {
+    Copy(str)
+    /// Something for assistive tools to say when they can.
+    Say(str)
+}
+
+/// The messages of a program that shows a log.
+pub trait Listens { fn log(name: str, move act: Act) -> Self }
+
+pub struct LogViewer {
+    pub store: LogStore
+    pub labels: Labels
+    pub wrap: bool = true
+    pub highlight: Highlight = .Levels
+    /// Whether new errors are told to assistive tools.
+    pub announces: bool = true
+    pub query: str = ""
+    /// The sources that are not shown.
+    pub hidden: Vec<str> = []
+    pub spot: Spot = .End
+    /// How far it has moved sideways.
+    pub x: f32 = 0.0
+    /// Lines that arrived below while the reader was further up.
+    pub fresh: u64 = 0u64
+    /// The error last gone to.
+    pub current: u64 = 0u64
+    pub copied: bool = false
+    index: Index = Index {}
+    held: Option<nf.page.scroller.Hold> = .None
+    focused: bool = false
+    ring: bool = false
+    pressed: bool = false
+    asks: Vec<Ask> = []
+    copies: u64 = 0u64
+    unsaid: u64 = 0u64
+    quiet: bool = false
+}
+
+/// How long the copy button says that it copied.
+priv const COPIED_MS: i64 = 2_000
+/// The least time between two things said.
+priv const REST_MS: i64 = 5_000
+
+/// A viewer of what `store` already has, of which it tells nothing.
+pub fn LogViewer.open(move store: LogStore, move labels: Labels) -> LogViewer {
+    let s = LogViewer { store: move store, labels: move labels }
+    let _ = s.index.read(s.store, "", [])
+    move s
+}
+
+pub fn LogViewer.follows(s: LogViewer) -> bool { s.spot is .End }
+
+pub fn LogViewer.shown(s: LogViewer) -> u64 { s.index.shown.len() }
+
+pub fn LogViewer.errors(s: LogViewer) -> u64 { s.index.errors.len() }
+
+pub fn LogViewer.take_asks(mut s: LogViewer) -> Vec<Ask> { std.mem.take(mut s.asks) }
+
+pub fn LogViewer.append<M: Listens>(mut s: LogViewer, name: str, lines: Vec<LogInput>, mut cmds: ui.Cmds<M>) {
+    s.store.append(lines)
+    s.arrived(name, mut cmds)
+}
+
+pub fn LogViewer.write<M: Listens>(mut s: LogViewer, name: str, chunk: [u8], from: LogInput, mut cmds: ui.Cmds<M>) {
+    s.store.write(chunk, from)
+    s.arrived(name, mut cmds)
+}
+
+/// After its store took lines by itself.
+pub fn LogViewer.arrived<M: Listens>(mut s: LogViewer, name: str, mut cmds: ui.Cmds<M>) {
+    let news = s.index.read(s.store, s.query, s.hidden)
+    if !s.follows() { s.fresh = std.num.min<u64>(s.fresh + news.shown, s.shown()) }
+    if s.announces { s.unsaid += news.errors }
+    s.speak(name, mut cmds)
+}
+
+pub fn LogViewer.clear(mut s: LogViewer) {
+    s.store.clear()
+    s.unsaid = 0u64
+    s.current = 0u64
+    s.renew()
+    s.spot = .End
+}
+
+priv fn LogViewer.speak<M: Listens>(mut s: LogViewer, name: str, mut cmds: ui.Cmds<M>) {
+    if s.quiet || s.unsaid == 0u64 { return }
+    s.asks.push(.Say(counted(s.unsaid, s.labels.one_new_error, s.labels.new_errors)))
+    s.unsaid = 0u64
+    s.quiet = true
+    cmds.after(std.time.millis(REST_MS), M.log("$name", .Rested))
+}
+
+priv fn LogViewer.renew(mut s: LogViewer) {
+    s.index.again(s.store, s.query, s.hidden)
+    s.fresh = 0u64
+}
+
+/// The lines in view as text, each after its source.
+pub fn LogViewer.text(s: LogViewer) -> str {
+    let out = ""
+    let named = s.store.sources.len() > 1u64
+    for i in 0u64..s.shown() {
+        let line = s.store.line(s.index.shown.at(i))
+        let source = s.store.source_of(line)
+        if i > 0u64 { out.push("\n") }
+        if named && source != "" { out.push("[$source] ") }
+        out.push(line.text)
+    }
+    out
+}
+
+pub fn LogViewer.on<M: Listens>(mut s: LogViewer, name: str, move act: Act, mut cmds: ui.Cmds<M>) {
+    match move act {
+        .Query(text) => {
+            if text == s.query { return }
+            s.query = move text
+            s.renew()
+        }
+        .Source(source) => {
+            let kept: Vec<str> = []
+            for own in s.hidden { if own != source { kept.push(own.clone()) } }
+            if kept.len() == s.hidden.len() { kept.push(move source) }
+            s.hidden = move kept
+            s.renew()
+        }
+        .Wrap => { s.wrap = !s.wrap; s.x = 0.0 }
+        .Copy => {
+            s.copied = true
+            s.copies += 1u64
+            s.asks.push(.Copy(s.text()))
+            cmds.after(std.time.millis(COPIED_MS), M.log("$name", .CopyShown(s.copies)))
+        }
+        .CopyShown(copy) => if copy == s.copies { s.copied = false },
+        .Go(spot, x) => {
+            s.x = x
+            s.spot = spot
+            if spot is .End { s.fresh = 0u64 }
+        }
+        .Error(id, spot) => {
+            s.current = id
+            s.spot = spot
+            if spot is .End { s.fresh = 0u64 }
+        }
+        .Hold(hold) => s.held = move hold,
+        .Press => s.pressed = true,
+        .Focus(focused) => {
+            s.focused = focused
+            s.ring = focused && !s.pressed
+            s.pressed = false
+        }
+        .Rested => {
+            s.quiet = false
+            s.speak(name, mut cmds)
+        }
+    }
+}
+
+fn say<M: Listens>(name: str, move act: Act) -> M { M.log("$name", move act) }
+
+/// A message and then the keyboard for `to`.
+fn landing<M: nf.kit.Hears>(move first: M, to: ui.Id) -> M { M.both(move first, M.heard(.Focus(to))) }
+
+fn both<M: nf.kit.Hears>(move first: M, move second: M) -> M { M.both(move first, move second) }
