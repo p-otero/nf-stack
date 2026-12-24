@@ -42,7 +42,7 @@ Cómo recibe cada app su puerto: la variable `PORT`; el argumento de su herramie
 variable que diga el proyecto. NF comprueba que la app escucha ahí y, si no, explica por qué.
 
 **Límite:** un acceso con Google o similar exige una dirección fija registrada. Para eso una app puede pedir **puerto
-fijo**: solo un worktree a la vez puede tenerlo, y NF dice cuál lo tiene.
+fijo**: lo tiene el worktree que elija la persona y se abre en `http://localhost:3000`; los demás usan el suyo (P).
 
 ## `.env`: comunes y por worktree
 
@@ -129,5 +129,6 @@ worktree.
 
 1. Nombres, puertos y `.env` por worktree, con `nf env` y `nf run`.
 2. La app con sus partes sobre el motor que ya hay, y la detección.
-3. Pantallas: «Try it» (aprobada) y la del entorno: arranque, `.env` y worktrees en marcha (por diseñar).
+3. Pantallas: «Try it» y las del entorno. Las 27 están aprobadas (P); viven en la rama
+   `feat/task-environment-screens-design`, en `docs/blood-port/screens.md`.
 4. Móvil.
