@@ -137,11 +137,24 @@ priv fn time_graph(text: str) -> str needs { std.sys.Clock } {
 }
 
 /// `patches|patch|texts|syntax|time-patch|time-graph <file of paths>`: one answer for each line of the list.
+/// A `#` for each dark square of the code of `text`, one line for each row, and `==` after them.
+priv fn qr_drawing(text: str) -> str {
+    let out = ""
+    if nf.view.qr_code(text) is .Some(code) {
+        for row in 0u64..code.side {
+            for column in 0u64..code.side { out.push(if code.at(row, column) { "#" } else { "." }) }
+            out.push("\n")
+        }
+    }
+    "$out=="
+}
+
 pub fn main() -> u8 {
     provide { std.sys.Host } {
         let mode = std.sys.Env.arg(0) ?? ""
         for line in read_file(std.sys.Env.arg(1) ?? "").split("\n") {
             if line.is_empty() { continue }
+            if mode == "qr" { print_line(qr_drawing(line)); continue }
             let parts = line.split("\t")
             let text = read_file(parts[0])
             if mode == "patches" { print_line(patch_line(text, false)) }

@@ -1,0 +1,31 @@
+namespace nf.view
+
+/// A code with a mark for each dark square, one line for each row.
+priv fn drawing(code: QrCode) -> str {
+    let out = ""
+    for row in 0u64..code.side {
+        for column in 0u64..code.side { out.push(if code.at(row, column) { "#" } else { "." }) }
+        out.push("\n")
+    }
+    out
+}
+
+test "the correction bytes are those of the standard's example" {
+    let data: Vec<u64> = [16u64, 32u64, 12u64, 86u64, 97u64, 128u64, 236u64, 17u64, 236u64, 17u64, 236u64, 17u64, 236u64, 17u64, 236u64, 17u64]
+    assert qr_correction(data, qr_divisor(10u64)) == [165u64, 36u64, 212u64, 193u64, 237u64, 54u64, 199u64, 135u64, 44u64, 85u64]
+}
+
+test "a code takes the smallest version that holds its text, and none a text that is too long" {
+    let sides: Vec<u64> = []
+    for length in [0u64, 14u64, 15u64, 26u64, 62u64, 63u64, 122u64, 180u64, 181u64, 213u64] { sides.push(if qr_code("a".repeat(length)) is .Some(code) { code.side } else { 0u64 }) }
+    assert sides == [21u64, 21u64, 25u64, 25u64, 33u64, 37u64, 45u64, 53u64, 57u64, 57u64]
+    assert qr_code("a".repeat(214u64)) is .None
+}
+
+test "a code has its three corners and the lines between them" {
+    let .Some(code) = qr_code("http://board.demo-net.ts.net") else { assert false; return }
+    let rows: Vec<str> = [line.clone() for line in drawing(code).split("\n")]
+    assert code.side == 29u64 && code.dark.len() == 29u64 * 29u64
+    assert rows[0u64].starts_with("#######.") && rows[0u64].ends_with(".#######") && rows[28u64].starts_with("#######.")
+    assert rows[3u64].starts_with("#.###.#.") && rows[6u64] == "#######.#.#.#.#.#.#.#.#######"
+}

@@ -1,0 +1,281 @@
+/// QR codes, for an address that a phone reads from the screen: bytes, at the correction level M, up
+/// to version 10, by ISO/IEC 18004.
+namespace nf.view
+
+/// The squares of a code by rows, without the four empty ones that a reader needs around it.
+@derive(Eq, Show)
+pub struct QrCode { pub side: u64, pub dark: Vec<bool> }
+
+pub fn QrCode.at(code: QrCode, row: u64, column: u64) -> bool { code.dark[row * code.side + column] }
+
+/// How many empty squares go around a code.
+pub const QR_MARGIN: u64 = 4u64
+
+/// What one version holds: its blocks of correction, the bytes of each, and the data in the short blocks
+/// and how many of the blocks take one byte more.
+@derive(Copy)
+priv struct QrVersion { blocks: u64, correction: u64, short: u64, long_blocks: u64 }
+
+priv const QR_VERSIONS: [QrVersion; 10] = [
+    QrVersion { blocks: 1u64, correction: 10u64, short: 16u64, long_blocks: 0u64 },
+    QrVersion { blocks: 1u64, correction: 16u64, short: 28u64, long_blocks: 0u64 },
+    QrVersion { blocks: 1u64, correction: 26u64, short: 44u64, long_blocks: 0u64 },
+    QrVersion { blocks: 2u64, correction: 18u64, short: 32u64, long_blocks: 0u64 },
+    QrVersion { blocks: 2u64, correction: 24u64, short: 43u64, long_blocks: 0u64 },
+    QrVersion { blocks: 4u64, correction: 16u64, short: 27u64, long_blocks: 0u64 },
+    QrVersion { blocks: 4u64, correction: 18u64, short: 31u64, long_blocks: 0u64 },
+    QrVersion { blocks: 4u64, correction: 22u64, short: 38u64, long_blocks: 2u64 },
+    QrVersion { blocks: 5u64, correction: 22u64, short: 36u64, long_blocks: 2u64 },
+    QrVersion { blocks: 5u64, correction: 26u64, short: 43u64, long_blocks: 1u64 },
+]
+
+/// Where the centres of the small squares go, by version, on both axes.
+priv const QR_ALIGNED: [[u64; 3]; 10] = [
+    [0u64, 0u64, 0u64], [6u64, 18u64, 0u64], [6u64, 22u64, 0u64], [6u64, 26u64, 0u64], [6u64, 30u64, 0u64],
+    [6u64, 34u64, 0u64], [6u64, 22u64, 38u64], [6u64, 24u64, 42u64], [6u64, 26u64, 46u64], [6u64, 28u64, 50u64],
+]
+
+priv fn QrVersion.room(own: QrVersion) -> u64 { own.blocks * own.short + own.long_blocks }
+
+/// The code of `text`; none when it does not fit.
+pub fn qr_code(text: str) -> Option<QrCode> {
+    let bytes: [u8] = text
+    for i in 0u64..10u64 {
+        let version = i + 1u64
+        let own = QR_VERSIONS[i]
+        let count_bits: u64 = if version < 10u64 { 8u64 } else { 16u64 }
+        if 4u64 + count_bits + 8u64 * bytes.len > 8u64 * own.room() { continue }
+        return .Some(QrGrid.drawn(version, interleaved(own, qr_data(bytes, count_bits, own.room()))))
+    }
+    .None
+}
+
+priv fn push_bits(mut out: Vec<bool>, value: u64, count: u64) {
+    for i in 0u64..count { out.push((value >> (count - 1u64 - i)) & 1u64 == 1u64) }
+}
+
+priv fn qr_data(bytes: [u8], count_bits: u64, room: u64) -> Vec<u64> {
+    let bits: Vec<bool> = []
+    push_bits(mut bits, 4u64, 4u64)
+    push_bits(mut bits, bytes.len, count_bits)
+    for i in 0u64..bytes.len { push_bits(mut bits, bytes[i].to_u64(), 8u64) }
+    push_bits(mut bits, 0u64, std.num.min<u64>(4u64, 8u64 * room - bits.len()))
+    while bits.len() % 8u64 != 0u64 { bits.push(false) }
+    let out: Vec<u64> = []
+    for at in 0u64..bits.len() / 8u64 {
+        let value: u64 = 0u64
+        for i in 0u64..8u64 { value = value * 2u64 + (if bits[at * 8u64 + i] { 1u64 } else { 0u64 }) }
+        out.push(value)
+    }
+    let filler: u64 = 0xECu64
+    while out.len() < room {
+        out.push(filler)
+        filler = 0xECu64 + 0x11u64 - filler
+    }
+    move out
+}
+
+/// Multiplies in the field of 256 elements of the standard.
+priv fn qr_times(a: u64, b: u64) -> u64 {
+    let out: u64 = 0u64
+    for i in 0u64..8u64 {
+        out = (out << 1u64) ^ (if out & 0x80u64 != 0u64 { 0x11Du64 } else { 0u64 })
+        if (b >> (7u64 - i)) & 1u64 == 1u64 { out = out ^ a }
+    }
+    out
+}
+
+/// The polynomial whose roots are the first `degree` powers of 2, without its first term.
+priv fn qr_divisor(degree: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0u64..degree { out.push(if i + 1u64 == degree { 1u64 } else { 0u64 }) }
+    let root: u64 = 1u64
+    for _ in 0u64..degree {
+        for j in 0u64..degree {
+            out[j] = qr_times(out[j], root)
+            if j + 1u64 < degree { out[j] = out[j] ^ out[j + 1u64] }
+        }
+        root = qr_times(root, 2u64)
+    }
+    move out
+}
+
+priv fn qr_correction(block: Vec<u64>, divisor: Vec<u64>) -> Vec<u64> {
+    let degree = divisor.len()
+    let out: Vec<u64> = []
+    for _ in 0u64..degree { out.push(0u64) }
+    for value in block {
+        let factor = value ^ out[0u64]
+        for j in 0u64..degree { out[j] = (if j + 1u64 < degree { out[j + 1u64] } else { 0u64 }) ^ qr_times(divisor[j], factor) }
+    }
+    move out
+}
+
+/// The data and its correction in the order they are drawn: a byte of each block in turns.
+priv fn interleaved(own: QrVersion, data: Vec<u64>) -> Vec<u64> {
+    let divisor = qr_divisor(own.correction)
+    let blocks: Vec<Vec<u64>> = []
+    let corrections: Vec<Vec<u64>> = []
+    let from: u64 = 0u64
+    for i in 0u64..own.blocks {
+        let size = own.short + (if i >= own.blocks - own.long_blocks { 1u64 } else { 0u64 })
+        let block: Vec<u64> = []
+        for at in from..from + size { block.push(data[at]) }
+        from += size
+        corrections.push(qr_correction(block, divisor))
+        blocks.push(move block)
+    }
+    let out: Vec<u64> = []
+    for at in 0u64..own.short + 1u64 { for block in blocks { if at < block.len() { out.push(block[at]) } } }
+    for at in 0u64..own.correction { for block in corrections { out.push(block[at]) } }
+    move out
+}
+
+/// The squares while they are drawn. `fixed` are those that every code of its version has in its place.
+priv struct QrGrid { side: u64, dark: Vec<bool>, fixed: Vec<bool> }
+
+priv fn far(a: u64, b: u64) -> u64 { if a > b { a - b } else { b - a } }
+
+fn QrGrid.put(mut g: QrGrid, row: u64, column: u64, dark: bool) {
+    let at = row * g.side + column
+    g.dark[at] = dark
+    g.fixed[at] = true
+}
+
+fn QrGrid.drawn(version: u64, bytes: Vec<u64>) -> QrCode {
+    let side = 17u64 + 4u64 * version
+    let g = QrGrid { side, dark: [], fixed: [] }
+    for _ in 0u64..side * side { g.dark.push(false); g.fixed.push(false) }
+    g.draw_patterns(version)
+    g.draw_bytes(bytes)
+    let best: Option<Vec<bool>> = .None
+    let least: u64 = 0u64
+    for mask in 0u64..8u64 {
+        g.draw_format(mask)
+        let masked = g.masked(mask)
+        let cost = penalty(side, masked)
+        if best is .None || cost < least { best = .Some(move masked); least = cost }
+    }
+    QrCode { side, dark: best ?? [] }
+}
+
+fn QrGrid.draw_patterns(mut g: QrGrid, version: u64) {
+    let last = g.side - 1u64
+    for i in 0u64..g.side {
+        g.put(6u64, i, i % 2u64 == 0u64)
+        g.put(i, 6u64, i % 2u64 == 0u64)
+    }
+    for (row, column) in [(3u64, 3u64), (3u64, last - 3u64), (last - 3u64, 3u64)] {
+        for r in 0u64..g.side {
+            for c in 0u64..g.side {
+                let away = std.num.max<u64>(far(r, row), far(c, column))
+                if away <= 4u64 { g.put(r, c, away != 2u64 && away != 4u64) }
+            }
+        }
+    }
+    let places = QR_ALIGNED[version - 1u64]
+    for row in places {
+        for column in places {
+            if row == 0u64 || column == 0u64 { continue }
+            let corner = (row == 6u64 && column == 6u64) || (row == 6u64 && column + 7u64 == g.side) || (row + 7u64 == g.side && column == 6u64)
+            if corner { continue }
+            for r in row - 2u64..row + 3u64 { for c in column - 2u64..column + 3u64 { g.put(r, c, std.num.max<u64>(far(r, row), far(c, column)) != 1u64) } }
+        }
+    }
+    g.draw_format(0u64)
+    if version < 7u64 { return }
+    let rest = version
+    for _ in 0u64..12u64 { rest = (rest << 1u64) ^ ((rest >> 11u64) * 0x1F25u64) }
+    let bits = (version << 12u64) | rest
+    for i in 0u64..18u64 {
+        let dark = (bits >> i) & 1u64 == 1u64
+        let (near, along) = (g.side - 11u64 + i % 3u64, i / 3u64)
+        g.put(along, near, dark)
+        g.put(near, along, dark)
+    }
+}
+
+/// Says twice the level, whose bits are 00, and the mask.
+fn QrGrid.draw_format(mut g: QrGrid, mask: u64) {
+    let rest = mask
+    for _ in 0u64..10u64 { rest = (rest << 1u64) ^ ((rest >> 9u64) * 0x537u64) }
+    let bits = ((mask << 10u64) | rest) ^ 0x5412u64
+    let last = g.side - 1u64
+    for i in 0u64..15u64 {
+        let dark = (bits >> i) & 1u64 == 1u64
+        let (row, column) = if i < 6u64 { (i, 8u64) } else if i < 8u64 { (i + 1u64, 8u64) } else if i == 8u64 { (8u64, 7u64) } else { (8u64, 14u64 - i) }
+        g.put(row, column, dark)
+        if i < 8u64 { g.put(8u64, last - i, dark) } else { g.put(g.side + i - 15u64, 8u64, dark) }
+    }
+    g.put(g.side - 8u64, 8u64, true)
+}
+
+/// Lays the bits by pairs of columns from the right, up and down in turns, over what is not fixed.
+fn QrGrid.draw_bytes(mut g: QrGrid, bytes: Vec<u64>) {
+    let at: u64 = 0u64
+    let up = true
+    let right = g.side - 1u64
+    loop {
+        if right == 6u64 { right = 5u64 }
+        for i in 0u64..g.side {
+            let row = if up { g.side - 1u64 - i } else { i }
+            for column in [right, right - 1u64] {
+                let place = row * g.side + column
+                if g.fixed[place] || at >= 8u64 * bytes.len() { continue }
+                g.dark[place] = (bytes[at / 8u64] >> (7u64 - at % 8u64)) & 1u64 == 1u64
+                at += 1u64
+            }
+        }
+        up = !up
+        if right < 2u64 { return }
+        right -= 2u64
+    }
+}
+
+priv fn is_masked(mask: u64, y: u64, x: u64) -> bool {
+    match mask {
+        0u64 => (x + y) % 2u64 == 0u64,
+        1u64 => y % 2u64 == 0u64,
+        2u64 => x % 3u64 == 0u64,
+        3u64 => (x + y) % 3u64 == 0u64,
+        4u64 => (x / 3u64 + y / 2u64) % 2u64 == 0u64,
+        5u64 => x * y % 2u64 + x * y % 3u64 == 0u64,
+        6u64 => (x * y % 2u64 + x * y % 3u64) % 2u64 == 0u64,
+        _ => ((x + y) % 2u64 + x * y % 3u64) % 2u64 == 0u64,
+    }
+}
+
+fn QrGrid.masked(g: QrGrid, mask: u64) -> Vec<bool> {
+    let out: Vec<bool> = []
+    for i in 0u64..g.dark.len() { out.push(g.dark[i] != (!g.fixed[i] && is_masked(mask, i / g.side, i % g.side))) }
+    move out
+}
+
+/// How hard a code is to read: long runs, squares of one colour, what looks like a corner, and too much of one colour.
+priv fn penalty(side: u64, dark: Vec<bool>) -> u64 {
+    let cost: u64 = 0u64
+    let count: u64 = 0u64
+    for own in dark { if own { count += 1u64 } }
+    for turned in [false, true] {
+        for a in 0u64..side {
+            let run: u64 = 0u64
+            let seen: u64 = 0u64
+            for b in 0u64..side {
+                let own = if turned { dark[b * side + a] } else { dark[a * side + b] }
+                let same = b > 0u64 && own == (seen & 1u64 == 1u64)
+                run = if same { run + 1u64 } else { 1u64 }
+                if run == 5u64 { cost += 3u64 } else if run > 5u64 { cost += 1u64 }
+                seen = ((seen << 1u64) | (if own { 1u64 } else { 0u64 })) & 0x7FFu64
+                if b >= 10u64 && (seen == 0x5D0u64 || seen == 0x05Du64) { cost += 40u64 }
+            }
+        }
+    }
+    for row in 1u64..side {
+        for column in 1u64..side {
+            let own = dark[row * side + column]
+            if own == dark[row * side + column - 1u64] && own == dark[(row - 1u64) * side + column] && own == dark[(row - 1u64) * side + column - 1u64] { cost += 3u64 }
+        }
+    }
+    let share = count * 100u64 / dark.len()
+    cost + far(share, 50u64) / 5u64 * 10u64
+}
