@@ -317,5 +317,18 @@ Un proceso abierto (`nf serve` o la ventana) ya no repite trabajo:
   CPU cada 10 minutos.
 - `nf sync --source pi` con esas sesiones tarda 2,9 s (la TypeScript, 5,0 s). Antes de este cambio, 7,8 s.
 
+Con 1.000 tareas inventadas, cada una con dos intentos, tres criterios y veinte registros de consumo, antes y después:
+
+| Medida | Antes | Después |
+|---|---|---|
+| Trabajo de la página por paso de rueda | 44 ms | 14 ms |
+| `GET /api/board` sin cambios (304) | 30 ms | 8 ms |
+| Memoria del servidor tras 500 respuestas 304 (en uso / privada) | 164 / 232 MB | 54 / 125 MB |
+| CPU de la ventana en reposo, de un núcleo | 0,9–1,8 % | 0,2–0,6 % |
+| `nf task list` | 37 ms | 20 ms |
+| Memoria gráfica de la ventana con 20 capturas de 2560 × 1440 a la vista / al cerrar la tarea | 357 / 357 MB | 45 / 35 MB |
+
+La tira de capturas pide `/artifacts/<id>?thumb=1`, que da una copia pequeña. La TS no la tiene y sirve el fichero entero.
+
 Se repiten con `blood/cli/fixtures/time-cli.mjs`, `blood/board/fixtures/measure-home.mjs` (con `NF_TS_LAUNCHER` en el
 paquete) y `blood/web/check/time-load.mjs`.
