@@ -303,11 +303,11 @@ ventana se cargan al usarlas, así que `nf --version` sigue en 9 ms. `nf app` de
 
 | Ventana (`nf app`) | Almacén vacío | Copia de la base real |
 |---|---|---|
-| Hasta verse | 0,4–0,5 s | 0,3–0,4 s |
-| CPU en reposo, de un núcleo | 0,2 % | 0,3 % |
-| Memoria (en uso / privada) | 181 / 202 MB | 205 / 260 MB |
+| Hasta verse (la primera vez tras compilar, 0,8 s) | 0,24 s | 0,25 s |
+| CPU en reposo, de un núcleo | 0,1–0,2 % | 1 % |
+| Memoria (en uso / privada) | 154 / 176 MB | 180 / 234 MB |
 
-La ventana suelta de antes, que además necesitaba `nf serve`, gastaba 165 / 187 MB con la misma medida. Casi todo es de
+Medido con la barra de título propia. La ventana suelta de antes, que además necesitaba `nf serve`, gastaba 165 / 187 MB. Casi todo es de
 Direct3D y de `pkg/ui`.
 
 Un proceso abierto (`nf serve` o la ventana) ya no repite trabajo:

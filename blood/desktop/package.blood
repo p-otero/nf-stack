@@ -16,7 +16,7 @@ Package {
         Dep { name: "ui.tokens", source: .Blood }
     ]
     ffi: Ffi {
-        symbols: ["RegGetValueW", "FindWindowExW", "GetWindowThreadProcessId", "IsIconic", "SystemParametersInfoW", "ShellExecuteW", "ucal_*"]
-        windows: Link { libs: ["advapi32", "icu", "shell32", "user32"] }
+        symbols: ["RegGetValueW", "FindWindowExW", "GetWindowThreadProcessId", "IsIconic", "SystemParametersInfoW", "ShellExecuteW", "ucal_*", "nf_frame", "SetWindowSubclass", "DefSubclassProc", "GetWindowLongPtrW", "IsZoomed", "GetDpiForWindow", "GetSystemMetricsForDpi", "ScreenToClient", "GetClientRect", "SetWindowPos", "PostMessageW", "GetProcessHeap", "HeapAlloc", "memcpy"]
+        windows: Link { libs: ["advapi32", "comctl32", "icu", "shell32", "user32"] }
     }
 }

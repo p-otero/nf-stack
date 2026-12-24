@@ -18,9 +18,10 @@ priv struct Plan {
     words: f32
 }
 
-priv fn plan(own: nf.contracts.AttachmentView, w: f32, h: f32, sp: nf.page.theme.Space) -> Plan {
+priv fn plan(own: nf.contracts.AttachmentView, w: f32, h: f32, t: nf.page.theme.Theme) -> Plan {
+    let sp = t.space
     let wide = nf.page.dialog.WIDEST.min(w - 2.0 * sp.floating_offset)
-    let tall = h - 2.0 * sp.floating_offset
+    let tall = h - t.dialog_top() - sp.floating_offset
     let inner = wide - 2.0
     let head = sp.control + 2.0 * sp.item_pad_y + 1.0
     let words = inner - 2.0 * sp.item_pad_x
@@ -33,10 +34,10 @@ pub fn draw(mut v: ui.View<nf.page.Msg>, s: nf.page.State, task: nf.contracts.Ta
     if viewer.at >= list.len() { return }
     let own = list[viewer.at].clone()
     let (w, h) = (v.width(), v.height())
-    let p = plan(own, w, h, t.space)
+    let p = plan(own, w, h, t)
     nf.page.detail_frame.veil(mut v, "viewer", t.scrim)
     v.stack("viewer", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-        nf.page.at(mut v, ((w - p.w) / 2.0).round(), ((h - p.h) / 2.0).round()) { mut v => box(mut v, s, own, viewer, list.len(), p, t) }
+        nf.page.at(mut v, ((w - p.w) / 2.0).round(), t.dialog_top()) { mut v => box(mut v, s, own, viewer, list.len(), p, t) }
     }
 }
 

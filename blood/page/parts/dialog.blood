@@ -58,7 +58,8 @@ priv struct Measure {
     sheet: bool
 }
 
-priv fn measure(f: Frame, sp: nf.page.theme.Space, w: f32, h: f32) -> Measure {
+priv fn measure(f: Frame, t: nf.page.theme.Theme, w: f32, h: f32) -> Measure {
+    let sp = t.space
     let sheet = w < SHEET
     let room = room(w, f.wide, sp)
     let about = nf.page.prose.height(f.about, nf.page.theme.TEXT, nf.page.metrics.REGULAR, room)
@@ -66,7 +67,7 @@ priv fn measure(f: Frame, sp: nf.page.theme.Space, w: f32, h: f32) -> Measure {
     let foot = lines.to_f32() * sp.control + (if lines > 1u64 { (lines - 1u64).to_f32() * sp.items } else { 0.0 })
     let around = 2.0 * sp.surface_pad + 2.0 + sp.title.size + (if f.body > 0.0 { sp.group } else { 0.0 })
         + (if about > 0.0 { about + sp.group } else { 0.0 }) + (if foot > 0.0 { foot + sp.group } else { 0.0 })
-    let most = h - (if sheet { 1.0 } else { 2.0 }) * sp.floating_offset
+    let most = h - t.dialog_top() - (if sheet { 0.0 } else { sp.floating_offset })
     let body = f.body.min((most - around).max(0.0))
     Measure { room, about, foot, body, tall: around + body, sheet }
 }
@@ -97,7 +98,7 @@ priv fn placed(mut v: ui.View<nf.page.Msg>, own: Option<Held>, f: Frame, t: nf.p
     let sp = t.space
     let w = v.width()
     let h = v.height()
-    let m = measure(f, sp, w, h)
+    let m = measure(f, t, w, h)
     let wide = m.room + 2.0 * sp.surface_pad + 2.0
     let round = t.shape.floating_at(m.tall)
     let radii = if m.sheet { ui.CornerRadii.new(round, round, 0.0, 0.0) } else { ui.CornerRadii.new(round, round, round, round) }
@@ -105,7 +106,7 @@ priv fn placed(mut v: ui.View<nf.page.Msg>, own: Option<Held>, f: Frame, t: nf.p
         overlay: true, blocks_input: true, bg: .Some(t.dialog), border_w: 1.0, border: .Some(t.floating_edge()), radii: .Some(radii)
         ..t.floating()
     })
-    let y = if m.sheet { h - m.tall + 1.0 } else { ((h - m.tall) / 2.0).round() }
+    let y = if m.sheet { h - m.tall + 1.0 } else { ((h - m.tall) / 2.0).round().max(t.dialog_top()) }
     let x = ((w - wide) / 2.0).round()
     let top = y + sp.surface_pad + 1.0 + sp.title.size + sp.group + (if m.about > 0.0 { m.about + sp.group } else { 0.0 })
     let spot = ui.Rect { x: x + sp.surface_pad + 1.0, y: top, w: m.room + RING, h: m.body }

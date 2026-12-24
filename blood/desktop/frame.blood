@@ -1,0 +1,233 @@
+/// The window without the title bar of Windows: the page's own topbar moves it, and carries the buttons
+/// that minimize, maximize and close it. Windows keeps the edges that resize it, its shadow and its corners.
+namespace nf.desktop
+
+pub shareable extern service Chrome {
+    @c_symbol("nf_frame") priv fn answers() -> std.ffi.CFn<fn(u64, u32, u64, i64, u64, u64) -> i64>;
+    priv fn hook(window: u64, answers: std.ffi.CFn<fn(u64, u32, u64, i64, u64, u64) -> i64>, id: u64, kept: u64) -> i32 = "SetWindowSubclass";
+    priv fn next(window: u64, message: u32, w: u64, l: i64) -> i64 = "DefSubclassProc";
+    priv fn style(window: u64, which: i32) -> i64 = "GetWindowLongPtrW";
+    priv fn zoomed(window: u64) -> i32 = "IsZoomed";
+    priv fn dpi(window: u64) -> u32 = "GetDpiForWindow";
+    priv fn metric(which: i32, dpi: u32) -> i32 = "GetSystemMetricsForDpi";
+    priv fn to_client(window: u64, @ptr mut point: [i32]) -> i32 = "ScreenToClient";
+    priv fn client(window: u64, @ptr mut rect: [i32]) -> i32 = "GetClientRect";
+    priv fn place(window: u64, after: u64, x: i32, y: i32, w: i32, h: i32, flags: u32) -> i32 = "SetWindowPos";
+    priv fn post(window: u64, message: u32, w: u64, l: i64) -> i32 = "PostMessageW";
+    priv fn heap() -> u64 = "GetProcessHeap";
+    priv fn reserve(heap: u64, flags: u32, bytes: u64) -> u64 = "HeapAlloc";
+    priv fn read(@ptr mut to: [i32], from: u64, bytes: u64) -> u64 = "memcpy";
+    priv fn write(to: u64, @ptr from: [i32], bytes: u64) -> u64 = "memcpy";
+}
+
+priv const NCCALCSIZE: u32 = 0x83u32
+priv const NCHITTEST: u32 = 0x84u32
+priv const NCMOUSEMOVE: u32 = 0xA0u32
+priv const NCLBUTTONDOWN: u32 = 0xA1u32
+priv const NCLBUTTONUP: u32 = 0xA2u32
+priv const NCLBUTTONDBLCLK: u32 = 0xA3u32
+priv const SYSCOMMAND: u32 = 0x112u32
+priv const MOUSEMOVE: u32 = 0x200u32
+
+priv const CLIENT: i64 = 1
+priv const CAPTION: i64 = 2
+/// Over this button Windows 11 offers its layouts.
+priv const MAXIMIZE_BUTTON: i64 = 9
+priv const TOP: i64 = 12
+priv const TOP_LEFT: i64 = 13
+priv const TOP_RIGHT: i64 = 14
+
+priv const MINIMIZE_IT: u64 = 0xF020u64
+priv const MAXIMIZE_IT: u64 = 0xF030u64
+priv const CLOSE_IT: u64 = 0xF060u64
+priv const RESTORE_IT: u64 = 0xF120u64
+
+/// What the window keeps for the function Windows calls, in pixels: the height of the topbar, how many
+/// boxes follow, the maximize button's and those of the controls that take their own presses.
+priv const WORDS: u64 = 134u64
+priv const MOST_BOXES: u64 = 32u64
+priv const HEAD: u64 = 2u64
+
+/// What a point of the window is to Windows. `kept` is laid out as [[WORDS]] says.
+fn part_at(kept: [i32], x: i32, y: i32, wide: i32, edge: i32) -> i64 {
+    if y < edge { return if x < edge { TOP_LEFT } else if x >= wide - edge { TOP_RIGHT } else { TOP } }
+    if y >= kept[0] { return CLIENT }
+    for i in 0u64..kept[1].to_u64() {
+        let at = HEAD + i * 4u64
+        if x >= kept[at] && y >= kept[at + 1u64] && x < kept[at + 2u64] && y < kept[at + 3u64] { return if i == 0u64 { MAXIMIZE_BUTTON } else { CLIENT } }
+    }
+    CAPTION
+}
+
+priv fn low(l: i64) -> i32 { (((l & 0xFFFF) ^ 0x8000) - 0x8000).to_i32() }
+
+priv fn high(l: i64) -> i32 { low(l >> 16) }
+
+priv fn border(window: u64) -> i32 needs { Chrome } {
+    let dpi = Chrome.dpi(window)
+    Chrome.metric(33, dpi) + Chrome.metric(92, dpi)
+}
+
+/// Full screen takes the frame away, and then there is nothing to answer for.
+priv fn has_frame(window: u64) -> bool needs { Chrome } { (Chrome.style(window, -16) & 0xC00000) == 0xC00000 }
+
+/// The page reaches the top of the window. A maximized one is larger than its screen by the width of its edges.
+priv fn on_size(window: u64, w: u64, l: i64) -> i64 needs { Chrome } {
+    let rect: [i32; 4] = [0, 0, 0, 0]
+    let _ = Chrome.read(mut rect, l.to_u64(), 16u64)
+    let top = rect[1] + (if Chrome.zoomed(window) != 0 { border(window) } else { 0 })
+    let answer = Chrome.next(window, NCCALCSIZE, w, l)
+    let _ = Chrome.read(mut rect, l.to_u64(), 16u64)
+    rect[1] = top
+    let _ = Chrome.write(l.to_u64(), rect, 16u64)
+    answer
+}
+
+priv fn on_hit(window: u64, w: u64, l: i64, kept: u64) -> i64 needs { Chrome } {
+    let own = Chrome.next(window, NCHITTEST, w, l)
+    if own != CLIENT { return own }
+    let point: [i32; 2] = [low(l), high(l)]
+    let _ = Chrome.to_client(window, mut point)
+    let size: [i32; 4] = [0, 0, 0, 0]
+    let _ = Chrome.client(window, mut size)
+    let boxes: [i32; 134] = [0; 134]
+    let _ = Chrome.read(mut boxes, kept, WORDS * 4u64)
+    part_at(boxes, point[0], point[1], size[2], if Chrome.zoomed(window) != 0 { 0 } else { border(window) / 2 })
+}
+
+/// Over what it takes for the title bar, Windows does not tell the page where the pointer is.
+priv fn tell_move(window: u64, l: i64) needs { Chrome } {
+    let point: [i32; 2] = [low(l), high(l)]
+    let _ = Chrome.to_client(window, mut point)
+    let _ = Chrome.next(window, MOUSEMOVE, 0u64, (point[0].to_i64() & 0xFFFF) | ((point[1].to_i64() & 0xFFFF) << 16))
+}
+
+priv fn command(window: u64, what: u64) needs { Chrome } { let _ = Chrome.post(window, SYSCOMMAND, what, 0) }
+
+priv fn turn_maximized(window: u64) needs { Chrome } { command(window, if Chrome.zoomed(window) != 0 { RESTORE_IT } else { MAXIMIZE_IT }) }
+
+/// Windows asks here before it asks `pkg/ui`.
+@c_fn("nf_frame")
+fn on_frame_message(window: u64, message: u32, w: u64, l: i64, _id: u64, kept: u64) -> i64 needs { Chrome } {
+    if !has_frame(window) { return Chrome.next(window, message, w, l) }
+    if message == NCCALCSIZE && w != 0u64 { return on_size(window, w, l) }
+    if message == NCHITTEST { return on_hit(window, w, l, kept) }
+    if message == NCMOUSEMOVE { tell_move(window, l) }
+    if w == MAXIMIZE_BUTTON.to_u64() {
+        if message == NCLBUTTONDOWN || message == NCLBUTTONDBLCLK { return 0 }
+        if message == NCLBUTTONUP { turn_maximized(window); return 0 }
+    }
+    Chrome.next(window, message, w, l)
+}
+
+priv const MINIMIZE: str = "window-minimize"
+priv const MAXIMIZE: str = "window-maximize"
+priv const CLOSE: str = "window-close"
+/// Each button is as wide as those of Windows, and reaches the edges: a corner is easy to hit.
+priv const BUTTON: f32 = 46.0
+const BUTTONS: f32 = 138.0
+
+/// The window's own buttons and where the page can be pressed.
+struct Bar {
+    window: u64 = 0u64
+    kept: u64 = 0u64
+    shown: bool = false
+    maximized: bool = false
+    boxes: Vec<i32> = []
+}
+
+/// Takes the title bar of Windows away. False when it stays.
+fn Bar.take(mut b: Bar, window: u64) -> bool needs { Chrome } {
+    if window == 0u64 { return false }
+    let kept = Chrome.reserve(Chrome.heap(), 8u32, WORDS * 4u64)
+    if kept == 0u64 || Chrome.hook(window, Chrome.answers(), 1u64, kept) == 0 { return false }
+    b.window = window
+    b.kept = kept
+    b.shown = true
+    let _ = Chrome.place(window, 0u64, 0, 0, 0, 0, 0x37u32)
+    true
+}
+
+/// What one of the buttons asks for. False when `href` is not theirs.
+fn Bar.press(b: Bar, href: str) -> bool needs { Chrome } {
+    if b.window == 0u64 { return false }
+    if href == MINIMIZE { command(b.window, MINIMIZE_IT) } else if href == MAXIMIZE { turn_maximized(b.window) } else if href == CLOSE { command(b.window, CLOSE_IT) } else { return false }
+    true
+}
+
+/// Over everything, a dialog too: the window can always be moved and closed.
+fn Bar.draw(b: Bar, mut v: ui.View<nf.page.Msg>, t: nf.page.theme.Theme) {
+    if !b.shown { return }
+    let tall = t.space.topbar() - 1.0
+    let x = v.width() - BUTTONS
+    v.stack("window", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: false }) }) { mut v =>
+        nf.page.at(mut v, x, 0.0) { mut v => buttons(mut v, b.maximized, tall, t) }
+    }
+}
+
+priv fn buttons(mut v: ui.View<nf.page.Msg>, maximized: bool, tall: f32, t: nf.page.theme.Theme) {
+    v.row("buttons", ui.Box { w: .Fixed(BUTTONS), h: .Fixed(tall) }) { mut v =>
+        let (name, mark) = if maximized { ("Restore", nf.page.icon.COPY) } else { ("Maximize", "") }
+        button(mut v, "minimize", "Minimize", nf.page.icon.MINUS, MINIMIZE, tall, t)
+        button(mut v, "maximize", name, mark, MAXIMIZE, tall, t)
+        button(mut v, "close", "Close window", nf.page.icon.X, CLOSE, tall, t)
+    }
+}
+
+priv fn button(mut v: ui.View<nf.page.Msg>, key: str, label: str, mark: str, href: str, tall: f32, t: nf.page.theme.Theme) {
+    let side = t.space.control
+    let hit = v.scope_id().child(key).child("hit")
+    let over = v.is_hovered(hit)
+    let red = over && href == CLOSE
+    v.stack(key, ui.Box { w: .Fixed(BUTTON), h: .Fixed(tall) }) { mut v =>
+        v.button_box("hit", label, .Fill, .Fill, v.style(nf.page.controls.Skin { fill: ui.Color.clear(), hover: ui.Color.clear(), radius: 0.0 }.style()), .Link("$href"))
+        v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            let fill = if red { t.tint(.Destructive).solid } else if over { t.hover(t.page) } else { ui.Color.clear() }
+            v.row("round", ui.Box { w: .Fixed(side), h: .Fixed(side), align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(fill), radius: t.shape.control_at(side) }) }) { mut v =>
+                if mark == "" {
+                    v.rect("square", ui.Box { w: .Fixed(11.0), h: .Fixed(11.0), style: v.style(ui.Style { border_w: 1.5, border: .Some(t.ink), radius: 2.0 }) })
+                } else {
+                    nf.page.controls.glyph(mut v, "icon", mark, if href == MAXIMIZE { 14.0 } else { 16.0 }, if red { t.page } else { t.ink })
+                }
+            }
+        }
+    }
+}
+
+/// Tells Windows where the page takes its own presses. True when the window went to or from maximized.
+fn Bar.follow(mut b: Bar, scene: ui.Scene<nf.page.Msg>, info: ui.WindowInfo, tall: f32) -> bool needs { Chrome } {
+    if b.window == 0u64 { return false }
+    let boxes = boxes_of(scene, info, tall)
+    if boxes != b.boxes {
+        b.boxes = move boxes
+        let _ = Chrome.write(b.kept, b.boxes.view_of(), b.boxes.len() * 4u64)
+    }
+    let maximized = Chrome.zoomed(b.window) != 0
+    if maximized == b.maximized { return false }
+    b.maximized = maximized
+    true
+}
+
+priv fn boxes_of(scene: ui.Scene<nf.page.Msg>, info: ui.WindowInfo, tall: f32) -> Vec<i32> {
+    let bar = (tall * info.scale).round().to_i32()
+    let found: Vec<i32> = [bar, 1]
+    let left = info.w - 2.0 * BUTTON
+    push_box(mut found, ui.Rect { x: left, y: 0.0, w: BUTTON, h: tall }, info.scale)
+    let decl = scene.slab.v.decl
+    let nodes: Vec<u64> = [field.node.to_u64() for field in scene.slab.v.fields]
+    for i in 0u64..decl.kind.len() { if decl.kind[i] is .Button { nodes.push(i) } }
+    for i in nodes {
+        if i >= scene.slab.shown.presented.len() { continue }
+        let own = scene.slab.shown.presented[i]
+        if own.y >= tall || own.y + own.h <= 0.0 || own.w <= 0.0 || (own.x == left && own.y == 0.0) { continue }
+        if found[1].to_u64() == MOST_BOXES { break }
+        push_box(mut found, own, info.scale)
+        found[1] += 1
+    }
+    move found
+}
+
+priv fn push_box(mut to: Vec<i32>, r: ui.Rect, scale: f32) {
+    for side in [r.x, r.y, r.x + r.w, r.y + r.h] { to.push((side * scale).round().to_i32()) }
+}

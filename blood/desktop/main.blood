@@ -30,9 +30,9 @@ fn scheme_named(name: str) -> nf.page.Scheme {
     }
 }
 
-priv fn window(title: str, w: f32, h: f32, dark: bool, mut sh: ui.app.Shell<Win, nf.page.Msg>) {
+priv fn window(title: str, w: f32, h: f32, dark: bool, visible: bool, mut sh: ui.app.Shell<Win, nf.page.Msg>) {
     sh.window_with(Win {}, title, ui.app.WindowSpec {
-        kind: .Standard { initial_size: ui.app.Size.new(w, h), min: .Some(ui.app.Size.new(360.0, 480.0)) }
+        kind: .Standard { initial_size: ui.app.Size.new(w, h), min: .Some(ui.app.Size.new(360.0, 480.0)), visible }
         theme: if dark { .Dark } else { .Light }
     })
 }
@@ -137,7 +137,8 @@ priv fn on_lines(mut r: ui.app.Runner<Win, nf.page.Msg>, mut s: nf.page.State, a
 }
 
 /// A link of the page, or one of the window's own keys.
-priv fn follow_link(mut r: ui.app.Runner<Win, nf.page.Msg>, mut s: nf.page.State, mut f: Frame, href: str, browser: Option<str>) needs { Links, ui.WindowHost } {
+priv fn follow_link(mut r: ui.app.Runner<Win, nf.page.Msg>, mut s: nf.page.State, mut f: Frame, href: str, browser: Option<str>) needs { Chrome, Links, ui.WindowHost } {
+    if f.bar.press(href) { return }
     if href == HERE || href == UP_TO { copy_pointed(mut r, mut f, href == UP_TO) }
     if href == COPY || href == CUT || href == PASTE { on_lines(mut r, mut s, href) }
     let _ = open_link(href, browser)
@@ -198,6 +199,7 @@ priv fn show(live: bool, project: Option<str>, line: Line) needs { Screen, std.s
     let feed = nf.words.feed.Feed.open(live)
     let look_at: u64 = 0u64
     let own_handle: u64 = 0u64
+    let ready = false
     let pictures_out: u64 = 0u64
     let process = std.sys.Process.pid()
     let f = Frame.open()
@@ -207,16 +209,22 @@ priv fn show(live: bool, project: Option<str>, line: Line) needs { Screen, std.s
     for (face, file) in FONTS { r.font(face, "$fonts/$file") }
     r.set_idle_wait_ms(1u64)
     while r.next(mut state,
-        |s, mut sh| window(s.title(), 1440.0, 900.0, s.dark(), mut sh),
+        |s, mut sh| window(s.title(), 1440.0, 900.0, s.dark(), ready, mut sh),
         |_id, s, mut v| f.draw(s, mut v),
         nf.page.on) {
+        if !ready {
+            ready = true
+            own_handle = own_window(process)
+            if f.bar.take(own_handle) { state.window_buttons = BUTTONS }
+            r.invalidate(Win {})
+        }
+        follow_window(mut r, mut f, state.theme().space.topbar() - 1.0)
         if r.now_ns() >= look_at {
             look_at = r.now_ns() + THEME_WAIT_MS * 1_000_000u64
             let dark = windows_dark(theme_key)
             if dark != state.system_dark { let _ = r.send(mut state, Win {}, .SystemDark(dark), nf.page.on) }
             let calm = windows_calm()
             if calm != state.calm { state.calm = calm; r.invalidate(Win {}) }
-            if own_handle == 0u64 { own_handle = own_window(process) }
             feed.see(!minimized(own_handle))
         }
         for msg in load_pictures(mut r, mut f, pictures, live) { let _ = r.send(mut state, Win {}, msg.clone(), nf.page.on) }
@@ -264,6 +272,6 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Proc
         provide { ui.WindowHost } { good = shots(list, picture, fonts_folder()) }
         return if good { 0u8 } else { 1u8 }
     }
-    provide { std.tasks.PoolTasks, Board.Picture(picture), ui.WindowHost, Links, Registry, Windows, Zones } { open(false, option("--project")) }
+    provide { std.tasks.PoolTasks, Board.Picture(picture), ui.WindowHost, Chrome, Links, Registry, Windows, Zones } { open(false, option("--project")) }
     0u8
 }

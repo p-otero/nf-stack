@@ -238,7 +238,7 @@ priv fn palette(mut v: ui.View<Msg>, s: State, t: theme.Theme, w: f32, h: f32, w
         pad: ui.Insets.all(1.0), clip_children: true
         ..t.floating()
     })
-    let y = if wide { ((h - tall) / 2.0).round().max(8.0) } else { (h - tall + 1.0).max(0.0) }
+    let y = if wide { ((h - tall) / 2.0).round().max(if t.window_buttons > 0.0 { t.dialog_top() } else { 8.0 }) } else { (h - tall + 1.0).max(0.0) }
     let x = (w - panel_w) / 2.0
     at(mut v, x, y) { mut v => palette_panel(mut v, s, t, x, y, panel_w, style, t.space.entry().size) }
 }
@@ -292,7 +292,7 @@ priv fn appearance(mut v: ui.View<Msg>, s: State, t: theme.Theme, w: f32, wide: 
     let choice = 20.0 + sp.inline + sp.control
     let more = sp.control - 2.0 * sp.control_inset() - 2.0
     let h = 2.0 + 2.0 * sp.surface_pad + 14.0 + 3.0 * (sp.group + choice) + more
-    at(mut v, w - side - SETTINGS, sp.items + sp.control + DROP) { mut v =>
+    at(mut v, w - side - t.window_buttons - SETTINGS, sp.items + sp.control + DROP) { mut v =>
         floating(mut v, "appearance", t, SETTINGS, h, sp.surface_pad, sp.group) { mut v =>
             v.describe(ui.EXPANDED, "Appearance")
             controls.line(mut v, "title", "Appearance", 14.0, metrics.SEMIBOLD, t.ink, 14.0)

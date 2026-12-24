@@ -55,7 +55,12 @@ pub struct Theme {
     pub place: nf.page.place.Place = nf.page.place.Place {}
     /// Whoever looks at it asks for less motion.
     pub calm: bool = false
+    /// The width of the window's own buttons, over the page's end corner.
+    pub window_buttons: f32 = 0.0
 }
+
+/// The least a dialog keeps from the top of the window: its corner must not be under the window's own buttons.
+pub fn Theme.dialog_top(t: Theme) -> f32 { if t.window_buttons > 0.0 { t.space.topbar() + t.space.inline } else { t.space.floating_offset } }
 
 pub fn Theme.scrolling(t: Theme, place: nf.page.place.Place) -> Theme { Theme { place, ..t } }
 

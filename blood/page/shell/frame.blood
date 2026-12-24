@@ -162,7 +162,7 @@ priv fn topbar(mut v: ui.View<Msg>, s: State, t: theme.Theme, w: f32, wide: bool
     let sp = t.space
     v.col("topbar", ui.Box { w: .Fill, h: .Fixed(sp.topbar()) }) { mut v =>
         let side = if wide { sp.group } else { sp.items }
-        let pad = v.style(ui.Style { pad: ui.Insets { left: side, right: side, top: sp.items, bottom: sp.items } })
+        let pad = v.style(ui.Style { pad: ui.Insets { left: side, right: if t.window_buttons > 0.0 { t.window_buttons } else { side }, top: sp.items, bottom: sp.items } })
         v.row("bar", ui.Box { w: .Fill, h: .Fixed(sp.topbar() - 1.0), align: .Center, style: pad }) { mut v =>
             if wide {
                 let third = (w - 4.0 * sp.group) / 3.0
@@ -176,7 +176,7 @@ priv fn topbar(mut v: ui.View<Msg>, s: State, t: theme.Theme, w: f32, wide: bool
             } else {
                 opener(mut v, s, t, "side", "Open navigation", icon.PANEL_LEFT, .Drawer, ui.Id.none())
                 controls.gap_w(mut v, "gap", sp.items)
-                brand(mut v, s, t, t.page, (w - 3.0 * sp.items) / 2.0, sp.control, false, .Projects)
+                brand(mut v, s, t, t.page, ((w - 3.0 * sp.items) / 2.0).min(w - t.window_buttons - 3.0 * sp.control - 4.0 * sp.items), sp.control, false, .Projects)
                 v.spacer("rest", .Fill, .Fixed(1.0))
                 opener(mut v, s, t, "search", "Search", icon.SEARCH, .Palette, palette_field())
                 controls.gap_w(mut v, "gap-2", sp.items)

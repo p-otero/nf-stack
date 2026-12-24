@@ -1,0 +1,22 @@
+namespace nf.desktop
+
+test "the topbar moves the window, but its buttons and edges do what they say" {
+    let kept: [i32; 134] = [0; 134]
+    kept[0] = 52
+    kept[1] = 2
+    for (at, own) in [(2u64, 1000i32), (3u64, 0), (4u64, 1046), (5u64, 52), (6u64, 100), (7u64, 8), (8u64, 136), (9u64, 44)] { kept[at] = own }
+    assert part_at(kept, 500, 20, 1092, 4) == CAPTION
+    assert part_at(kept, 110, 20, 1092, 4) == CLIENT
+    assert part_at(kept, 1010, 20, 1092, 4) == MAXIMIZE_BUTTON
+    assert part_at(kept, 500, 52, 1092, 4) == CLIENT
+    assert part_at(kept, 1010, 2, 1092, 4) == TOP
+    assert part_at(kept, 1, 2, 1092, 4) == TOP_LEFT
+    assert part_at(kept, 1091, 2, 1092, 4) == TOP_RIGHT
+    // Maximized there is no edge to pull.
+    assert part_at(kept, 1010, 0, 1092, 0) == MAXIMIZE_BUTTON
+}
+
+test "a point left of or above the first screen is negative" {
+    assert low(0xFFF6) == -10
+    assert high((0xFFFF << 16) | 5) == -1
+}

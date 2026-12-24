@@ -24,7 +24,7 @@ ROOT = Path(__file__).resolve().parents[2]
 BLOOD = os.environ.get("BLOOD", "blood")
 MANIFEST = 24
 # Only the window uses them, or some commands: a program that waits for all of them starts slower.
-LATE = "d3d12 dxgi DWrite dcomp dwmapi IMM32 ole32 OLEAUT32 USER32 SHELL32 winsqlite3 icu WS2_32 ADVAPI32".split()
+LATE = "d3d12 dxgi DWrite dcomp dwmapi COMCTL32 IMM32 ole32 OLEAUT32 USER32 SHELL32 winsqlite3 icu WS2_32 ADVAPI32".split()
 # Opened with the mouse, nf is a window: Windows must not make a console for it.
 NO_CONSOLE = b'<consoleAllocationPolicy xmlns="http://schemas.microsoft.com/SMI/2024/WindowsSettings">detached</consoleAllocationPolicy>'
 

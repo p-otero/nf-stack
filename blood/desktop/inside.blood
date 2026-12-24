@@ -3,7 +3,7 @@
 namespace nf.desktop
 
 /// What the window takes from Windows.
-pub bundle Screen = { Links, Registry, Windows, Zones, ui.WindowHost }
+pub bundle Screen = { Chrome, Links, Registry, Windows, Zones, ui.WindowHost }
 
 pub fn open_store(caller: nf.board.Caller, project: Option<str>) needs {
     Screen, nf.board.BoardSource, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.tasks.Tasks

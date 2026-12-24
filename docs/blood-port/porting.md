@@ -245,6 +245,17 @@ fuentes, las skills, los precios por modelo y los avisos, cada uno con gzip. `nf
 - `libvcruntime` va primero en `libs`: así el `.exe` no necesita instalar Visual C++.
 - Una prueba con el `.exe` empaquetado lleva también un `LOCALAPPDATA` temporal.
 
+## La barra de la ventana
+
+`pkg/ui` crea siempre el marco normal de Windows. `blood/desktop/frame.blood` se engancha a la ventana, le quita la
+barra de título y pone sus botones en la barra superior de NF.
+
+- La ventana se abre oculta, dibuja una vez, cambia el marco y se enseña: nunca se ve la barra de Windows.
+- Los huecos por los que se arrastra salen de lo dibujado: todo lo que toca la barra y no es un botón ni un campo.
+- `State.window_buttons` es el ancho que ocupan los botones, 0 en el navegador. Lo que llegue arriba a la derecha
+  (diálogos, paneles) deja ese hueco.
+- `HTMAXBUTTON` sobre el botón de maximizar da el menú de ventanas acopladas de Windows 11.
+
 ## Comprobar
 
 1. `blood test` del fichero que tocas, mientras trabajas.

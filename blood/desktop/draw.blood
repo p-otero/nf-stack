@@ -4,17 +4,19 @@ namespace nf.desktop
 struct Frame {
     pictures: Pictures
     copying: Copying
+    bar: Bar
     /// The control with the keyboard at the last frame.
     focus: ui.Id = ui.Id.none()
 }
 
-fn Frame.open() -> Frame { Frame { pictures: Pictures {}, copying: Copying.empty() } }
+fn Frame.open() -> Frame { Frame { pictures: Pictures {}, copying: Copying.empty(), bar: Bar {} } }
 
 fn Frame.draw(mut f: Frame, s: nf.page.State, mut v: ui.View<nf.page.Msg>) {
     nf.page.draw(s, mut v)
     nf.page.ring(mut v, f.focus)
     f.copying.keys(mut v)
     f.copying.draw(mut v, s.dark())
+    f.bar.draw(mut v, s.theme())
     f.pictures.resolve(mut v)
 }
 
@@ -28,4 +30,15 @@ priv fn follow_focus(mut r: ui.app.Runner<Win, nf.page.Msg>, mut f: Frame) needs
     if focus == f.focus { return }
     f.focus = focus
     r.invalidate(Win {})
+}
+
+/// The window's buttons change once it is maximized, by them or by Windows.
+priv fn follow_window(mut r: ui.app.Runner<Win, nf.page.Msg>, mut f: Frame, tall: f32) needs { Chrome, ui.WindowHost } {
+    let .Some(info) = r.window(Win {}) else { return }
+    let .Some(at) = r.find_slot(Win {}) else { return }
+    let slot = r.take_slot(at)
+    let .Some(own) = move slot else { return }
+    let turned = f.bar.follow(own.session.scene, info, tall)
+    r.restore_slot(at, move own)
+    if turned { r.invalidate(Win {}) }
 }

@@ -25,6 +25,8 @@ priv struct Plan {
     h: f32
     /// The width of its line around: none when it takes the whole window.
     edge: f32
+    /// What the window's own buttons take of its corner.
+    taken: f32
     radii: ui.CornerRadii
     room: f32
     head: nf.page.detail_sheet.Sheet
@@ -41,12 +43,13 @@ priv fn plan(s: nf.page.State, task: nf.contracts.TaskView, w: f32, h: f32, t: n
     let edge: f32 = if full { 0.0 } else { 1.0 }
     let wide = if full || sheet { w } else { nf.page.dialog.WIDEST.min(w - 2.0 * sp.floating_offset) }
     let room = wide - 2.0 * edge
+    let taken = if full { t.window_buttons } else { 0.0 }
     let buttons = if sheet { 1.0 } else { 2.0 }
     let head = nf.page.detail_sheet.Sheet {}
-    let head_h = nf.page.detail_head.build(mut head, s, task, room, buttons * sp.control_small, t, base)
+    let head_h = nf.page.detail_head.build(mut head, s, task, room, buttons * sp.control_small + taken, t, base)
     let body = nf.page.detail_sheet.Sheet {}
     let inner = nf.page.detail_body.build(mut body, s, task, room - 2.0 * sp.surface_pad, t, base) + 2.0 * sp.surface_pad
-    let most = if full { h } else if sheet { h - sp.floating_offset } else { h - 2.0 * sp.floating_offset }
+    let most = if full { h } else { h - t.dialog_top() - (if sheet { 0.0 } else { sp.floating_offset }) }
     let tall = if full { h } else { (2.0 * edge + head_h + 1.0 + inner).min(most) }
     let round = if full { 0.0 } else { t.shape.floating_at(tall) }
     let radii = if sheet { ui.CornerRadii.new(round, round, 0.0, 0.0) } else { ui.CornerRadii.new(round, round, round, round) }
@@ -54,7 +57,7 @@ priv fn plan(s: nf.page.State, task: nf.contracts.TaskView, w: f32, h: f32, t: n
         name: nf.page.detail.AREA, label: "Details of ${task.id}", w: room, h: (tall - 2.0 * edge - head_h - 1.0).max(0.0), inner_w: room, inner_h: inner
     }
     Plan {
-        x: ((w - wide) / 2.0).round(), y: if sheet { h - tall } else { ((h - tall) / 2.0).round() }, w: wide, h: tall, edge, radii, room
+        x: ((w - wide) / 2.0).round(), y: if sheet { h - tall } else if full { 0.0 } else { ((h - tall) / 2.0).round().max(t.dialog_top()) }, w: wide, h: tall, edge, taken, radii, room
         head: move head, head_h, body: move body, area: move area
     }
 }
@@ -86,9 +89,10 @@ priv fn panel(mut v: ui.View<nf.page.Msg>, s: nf.page.State, task: nf.contracts.
         }
         let side = sp.control_small
         let inset = p.edge + sp.items
+        let end = inset + p.taken
         let wide = p.w >= nf.page.dialog.SHEET
         let across = if wide { 2.0 * side + SIDE_GAP } else { side }
-        v.row("corner", ui.Box { w: .Fixed(p.w), h: .Fixed(inset + side), gap: SIDE_GAP, pad: ui.Insets { left: p.w - inset - across, right: inset, top: inset, bottom: 0.0 } }) { mut v =>
+        v.row("corner", ui.Box { w: .Fixed(p.w), h: .Fixed(inset + side), gap: SIDE_GAP, pad: ui.Insets { left: p.w - end - across, right: end, top: inset, bottom: 0.0 } }) { mut v =>
             let skin = nf.page.controls.Skin.ghost(t, base, t.shape.control_at(side))
             if wide {
                 let (name, mark) = if s.detail.full { ("Restore", nf.page.icon.MINIMIZE) } else { ("Maximize", nf.page.icon.MAXIMIZE) }
