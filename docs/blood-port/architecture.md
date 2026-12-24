@@ -1,0 +1,55 @@
+# Arquitectura de NF en Blood
+
+Un solo `nf.exe` con cuatro caras sobre los mismos datos. Lo decidido por Pablo el 2026-12-24 va marcado con (P).
+
+```text
+ Agentes en T3 Code        Persona en el PC          Navegador: T3 Code, otras apps, móvil
+        │                         │                               │
+   órdenes `nf`            ventana `nf app`              página web (la misma, en WebAssembly)
+        │                         │                               │
+        │                         │                     servidor `nf serve`, solo en 127.0.0.1
+        │                         │                               │   └─ Tailscale, solo para el dueño
+        └────────────┬────────────┴───────────────────────────────┘
+                     │
+        reglas de tareas, intentos y revisiones (`nf.work`)
+                     │
+     SQLite en `~/.nf`   ·   git (en el proceso o `git.exe`)   ·   lectura de T3 Code, Pi y GitHub
+```
+
+## Las caras
+
+| Cara | Para qué | Proceso |
+|---|---|---|
+| Órdenes `nf` | Los agentes y la terminal | Uno por orden, unos 10 ms |
+| Ventana `nf app` | Revisar en el PC. Es la principal (P) | Lee la base sin servidor |
+| Web | Cualquier navegador integrado, T3 Code incluido, y el móvil. Completa, no recortada (P) | La sirve `nf serve` |
+| Servidor `nf serve` | Lo que necesita la web. Con el acceso desde el móvil encendido, sigue aunque se cierre la ventana | Uno por carpeta de datos, en segundo plano |
+
+- **Una sola interfaz.** `nf.page` y `nf.view` valen para la ventana y para la web. Una función nueva sale en las dos,
+  salvo lo que solo tiene sentido en una, como la barra de título.
+- **La ventana no transmite nada.** Encender el acceso desde el móvil arranca el `nf serve` en segundo plano que ya
+  existe. Quien no lo use no paga su memoria.
+- **Los datos se quedan en el PC.** No hay nube propia: si el PC está apagado o suspendido, el móvil no entra.
+
+## El móvil
+
+1. En la ventana, «Acceso desde el móvil» enciende el servidor y la entrada privada de Tailscale, y enseña un QR.
+2. El teléfono abre esa dirección y la guarda en la pantalla de inicio: icono propio y pantalla completa (PWA).
+3. Solo entra la cuenta de Tailscale dueña del PC. Nunca `tailscale funnel`.
+
+Los avisos al teléfono los da T3 Code. Los propios pedirían HTTPS, y el certificado publica el nombre del PC: aplazado.
+
+## Probar la app de una tarea («Try it»)
+
+| App | En el PC | En el móvil |
+|---|---|---|
+| Web | NF arranca la rama en su worktree y abre el navegador | La misma, por Tailscale, en un puerto propio |
+| De escritorio | NF la compila y la abre en su ventana | Capturas y vídeo del agente, o escritorio remoto. NF no transmite ventanas (P) |
+
+NF guarda qué arrancó, enseña sus registros y lo para. El proyecto dice con qué orden se arranca. Una app web no
+puede leer ni usar la dirección de NF: va en otro puerto y sin su token.
+
+## Cambios grandes
+
+La lista de ficheros llega entera y el parche de cada uno se pide al verlo, sin el tope de 2 MB o 300 ficheros
+heredado de la versión en TypeScript.
