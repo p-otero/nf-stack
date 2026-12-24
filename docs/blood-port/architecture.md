@@ -49,9 +49,8 @@ Los avisos al teléfono los da T3 Code. Los propios pedirían HTTPS, y el certif
 NF guarda qué arrancó, enseña sus registros y lo para. Una app web no puede leer ni usar la dirección de NF: va en
 otro puerto y sin su token.
 
-La forma de arrancar sale de **nf-ports** (P): si el proyecto lo usa, NF ejecuta `nfp up` y toma de él las apps, los
-puertos y las direcciones de esa rama. Si no, de los scripts de `t3.json` con `previewUrl`. Lo que falte, como una app
-de escritorio, va en la configuración del proyecto en NF.
+NF da a cada worktree su dirección y su `.env` sin que dos se pisen, y sin obligar a usar nf-ports (P). Cómo, está
+propuesto en [environments.md](environments.md), pendiente de Pablo.
 
 ## La tarea
 
