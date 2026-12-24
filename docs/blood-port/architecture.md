@@ -72,3 +72,13 @@ lenguaje de Eskais UI (P). De momento solo quedan listos: ni biblioteca, ni repo
 
 La lista de ficheros llega entera y el parche de cada uno se pide al verlo, sin el tope de 2 MB o 300 ficheros
 heredado de la versión en TypeScript.
+
+- `/api/git/commit`, `compare` y `worktree` siguen contestando igual. Con `patches=first` dan todos los ficheros con
+  sus líneas, los primeros 256 KB de parches y una marca por fichero que cambia cuando cambia su contenido.
+- `/api/git/patch` da los parches de los ficheros que se le nombran: hasta 64, y hasta 1 MB. Un fichero que no cabe se
+  sigue pidiendo desde `at`, donde dijo `next`.
+- `nf.page.diff` anota la caja en la que se dibujó; tras cada fotograma, `Feed.turn` pide lo que está a dos pantallas
+  por delante y una por detrás, con dos peticiones a la vez como mucho. Lo que falla se queda en su sitio con «Retry».
+- Un fichero sin cargar ocupa lo que dicen sus líneas. Al llegar, la vista se queda donde estaba.
+- Desde 60.000 filas se sueltan los ficheros más lejanos, hasta dejar 40.000.
+- Los ficheros sin seguimiento se siguen cortando en 2.000, con su aviso.

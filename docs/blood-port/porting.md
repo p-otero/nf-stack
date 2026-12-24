@@ -228,6 +228,11 @@ Trampas de `pkg/ui` ya conocidas:
   la respuesta, y una duda (un filtro, un clon parcial, una opción nueva) acaba siempre en git.
 - `git status` y los diffs contra la carpeta de trabajo siguen en `git.exe`: dependen de reglas de fin de línea, de
   filtros y de ficheros ignorados. Se ahorran cuando el estado dice que no hay cambios.
+- Un fichero sin seguimiento con finales de línea de Windows se lee en el proceso. Lo que diga `core.autocrlf` puede
+  estar en varios ficheros de configuración, así que se le pregunta a git una vez por repositorio. Un cambio en la
+  configuración global se nota al reiniciar NF.
+- Hasta dieciséis repositorios quedan abiertos, en cuatro estantes con su propio cerrojo: dos proyectos no se esperan
+  salvo que caigan en el mismo.
 - Los packs se abren solo mientras dura una respuesta, para que git pueda borrarlos al compactar.
 - Los diffs aplican igual que los de git y nunca marcan más líneas, pero pueden elegir otras cuando hay empate.
 - `NF_GIT=installed` manda todo a `git.exe`. Lo usan las comparaciones que miran qué se le pide o lo hacen fallar.

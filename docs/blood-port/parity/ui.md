@@ -180,7 +180,7 @@ Desde `main.tsx`: **289 ficheros y 36.513 líneas en ejecución**, más 3 ficher
 - [x] Lista de 20rem a la izquierda; a 47.5rem o menos, a todo el ancho y apilada; panel de diff `h-160` (`h-120` en estrecho) (`nf/task-changes-body.tsx:1-54`) — «on a narrow page the list is over the diff, and nothing goes past the edge»
 - [x] Cargando: "Reading commit {sha7}", "Reading the uncommitted work", "Reading the changes"; "No diff against the base."; "Couldn't read {qué}: {msg}" + Retry (`nf/task-changes-diff.tsx:1-96`) — «each part of the changes fails by itself»
 - [x] Si el elemento elegido desaparece, vuelve a "All changes" (`nf/task-changes-section.tsx`) — «a row that is gone gives its place back to everything», «the chosen change falls back to everything when it is gone»
-- [x] Recorte: `role=status` "{qué} stops at the git API's size limit: showing X of Y files." o "part of it is not shown."; nombra 5 y "and N more" (`nf/truncation-notice.tsx:1-34`, `nf/git/patch-set.ts:1-46`) — «what the API cut»
+- [x] Recorte: `role=status` "{qué} stops at the git API's size limit: showing X of Y files." o "part of it is not shown."; nombra 5 y "and N more" (`nf/truncation-notice.tsx:1-34`, `nf/git/patch-set.ts:1-46`) — «what the API cut». En Blood ya no hay recorte ni aviso: los parches se piden al acercarse (`page/diff/diff_load`)
 
 ### 2.7 Diálogos de revisión
 
