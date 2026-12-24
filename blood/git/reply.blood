@@ -7,9 +7,12 @@ pub enum Reply {
     Nothing,
     /// The question, or the repository, has something that only git knows.
     Unknown,
+    /// Only what `core.autocrlf` is here is missing: tell it with [[Repositories.learn_autocrlf]] and ask again.
+    Autocrlf,
 }
 
-priv const MOST_OPEN: u64 = 2
+/// How many are kept open.
+priv const MOST_OPEN: u64 = 4
 
 /// The repositories asked about lately, open to answer the next question sooner.
 pub struct Repositories { priv known: Vec<Resting> }
@@ -25,6 +28,7 @@ struct Resting {
     history: Option<History>,
     totals: Map<git.Oid, Totals>,
     changes: Vec<Changes>,
+    autocrlf: Option<bool>,
 }
 
 /// A repository while a question about it is answered.
@@ -38,6 +42,8 @@ struct Opened {
     totals: Map<git.Oid, Totals>,
     /// The difference last asked for, if any.
     changes: Vec<Changes>,
+    /// Whether git takes the CR out of the line ends, as every configuration of this computer says.
+    autocrlf: Option<bool>,
 }
 
 /// When what is read once was last written.
@@ -59,17 +65,17 @@ priv fn stamp_of(repo: git.Repo) -> Stamp needs { std.sys.Fs } {
 fn Opened.new(repo: git.Repo, stamp: Stamp) -> Opened needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
     if is_there(inside(repo.common_dir, "info/grafts")) || is_there(inside(repo.common_dir, "reftable")) { fail git.Error.UnsupportedFormat }
     let _ = read_config(repo)?
-    Opened { folder: repo.common_dir.clone(), stamp, store: Store.at(Places.of(repo)?), graph: Graph.new(), history: .None, totals: Map.new(), changes: [] }
+    Opened { folder: repo.common_dir.clone(), stamp, store: Store.at(Places.of(repo)?), graph: Graph.new(), history: .None, totals: Map.new(), changes: [], autocrlf: .None }
 }
 
 fn Resting.wake(move known: Resting) -> Opened {
-    let Resting { folder, stamp, places, graph, history, totals, changes } = move known
-    Opened { folder, stamp, store: Store.at(move places), graph: move graph, history: move history, totals: move totals, changes: move changes }
+    let Resting { folder, stamp, places, graph, history, totals, changes, autocrlf } = move known
+    Opened { folder, stamp, store: Store.at(move places), graph: move graph, history: move history, totals: move totals, changes: move changes, autocrlf }
 }
 
 fn Opened.rest(move opened: Opened) -> Resting {
-    let Opened { folder, stamp, store, graph, history, totals, changes } = move opened
-    Resting { folder, stamp, places: Store.close(move store), graph: move graph, history: move history, totals: move totals, changes: move changes }
+    let Opened { folder, stamp, store, graph, history, totals, changes, autocrlf } = move opened
+    Resting { folder, stamp, places: Store.close(move store), graph: move graph, history: move history, totals: move totals, changes: move changes, autocrlf }
 }
 
 /// The repository as it was left, or read again if its packs changed.
@@ -83,14 +89,28 @@ fn Repositories.take(mut known: Repositories, repo: git.Repo) -> Opened needs { 
     }
 }
 
-/// What `git <args>` prints in `cwd`, without starting it. It never writes.
-pub fn answer(mut known: Repositories, cwd: str, args: Vec<str>) -> Reply needs { std.sys.Fs } {
-    if args.len() < 2 || !is_known(args[0]) { return .Unknown }
+/// The repository at `cwd`, for a question this can answer.
+pub fn asked_at(cwd: str, args: Vec<str>) -> Option<git.Repo> needs { std.sys.Fs } {
+    if args.len() < 2 || !is_known(args[0]) { return .None }
     try {
-        if std.sys.Fs.stat(cwd)?.kind != .Dir { return .Unknown }
-        let repo = git.open(cwd)?
+        if std.sys.Fs.stat(cwd)?.kind != .Dir { return .None }
+        .Some(git.open(cwd)?)
+    } catch { _ => .None }
+}
+
+/// Says how git treats the line ends in a repository, whose configuration can be in many files.
+pub fn Repositories.learn_autocrlf(mut known: Repositories, repo: git.Repo, value: str) {
+    let own = std.text.ascii_lower_str(value)
+    let on = !["", "false", "no", "off", "0"].any({ off => off == own })
+    for one in mut known.known { if one.folder == repo.common_dir { one.autocrlf = .Some(on) } }
+}
+
+/// What `git <args>` prints in a repository, without starting it. It never writes. A patch stops at a file
+/// past `most` bytes: whoever asks reads no more.
+pub fn answer(mut known: Repositories, repo: git.Repo, args: Vec<str>, most: u64) -> Reply needs { std.sys.Fs } {
+    try {
         let opened = known.take(repo)?
-        let out: Reply = try { ask(repo, mut opened, args)? } catch { _ => .Unknown }
+        let out: Reply = try { ask(repo, mut opened, args, most)? } catch { _ => .Unknown }
         if known.known.len() >= MOST_OPEN { known.known.truncate(MOST_OPEN - 1) }
         known.known.push(Opened.rest(move opened))
         let last = known.known.len() - 1
@@ -106,7 +126,7 @@ priv fn is_known(command: str) -> bool {
     false
 }
 
-priv fn ask(repo: git.Repo, mut opened: Opened, args: Vec<str>) -> Reply needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+priv fn ask(repo: git.Repo, mut opened: Opened, args: Vec<str>, most: u64) -> Reply needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
     match args[0] {
         "rev-parse" => rev_parse(repo, mut opened, args)?,
         "symbolic-ref" => {
@@ -123,8 +143,8 @@ priv fn ask(repo: git.Repo, mut opened: Opened, args: Vec<str>) -> Reply needs {
         "rev-list" => rev_list(repo, mut opened, args)?,
         "log" => log(repo, mut opened, args)?,
         "for-each-ref" => list_refs(repo, mut opened, args)?,
-        "diff-tree" => diff_tree(repo, mut opened, args)?,
-        "diff" => untracked_file(repo, opened.store.format, args)?,
+        "diff-tree" => diff_tree(repo, mut opened, args, most)?,
+        "diff" => untracked_file(repo, opened.store.format, opened.autocrlf, args)?,
         "ls-tree" => ls_tree(repo, mut opened, args)?,
         "worktree" => if args.len() == 3 && args[1] == "list" && args[2] == "--porcelain" { list_worktrees(repo, opened.store.format)? } else { .Unknown },
         _ => .Unknown,

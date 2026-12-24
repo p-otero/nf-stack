@@ -1,0 +1,120 @@
+namespace nf.sources
+
+priv fn long_text(lines: i64, word: str) -> str { std.text.join(["$word $i\n" for i in 0i64..lines], "") }
+
+/// The patch of one file read to its end, and in how many parts it came.
+priv fn read_whole(cwd: str, command: Vec<str>, path: str) -> (str, u64) needs { Git } fails { nf.contracts.NfError } {
+    let (out, parts, at) = ("", 0u64, 0i64)
+    loop {
+        let part = patch_part(cwd, command, PatchFiles { paths: [path.clone()], at })?
+        assert part.patch.len() <= nf.contracts.GIT_PATCH_PART_BYTES.to_u64()
+        out.push(part.patch)
+        parts += 1
+        at = part.next ?? return (out, parts)
+    }
+}
+
+test "every file is listed when the patches stop at the first ones" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        provide { Git.Direct(read_only_env()) } {
+            let dir = std.r#test.TempDir.with_prefix("nf-first")?
+            defer std.r#test.TempDir.close_quiet(move dir)
+            let repo = init("${dir.path()}/first")?
+            let before = commit(repo, "a.txt", "a\n")?
+            for i in 0..400 { put(repo, "src/f${1000 + i}.txt", long_text(100, "line"))? }
+            let _ = git(repo, ["add", "-A"])?
+            let after = commit(repo, "b.txt", "b\n")?
+            let found = compare_refs(repo, before, after, .First)?
+            assert found.files.len() == 401u64 && found.truncated
+            assert found.patch.len() <= nf.contracts.GIT_PATCH_FIRST_BYTES.to_u64()
+            assert found.files[400].path == "src/f1399.txt" && found.files[400].additions == .Some(100i64)
+            assert found.files[400].mark is .Some(_)
+            let small = commit_detail(repo, before, .First)?
+            assert !small.truncated && small.patch == commit_detail(repo, before)?.patch
+        }
+    }
+}
+
+test "a huge file comes in parts that join into git's patch" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("nf-huge")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let repo = init("${dir.path()}/huge")?
+        let before = commit(repo, "a.txt", "a\n")?
+        put(repo, "one line.txt", "${long_text(200_000, "ñ").replace("\n", "·")}\n")?
+        let after = commit(repo, "big.txt", long_text(300_000, "número"))?
+        for direct in [false, true] {
+            let command = diff_command(.Some(before.clone()), after.clone())
+            let whole = git(repo, ["diff-tree", "-p", "--no-color", before.clone(), after.clone(), "--", "big.txt"])?
+            let (text, parts) = if direct { provide { Git.Direct(read_only_env()) } { read_whole(repo, command, "big.txt")? } } else { provide { Git.Installed(read_only_env()) } { read_whole(repo, command, "big.txt")? } }
+            assert parts > 3u64
+            assert nf.domain.js_trim(text) == nf.domain.js_trim(whole)
+        }
+    }
+}
+
+test "files that do not fit in one answer are left for the next" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        provide { Git.Direct(read_only_env()) } {
+            let dir = std.r#test.TempDir.with_prefix("nf-left")?
+            defer std.r#test.TempDir.close_quiet(move dir)
+            let repo = init("${dir.path()}/left")?
+            let before = commit(repo, "0.txt", "a\n")?
+            for name in ["a", "b", "c"] { put(repo, "$name.txt", long_text(60_000, name))? }
+            let _ = git(repo, ["add", "-A"])?
+            let after = commit(repo, "d.txt", "d\n")?
+            let command = diff_command(.Some(before), after)
+            let part = patch_part(repo, command, PatchFiles { paths: ["b.txt", "c.txt", "d.txt"] })?
+            assert part.more && part.next is .None
+            assert part.patch.starts_with("diff --git a/b.txt b/b.txt\n") && !part.patch.contains("+++ b/d.txt")
+            let rest = patch_part(repo, command, PatchFiles { paths: ["d.txt"] })?
+            assert !rest.more && rest.patch.contains("+++ b/d.txt")
+        }
+    }
+}
+
+test "only what git lists as untracked is read by name" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        provide { Git.Direct(read_only_env()) } {
+            let dir = std.r#test.TempDir.with_prefix("nf-loose")?
+            defer std.r#test.TempDir.close_quiet(move dir)
+            put(dir.path(), "secret.txt", "secret\n")?
+            let repo = init("${dir.path()}/loose")?
+            let _ = commit(repo, ".gitignore", ".env\n")?
+            put(repo, ".env", "KEY=1\n")?
+            put(repo, "new.txt", "one\ntwo\n")?
+            let part = untracked_part(repo, PatchFiles { paths: ["../secret.txt", ".env", "new.txt"] })?
+            assert part.patch.contains("+++ b/new.txt\n@@ -0,0 +1,2 @@\n+one\n+two\n")
+            assert !part.patch.contains("secret") && !part.patch.contains("KEY")
+        }
+    }
+}
+
+test "a mark changes with its file and only then" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        provide { Git.Direct(read_only_env()) } {
+            let dir = std.r#test.TempDir.with_prefix("nf-mark")?
+            defer std.r#test.TempDir.close_quiet(move dir)
+            let repo = init("${dir.path()}/mark")?
+            put(repo, "b.txt", "b\n")?
+            let _ = git(repo, ["add", "-A"])?
+            let _ = commit(repo, "a.txt", "a\n")?
+            put(repo, "a.txt", "one\n")?
+            put(repo, "b.txt", "two\n")?
+            put(repo, "c.txt", "three\n")?
+            let first = marked(repo)?
+            assert marked(repo)? == first
+            put(repo, "b.txt", "other\n")?
+            let second = marked(repo)?
+            assert second[0] == first[0] && second[1] != first[1] && second[2] == first[2]
+        }
+    }
+}
+
+priv fn marked(repo: str) -> Vec<str> needs { Git, std.tasks.Tasks, std.sys.Fs } fails { nf.contracts.NfError } {
+    let changes = worktree_changes(repo, repo, .First)?
+    mark_worktree(mut changes)
+    let out: Vec<str> = ["${file.mark ?? ""}" for file in changes.unstaged.files]
+    for file in changes.untracked.files { out.push("${file.mark ?? ""}") }
+    out
+}

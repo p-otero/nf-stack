@@ -2,6 +2,16 @@ namespace nf.git
 
 priv const ATTRIBUTES_BYTES: u64 = 1_048_576
 
+/// What the attributes say about the line ends of a file.
+@derive(Copy, Eq)
+enum LineEnds {
+    Unsaid,
+    /// `* text=auto`: those of whatever looks like text.
+    Auto,
+    /// Something finer, which is left to git.
+    Other,
+}
+
 /// Whether git compares a file by lines, whatever it holds.
 @derive(Copy, Eq)
 enum Compared { AsFound, AsText, AsBinary }
@@ -20,10 +30,11 @@ struct Attributes {
     root: str,
     shared: str,
     folders: Map<str, Vec<AttributeRule>>,
+    ends: Map<str, LineEnds>,
 }
 
 fn Attributes.of(repo: git.Repo) -> Attributes {
-    Attributes { root: repo.root.clone(), shared: inside(repo.common_dir, "info/attributes"), folders: Map.new() }
+    Attributes { root: repo.root.clone(), shared: inside(repo.common_dir, "info/attributes"), folders: Map.new(), ends: Map.new() }
 }
 
 /// A pattern this does not know, on something that changes how a file is compared, is left to git.
@@ -50,6 +61,38 @@ priv fn attribute_rules(path: str) -> Vec<AttributeRule> needs { std.sys.Fs } fa
         let name = if is_ending { words[0][1..].clone() } else { words[0].clone() }
         for odd in ["*", "?", "[", "/", "\\", "\"", "!"] { if name.contains(odd) { fail git.Error.UnsupportedFormat } }
         out.push(AttributeRule { name, is_ending, compared, converts })
+    }
+    out
+}
+
+/// What one file of attributes says about line ends.
+priv fn line_ends_in(path: str) -> LineEnds needs { std.sys.Fs } fails { std.sys.IoError } {
+    let raw = try { std.sys.Fs.read_regular_bounded(path, ATTRIBUTES_BYTES)? } catch {
+        std.sys.IoError { kind: .NotFound, .. } | std.sys.IoError { kind: .NotDir, .. } => return .Unsaid,
+        _ => ?,
+    }
+    let out: LineEnds = .Unsaid
+    for line in std.text.split(std.text.from_utf8_lossy(raw.view_of()), "\n") {
+        let words = std.text.split_whitespace(line)
+        if words.len() == 0 || words[0].starts_with("#") { continue }
+        if words.len() == 2 && words[0] == "*" && words[1] == "text=auto" { out = .Auto; continue }
+        for i in 1..words.len() { for word in ["text", "eol", "crlf", "binary"] { if words[i].contains(word) { return .Other } } }
+    }
+    out
+}
+
+/// What is said about the line ends of a file. Only one rule for everything is followed.
+fn Attributes.line_ends(mut known: Attributes, path: str) -> LineEnds needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: LineEnds = .Unsaid
+    let files: Vec<str> = [known.shared.clone(), inside(known.root, ".gitattributes")]
+    for i in 0..path.len() { if path.byte(i) == '/' { files.push(inside(known.root, "${path[..i + 1]}.gitattributes")) } }
+    for file in files {
+        if !known.ends.contains(file) { known.ends.insert(file.clone(), line_ends_in(file)?) }
+        match known.ends.lookup(file) ?? .Unsaid {
+            .Unsaid => {},
+            .Auto => { out = .Auto },
+            .Other => return .Other,
+        }
     }
     out
 }

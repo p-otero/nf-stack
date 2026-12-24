@@ -87,6 +87,35 @@ test "reads answer with their status and text" {
     }
 }
 
+/// The body and what a browser may keep of the patches asked for with `query`.
+priv fn patches(query: str) -> (str, str) needs { std.sys.Fs, std.sys.Clock } {
+    provide { BoardSource.Memory(memory("/h")), Errands.Direct, PrivateAccess.Off } {
+        let reply = respond(get("/api/git/patch?$query"), site("/h"))
+        (std.text.from_utf8_lossy(reply.body.view_of()), reply.header("cache-control") ?? "")
+    }
+}
+
+test "patches are asked for by name, between commits or in a worktree" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live } {
+        let (commits, _) = patches("project=BX&repo=r&from=v1&to=main&path=a%20b.ts&path=c.ts&was=old.ts&at=12x")
+        assert commits.contains("Commits") && commits.contains("a b.ts") && commits.contains("c.ts") && commits.contains("old.ts") && commits.contains("12")
+        assert patches("task=BX-001&group=untracked&path=a.ts").0.contains("Untracked")
+        assert patches("project=BX&repo=r&to=main").0 == r##"{"error":"pass path","code":"invalid_value"}"##
+        assert patches("project=BX&repo=r&path=a.ts").0 == r##"{"error":"pass to, or group as staged, unstaged or untracked","code":"invalid_value"}"##
+        assert patches("repo=r&to=main&path=a.ts").0 == r##"{"error":"pass project","code":"invalid_value"}"##
+    }
+}
+
+test "a browser keeps only the patches between commits named whole" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live } {
+        let (one, two) = ("0123456789abcdef0123456789abcdef01234567", "89abcdef0123456789abcdef0123456789abcdef")
+        assert patches("project=BX&repo=r&from=$one&to=$two&path=a.ts").1 == "private, max-age=3600"
+        assert patches("project=BX&repo=r&to=$two&path=a.ts").1 == "private, max-age=3600"
+        assert patches("project=BX&repo=r&from=main&to=$two&path=a.ts").1 == "no-store"
+        assert patches("task=BX-001&group=staged&path=a.ts").1 == "no-store"
+    }
+}
+
 test "every route takes one method" {
     provide { std.sys.SystemFs, std.sys.Clock.Live } {
         assert answer_to(get("/api/sync"), "/h") == r##"405 {"error":"the telemetry sync answers POST only"}"##

@@ -178,11 +178,11 @@ pub fn diff_command(from: Option<str>, to: str) -> Vec<str> {
 }
 
 /// A commit, its change against its first parent, and every path in its tree.
-pub fn commit_detail(cwd: str, ref_name: str) -> nf.contracts.GitCommitDetail needs { Git, std.tasks.Tasks } fails { nf.contracts.NfError } {
+pub fn commit_detail(cwd: str, ref_name: str, patches: nf.contracts.GitPatches = .Capped) -> nf.contracts.GitCommitDetail needs { Git, std.tasks.Tasks } fails { nf.contracts.NfError } {
     let sha = resolve_commit(cwd, ref_name)?
     let commit = commit_metadata(cwd, sha)?
     let parent: Option<str> = if commit.parents.len() > 0 { .Some(commit.parents[0].clone()) } else { .None }
-    let changes = change_set(cwd, diff_command(parent, sha))?
+    let changes = change_set(cwd, diff_command(parent, sha), patches)?
     let tree = Git.read(cwd, ["ls-tree", "-r", "--name-only", "-z", sha_arg(sha)], GitReadOptions { max_bytes: TREE_BYTES })?
     let paths = nul_fields(tree.stdout)
     if tree.cut && paths.len() > 0 { paths.truncate(paths.len() - 1) }
@@ -198,7 +198,7 @@ pub fn commit_detail(cwd: str, ref_name: str) -> nf.contracts.GitCommitDetail ne
 }
 
 /// What `head` adds over `base`: its commits and the diff from their merge base.
-pub fn compare_refs(cwd: str, base: str, head: str) -> nf.contracts.GitCompare needs { Git, std.tasks.Tasks } fails { nf.contracts.NfError } {
+pub fn compare_refs(cwd: str, base: str, head: str, patches: nf.contracts.GitPatches = .Capped) -> nf.contracts.GitCompare needs { Git, std.tasks.Tasks } fails { nf.contracts.NfError } {
     let base_sha = resolve_commit(cwd, base)?
     let head_sha = resolve_commit(cwd, head)?
     let found = Git.read(cwd, ["merge-base", sha_arg(base_sha), sha_arg(head_sha)], GitReadOptions { one_is_ok: true })?
@@ -211,7 +211,7 @@ pub fn compare_refs(cwd: str, base: str, head: str) -> nf.contracts.GitCompare n
     let commits = parse_commits(logged)
     let more = commits.len() > COMPARE_COMMIT_LIMIT
     if more { commits.truncate(COMPARE_COMMIT_LIMIT) }
-    let changes = change_set(cwd, diff_command(if merge_base is .Some(_) { merge_base.clone() } else { .Some(base_sha.clone()) }, head_sha))?
+    let changes = change_set(cwd, diff_command(if merge_base is .Some(_) { merge_base.clone() } else { .Some(base_sha.clone()) }, head_sha), patches)?
     nf.contracts.GitCompare {
         base: base.clone(),
         head: head.clone(),

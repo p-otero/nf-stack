@@ -8,7 +8,8 @@ priv fn raw_answers(file: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock 
         if line.len() == 0 { continue }
         let words = std.text.split(line, "\t")
         let from = std.sys.Clock.now()
-        let answered = nf.git.answer(mut known, words[0], words[1..].to_vec())
+        let answered: nf.git.Reply = .Unknown
+        if nf.git.asked_at(words[0], words[1..].to_vec()) is .Some(repo) { answered = nf.git.answer(mut known, repo, words[1..].to_vec(), 8_000_000) }
         let took = (std.sys.Clock.now() - from) / 1_000_000
         match answered {
             .Text(text) => {
@@ -16,7 +17,7 @@ priv fn raw_answers(file: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock 
                 std.sys.Stdio.write_out(text.view_of())?
             },
             .Nothing => std.sys.Stdio.write_out("- $took\n")?,
-            .Unknown => std.sys.Stdio.write_out("? $took\n")?,
+            _ => std.sys.Stdio.write_out("? $took\n")?,
         }
     }
 }

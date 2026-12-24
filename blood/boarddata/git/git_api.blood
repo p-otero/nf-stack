@@ -77,20 +77,49 @@ priv fn task_checkout(places: GitPlaces, task: nf.contracts.Task) -> Option<Chec
     .Some(Checkout { workspace, attempt: attempt.clone(), repo, worktree })
 }
 
-/// Uncommitted changes of a workspace repository, or of a task attempt's worktree.
-priv fn git_worktree(places: GitPlaces, project: Option<str>, repo: Option<str>, task: Option<str>, worktree: Option<str>) -> nf.contracts.GitWorktree needs { GitReads } fails { nf.contracts.NfError } {
+/// A checkout and the id of its repository.
+priv struct Folder {
+    repo: str,
+    path: str,
+}
+
+/// A checkout of a workspace repository, or a task attempt's worktree.
+priv fn git_folder(places: GitPlaces, project: Option<str>, repo: Option<str>, task: Option<str>, worktree: Option<str>) -> Folder needs { GitReads } fails { nf.contracts.NfError } {
     if task is .Some(key) {
         let found = task_checkout(places, task_by_key(key)?)?
         if found is .Some(checkout) && checkout.worktree is .Some(path) {
-            return nf.sources.worktree_changes(nf.sources.repo_id(checkout.workspace.root, checkout.repo), path)?
+            return Folder { repo: nf.sources.repo_id(checkout.workspace.root, checkout.repo), path: path.clone() }
         }
         fail not_found("task '$key' has no worktree on this machine")
     }
     let .Some(prefix) = project else { fail nf.contracts.NfError { code: "invalid_value", message: "pass project and repo, or task" } }
     let .Some(name) = repo else { fail nf.contracts.NfError { code: "invalid_value", message: "pass project and repo, or task" } }
     let own = repo_of(places, prefix, name)?
-    let path = nf.sources.worktree_at(own.path, worktree)?
-    nf.sources.worktree_changes(nf.sources.repo_id(own.workspace.root, own.path), path)?
+    Folder { repo: nf.sources.repo_id(own.workspace.root, own.path), path: nf.sources.worktree_at(own.path, worktree)? }
+}
+
+/// The uncommitted changes of a checkout.
+priv fn git_worktree(folder: Folder, patches: nf.contracts.GitPatches) -> nf.contracts.GitWorktree needs { GitReads } fails { nf.contracts.NfError } {
+    let out = nf.sources.worktree_changes(folder.repo, folder.path, patches)?
+    if patches is .First { nf.sources.mark_worktree(mut out) }
+    out
+}
+
+priv fn git_patch(places: GitPlaces, of: nf.board.PatchOf, names: nf.board.PatchNames) -> nf.contracts.GitPatchPart needs { GitReads } fails { nf.contracts.NfError } {
+    let files = nf.sources.PatchFiles { paths: names.paths.clone(), was: names.was.clone(), at: names.at }
+    match of {
+        .Commits { project, repo, from, to } => {
+            let cwd = repo_of(places, project, repo)?.path
+            let start: Option<str> = .None
+            if from is .Some(name) { start = .Some(nf.sources.resolve_commit(cwd, name)?) }
+            nf.sources.patch_part(cwd, nf.sources.diff_command(start, nf.sources.resolve_commit(cwd, to)?), files)?
+        }
+        .Worktree { project, repo, task, worktree, group } => {
+            let cwd = git_folder(places, project, repo, task, worktree)?.path
+            if group is .Untracked { return nf.sources.untracked_part(cwd, files)? }
+            nf.sources.patch_part(cwd, nf.sources.worktree_command(group is .Staged), files)?
+        }
+    }
 }
 
 priv fn pull_request_of(attempt: nf.contracts.Attempt, remote_url: Option<str>, branch: str) -> Option<nf.contracts.TaskPullRequest> needs { Located } {
@@ -142,9 +171,10 @@ pub fn git_answer(places: GitPlaces, read: nf.board.GitRead) -> nf.board.GitAnsw
             let cwd = nf.sources.worktree_at(repo_of(places, project, repo)?.path, worktree)?
             .Log(nf.sources.commit_log(cwd, nf.sources.LogQuery { branch: branch.clone(), all, cursor: cursor.clone(), limit: limit.clone() })?)
         }
-        .Commit { project, repo, sha } => .Commit(nf.sources.commit_detail(repo_of(places, project, repo)?.path, sha)?),
-        .Compare { project, repo, base, head } => .Compare(nf.sources.compare_refs(repo_of(places, project, repo)?.path, base, head)?),
-        .Worktree { project, repo, task, worktree } => .Worktree(git_worktree(places, project, repo, task, worktree)?),
+        .Commit { project, repo, sha, patches } => .Commit(nf.sources.commit_detail(repo_of(places, project, repo)?.path, sha, patches)?),
+        .Compare { project, repo, base, head, patches } => .Compare(nf.sources.compare_refs(repo_of(places, project, repo)?.path, base, head, patches)?),
+        .Worktree { project, repo, task, worktree, patches } => .Worktree(git_worktree(git_folder(places, project, repo, task, worktree)?, patches)?),
+        .Patch { of, files } => .Patch(git_patch(places, of, files)?),
         .TaskBranch { task } => .TaskBranch(task_branch_of(places, task)?),
     }
 }

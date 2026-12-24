@@ -10,13 +10,35 @@ priv fn blob_id(fmt: git.ObjectFormat, data: [u8]) -> git.Oid fails { git.Error 
     git.Oid.from_bytes(fmt, std.crypto.sha1(whole.view_of()))?
 }
 
-/// `diff --no-index -- /dev/null <file>`: a file git does not follow, as if it was new. One whose
-/// lines git would convert is left to it.
-priv fn untracked_file(repo: git.Repo, fmt: git.ObjectFormat, args: Vec<str>) -> Reply needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+/// Whether git sees text in what a file holds, before it touches its line ends.
+priv fn has_text_ends(data: [u8]) -> bool {
+    let (printable, odd): (u64, u64) = (0, 0)
+    for i in 0..data.len() {
+        let c = data[i]
+        if c == '\r' { if i + 1 == data.len() || data[i + 1] != '\n' { return false } }
+        else if c == 0 { return false }
+        else if c == '\n' { continue }
+        else if c == 127 || (c < 32 && c != 8 && c != '\t' && c != 27 && c != 12) { odd += 1 }
+        else { printable += 1 }
+    }
+    if data.len() > 0 && data[data.len() - 1] == 26 { odd -= 1 }
+    printable >> 7 >= odd
+}
+
+priv fn without_returns(data: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(data.len())
+    for c in data { if c != '\r' { out.push(c) } }
+    out
+}
+
+/// `diff [--numstat] --no-index -- /dev/null <file>`: a file git does not follow, as if it was new.
+priv fn untracked_file(repo: git.Repo, fmt: git.ObjectFormat, autocrlf: Option<bool>, args: Vec<str>) -> Reply needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
     let count = args.len()
     if count < 5 || args[count - 4] != "--no-index" || args[count - 3] != "--" || args[count - 2] != "/dev/null" || repo.prefix != "" { return .Unknown }
+    let counted = false
     for i in 1..count - 4 {
         match args[i] {
+            "--numstat" => { counted = true },
             "--no-color" | "--no-ext-diff" | "--no-textconv" | "--find-renames" | "--src-prefix=a/" | "--dst-prefix=b/" => {},
             _ => return .Unknown,
         }
@@ -27,8 +49,20 @@ priv fn untracked_file(repo: git.Repo, fmt: git.ObjectFormat, args: Vec<str>) ->
     let attributes = Attributes.of(repo)
     let (_, converts) = attributes.found(path)?
     let raw = std.sys.Fs.read_regular_bounded(whole, MOST_UNTRACKED)?
+    if converts { return .Unknown }
+    let kept: Vec<u8> = []
     let data: [u8] = raw.view_of()
-    if converts || std.bytes.find_byte(data, 0, data.len(), '\r') < data.len() { return .Unknown }
+    if std.bytes.find_byte(data, 0, data.len(), '\r') < data.len() {
+        let strips = match attributes.line_ends(path)? {
+            .Unsaid => autocrlf ?? return .Autocrlf,
+            .Auto => true,
+            .Other => return .Unknown,
+        }
+        if strips && has_text_ends(data) {
+            kept = without_returns(data)
+            data = kept.view_of()
+        }
+    }
     let file = Change {
         kind: .Added,
         path,
@@ -38,6 +72,13 @@ priv fn untracked_file(repo: git.Repo, fmt: git.ObjectFormat, args: Vec<str>) ->
         likeness: 0,
     }
     let out = std.bytes.Bytes.new()
-    let _ = push_change(file, [], data, is_text(mut attributes, file, [], data)?, mut out)
+    let text = is_text(mut attributes, file, [], data)?
+    if counted {
+        out.push_str(if text { "${count_lines([], data).0}\t0\t/dev/null => " } else { "-\t-\t/dev/null => " })
+        push_path("", file.path, mut out)
+        out.push_byte('\n')
+        return .Text(out)
+    }
+    let _ = push_change(file, [], data, text, mut out)
     .Text(out)
 }

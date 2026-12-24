@@ -1,0 +1,84 @@
+/// The patches of the files somebody asks for by name, in answers of a bounded size.
+namespace nf.sources
+
+/// Windows takes command lines of 32 767 characters.
+priv const NAMES_BYTES: u64 = 24_000
+
+/// Some files of a diff.
+@derive(Eq, Show)
+pub struct PatchFiles {
+    pub paths: Vec<str>,
+    /// The paths before of those renamed. With one, every path is of a renamed file.
+    pub was: Vec<str> = [],
+    /// Where to go on in the patch of the only file asked for.
+    pub at: i64 = 0,
+}
+
+/// The files that fit in one command, and whether some did not.
+priv fn PatchFiles.taken(files: PatchFiles) -> (Vec<str>, bool) {
+    let out: Vec<str> = []
+    let bytes: u64 = 0
+    for path in files.paths {
+        bytes += path.len()
+        if out.len() > 0 && (out.len() >= nf.contracts.GIT_PATCH_PART_FILES.to_u64() || bytes > NAMES_BYTES) { return (out, true) }
+        out.push(path.clone())
+    }
+    (out, false)
+}
+
+priv fn part_options(at: i64) -> GitReadOptions {
+    GitReadOptions { max_bytes: nf.contracts.GIT_PATCH_PART_BYTES.to_u64(), skip: std.num.max<i64>(at, 0).to_u64(), by_lines: true }
+}
+
+/// The patches of some files of the diff that `command` makes.
+pub fn patch_part(cwd: str, command: Vec<str>, files: PatchFiles) -> nf.contracts.GitPatchPart needs { Git } fails { nf.contracts.NfError } {
+    let (paths, left) = files.taken()
+    if paths.len() == 0 { return nf.contracts.GitPatchPart { patch: "", next: .None, more: false } }
+    let args = diff_args(command, if files.was.len() == 0 { ["--patch", "--no-renames"] } else { ["--patch"] })
+    args.push("--")
+    for path in files.was { args.push(":(top,literal)$path") }
+    for path in paths { args.push(":(top,literal)$path") }
+    let printed = Git.read(cwd, args, part_options(files.at))?
+    if !printed.cut { return nf.contracts.GitPatchPart { patch: printed.stdout.clone(), next: .None, more: left } }
+    let whole = if paths.len() == 1 { 0 } else { last_file(printed.stdout) }
+    if whole > 0 { return nf.contracts.GitPatchPart { patch: printed.stdout[..whole].clone(), next: .None, more: true } }
+    nf.contracts.GitPatchPart { patch: printed.stdout.clone(), next: .Some(printed.next.to_i64()), more: paths.len() > 1 }
+}
+
+/// Where the last file of a patch starts.
+priv fn last_file(patch: str) -> u64 {
+    let out: u64 = 0
+    let from: u64 = 0
+    while std.text.find_sub_in(patch, from, patch.len(), DIFF_HEADER_LINE) is .Some(at) {
+        out = at + 1
+        from = at + 1
+    }
+    out
+}
+
+/// The patches of some untracked files. Only what git lists as untracked is read.
+pub fn untracked_part(cwd: str, files: PatchFiles) -> nf.contracts.GitPatchPart needs { Git, std.tasks.Tasks } fails { nf.contracts.NfError } {
+    let listed: Set<str> = Set.new()
+    for path in read_status(cwd)?.untracked { listed.insert(path.clone()) }
+    let (asked, left) = files.taken()
+    let paths: Vec<str> = [path.clone() for path in asked if listed.contains(path)]
+    let out = nf.contracts.GitPatchPart { patch: "", next: .None, more: left }
+    let most = nf.contracts.GIT_PATCH_PART_BYTES.to_u64()
+    let options = part_options(if paths.len() == 1 { files.at } else { 0 })
+    let at: u64 = 0
+    while at < paths.len() {
+        let to = std.num.min(at + UNTRACKED_BATCH, paths.len())
+        for read in std.tasks.par_map(paths.view_of()[at..to], { path => untracked_patch(cwd, path, options) }) {
+            let .Some(output) = read else { continue }
+            if out.patch.len() == 0 {
+                out.patch = output.stdout.clone()
+                if output.cut { out.next = .Some(output.next.to_i64()) }
+            } else if output.cut || out.next is .Some(_) || out.patch.len() + output.stdout.len() > most {
+                out.more = true
+                return out
+            } else { out.patch.push(output.stdout) }
+        }
+        at = to
+    }
+    out
+}

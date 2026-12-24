@@ -150,6 +150,7 @@ pub layer BoardSource.Memory(board: MemoryBoard): BoardSource needs { std.sys.Cl
                 staged: empty_changes(), unstaged: empty_changes(), untracked: empty_changes(), untrackedTruncated: false,
             }),
             .TaskBranch { .. } => .TaskBranch(.None),
+            .Patch { of, files } => .Patch(nf.contracts.GitPatchPart { patch: "$of $files", next: .None, more: false }),
             _ => fail outside,
         }
     }

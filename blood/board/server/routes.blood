@@ -513,7 +513,7 @@ priv fn git_read(target: Target) -> Option<GitRead> fails { Missing } {
         })
     }
     if name == "commit" {
-        return .Some(.Commit { project: needed(target, "project")?, repo: needed(target, "repo")?, sha: needed(target, "sha")? })
+        return .Some(.Commit { project: needed(target, "project")?, repo: needed(target, "repo")?, sha: needed(target, "sha")?, patches: patches_of(target) })
     }
     if name == "compare" {
         return .Some(.Compare {
@@ -521,6 +521,7 @@ priv fn git_read(target: Target) -> Option<GitRead> fails { Missing } {
             repo: needed(target, "repo")?,
             base: needed(target, "base")?,
             head: needed(target, "head")?,
+            patches: patches_of(target),
         })
     }
     if name == "worktree" {
@@ -529,9 +530,42 @@ priv fn git_read(target: Target) -> Option<GitRead> fails { Missing } {
             repo: target.param("repo"),
             task: target.param("task"),
             worktree: target.param("worktree"),
+            patches: patches_of(target),
         })
     }
+    if name == "patch" { return .Some(.Patch { of: patch_of(target)?, files: patch_names(target)? }) }
     .None
+}
+
+priv fn patches_of(target: Target) -> nf.contracts.GitPatches { if target.param("patches") == .Some("first") { .First } else { .Capped } }
+
+priv fn patch_of(target: Target) -> PatchOf fails { Missing } {
+    if target.param("to") is .Some(to) {
+        return .Commits { project: needed(target, "project")?, repo: needed(target, "repo")?, from: target.param("from"), to: to.clone() }
+    }
+    let group: PatchGroup = match target.param("group") ?? "" {
+        "staged" => .Staged,
+        "unstaged" => .Unstaged,
+        "untracked" => .Untracked,
+        _ => fail Missing { name: "to, or group as staged, unstaged or untracked" },
+    }
+    .Worktree { project: target.param("project"), repo: target.param("repo"), task: target.param("task"), worktree: target.param("worktree"), group }
+}
+
+priv fn patch_names(target: Target) -> PatchNames fails { Missing } {
+    let paths = target.all("path")
+    if paths.is_empty() { fail Missing { name: "path" } }
+    PatchNames { paths, was: target.all("was"), at: offset_of(target.param("at") ?? "") }
+}
+
+/// The digits a text starts with, as far as an offset goes.
+priv fn offset_of(text: str) -> i64 {
+    let out: i64 = 0
+    for i in 0..std.num.min(text.len(), 15) {
+        if !std.text.is_ascii_digit(text.byte(i)) { return out }
+        out = out * 10 + (text.byte(i) - '0').to_i64()
+    }
+    out
 }
 
 priv fn git_json(answer: GitAnswer) -> str {
@@ -543,8 +577,19 @@ priv fn git_json(answer: GitAnswer) -> str {
         .Commit(detail) => nf.contracts.encode(detail),
         .Compare(found) => nf.contracts.encode(found),
         .Worktree(found) => nf.contracts.encode(found),
+        .Patch(found) => nf.contracts.encode(found),
         .TaskBranch(found) => nf.contracts.encode(found),
     }
+}
+
+/// Whether the answer is the same for ever: patches between commits named whole.
+priv fn GitRead.is_fixed(read: GitRead) -> bool {
+    if read is .Patch { of: .Commits { from, to, .. }, .. } { is_whole_id(to) && (from is .None || is_whole_id(from ?? "")) } else { false }
+}
+
+priv fn is_whole_id(text: str) -> bool {
+    for c in std.bytes.of_str(text) { if !std.text.is_ascii_digit(c) && !(c >= 'a' && c <= 'f') { return false } }
+    text.len() == 40 || text.len() == 64
 }
 
 priv fn git_status(code: str) -> u16 {
@@ -557,7 +602,8 @@ priv fn git_reply(ask: Ask, target: Target) -> Option<Reply> needs { BoardSource
         .Err(missing) => .Some(reply_coded(ask, 400, "pass ${missing.name}", "invalid_value")),
         .Ok(.None) => .None,
         .Ok(.Some(asked)) => .Some(try {
-            reply_encoded(ask, 200, git_json(BoardSource.git(asked)?), [header("Cache-Control", "no-store")])
+            let kept = if asked.is_fixed() { "private, max-age=3600" } else { "no-store" }
+            reply_encoded(ask, 200, git_json(BoardSource.git(asked)?), [header("Cache-Control", kept)])
         } catch {
             SourceError.Refused { error } => reply_coded(ask, git_status(error.code), error.message, error.code),
             SourceError.Broken { message } => reply_error(ask, 500, message),

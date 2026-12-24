@@ -29,6 +29,8 @@ pub struct GitOutput {
     pub stdout: str,
     /// Git printed more than `max_bytes`; `stdout` holds the first `max_bytes`.
     pub cut: bool,
+    /// Where the next read of the same output starts, after a cut one with `by_lines`.
+    pub next: u64 = 0,
 }
 
 @derive(Copy, Eq, Show)
@@ -36,6 +38,34 @@ pub struct GitReadOptions {
     pub max_bytes: u64 = DEFAULT_MAX_BYTES,
     /// Whether exit 1 is an answer rather than a failure (`merge-base` prints nothing and exits 1).
     pub one_is_ok: bool = false,
+    /// The bytes of the output to pass over.
+    pub skip: u64 = 0,
+    /// Whether what is cut ends with a whole line, when some line ends in it.
+    pub by_lines: bool = false,
+}
+
+/// How far a read goes: one byte more says that there was more.
+fn GitReadOptions.last_byte(options: GitReadOptions) -> u64 { options.skip + options.max_bytes }
+
+/// What a read answers of what git printed, or of its start when it was stopped.
+fn GitReadOptions.output(options: GitReadOptions, printed: [u8], stopped: bool) -> GitOutput {
+    let from = std.num.min(options.skip, printed.len())
+    let cut = stopped || printed.len() > options.last_byte()
+    let to = std.num.min(options.last_byte(), printed.len())
+    if cut && options.by_lines {
+        let at = to
+        while at > from && printed[at - 1] != '\n' { at -= 1 }
+        if at == from { at = whole_chars(printed, from, to) }
+        to = at
+    }
+    GitOutput { stdout: std.text.from_utf8_lossy(printed[from..to]), cut, next: if cut && options.by_lines { to } else { 0 } }
+}
+
+/// The last place up to `to` that does not cut a character.
+priv fn whole_chars(text: [u8], from: u64, to: u64) -> u64 {
+    let at = to
+    while at > from && at < text.len() && to - at < 4 && text[at] >= 0x80 && text[at] < 0xC0 { at -= 1 }
+    if at > from { at } else { to }
 }
 
 /// The installed git. Every git command of nf goes through here.
@@ -89,12 +119,12 @@ priv fn run_read(env: Vec<str>, cwd: str, args: Vec<str>, options: GitReadOption
     command.cwd = cwd.clone()
     command.env = .Some(env.clone())
     command.timeout_ns = TIMEOUT_NS
-    let done = try { std.sys.run_bytes(command, options.max_bytes)? } catch { e => fail git_failed(cwd, args, start_error(e)) }
+    let done = try { std.sys.run_bytes(command, options.last_byte())? } catch { e => fail git_failed(cwd, args, start_error(e)) }
     if done.timed_out { fail git_failed(cwd, args, "exit null") }
     let code: Option<i64> = match done.status { .Code { code } => .Some(code.to_i64()), _ => .None }
     let answered = code == .Some(0i64) || (options.one_is_ok && code == .Some(1i64))
     if done.truncated || answered {
-        return GitOutput { stdout: std.text.from_utf8_lossy(done.stdout.view_of()), cut: done.truncated }
+        return options.output(done.stdout.view_of(), done.truncated)
     }
     let stderr = nf.domain.js_trim(std.text.from_utf8_lossy(done.stderr.view_of()))
     let detail = text_at(std.text.split(stderr, "\n"), 0)

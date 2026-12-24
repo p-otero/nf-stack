@@ -21,6 +21,9 @@ pub fn Target.param(target: Target, name: str) -> Option<str> {
     .None
 }
 
+/// Every value of a query parameter that repeats.
+pub fn Target.all(target: Target, name: str) -> Vec<str> { [item.value.clone() for item in target.params if item.name == name] }
+
 priv fn form_params(query: str) -> Vec<Header> {
     let out: Vec<Header> = []
     for piece in query.split("&") {

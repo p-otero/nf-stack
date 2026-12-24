@@ -86,6 +86,27 @@ pub struct GitFileChange {
     pub from: Option<str>,
     pub additions: Option<i64>,
     pub deletions: Option<i64>,
+    /// Another text once the change of this file is another one. Only answers with `patches=first` have it.
+    @std.Json(omit_empty: true) pub mark: Option<str> = .None,
+}
+
+/// How many of its patches an answer carries.
+@derive(Eq, Copy, Show)
+pub enum GitPatches {
+    /// Those within the limits, and the rest are cut.
+    Capped,
+    /// The first ones, and each file has a mark: the rest are asked for by name.
+    First,
+}
+
+/// The patches of the files asked for, or as many as one answer carries.
+@derive(std.Json, Eq, Show)
+pub struct GitPatchPart {
+    pub patch: str,
+    /// Where the rest of a file that did not fit starts; none when its patch is whole.
+    pub next: Option<i64>,
+    /// Some file asked for did not fit, and has to be asked for again.
+    pub more: bool,
 }
 
 @derive(std.Json, Eq, Show)
@@ -178,3 +199,8 @@ pub struct TaskBranch {
 /// Most patch bytes and files one response carries before it is cut with `truncated: true`.
 pub const GIT_PATCH_LIMIT_BYTES: i64 = 2_097_152
 pub const GIT_PATCH_LIMIT_FILES: i64 = 300
+/// Most patch bytes of an answer with `patches=first`, and of the patches asked for by name.
+pub const GIT_PATCH_FIRST_BYTES: i64 = 262_144
+pub const GIT_PATCH_PART_BYTES: i64 = 1_048_576
+/// Most files one request names.
+pub const GIT_PATCH_PART_FILES: i64 = 64

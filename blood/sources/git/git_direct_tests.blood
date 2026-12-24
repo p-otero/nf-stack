@@ -38,6 +38,14 @@ priv fn everything(repo: str) -> str needs { Git, std.tasks.Tasks } fails { nf.c
     out.push("${std.json.encode(compare_refs(repo, "v1", "main")?)}\n")
     out.push("${std.json.encode(compare_refs(repo, "side", "main~1")?)}\n")
     out.push("${std.json.encode(worktree_changes(repo, repo)?)}\n")
+    out.push("${std.json.encode(commit_detail(repo, "main", .First)?)}\n")
+    out.push("${std.json.encode(compare_refs(repo, "v1", "main", .First)?)}\n")
+    out.push("${std.json.encode(worktree_changes(repo, repo, .First)?)}\n")
+    let renamed = PatchFiles { paths: ["src/new name.ts"], was: ["src/old.ts"] }
+    let commits = diff_command(.Some(resolve_commit(repo, "v1")?), resolve_commit(repo, "main")?)
+    for files in [renamed, PatchFiles { paths: ["src/drop.ts", "año.md", "blob.bin"] }, PatchFiles { paths: ["nowhere.txt"] }] {
+        out.push("${std.json.encode(patch_part(repo, commits, files)?)}\n")
+    }
     out
 }
 
@@ -51,6 +59,43 @@ test "a repository reads the same with git and without it" {
         let (left, right) = ([line.clone() for line in expected.split("\n")], [line.clone() for line in found.split("\n")])
         for at in 0..left.len() { assert right[at] == left[at] }
         assert right.len() == left.len()
+    }
+}
+
+/// Untracked files with every mix of line ends.
+priv fn loose_ends(root: str, name: str, autocrlf: str, attributes: str) -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let repo = init("$root/$name")?
+    let _ = commit(repo, "a.txt", "a\n")?
+    let _ = git(repo, ["config", "core.autocrlf", autocrlf.clone()])?
+    if attributes != "" { put(repo, ".gitattributes", attributes)? }
+    put(repo, "dos.txt", "one\r\ntwo\r\n")?
+    put(repo, "deep/down/open.txt", "one\r\ntwo")?
+    put(repo, "mixed.txt", "one\r\ntwo\nthree\r\n")?
+    put(repo, "lone.txt", "one\r\ntwo\rthree\r\n")?
+    put(repo, "last.txt", "one\r\ntwo\r")?
+    put(repo, "zero.bin", "one\r\n\u{0}two\r\n")?
+    put(repo, "odd.txt", "one\r\n\u{1}two\r\n")?
+    put(repo, "end.txt", "one\r\ntwo\r\n\u{1a}")?
+    put(repo, "wide.md", "a\u{f1}o\r\nni\u{f1}o\r\n")?
+    repo
+}
+
+test "the line ends of an untracked file are those git gives, whatever the configuration says" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("nf-ends")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let repos: Vec<str> = []
+        for (name, autocrlf, attributes) in [("t", "true", ""), ("f", "false", ""), ("i", "input", ""), ("auto", "false", "* text=auto\n"), ("eol", "true", "*.txt eol=crlf\n*.md -text\n")] {
+            repos.push(loose_ends(dir.path(), name, autocrlf, attributes)?)
+        }
+        for repo in repos {
+            for patches in [nf.contracts.GitPatches.Capped, nf.contracts.GitPatches.First] {
+                let expected = provide { Git.Installed(read_only_env()) } { worktree_changes(repo, repo, patches)?.untracked }
+                let found = provide { Git.Direct(read_only_env()) } { worktree_changes(repo, repo, patches)?.untracked }
+                assert found.patch == expected.patch
+                assert found == expected
+            }
+        }
     }
 }
 

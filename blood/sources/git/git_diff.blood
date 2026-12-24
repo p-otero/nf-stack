@@ -93,8 +93,32 @@ pub fn cap_patch(patch: str, cut: bool) -> CappedPatch {
     CappedPatch { patch: patch[..last].clone(), truncated: true }
 }
 
-priv fn patch_options() -> GitReadOptions {
-    GitReadOptions { max_bytes: nf.contracts.GIT_PATCH_LIMIT_BYTES.to_u64() + 1 }
+/// `--raw -z --abbrev=12`: as [[parse_name_status]], with what tells one change of a file from another.
+priv fn parse_raw(text: str) -> Vec<(NamedStatus, str)> {
+    let out: Vec<(NamedStatus, str)> = []
+    let fields = nul_fields(text)
+    let at: u64 = 0
+    while at < fields.len() {
+        let words = std.text.split(fields[at], " ")
+        let code = text_at(words, 4)
+        let two = status_of(code) is .Renamed | .Copied
+        let from: Option<str> = if two { .Some(text_at(fields, at + 1)) } else { .None }
+        let path = text_at(fields, if two { at + 2 } else { at + 1 })
+        let modes = if text_at(words, 0) == ":${text_at(words, 1)}" { "" } else { text_at(words, 1) }
+        at += if two { 3 } else { 2 }
+        if path.len() > 0 { out.push((NamedStatus { path, status: status_of(code), from }, "${text_at(words, 2)}${text_at(words, 3)}$modes")) }
+    }
+    out
+}
+
+/// The files of a patch before the one where it was cut.
+priv fn whole_files(printed: GitOutput) -> CappedPatch {
+    if !printed.cut { return CappedPatch { patch: printed.stdout.clone(), truncated: false } }
+    CappedPatch { patch: printed.stdout[..last_file(printed.stdout)].clone(), truncated: true }
+}
+
+priv fn patch_options(patches: nf.contracts.GitPatches = .Capped) -> GitReadOptions {
+    GitReadOptions { max_bytes: if patches is .First { nf.contracts.GIT_PATCH_FIRST_BYTES.to_u64() } else { nf.contracts.GIT_PATCH_LIMIT_BYTES.to_u64() + 1 } }
 }
 
 priv fn diff_args(command: Vec<str>, output: Vec<str>) -> Vec<str> {
@@ -104,6 +128,7 @@ priv fn diff_args(command: Vec<str>, output: Vec<str>) -> Vec<str> {
     args
 }
 
+@derive(Eq)
 priv struct GitRead {
     priv args: Vec<str>,
     priv options: GitReadOptions,
@@ -121,20 +146,30 @@ priv fn answer(read: Result<GitOutput, nf.contracts.NfError>) -> GitOutput fails
     }
 }
 
-/// The files, line counts and capped patch of one diff. `command` is the git command and its
-/// revisions (`diff-tree -r A B`, `diff --cached`), to which the output flags are added.
-pub fn change_set(cwd: str, command: Vec<str>) -> nf.contracts.GitChangeSet needs { Git, std.tasks.Tasks } fails { nf.contracts.NfError } {
-    let reads = read_all(cwd, [
-        GitRead { args: diff_args(command, ["--name-status", "-z"]), options: GitReadOptions {} },
+/// The reads that `change_set_of` puts together. `command` is the git command and its revisions
+/// (`diff-tree -r A B`, `diff --cached`), to which the output flags are added.
+priv fn change_reads(command: Vec<str>, patches: nf.contracts.GitPatches) -> Vec<GitRead> {
+    let names: Vec<str> = if patches is .First { ["--raw", "--abbrev=12", "-z"] } else { ["--name-status", "-z"] }
+    [
+        GitRead { args: diff_args(command, names), options: GitReadOptions {} },
         GitRead { args: diff_args(command, ["--numstat", "-z"]), options: GitReadOptions {} },
-        GitRead { args: diff_args(command, ["--patch"]), options: patch_options() },
-    ])
+        GitRead { args: diff_args(command, ["--patch"]), options: patch_options(patches) },
+    ]
+}
+
+/// The files, line counts and first patches of one diff.
+pub fn change_set(cwd: str, command: Vec<str>, patches: nf.contracts.GitPatches = .Capped) -> nf.contracts.GitChangeSet needs { Git, std.tasks.Tasks } fails { nf.contracts.NfError } {
+    change_set_of(read_all(cwd, change_reads(command, patches)).view_of(), patches)?
+}
+
+priv fn change_set_of(reads: [Result<GitOutput, nf.contracts.NfError>], patches: nf.contracts.GitPatches) -> nf.contracts.GitChangeSet fails { nf.contracts.NfError } {
     let names = answer(reads[0])?
     let stats = parse_num_stat(answer(reads[1])?.stdout)
     let printed = answer(reads[2])?
-    let patch = cap_patch(printed.stdout, printed.cut)
+    let patch = if patches is .First { whole_files(printed) } else { cap_patch(printed.stdout, printed.cut) }
+    let listed: Vec<(NamedStatus, str)> = if patches is .First { parse_raw(names.stdout) } else { [(file.clone(), "") for file in parse_name_status(names.stdout)] }
     let files: Vec<nf.contracts.GitFileChange> = []
-    for file in parse_name_status(names.stdout) {
+    for (file, mark) in listed {
         let stat = stats.lookup(file.path) ?? NumStat { additions: .None, deletions: .None }
         files.push(nf.contracts.GitFileChange {
             path: file.path.clone(),
@@ -142,6 +177,7 @@ pub fn change_set(cwd: str, command: Vec<str>) -> nf.contracts.GitChangeSet need
             from: file.from.clone(),
             additions: stat.additions,
             deletions: stat.deletions,
+            mark: if mark == "" { .None } else { .Some(mark.clone()) },
         })
     }
     nf.contracts.GitChangeSet { files, patch: patch.patch.clone(), truncated: patch.truncated }

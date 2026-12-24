@@ -117,15 +117,35 @@ pub enum SyncOutcome {
     Skipped { at: str, reason: str },
 }
 
+/// The diff that some patches belong to.
+@derive(Eq, Show)
+pub enum PatchOf {
+    /// Between two commits, or of the first commit whole without `from`.
+    Commits { project: str, repo: str, from: Option<str>, to: str },
+    Worktree { project: Option<str>, repo: Option<str>, task: Option<str>, worktree: Option<str>, group: PatchGroup },
+}
+
+@derive(Eq, Copy, Show)
+pub enum PatchGroup { Staged, Unstaged, Untracked }
+
+/// The files whose patches are asked for, the paths before of those renamed, and where to go on in the only one.
+@derive(Eq, Show)
+pub struct PatchNames {
+    pub paths: Vec<str>,
+    pub was: Vec<str>,
+    pub at: i64,
+}
+
 @derive(Eq, Show)
 pub enum GitRead {
     Repos { project: str },
     Worktrees { project: str, repo: str },
     Branches { project: str, repo: str, worktree: Option<str> },
     Log { project: str, repo: str, worktree: Option<str>, branch: Option<str>, all: bool, cursor: Option<str>, limit: Option<str> },
-    Commit { project: str, repo: str, sha: str },
-    Compare { project: str, repo: str, base: str, head: str },
-    Worktree { project: Option<str>, repo: Option<str>, task: Option<str>, worktree: Option<str> },
+    Commit { project: str, repo: str, sha: str, patches: nf.contracts.GitPatches },
+    Compare { project: str, repo: str, base: str, head: str, patches: nf.contracts.GitPatches },
+    Worktree { project: Option<str>, repo: Option<str>, task: Option<str>, worktree: Option<str>, patches: nf.contracts.GitPatches },
+    Patch { of: PatchOf, files: PatchNames },
     TaskBranch { task: str },
 }
 
@@ -137,6 +157,7 @@ pub enum GitAnswer {
     Commit(nf.contracts.GitCommitDetail),
     Compare(nf.contracts.GitCompare),
     Worktree(nf.contracts.GitWorktree),
+    Patch(nf.contracts.GitPatchPart),
     TaskBranch(Option<nf.contracts.TaskBranch>),
 }
 

@@ -1,41 +1,62 @@
 namespace nf.sources
 
-priv fn no_repositories() -> std.sync.Mutex<nf.git.Repositories> { std.sync.Mutex.new(nf.git.Repositories.new()) }
+/// Repositories on different shelves answer at the same time.
+priv const SHELVES: u64 = 4
 
-priv fn forget_repositories(move known: std.sync.Mutex<nf.git.Repositories>) { let _ = std.sync.Mutex.into_inner(move known) }
+priv struct Shelves { list: Vec<std.sync.Mutex<nf.git.Repositories>> }
 
-priv fn text_of(bytes: std.bytes.Bytes, max_bytes: u64) -> GitOutput {
-    let cut = bytes.len() > max_bytes
-    let shown = if cut { bytes.view_of()[..max_bytes] } else { bytes.view_of() }
-    GitOutput { stdout: std.text.from_utf8_lossy(shown), cut }
+priv fn Shelves.new() -> Shelves { Shelves { list: [std.sync.Mutex.new(nf.git.Repositories.new()) for _ in 0..SHELVES] } }
+
+priv fn Shelves.release(move shelves: Shelves) {
+    let Shelves { list } = move shelves
+    for own in move list { let _ = std.sync.Mutex.into_inner(move own) }
+}
+
+priv fn shelf_of(folder: str) -> u64 {
+    let out: u64 = 0
+    for c in std.bytes.of_str(folder) { out = (out * 31 + c.to_u64()) % 1_000_003 }
+    out % SHELVES
+}
+
+/// What this process knows by itself of what git would print.
+priv fn Shelves.answer(shelves: Shelves, env: Vec<str>, cwd: str, args: Vec<str>, most: u64) -> nf.git.Reply needs { std.sys.Fs, std.sys.Process } {
+    let repo = nf.git.asked_at(cwd, args) ?? return .Unknown
+    let at = shelf_of(repo.common_dir)
+    let first = shelves.list[at].with({ mut known => nf.git.answer(mut known, repo, args, most) })
+    if !(first is .Autocrlf) { return move first }
+    let value = read_text(env, cwd, ["config", "--get", "core.autocrlf"]) ?? ""
+    shelves.list[at].with { mut known =>
+        known.learn_autocrlf(repo, value)
+        nf.git.answer(mut known, repo, args, most)
+    }
 }
 
 /// Reads repositories itself and leaves the rest to the installed git. `env` is `read_only_env()`.
 pub layer Git.Direct(env: Vec<str>): Git needs { std.sys.Fs, std.sys.Process } {
     let version_known: std.sync.Mutex<Option<str>> = no_version()
     defer forget_version(move version_known)
-    let repositories: std.sync.Mutex<nf.git.Repositories> = no_repositories()
-    defer forget_repositories(move repositories)
+    let shelves: Shelves = Shelves.new()
+    defer Shelves.release(move shelves)
 
     fn read(cwd: str, args: Vec<str>, options: GitReadOptions) -> GitOutput fails { nf.contracts.NfError } {
-        match repositories.with({ mut known => nf.git.answer(mut known, cwd, args) }) {
-            .Text(text) => text_of(text, options.max_bytes),
+        match shelves.answer(env, cwd, args, options.last_byte()) {
+            .Text(text) => options.output(text.view_of(), false),
             .Nothing => if options.one_is_ok { GitOutput { stdout: "", cut: false } } else { run_read(env, cwd, args, options)? },
-            .Unknown => run_read(env, cwd, args, options)?,
+            _ => run_read(env, cwd, args, options)?,
         }
     }
     fn text_or_none(cwd: str, args: Vec<str>) -> Option<str> {
-        match repositories.with({ mut known => nf.git.answer(mut known, cwd, args) }) {
-            .Text(text) => .Some(without_final_newline(text_of(text, DEFAULT_MAX_BYTES).stdout)),
+        match shelves.answer(env, cwd, args, DEFAULT_MAX_BYTES) {
+            .Text(text) => .Some(without_final_newline(GitReadOptions {}.output(text.view_of(), false).stdout)),
             .Nothing => .None,
-            .Unknown => read_text(env, cwd, args),
+            _ => read_text(env, cwd, args),
         }
     }
     fn plain(cwd: str, args: Vec<str>) -> Option<str> {
-        match repositories.with({ mut known => nf.git.answer(mut known, cwd, args) }) {
-            .Text(text) => .Some(nf.domain.js_trim(text_of(text, DEFAULT_MAX_BYTES).stdout)),
+        match shelves.answer(env, cwd, args, DEFAULT_MAX_BYTES) {
+            .Text(text) => .Some(nf.domain.js_trim(GitReadOptions {}.output(text.view_of(), false).stdout)),
             .Nothing => .None,
-            .Unknown => run_plain(cwd, args),
+            _ => run_plain(cwd, args),
         }
     }
     fn version(cwd: str) -> Option<str> {

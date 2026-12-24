@@ -74,10 +74,38 @@ priv fn counts_of(patch: str) -> NumStat {
 
 /// `git diff --no-index` of an untracked file against nothing: an added file, its contents and
 /// git's own binary and no-newline markers. A file that vanished after git listed it reads as none.
-priv fn untracked_patch(cwd: str, path: str) -> Option<GitOutput> needs { Git } {
-    let options = patch_options()
-    options.one_is_ok = true
-    try Git.read(cwd, diff_args(["diff"], ["--no-index", "--", "/dev/null", path.clone()]), options)
+priv fn untracked_patch(cwd: str, path: str, options: GitReadOptions) -> Option<GitOutput> needs { Git } {
+    try Git.read(cwd, diff_args(["diff"], ["--no-index", "--", "/dev/null", path.clone()]), GitReadOptions { one_is_ok: true, ..options })
+}
+
+/// The lines of an untracked file, without its patch.
+priv fn untracked_counts(cwd: str, path: str) -> NumStat needs { Git } {
+    let read: Option<GitOutput> = try Git.read(cwd, diff_args(["diff"], ["--numstat", "--no-index", "--", "/dev/null", path.clone()]), GitReadOptions { one_is_ok: true })
+    let .Some(output) = read else { return NumStat { additions: .None, deletions: .None } }
+    let parts = std.text.split(output.stdout, "\t")
+    NumStat { additions: leading_int(text_at(parts, 0)), deletions: leading_int(text_at(parts, 1)) }
+}
+
+/// Every untracked file with its lines, and the patches of the first ones.
+priv fn untracked_first(cwd: str, paths: [str]) -> nf.contracts.GitChangeSet needs { Git, std.tasks.Tasks } {
+    let out = nf.contracts.GitChangeSet { files: [], patch: "", truncated: false }
+    let most = nf.contracts.GIT_PATCH_FIRST_BYTES.to_u64()
+    let at: u64 = 0
+    while at < paths.len() && !out.truncated {
+        let to = std.num.min(at + UNTRACKED_BATCH, paths.len())
+        let read = std.tasks.par_map(paths[at..to], { path => untracked_patch(cwd, path, patch_options(.First)) })
+        for i in 0..read.len() {
+            if read[i] is .Some(output) {
+                if output.cut || out.patch.len() + output.stdout.len() > most { out.truncated = true }
+                if !out.truncated { out.patch.push(output.stdout) }
+                out.files.push(added_file(paths[at + i], if output.cut { untracked_counts(cwd, paths[at + i]) } else { counts_of(output.stdout) }))
+            } else { out.files.push(added_file(paths[at + i], NumStat { additions: .None, deletions: .None })) }
+        }
+        at = to
+    }
+    let counts = std.tasks.par_map(paths[at..], { path => untracked_counts(cwd, path) })
+    for i in 0..counts.len() { out.files.push(added_file(paths[at + i], counts[i])) }
+    out
 }
 
 /// Untracked files as one change set of added files, bounded like every other patch.
@@ -97,7 +125,7 @@ priv fn untracked_changes(cwd: str, paths: [str]) -> nf.contracts.GitChangeSet n
             at = to
             continue
         }
-        let read = std.tasks.par_map(paths[at..to], { path => untracked_patch(cwd, path) })
+        let read = std.tasks.par_map(paths[at..to], { path => untracked_patch(cwd, path, patch_options()) })
         for i in 0..read.len() {
             let stat = NumStat { additions: .None, deletions: .None }
             if read[i] is .Some(output) {
@@ -119,12 +147,20 @@ priv fn untracked_changes(cwd: str, paths: [str]) -> nf.contracts.GitChangeSet n
 
 priv fn no_changes() -> nf.contracts.GitChangeSet { nf.contracts.GitChangeSet { files: [], patch: "", truncated: false } }
 
+/// The command that makes the diff of what is staged, or of what is not.
+pub fn worktree_command(staged: bool) -> Vec<str> { if staged { ["diff", "--cached"] } else { ["diff"] } }
+
 /// The checkout's staged, unstaged and untracked changes; nothing is staged or written.
-pub fn worktree_changes(repo: str, path: str) -> nf.contracts.GitWorktree needs { Git, std.tasks.Tasks } fails { nf.contracts.NfError } {
+pub fn worktree_changes(repo: str, path: str, patches: nf.contracts.GitPatches = .Capped) -> nf.contracts.GitWorktree needs { Git, std.tasks.Tasks } fails { nf.contracts.NfError } {
     let status = read_status(path)?
-    let staged = if status.staged { change_set(path, ["diff", "--cached"])? } else { no_changes() }
-    let unstaged = if status.unstaged { change_set(path, ["diff"])? } else { no_changes() }
-    let shown = std.num.min(status.untracked.len(), UNTRACKED_LIMIT)
+    let reads: Vec<GitRead> = []
+    if status.staged { for read in change_reads(worktree_command(true), patches) { reads.push(read.clone()) } }
+    let split = reads.len()
+    if status.unstaged { for read in change_reads(worktree_command(false), patches) { reads.push(read.clone()) } }
+    let done = read_all(path, reads)
+    let staged = if status.staged { change_set_of(done.view_of()[..split], patches)? } else { no_changes() }
+    let unstaged = if status.unstaged { change_set_of(done.view_of()[split..], patches)? } else { no_changes() }
+    let shown = status.untracked.view_of()[0..std.num.min(status.untracked.len(), UNTRACKED_LIMIT)]
     nf.contracts.GitWorktree {
         repo: repo.clone(),
         path: forward_slashes(path),
@@ -132,7 +168,21 @@ pub fn worktree_changes(repo: str, path: str) -> nf.contracts.GitWorktree needs 
         head: status.head.clone(),
         staged,
         unstaged,
-        untracked: untracked_changes(path, status.untracked.view_of()[0..shown]),
+        untracked: if patches is .First { untracked_first(path, shown) } else { untracked_changes(path, shown) },
         untrackedTruncated: status.untracked.len() > UNTRACKED_LIMIT,
     }
+}
+
+/// Marks with their size and time the files as they are in the folder, which git has no name for.
+pub fn mark_worktree(mut changes: nf.contracts.GitWorktree) needs { std.sys.Fs } {
+    let folder = changes.path.clone()
+    for file in mut changes.unstaged.files { file.mark = .Some("${file.mark ?? ""}${file_stamp("$folder/${file.path}")}") }
+    for file in mut changes.untracked.files { file.mark = .Some(file_stamp("$folder/${file.path}")) }
+}
+
+priv fn file_stamp(path: str) -> str needs { std.sys.Fs } {
+    try {
+        let found = std.sys.Fs.stat(path)?
+        "${found.len}-${found.modified.ns}"
+    } catch { std.sys.IoError { .. } => "gone" }
 }

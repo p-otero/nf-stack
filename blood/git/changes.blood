@@ -25,10 +25,15 @@ struct Changes {
     from: Option<git.Oid>,
     to: git.Oid,
     files: Vec<Change>,
-    /// Lines added and removed in each file, none for a binary one.
+    /// Lines added and removed in the first files, none for a binary one.
     counts: Vec<Option<(u64, u64)>>,
+    /// The patches of the first `patched` files, until they are taken.
     patch: Option<std.bytes.Bytes>,
+    patched: u64,
 }
+
+/// The most bytes of patches kept for a question that may not come.
+priv const KEPT_PATCH: u64 = 262_144
 
 priv const LINK: u32 = 0xE000
 priv const KIND: u32 = 0xF000
@@ -74,14 +79,11 @@ priv fn commit_totals(mut opened: Opened, mut attributes: Attributes, id: git.Oi
     if opened.totals.lookup(id) is .Some(known) { return known }
     let from: Option<git.Oid> = if links.parents.len() > 0 { .Some(opened.store.tree_of(links.parents[0])?) } else { .None }
     let to = opened.store.tree_of(id)?
-    let files = changed_files(mut opened.store, from, to)?
-    let out = Totals { files: files.len(), added: 0, removed: 0 }
-    for file in files {
-        if file.old.id == file.new.id { continue }
-        let old = content_of(mut opened.store, file.old)?
-        let new = content_of(mut opened.store, file.new)?
-        if !is_text(mut attributes, file, old, new)? { continue }
-        let (added, removed) = count_lines(old, new)
+    opened.hold(from, to)?
+    opened.changes[0].count_rest(mut opened.store, mut attributes)?
+    let out = Totals { files: opened.changes[0].files.len(), added: 0, removed: 0 }
+    for count in opened.changes[0].counts {
+        let .Some((added, removed)) = count else { continue }
         out.added += added
         out.removed += removed
     }
@@ -89,42 +91,129 @@ priv fn commit_totals(mut opened: Opened, mut attributes: Attributes, id: git.Oi
     out
 }
 
+/// Has the difference between two trees as the one at hand: who counts a commit asks for its files next.
+priv fn Opened.hold(mut opened: Opened, from: Option<git.Oid>, to: git.Oid) needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    if opened.changes.any({ known => known.from == from && known.to == to }) { return }
+    let files = changed_files(mut opened.store, from, to)?
+    opened.changes = [Changes { from, to, files, counts: [], patch: .Some(std.bytes.Bytes.new()), patched: 0 }]
+}
+
 /// `diff-tree` between two commits, or of the first commit whole.
-priv fn diff_tree(repo: git.Repo, mut opened: Opened, args: Vec<str>) -> Reply needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+priv fn diff_tree(repo: git.Repo, mut opened: Opened, args: Vec<str>, most: u64) -> Reply needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
     let ids: Vec<git.Oid> = []
-    let (whole, output) = (false, "")
-    for i in 1..args.len() {
+    let (whole, output, renames) = (false, "", true)
+    let paths: Vec<str> = []
+    let end = args.find_index({ arg => arg == "--" }) ?? args.len()
+    for i in end + 1..args.len() {
+        if !args[i].starts_with(EXACT_PATH) { return .Unknown }
+        paths.push(args[i][EXACT_PATH.len()..].clone())
+    }
+    for i in 1..end {
         match args[i] {
             "-r" | "--no-commit-id" | "--no-color" | "--no-ext-diff" | "--no-textconv" | "--find-renames" | "--src-prefix=a/" | "--dst-prefix=b/" | "-z" => {},
             "--root" => { whole = true },
-            "--name-status" | "--numstat" | "--patch" => { output = args[i].clone() },
+            "--no-renames" => { renames = false },
+            "--abbrev=12" => {},
+            "--name-status" | "--raw" | "--numstat" | "--patch" => { output = args[i].clone() },
             _ => ids.push(git.Oid.parse(args[i])?),
         }
     }
     if ids.len() != (if whole { 1 } else { 2 }) || output == "" { return .Unknown }
     let from: Option<git.Oid> = if whole { .None } else { .Some(opened.store.tree_of(ids[0])?) }
     let to = opened.store.tree_of(ids[ids.len() - 1])?
-    let held = opened.changes.any({ known => known.from == from && known.to == to && (output != "--patch" || known.patch is .Some(_)) })
-    if !held { opened.changes = [read_changes(repo, mut opened.store, from, to)?] }
-    if output == "--patch" {
-        let patch = std.mem.replace(mut opened.changes[0].patch, Option.None)
-        return match move patch { .Some(text) => .Text(move text), .None => .Unknown }
+    opened.hold(from, to)?
+    if paths.len() > 0 {
+        if output != "--patch" { return .Unknown }
+        return patches_of(repo, mut opened.store, opened.changes[0].files, paths, renames, most)?
     }
+    if !renames { return .Unknown }
+    if output == "--patch" { return .Text(opened.changes[0].take_patch(repo, mut opened.store, most)?) }
+    if output == "--numstat" { opened.changes[0].count(repo, mut opened.store)? }
     let out = std.bytes.Bytes.new()
     for i in 0..opened.changes[0].files.len() {
-        if output == "--name-status" { push_status(opened.changes[0].files[i], mut out) } else { push_counts(opened.changes[0].files[i], opened.changes[0].counts[i], mut out) }
+        let file = opened.changes[0].files[i]
+        match output {
+            "--name-status" => push_status(file, mut out),
+            "--raw" => push_raw(file, mut out),
+            _ => push_counts(file, opened.changes[0].counts[i], mut out),
+        }
     }
     .Text(out)
 }
 
-priv fn read_changes(repo: git.Repo, mut store: Store, from: Option<git.Oid>, to: git.Oid) -> Changes needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+/// A path that means itself, from the top of the repository.
+priv const EXACT_PATH: str = ":(top,literal)"
+
+/// The patches of some files, until they pass `most` bytes. A file listed as renamed is asked for with both its paths.
+priv fn patches_of(repo: git.Repo, mut store: Store, files: Vec<Change>, paths: Vec<str>, renames: bool, most: u64) -> Reply needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
     let attributes = Attributes.of(repo)
-    let files = changed_files(mut store, from, to)?
-    let counts: Vec<Option<(u64, u64)>> = []
-    let patch = std.bytes.Bytes.new()
-    for file in files { counts.push(push_file(mut store, mut attributes, file, mut patch)?) }
-    Changes { from, to, files, counts, patch: .Some(patch) }
+    let out = std.bytes.Bytes.new()
+    for file in files {
+        if out.len() > most { break }
+        if !paths.any({ path => path == file.path }) { continue }
+        if file.kind is .Renamed && !(renames && paths.any({ path => path == file.from })) { return .Unknown }
+        let _ = push_file(mut store, mut attributes, file, mut out)?
+    }
+    .Text(out)
 }
+
+/// The patches from the first file on, until they pass `most` bytes.
+priv fn Changes.take_patch(mut changes: Changes, repo: git.Repo, mut store: Store, most: u64) -> std.bytes.Bytes needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    let held = std.mem.replace(mut changes.patch, Option.None)
+    let out = std.bytes.Bytes.new()
+    let at: u64 = 0
+    if move held is .Some(known) {
+        out = move known
+        at = changes.patched
+    }
+    let attributes = Attributes.of(repo)
+    while at < changes.files.len() && out.len() <= most {
+        let count = push_file(mut store, mut attributes, changes.files[at], mut out)?
+        if at == changes.counts.len() { changes.counts.push(count) }
+        at += 1
+    }
+    out
+}
+
+/// Counts the lines of every file, and keeps the first patches, which cost the same work.
+priv fn Changes.count(mut changes: Changes, repo: git.Repo, mut store: Store) needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    let attributes = Attributes.of(repo)
+    let held = std.mem.replace(mut changes.patch, Option.None)
+    if move held is .Some(known) {
+        let patch = move known
+        while changes.patched == changes.counts.len() && changes.patched < changes.files.len() && patch.len() <= KEPT_PATCH {
+            changes.counts.push(push_file(mut store, mut attributes, changes.files[changes.patched], mut patch)?)
+            changes.patched += 1
+        }
+        changes.patch = .Some(move patch)
+    }
+    changes.count_rest(mut store, mut attributes)?
+}
+
+priv fn Changes.count_rest(mut changes: Changes, mut store: Store, mut attributes: Attributes) needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    while changes.counts.len() < changes.files.len() { changes.counts.push(count_file(mut store, mut attributes, changes.files[changes.counts.len()])?) }
+}
+
+priv fn count_file(mut store: Store, mut attributes: Attributes, file: Change) -> Option<(u64, u64)> needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    if file.old.id == file.new.id { return .Some((0, 0)) }
+    let old = content_of(mut store, file.old)?
+    let new = content_of(mut store, file.new)?
+    if is_text(mut attributes, file, old, new)? { .Some(count_lines(old, new)) } else { .None }
+}
+
+priv const RAW_ID: u64 = 12
+
+/// `:100644 100755 <old> <new> M`, and the paths.
+priv fn push_raw(file: Change, mut out: std.bytes.Bytes) {
+    out.push_byte(':')
+    out.push_str(raw_mode(file.old.mode))
+    out.push_byte(' ')
+    out.push_str(raw_mode(file.new.mode))
+    out.push_str(" ${file.old.id.short_hex(RAW_ID)} ${file.new.id.short_hex(RAW_ID)} ")
+    push_status(file, mut out)
+}
+
+priv fn raw_mode(mode: u32) -> str { if mode == 0 { "000000" } else { git.diff.format_octal_mode(mode) } }
 
 /// The share of a renamed file that stayed, out of a hundred.
 priv fn percent(file: Change) -> u64 { file.likeness * 100 / SAME }
