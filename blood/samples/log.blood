@@ -14,12 +14,12 @@ pub fn on(mut s: nf.page.State, move msg: nf.page.Msg, mut cmds: ui.Cmds<nf.page
     let start = s.pieces.log(LOG) is .None
     if start {
         let store = nf.kit.log_viewer.LogStore {}
-        store.append(nf.page.drafts.running_app())
+        store.append(running_app())
         s.pieces.show_log(LOG, move store)
     }
     if more {
         let at = s.pieces.log(LOG) ?? return
-        nf.page.pieces.add_lines(mut s, LOG, nf.page.drafts.use_of(s.pieces.logs[at].1.store.last / 3u64, 6u64), mut cmds)
+        nf.page.pieces.add_lines(mut s, LOG, use_of(s.pieces.logs[at].1.store.last / 3u64, 6u64), mut cmds)
     }
     if (start || more) && which.contains("log-live") { cmds.after(std.time.millis(1_000), .Piece(.Log("$MORE", .Rested))) }
 }
@@ -27,4 +27,52 @@ pub fn on(mut s: nf.page.State, move msg: nf.page.Msg, mut cmds: ui.Cmds<nf.page
 priv fn log(mut v: ui.View<nf.page.Msg>, s: nf.page.State, t: nf.page.theme.Theme) {
     let at = s.pieces.log(LOG) ?? return
     nf.kit.log_viewer.draw(mut v, LOG, s.pieces.logs[at].1, t, v.width(), v.height(), nf.kit.log_viewer.Frame { base: t.page, title: "Logs" })
+}
+
+priv fn two(n: u64) -> str { if n < 10u64 { "0$n" } else { "$n" } }
+
+priv fn said_by(source: str, second: u64, text: str) -> nf.kit.log_viewer.LogInput {
+    nf.kit.log_viewer.LogInput { text: "$text", source: "$source", time: "12:${two(4u64 + second / 60u64)}:${two(second % 60u64)}" }
+}
+
+priv fn install() -> Vec<nf.kit.log_viewer.LogInput> {
+    [
+        said_by("web", 0u64, "\x1b[2m$$\x1b[0m bun install")
+        said_by("web", 0u64, "Resolving dependencies")
+        said_by("web", 3u64, "Resolved, downloaded and extracted [318]")
+    ]
+}
+
+priv const PAGES: [str; 5] = ["/", "/map", "/map?zoom=14&layers=berths,depths", "/berths/B-12", "/bookings"]
+priv const CALLS: [str; 4] = [
+    "GET /berths?harbour=north&from=2026-12-24&to=2026-12-31&include=owner,depth,power,water 200 in 31 ms", "GET /tides?day=2026-12-24 200 in 12 ms"
+    "POST /bookings 201 in 48 ms", "GET /weather?harbour=north 200 in 96 ms"
+]
+
+/// The minutes of use that come after the start: `turns` rounds of requests, some of which go wrong.
+priv fn use_of(first: u64, turns: u64) -> Vec<nf.kit.log_viewer.LogInput> {
+    let out: Vec<nf.kit.log_viewer.LogInput> = []
+    for i in first..first + turns {
+        let second = 8u64 + i * 3u64
+        let page = PAGES[i % 5u64]
+        out.push(said_by("web", second, "\x1b[32mGET\x1b[0m $page 200 in ${9u64 + i % 7u64} ms"))
+        out.push(said_by("api", second, "\x1b[34mINFO\x1b[0m ${CALLS[i % 4u64]}"))
+        if i % 6u64 == 4u64 { out.push(said_by("api", second + 1u64, "\x1b[33mWARN\x1b[0m slow query: 412 ms reading berths of harbour north, more than the 200 ms expected")) }
+        if i % 9u64 == 7u64 {
+            out.push(said_by("api", second + 1u64, "\x1b[31mERROR\x1b[0m POST /bookings 500: berth B-12 is already taken on 2026-12-27"))
+            out.push(said_by("api", second + 1u64, "    at reserve (src/bookings/reserve.ts:41:13)"))
+            out.push(said_by("web", second + 2u64, "The booking was not saved, and the form keeps what was written"))
+        }
+    }
+    move out
+}
+
+priv fn running_app() -> Vec<nf.kit.log_viewer.LogInput> {
+    let out = install()
+    for (source, text) in [
+        ("web", "412 packages installed [3.80s]"), ("web", "\x1b[2m$$\x1b[0m bun run dev"), ("api", "\x1b[34mINFO\x1b[0m 3 migrations applied")
+        ("api", "\x1b[34mINFO\x1b[0m Listening on port 5174"), ("web", "\x1b[36mVITE\x1b[0m v7.3.0  ready in 412 ms"), ("web", "Listening on port 5173")
+    ] { out.push(said_by(source, 6u64, text)) }
+    for own in use_of(0u64, 36u64) { out.push(own.clone()) }
+    move out
 }
