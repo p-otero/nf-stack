@@ -34,24 +34,23 @@ pub fn is_js_space(c: u32) -> bool {
     }
 }
 
-/// `text.trim()` in JavaScript.
+/// `text.trim()` in JavaScript. Only the ends are read: a line may have megabytes.
 pub fn js_trim(text: str) -> str {
+    let bytes: [u8] = text
     let from: u64 = 0
-    let to: u64 = 0
-    let started = false
-    let at: u64 = 0
-    while at < text.len() {
-        let decoded = std.text.decode_char(text, at)
-        if !is_js_space(decoded.c) {
-            if !started {
-                from = at
-                started = true
-            }
-            to = at + decoded.len
-        }
-        at += decoded.len
+    while from < text.len() {
+        let decoded = std.text.decode_char(text, from)
+        if !is_js_space(decoded.c) { break }
+        from += decoded.len
     }
-    if started { text[from..to].clone() } else { "" }
+    let to = text.len()
+    while to > from {
+        let start = to - 1
+        while start > from && (bytes[start] & 0xC0) == 0x80 { start -= 1 }
+        if !is_js_space(std.text.decode_char(text, start).c) { break }
+        to = start
+    }
+    text[from..to].clone()
 }
 
 /// The order of `sort()` in JavaScript, by UTF-16 code units.

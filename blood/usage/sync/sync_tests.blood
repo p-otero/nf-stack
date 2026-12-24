@@ -419,3 +419,32 @@ test "the stats of what was synced" {
         }
     }
 }
+
+test "a pass that finds Pi as it was does not read it again, and says the same" {
+    provide { nf.sqlite.Sys, nf.sqlite.Open(":memory:", journal_wal: false), std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, nf.store.Notice.Silent, nf.store.Migrated(nf.store.Options { home: "" }), nf.store.Records.Live("m") } {
+        let dir = std.r#test.TempDir.with_prefix("nf-sync")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let made = sources_in(dir.path())?
+        let id = demo()?
+        imported(id, "")?
+        let options = options_of(dir.path(), made)?
+        let prices = beside(dir.path(), "own-prices")
+        nf.sources.write_file(prices, "1")?
+        let memory = SyncMemory.new([prices.clone()])
+        provide { At(SYNCED_AT) } {
+            let _ = sync_again(options, mut memory)?
+            let known = memory.clone()
+            assert known.pi is .Some(kept) && (kept.seen, kept.stored) == (4, 4) && kept.threads.len() > 0
+            let whole = sync_usage(options)?
+            assert sync_again(options, mut memory)? == whole && memory == known
+            // What the store lost, a new price and a new session are all read again.
+            run(sql"DELETE FROM usage_events WHERE source = 'pi'")?
+            assert sync_again(options, mut memory)?.inserted == 4
+            nf.sources.write_file(prices, "22")?
+            let _ = sync_again(options, mut memory)?
+            assert memory != known && memory.pi is .Some(_)
+            nf.sources.write_file(beside(made.pi, "new.jsonl"), "{\"id\":\"n\"}\n{\"type\":\"message\",\"id\":\"e\",\"timestamp\":\"2026-01-01T10:00:00Z\",\"message\":{\"role\":\"assistant\",\"responseId\":\"new\"}}\n")?
+            assert sync_again(options, mut memory)?.inserted == 1
+        }
+    }
+}

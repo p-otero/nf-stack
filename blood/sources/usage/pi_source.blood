@@ -125,10 +125,31 @@ priv fn pi_key(message: std.json.Value, entry_id: Option<str>, ts: str) -> Optio
     .Some("pi:e:$id:$ts")
 }
 
+/// What an entry says besides its content, which is nearly all of a session.
+priv fn read_entry(line: [u8]) -> Option<std.json.Value> {
+    if nf.contracts.parse_json_without(line, "content") is .Some(entry) { return .Some(entry) }
+    nf.contracts.parse_json(decoded(line))
+}
+
+/// Whether the line has the word, however little it says about where.
+priv fn mentions(line: [u8], word: str) -> bool { std.bytes.find(line, 0, line.len, word) < line.len }
+
+priv fn is_json(line: [u8]) -> bool {
+    let whole: Option<bool> = try {
+        let value = std.json.Cursor.new(line)
+        value.skip_value()?
+        value.at_end()
+    }
+    whole ?? false
+}
+
 /// A line that is not JSON, or an assistant entry with no stable key, is skipped and counted.
-priv fn add_entry(line: str, header: PiHeader, thread: Option<PiThread>, prices: PriceBook, mut state: PiState) {
-    if nf.domain.js_trim(line).len() == 0 { return }
-    let .Some(entry) = nf.contracts.parse_json(line) else { state.malformed += 1; return }
+priv fn add_entry(line: [u8], header: PiHeader, thread: Option<PiThread>, prices: PriceBook, mut state: PiState) {
+    if line.len == 0 || (!mentions(line, "assistant") && is_json(line)) { return }
+    let .Some(entry) = read_entry(line) else {
+        if nf.domain.js_trim(decoded(line)).len() > 0 { state.malformed += 1 }
+        return
+    }
     if !entry.is_object() || nf.domain.text_field(entry, "type") != .Some("message") { return }
     let .Some(message) = nf.domain.object_field(entry, "message") else { return }
     if nf.domain.text_field(message, "role") != .Some("assistant") { return }
@@ -170,10 +191,38 @@ priv fn add_entry(line: str, header: PiHeader, thread: Option<PiThread>, prices:
 }
 
 priv fn read_session(header: PiHeader, threads: Map<str, PiThread>, prices: PriceBook, mut state: PiState) needs { std.sys.Fs } {
-    let read: Option<str> = try read_file(header.file)
-    let .Some(text) = read else { state.malformed += 1; return }
+    let read: Option<Vec<u8>> = try std.sys.Fs.read(header.file)
+    let .Some(file) = read else { state.malformed += 1; return }
+    let bytes = file.view_of()
     let thread: Option<PiThread> = if header.id is .Some(id) { threads.lookup(id) } else { .None }
-    for line in std.text.split(text, "\n") { add_entry(line, header, thread, prices, mut state) }
+    let from: u64 = 0
+    while from < bytes.len {
+        let end = std.bytes.find_byte(bytes, from, bytes.len, '\n')
+        add_entry(bytes[from..end], header, thread, prices, mut state)
+        from = end + 1
+    }
+}
+
+/// Tells one state of the sessions under `root` from another, with the threads and the files that
+/// `read_pi` depends on. Only names, sizes and dates are read.
+pub fn pi_mark(root: str, pi_files: Map<str, PiThread>, others: Vec<str>) -> str needs { std.sys.Fs } {
+    let out = ""
+    for file in jsonl_files(root) { out.push(file_mark(file)) }
+    out.push(files_mark(others))
+    for (file, thread) in pi_files.entries() { out.push("$file ${thread.thread_id} ${thread.is_subagent}\n") }
+    content_hash(out)
+}
+
+/// Tells one state of some files from another by their sizes and dates.
+pub fn files_mark(files: Vec<str>) -> str needs { std.sys.Fs } {
+    let out = ""
+    for file in files { out.push(file_mark(file)) }
+    out
+}
+
+priv fn file_mark(file: str) -> str needs { std.sys.Fs } {
+    let found: Option<std.sys.Stat> = try std.sys.Fs.stat(file)
+    if found is .Some(stat) { "$file ${stat.len} ${stat.modified.ns}\n" } else { "$file\n" }
 }
 
 /// Assistant usage from every Pi session under `root`, read-only. `pi_files` are the T3 threads by

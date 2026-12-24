@@ -22,6 +22,8 @@ struct Planned {
     priv duplicates: i64,
     priv warnings: Vec<str>,
     priv error: Option<str>,
+    /// The source is as the last pass left it, so it was not read.
+    priv kept: Option<PiKept> = .None,
 }
 
 fn Planned.unread(source: nf.contracts.UsageSource, error: Option<str>) -> Planned {
@@ -60,6 +62,15 @@ priv fn persist_source(planned: Planned, pass: nf.store.SyncPass, mut events: Ma
         warnings: planned.warnings.clone(),
     }
     if planned.error is .Some(_) { return result }
+    if planned.kept is .Some(kept) {
+        result.seen = kept.seen
+        result.skipped = kept.seen
+        result.duplicates = kept.duplicates
+        result.cursor = kept.cursor.clone()
+        result.unattributed = kept.seen - kept.threads.len().to_i64()
+        for (thread, ts) in kept.threads { count_in(mut result, nf.domain.attribute(pass.index, .Some(thread.clone()), ts).bucket) }
+        return result
+    }
     if planned.spawns.len() > 0 {
         result.spawns = nf.store.persist_spawns(planned.spawns, mut spawns, pass.index, pass.created_at, pass.dry_run)?.seen
     }
@@ -70,14 +81,16 @@ priv fn persist_source(planned: Planned, pass: nf.store.SyncPass, mut events: Ma
     result.updated = written.updated
     result.skipped = written.skipped
     result.cursor = newest(planned.events)
-    for own in written.results {
-        match own.bucket {
-            .Attempt => result.attributed += 1,
-            .Coordination => result.coordination += 1,
-            .Unattributed => result.unattributed += 1,
-        }
-    }
+    for own in written.results { count_in(mut result, own.bucket) }
     result
+}
+
+priv fn count_in(mut result: nf.contracts.SourceSyncResult, bucket: nf.contracts.UsageBucket) {
+    match bucket {
+        .Attempt => result.attributed += 1,
+        .Coordination => result.coordination += 1,
+        .Unattributed => result.unattributed += 1,
+    }
 }
 
 /// Writes every source and attributes again all that is stored: attempt windows, coordinators and
@@ -100,6 +113,12 @@ priv fn unavailable(message: str) -> nf.contracts.NfError {
 
 /// Ingest per-turn usage from T3 Code and Pi, attribute it to attempts, and estimate cost.
 pub fn sync_usage(options: SyncOptions) -> nf.contracts.SyncResult needs { nf.store.Store, std.sys.Fs, nf.sqlite.Sys } fails { nf.contracts.NfError } {
+    let memory = SyncMemory.new([])
+    sync_again(options, mut memory)?
+}
+
+/// The same with what the last pass of this process left in `memory`.
+pub fn sync_again(options: SyncOptions, mut memory: SyncMemory) -> nf.contracts.SyncResult needs { nf.store.Store, std.sys.Fs, nf.sqlite.Sys } fails { nf.contracts.NfError } {
     let with_t3 = !(options.source is .Some(.Pi))
     let with_pi = !(options.source is .Some(.T3))
     let at = nf.domain.iso_text(wall_ms())
@@ -125,10 +144,18 @@ pub fn sync_usage(options: SyncOptions) -> nf.contracts.SyncResult needs { nf.st
             if with_t3 { planned.push(Planned.unread(.T3, t3_error)) } else { warnings.push("T3 thread mapping unavailable: ${e.message}") }
         }
     }
-    if with_pi {
+    let mark = if with_pi { nf.sources.pi_mark(options.pi_sessions, pi_files, memory.price_files) } else { "" }
+    let kept = memory.recall(mark)?
+    let fresh: Option<nf.sources.PiRead> = .None
+    if kept is .Some(known) {
+        planned.push(Planned { kept: .Some(known.clone()), warnings: known.warnings.clone(), ..Planned.unread(.Pi, .None) })
+    } else if with_pi {
         let pi: Result<nf.sources.PiRead, nf.contracts.NfError> = try nf.sources.read_pi(options.pi_sessions, options.prices, pi_files)
         match move pi {
-            .Ok(read) => planned.push(Planned { source: .Pi, events: read.events, spawns: [], duplicates: read.duplicates, warnings: read.warnings, error: .None }),
+            .Ok(read) => {
+                planned.push(Planned { source: .Pi, events: read.events.clone(), spawns: [], duplicates: read.duplicates, warnings: read.warnings.clone(), error: .None })
+                fresh = .Some(read)
+            }
             .Err(e) => {
                 pi_error = .Some(e.message.clone())
                 planned.push(Planned.unread(.Pi, pi_error))
@@ -137,7 +164,7 @@ pub fn sync_usage(options: SyncOptions) -> nf.contracts.SyncResult needs { nf.st
     }
 
     let index = nf.store.load_attribution_index(options.coordinator_threads)?
-    let events = nf.store.load_existing_events()?
+    let events = nf.store.load_existing_events(if kept is .Some(_) { .Some(.Pi) } else { .None })?
     let stored_spawns = nf.store.load_existing_spawns()?
     // Planned from the source, not from the store, so a dry run sees the same child attribution.
     let children = nf.store.load_child_attempts()?
@@ -148,6 +175,8 @@ pub fn sync_usage(options: SyncOptions) -> nf.contracts.SyncResult needs { nf.st
     } else {
         nf.store.transaction { tx => provide { sql.InTx(tx) } { write_pass(planned, pass, mut events, mut stored_spawns)? } }?
     }
+
+    if !options.dry_run && fresh is .Some(read) { memory.keep(mark, read)? }
 
     let unread = results.all { result => result.status is .Failed }
     if unread { fail unavailable((if with_t3 { t3_error } else { pi_error }) ?? "no usage source available") }

@@ -116,6 +116,37 @@ pub fn parse_json(text: str) -> Option<std.json.Value> {
     .Some(js_value(value))
 }
 
+/// `JSON.parse(line)` without the members called `left_out`, which are checked but not built.
+/// None too for bytes that `parse_json` may still accept once they are text.
+pub fn parse_json_without(line: [u8], left_out: str) -> Option<std.json.Value> {
+    try {
+        let lines = std.json.Cursor.new(line)
+        let .Some(value) = lines.next_doc()? else { return .None }
+        if value.raw()?.len != trimmed_len(line) { return .None }
+        .Some(js_value(value_without(value, left_out)?))
+    } catch { std.json.Bad { .. } => .None }
+}
+
+priv fn is_json_space(b: u8) -> bool { b == ' ' || b == '\t' || b == '\r' || b == '\n' }
+
+priv fn trimmed_len(line: [u8]) -> u64 {
+    let from: u64 = 0
+    while from < line.len && is_json_space(line[from]) { from += 1 }
+    let to = line.len
+    while to > from && is_json_space(line[to - 1]) { to -= 1 }
+    to - from
+}
+
+priv fn value_without(value: std.json.Cursor, left_out: str) -> std.json.Value fails { std.json.Bad } {
+    if !(value.kind()? is .Object) { return value.decode<std.json.Value>()? }
+    let out = std.json.object()
+    let members = value
+    while members.next_field()? is .Some(member) {
+        if !member.key_eq(left_out) { out.push(member.key_str()?, value_without(member.value, left_out)?) }
+    }
+    out.finish()
+}
+
 priv fn js_value(value: std.json.Value) -> std.json.Value {
     match value {
         .List { items } => {

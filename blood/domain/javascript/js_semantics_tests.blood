@@ -445,6 +445,7 @@ test "trim takes JavaScript's white space" {
     assert js_trim("\u{85}x") == "\u{85}x"
     assert js_trim("\u{2028}x\u{3000}") == "x"
     assert js_trim("\u{180e}x") == "\u{180e}x"
+    assert js_trim("\u{feff} \u{3000}é ñ€\u{a0}\r") == "é ñ€"
     assert js_trim("") == ""
     assert js_trim(" \u{9} ") == ""
 }

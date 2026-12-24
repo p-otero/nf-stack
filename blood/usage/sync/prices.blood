@@ -11,6 +11,11 @@ pub struct PriceFiles {
     pub offline: bool,
 }
 
+/// Every file the chain is made of.
+fn price_paths(files: PriceFiles) -> Vec<str> {
+    [files.litellm_file.clone(), files.traits_file.clone(), nf.sources.openrouter_cache_path(files.home), nf.sources.policy_file(files.home)]
+}
+
 /// The price chain: LiteLLM, then OpenRouter's public catalog, then policy overrides. The policy
 /// commands report an invalid policy.yaml themselves; here it only costs the manual overrides.
 pub fn load_price_chain(files: PriceFiles) -> nf.sources.PriceBook needs { std.sys.Fs, std.sys.Clock, nf.sources.OpenRouter } fails { nf.contracts.NfError } {
@@ -24,4 +29,29 @@ pub fn load_price_chain(files: PriceFiles) -> nf.sources.PriceBook needs { std.s
         now_ms: wall_ms(),
         offline: files.offline,
     })?
+}
+
+priv struct PricesKept { mark: str, prices: nf.sources.PriceBook }
+
+/// The price chain of a process that asks for it every few seconds: it is made of megabytes of JSON.
+pub struct PriceMemory { priv kept: std.sync.Shared<std.sync.Mutex<Option<PricesKept>>> }
+
+pub fn PriceMemory.new() -> PriceMemory {
+    let nothing: Option<PricesKept> = .None
+    PriceMemory { kept: std.sync.Shared.new_mutex(nothing) }
+}
+
+pub fn PriceMemory.release(move memory: PriceMemory) {
+    let PriceMemory { kept } = move memory
+    std.sync.Shared.release_mutex(move kept)
+}
+
+/// The chain as the caches on disk have it, read again only when one of them changes.
+pub fn PriceMemory.load(memory: PriceMemory, files: PriceFiles) -> nf.sources.PriceBook needs { std.sys.Fs, std.sys.Clock } fails { nf.contracts.NfError } {
+    let mark = nf.sources.files_mark(price_paths(files))
+    let known = memory.kept.with_mutex(|mut kept: Option<PricesKept>| -> Option<PricesKept> { kept.clone() })
+    if known is .Some(own) && own.mark == mark { return own.prices.clone() }
+    let prices = provide { nf.sources.OpenRouter.Unreachable("offline") } { load_price_chain(PriceFiles { offline: true, ..files.clone() })? }
+    memory.kept.with_mutex(|mut kept: Option<PricesKept>| -> () { kept = .Some(PricesKept { mark: mark.clone(), prices: prices.clone() }) })
+    prices
 }

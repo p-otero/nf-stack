@@ -2,8 +2,11 @@ namespace nf.sources
 
 /// A file as text the way Node reads it, or why it could not be read.
 priv fn read_file(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
-    let bytes = std.sys.Fs.read(path)?
-    let raw = bytes.view_of()
+    decoded(std.sys.Fs.read(path)?.view_of())
+}
+
+/// Bytes as text the way Node decodes them: a mark of the byte order stays.
+priv fn decoded(raw: [u8]) -> str {
     let from: u64 = if raw.len >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF { 3 } else { 0 }
     let text = std.text.from_utf8_lossy(raw[from..])
     if from == 3 { "\u{feff}$text" } else { text }

@@ -154,14 +154,20 @@ priv fn existing_event(row: EventRowStored) -> ExistingEvent {
     }
 }
 
-/// Every stored event by its source key.
-pub fn load_existing_events() -> Map<str, ExistingEvent> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+/// How many events of a source are stored.
+pub fn count_events(source: nf.contracts.UsageSource) -> i64 needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let found: Result<i64, sql.Error> = try sql"SELECT COUNT(*) FROM usage_events WHERE source = ${source.text()}".scalar<i64>()
+    match move found { .Ok(count) => count, .Err(e) => fail statement_error(e) }
+}
+
+/// Every stored event by its source key, but those of the source a pass has nothing new from.
+pub fn load_existing_events(left_out: Option<nf.contracts.UsageSource> = .None) -> Map<str, ExistingEvent> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
     let existing: Map<str, ExistingEvent> = Map.new()
     for row in rows<EventRowStored>(sql"SELECT id, source, source_key, input_tokens, output_tokens,
             cache_read_tokens, cache_write_tokens, reasoning_tokens, usage_status, is_subagent, cost_usd,
             cost_quality, price_source, price_date, t3_thread_id, native_session_id, run_id,
             turn_id, provider, model, ts, attempt_id, parent_attempt_id, bucket
-        FROM usage_events")? {
+        FROM usage_events WHERE source <> ${if left_out is .Some(source) { source.text() } else { "" }}")? {
         existing.insert(row.source_key.clone(), existing_event(row))
     }
     existing
@@ -246,9 +252,10 @@ pub fn mark_thread_coordination(thread: str) needs { sql.Db, nf.sqlite.Info } fa
 }
 
 /// Re-apply attribution to every stored event: attempt windows, coordinators and spawns may have
-/// changed.
+/// changed. An event without a thread is nobody's, so those that are already so are not read.
 pub fn reattribute_events(index: nf.domain.AttributionIndex, child_attempts: Map<str, str>, dry_run: bool) needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
-    for row in rows<AttributedRow>(sql"SELECT id, t3_thread_id, ts, attempt_id, parent_attempt_id, bucket FROM usage_events")? {
+    for row in rows<AttributedRow>(sql"SELECT id, t3_thread_id, ts, attempt_id, parent_attempt_id, bucket FROM usage_events
+            WHERE t3_thread_id IS NOT NULL OR attempt_id IS NOT NULL OR parent_attempt_id IS NOT NULL OR bucket <> 'unattributed'")? {
         let want = nf.domain.attribute(index, row.t3_thread_id, row.ts)
         let parent = nf.domain.attribute_parent(index, child_attempts, want, row.t3_thread_id)
         if want.attempt_id == row.attempt_id && parent == row.parent_attempt_id && want.bucket == row.bucket.value { continue }

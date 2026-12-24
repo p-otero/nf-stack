@@ -15,19 +15,21 @@ pub struct LiveBoard {
     /// Whether the store is open and migrated; held while someone opens it.
     priv opened: std.sync.Shared<std.sync.Mutex<bool>>,
     priv cache: BoardCache,
+    priv prices: nf.usage.PriceMemory,
     priv scheduler: nf.usage.SyncScheduler,
     priv outbox: nf.work.Outbox,
 }
 
 pub fn LiveBoard.new(move options: LiveOptions) -> LiveBoard {
     let outbox = nf.work.Outbox.new(options.t3_state, nf.work.OUTBOX_INTERVAL_MS)
-    LiveBoard { options: move options, opened: std.sync.Shared.new_mutex(false), cache: BoardCache.new(), scheduler: nf.usage.SyncScheduler.new(), outbox: move outbox }
+    LiveBoard { options: move options, opened: std.sync.Shared.new_mutex(false), cache: BoardCache.new(), prices: nf.usage.PriceMemory.new(), scheduler: nf.usage.SyncScheduler.new(), outbox: move outbox }
 }
 
 pub fn LiveBoard.release(move board: LiveBoard) {
-    let LiveBoard { opened, cache, scheduler, outbox, .. } = move board
+    let LiveBoard { opened, cache, prices, scheduler, outbox, .. } = move board
     std.sync.Shared.release_mutex(move opened)
     BoardCache.release(move cache)
+    nf.usage.PriceMemory.release(move prices)
     nf.usage.SyncScheduler.release(move scheduler)
     nf.work.Outbox.release(move outbox)
 }
@@ -82,7 +84,7 @@ priv fn read_projects(board: LiveBoard) -> Vec<nf.board.ProjectRef> needs { Shar
 priv fn read_board(board: LiveBoard, query: nf.board.BoardQuery) -> nf.board.BoardAnswer needs { SharedStore, nf.store.Connection, nf.sources.Git, Located, Icu, std.tasks.Tasks } fails { nf.contracts.NfError } {
     board.open()?
     let at = wall_iso()
-    let prices = provide { nf.sources.OpenRouter.Unreachable("offline") } { nf.usage.load_price_chain(board.options.prices)? }
+    let prices = board.prices.load(board.options.prices)?
     let page = provide { nf.sqlite.Through } {
         board_data(board.cache, BoardOptions {
             project_id: query.project_id.clone(),

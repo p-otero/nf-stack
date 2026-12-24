@@ -82,20 +82,19 @@ priv fn rates_of(prices: nf.sources.PriceBook, models: Vec<str>) -> str {
     out
 }
 
-/// A view whose range has no width may be the fallback to the build's own time.
-priv fn dated_by_build(views: BoardTelemetry) -> bool {
-    views.strategy.range.from == views.strategy.range.to
-        || views.model.range.from == views.model.range.to
-        || views.coordinator.range.from == views.coordinator.range.to
+/// The time of the build dates a view without events, and nothing else in it.
+priv fn dated(view: nf.contracts.TelemetryView, was: str, at: str) -> nf.contracts.TelemetryView {
+    if view.range.from != was || view.range.to != was { return view.clone() }
+    nf.contracts.TelemetryView { range: nf.contracts.TelemetryRange { from: at.clone(), to: at.clone() }, ..view.clone() }
 }
 
 /// The board's three telemetry groupings from one read of the store, reused while the store
-/// generation, the rates its models are priced at and, for an empty range, the build time hold.
+/// generation and the rates its models are priced at hold.
 fn BoardCache.telemetry(cache: BoardCache, project_id: Option<str>, at: str, prices: nf.sources.PriceBook, generation: str) -> BoardTelemetry needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
     let key = project_id.clone() ?? ""
     let known = cache.telemetry.with_mutex(|mut kept: Map<str, TelemetryEntry>| -> Option<TelemetryEntry> { kept.lookup(key) })
-    if known is .Some(entry) && entry.generation == generation && entry.rates == rates_of(prices, entry.models) && (entry.at == at || !dated_by_build(entry.views)) {
-        return entry.views.clone()
+    if known is .Some(entry) && entry.generation == generation && entry.rates == rates_of(prices, entry.models) {
+        return BoardTelemetry { strategy: dated(entry.views.strategy, entry.at, at), model: dated(entry.views.model, entry.at, at), coordinator: dated(entry.views.coordinator, entry.at, at) }
     }
     let inputs = nf.usage.telemetry_inputs(project_id, [.Strategy, .Model, .Coordinator])?
     let seen: Set<str> = Set.new()

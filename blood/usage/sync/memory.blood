@@ -1,0 +1,47 @@
+/// What a process that syncs again and again keeps from one pass to the next.
+namespace nf.usage
+
+/// Pi's sessions are gigabytes that hardly change between two passes: while they stay the same, so
+/// does what the last pass stored of them, and they are not read again.
+@derive(Eq, Show)
+struct PiKept {
+    /// Changes with any session, price or thread that the pass took into account.
+    priv mark: str,
+    /// How many of its events the store had after the pass.
+    priv stored: i64,
+    priv seen: i64,
+    priv duplicates: i64,
+    priv warnings: Vec<str>,
+    priv cursor: Option<str>,
+    /// Thread and time of the events that an attempt may own.
+    priv threads: Vec<(str, str)>,
+}
+
+@derive(Eq, Show)
+pub struct SyncMemory {
+    /// The files whose content decides the prices.
+    pub price_files: Vec<str>,
+    priv pi: Option<PiKept> = .None,
+}
+
+pub fn SyncMemory.new(price_files: Vec<str>) -> SyncMemory { SyncMemory { price_files: price_files.clone() } }
+
+/// What the last pass kept, while nothing it came from has changed.
+fn SyncMemory.recall(memory: SyncMemory, mark: str) -> Option<PiKept> needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let .Some(kept) = memory.pi else { return .None }
+    if kept.mark == mark && kept.stored == nf.store.count_events(.Pi)? { .Some(kept.clone()) } else { .None }
+}
+
+fn SyncMemory.keep(mut memory: SyncMemory, mark: str, read: nf.sources.PiRead) needs { sql.Db, nf.sqlite.Info } fails { nf.contracts.NfError } {
+    let threads: Vec<(str, str)> = []
+    for event in read.events { if event.t3_thread_id is .Some(thread) { threads.push((thread.clone(), event.ts.clone())) } }
+    memory.pi = .Some(PiKept {
+        mark: mark.clone(),
+        stored: nf.store.count_events(.Pi)?,
+        seen: read.events.len().to_i64(),
+        duplicates: read.duplicates,
+        warnings: read.warnings.clone(),
+        cursor: newest(read.events),
+        threads,
+    })
+}
