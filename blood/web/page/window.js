@@ -4,6 +4,7 @@ import { contrasted, onContrast } from './contrast.js'
 import { boardServer } from './server.js'
 import { copy, openLink } from './outside.js'
 import { address } from './address.js'
+import { pictureShelf } from './pictures.js'
 import { onPaper } from './print.js'
 import { shapes } from './shapes.js'
 import { textLayer } from './text.js'
@@ -108,7 +109,7 @@ export async function openWindow(bytes, width, height, reduced) {
   const dark = matchMedia('(prefers-color-scheme: dark)'), still = matchMedia('(prefers-reduced-motion: reduce)'), finger = matchMedia('(pointer: coarse)')
   const room = size => ({ ptr: blood.blood_alloc(size, 16) >>> 0, size })
   const server = boardServer()
-  const pictures = new Map()
+  const pictures = pictureShelf()
   let page = room(PAGE_BYTES), alarm = 0
 
   const relay = item => {
@@ -130,14 +131,15 @@ export async function openWindow(bytes, width, height, reduced) {
     back = setTimeout(putBack, 120)
   }
   const loadPicture = async (id, source) => {
-    pictures.set(id, null)
+    const put = pictures.wait(id)
     try {
       const response = await fetch(source)
       if (!response.ok) throw Error(`HTTP ${response.status}`)
       const picture = await createImageBitmap(await response.blob())
-      if (ui.dead) return
-      pictures.set(id, picture)
-      withText(source, (ptr, len) => blood.size_page(handle, picture.width, picture.height, ptr, len))
+      if (ui.dead) return picture.close()
+      const { width, height } = picture
+      put(picture)
+      withText(source, (ptr, len) => blood.size_page(handle, width, height, ptr, len))
       relay()
     } catch (error) {
       console.warn(`Picture ${source}:`, error)
@@ -181,6 +183,7 @@ export async function openWindow(bytes, width, height, reduced) {
     if (document.documentElement.dataset.scheme !== scheme) paintAround(scheme)
     if (document.title !== title) document.title = title
     place.follow(named)
+    pictures.look(JSON.parse(named).task ?? '')
     for (const line of asked) {
       const [[name, value]] = Object.entries(JSON.parse(line))
       errands[name]?.(value)
@@ -196,6 +199,7 @@ export async function openWindow(bytes, width, height, reduced) {
   const placed = (at, length) => () => {
     words.sync(() => new Uint8Array(blood.memory.buffer, at, length))
     settle()
+    pictures.release()
   }
   const step = (...args) => {
     const frame = ui.step(...args)

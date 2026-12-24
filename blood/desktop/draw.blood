@@ -20,7 +20,7 @@ fn Frame.draw(mut f: Frame, s: nf.page.State, mut v: ui.View<nf.page.Msg>) {
     f.copying.keys(mut v)
     f.copying.draw(mut v, s.dark())
     f.bar.draw(mut v, s.theme())
-    f.pictures.resolve(mut v)
+    f.pictures.resolve(mut v, s.task_in_view())
 }
 
 /// What a turn finds in the window: the control with the keyboard, for its ring and because Ctrl+C belongs to a

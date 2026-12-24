@@ -60,6 +60,8 @@ pub layer BoardSource.Memory(board: MemoryBoard): BoardSource needs { std.sys.Cl
         }
         .None
     }
+    /// The first byte, for a file that has more than one.
+    fn thumbnail(file: [u8]) -> Option<Thumbnail> { if file.len > 1 { .Some(Thumbnail { bytes: [file[0]], kind: "image/jpeg" }) } else { .None } }
     fn task(key: str) -> Option<TaskRef> fails { SourceError } {
         intact(board)?
         for item in board.tasks {

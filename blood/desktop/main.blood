@@ -47,9 +47,9 @@ priv fn load_pictures(mut r: ui.app.Runner<Win, nf.page.Msg>, mut f: Frame, fold
 }
 
 /// Paints a picture that came from the server, and says how large it is.
-priv fn hear_picture(mut r: ui.app.Runner<Win, nf.page.Msg>, mut s: nf.page.State, mut f: Frame, id: i64, file: [u8]) needs { ui.WindowHost } {
+priv fn hear_picture(mut r: ui.app.Runner<Win, nf.page.Msg>, mut s: nf.page.State, mut f: Frame, id: i64, ready: Option<image.Image>) needs { ui.WindowHost } {
     let found: Option<nf.page.detail_files.Size> = .None
-    let _ = r.with_window(Win {}) { mut own => found = f.pictures.hear(id, file, mut own) }
+    let _ = r.with_window(Win {}) { mut own => found = f.pictures.hear(id, ready, mut own) }
     if found is .Some(size) { let _ = r.send(mut s, Win {}, .Detail(.Picture(size.clone())), nf.page.on) }
     r.invalidate(Win {})
 }
@@ -212,6 +212,8 @@ priv fn show(live: bool, project: Option<str>, line: Line) needs { Screen, std.s
             feed.see(!minimized(own_handle))
         }
         for msg in load_pictures(mut r, mut f, pictures, live) { let _ = r.send(mut state, Win {}, msg.clone(), nf.page.on) }
+        let task = state.task_in_view()
+        if f.pictures.left(task) { let _ = r.with_window(Win {}) { mut own => f.pictures.release(task, mut own) } }
         for request in f.pictures.wanted {
             let _ = line.asks.try_send(request.clone())
             pictures_out += 1u64
@@ -221,7 +223,7 @@ priv fn show(live: bool, project: Option<str>, line: Line) needs { Screen, std.s
         while line.told.try_recv() is .Ok(own) {
             if own.id < 0 {
                 pictures_out -= 1u64
-                hear_picture(mut r, mut state, mut f, own.id, own.answer.file.view_of())
+                hear_picture(mut r, mut state, mut f, own.id, own.picture)
             } else { feed.answer(own.id, own.answer.status, own.answer.body, now_ms, own.answer.etag) }
         }
         hear(mut r, mut state, mut feed)

@@ -37,7 +37,8 @@ pub layer Board.Picture(path: str): Board needs { std.sys.Fs } {
     }
 }
 
-struct Told { id: i64, answer: Answer }
+/// `picture` is the file already decoded, which would hold up the window.
+struct Told { id: i64, answer: Answer, picture: Option<image.Image> = .None }
 
 /// The window's line to who answers.
 struct Line { asks: std.sync.Channel<nf.words.feed.Request>, told: std.sync.Channel<Told> }
@@ -55,6 +56,8 @@ fn Line.carry(line: Line) needs { Board } {
     loop {
         let next: Result<nf.words.feed.Request, std.sync.ChannelClosed> = try line.asks.recv()
         let .Ok(request) = move next else { return }
-        let _ = line.told.try_send(Told { id: request.id, answer: Board.ask(request) })
+        let answer = Board.ask(request)
+        let picture: Option<image.Image> = if request.id < 0 { decoded(answer.file.view_of()) } else { .None }
+        let _ = line.told.try_send(Told { id: request.id, answer: Answer { status: answer.status, body: move answer.body }, picture: move picture })
     }
 }

@@ -486,7 +486,7 @@ test "a picture fits the viewer or shows its own size, which the next picture fo
     d.send(.Detail(.Picture(nf.page.detail_files.Size { source: "/api/attachments/wide.png", w: 1600.0, h: 1200.0 })))
     d.send(.Detail(.View("TDW-005-A2", 0u64)))
     let stage = nf.page.detail.viewer_id().child("stage")
-    let shown = stage.child(nf.page.detail.VIEWER).child("down").child("across").child("content").child("middle").child("picture")
+    let shown = stage.child(nf.page.detail.VIEWER).child("down").child("across").child("content").child("middle").child("place").child("picture")
     let .Some(small) = d.w.rect_of(shown) else { assert false; return }
     assert small.w < 390.0 && (small.w * 0.75 - small.h).abs() < 1.0
     d.press_id(viewer_button("zoom"))
@@ -495,6 +495,29 @@ test "a picture fits the viewer or shows its own size, which the next picture fo
     d.send(.Detail(.Step(1)))
     let actual = if d.s.detail.viewer is .Some(own) { own.actual } else { true }
     assert !actual
+}
+
+test "the strip asks a server for small copies, and one stands in until the picture is there" {
+    let own = nf.contracts.AttachmentView { id: "a", name: "a", kind: .Image, src: "/artifacts/a", srcDark: .Some("/artifacts/b"), alt: "a" }
+    assert nf.page.detail_files.source_of(own, false, true) == "/artifacts/a?thumb=1"
+    assert nf.page.detail_files.source_of(own, true, true) == "/artifacts/b?thumb=1"
+    assert nf.page.detail_files.source_of(own, true, false) == "/artifacts/b"
+    let kept = nf.contracts.AttachmentView { id: "a", name: "a", kind: .Image, src: "file:///a.png", srcDark: .Some("file:///b.png"), thumbnail: .Some("data:a"), alt: "a" }
+    assert nf.page.detail_files.source_of(kept, false, true) == "data:a"
+    assert nf.page.detail_files.source_of(kept, true, true) == "file:///b.png"
+
+    let d = Desk.harbour(1440.0)
+    d.send(.Load(harbour_board(AT).replace("/api/attachments/", "/artifacts/")))
+    d.send(.Task("TDW-005"))
+    let place = nf.page.detail.viewer_id().child("stage").child(nf.page.detail.VIEWER).child("down").child("across").child("content").child("middle").child("place")
+    d.send(.Detail(.View("TDW-005-A2", 0u64)))
+    assert d.w.rect_of(place.child("stand-in")) is .None
+    d.send(.Detail(.Picture(nf.page.detail_files.Size { source: "/artifacts/wide.png?thumb=1", w: 320.0, h: 240.0 })))
+    let .Some(before) = d.w.rect_of(place.child("stand-in")) else { assert false; return }
+    d.send(.Detail(.Picture(nf.page.detail_files.Size { source: "/artifacts/wide.png", w: 1600.0, h: 1200.0 })))
+    let .Some(after) = d.w.rect_of(place.child("picture")) else { assert false; return }
+    assert d.w.rect_of(place.child("stand-in")) is .None
+    assert (before.w - after.w).abs() < 1.0 && (before.h - after.h).abs() < 1.0 && before.w > 320.0
 }
 
 test "a snapshot gives the commands in place of the buttons" {

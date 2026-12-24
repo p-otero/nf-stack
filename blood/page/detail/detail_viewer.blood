@@ -98,21 +98,28 @@ priv fn stage(mut v: ui.View<nf.page.Msg>, s: nf.page.State, own: nf.contracts.A
     let source = nf.page.detail_files.source_of(own, t.dark, false)
     let (room_w, room_h) = (p.inner - 2.0 * sp.group, (p.stage - 2.0 * sp.group).max(1.0))
     let known = nf.page.detail_files.size_of(s, source)
-    let (own_w, own_h) = known ?? (room_w, room_w * SHAPE)
-    let scale = if viewer.actual && known is .Some(_) { 1.0 } else { (room_w / own_w).min(room_h / own_h).min(1.0) }
+    let strip = nf.page.detail_files.source_of(own, t.dark, true)
+    // Until the picture is there its place shows the strip's, which has the same shape.
+    let stand_in: Option<(f32, f32)> = if known is .None { nf.page.detail_files.size_of(s, strip) } else { .None }
+    let (own_w, own_h) = known ?? stand_in ?? (room_w, room_w * SHAPE)
+    let fit = (room_w / own_w).min(room_h / own_h)
+    let scale = if stand_in is .Some(_) { fit } else if viewer.actual && known is .Some(_) { 1.0 } else { fit.min(1.0) }
     let (w, h) = (own_w * scale, own_h * scale)
     let ground = nf.page.theme.over(t.dialog, t.muted, 0.6)
     let area = nf.page.scroller.Area { name: nf.page.detail.VIEWER, label: "${own.name}", w: p.inner, h: p.stage, inner_w: p.inner.max(w + 2.0 * sp.group), inner_h: p.stage.max(h + 2.0 * sp.group) }
     v.stack("stage", ui.Box { w: .Fixed(p.inner), h: .Fixed(p.stage), style: v.style(ui.Style { bg: .Some(ground) }) }) { mut v =>
-        nf.page.scroller.draw(mut v, s, area, t) { mut v => centred(mut v, area, source, own.alt, w, h, t.shape.control_at(h)) }
+        nf.page.scroller.draw(mut v, s, area, t) { mut v => centred(mut v, area, source, if stand_in is .Some(_) { strip } else { "" }, own.alt, w, h, t.shape.control_at(h)) }
         if viewer.at > 0u64 { arrow(mut v, "previous", sp.group, -1, viewer.at == 1u64, p, t) }
         if viewer.at + 1u64 < count { arrow(mut v, "next", p.inner - sp.group - sp.control, 1, viewer.at + 2u64 == count, p, t) }
     }
 }
 
-priv fn centred(mut v: ui.View<nf.page.Msg>, area: nf.page.scroller.Area, source: str, alt: str, w: f32, h: f32, radius: f32) {
+priv fn centred(mut v: ui.View<nf.page.Msg>, area: nf.page.scroller.Area, source: str, stand_in: str, alt: str, w: f32, h: f32, radius: f32) {
     v.row("middle", ui.Box { w: .Fixed(area.inner_w), h: .Fixed(area.inner_h), align: .Center, justify: .Center }) { mut v =>
-        nf.page.drawing.picture(mut v, "picture", source, ui.Size { w, h }, alt, radius)
+        v.stack("place", ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
+            if stand_in != "" { nf.page.drawing.picture(mut v, "stand-in", stand_in, ui.Size { w, h }, "", radius) }
+            nf.page.drawing.picture(mut v, "picture", source, ui.Size { w, h }, alt, radius)
+        }
     }
 }
 

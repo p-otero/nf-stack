@@ -197,6 +197,19 @@ test "attachments come from the artifact tree and nowhere else" {
             assert reply.header("etag") == .Some("\"abc\"")
             let same = respond(with(get("/artifacts/A1"), "if-none-match", "\"abc\""), site(home))
             assert same.status == 304 && same.body.is_empty()
+            let small = respond(get("/artifacts/A1?thumb=1"), site(home))
+            assert (small.status, std.text.from_utf8_lossy(small.body.view_of())) == (200, "p")
+            assert small.header("content-type") == .Some("image/jpeg") && small.header("etag") == .Some("\"abc-thumb\"")
+            assert respond(with(get("/artifacts/A1?thumb=1"), "if-none-match", "\"abc-thumb\""), site(home)).status == 304
+            // The small copy is not the file.
+            assert respond(with(get("/artifacts/A1"), "if-none-match", "\"abc-thumb\""), site(home)).status == 200
+            // One that cannot be made small is whole under its own name.
+            std.sys.write_text(child_path(child_path(home, "artifacts"), "shot.PNG"), "p")?
+            let whole = respond(get("/artifacts/A1?thumb=1"), site(home))
+            assert whole.header("content-type") == .Some("image/png") && whole.header("etag") == .Some("\"abc\"")
+            assert respond(with(get("/artifacts/A1?thumb=1"), "if-none-match", "\"abc\""), site(home)).status == 304
+            // A file that went away is not there, whatever the page has.
+            assert respond(with(get("/artifacts/A3"), "if-none-match", "\"abc\""), site(home)).status == 404
         }
     }
 }

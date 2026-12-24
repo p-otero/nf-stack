@@ -14,12 +14,12 @@ pub struct Size {
     pub h: f32
 }
 
-/// The picture's file for these colours; `small` asks for its thumbnail.
+/// The picture's file for these colours; `small` asks for its thumbnail, which a server makes of its files.
 pub fn source_of(own: nf.contracts.AttachmentView, dark: bool, small: bool) -> str {
-    let light = if small && own.thumbnail is .Some(thumb) { thumb.clone() } else { own.src.clone() }
-    if !dark { return light }
-    if small && own.thumbnailDark is .Some(thumb) { return thumb.clone() }
-    if own.srcDark is .Some(source) { source.clone() } else { light }
+    let (source, thumb) = if dark && own.srcDark is .Some(other) { (other.clone(), own.thumbnailDark.clone()) } else { (own.src.clone(), own.thumbnail.clone()) }
+    if !small { return source }
+    if thumb is .Some(file) { return file.clone() }
+    if source.starts_with("/artifacts/") { "$source?thumb=1" } else { source }
 }
 
 pub fn size_of(s: nf.page.State, source: str) -> Option<(f32, f32)> {

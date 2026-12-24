@@ -27,3 +27,22 @@ test "a file that is no image gives no thumbnail" {
     let made: Result<Vec<u8>, image.Error> = try small_jpeg(b"plain text")
     assert made is .Err(_)
 }
+
+priv fn copied(file: Vec<u8>) -> str {
+    let made = strip_copy(file.view_of())
+    let .Some(copy) = move made else { return "none" }
+    let seen: Option<image.Image> = (try image.decode(copy.bytes.view_of(), image.Caps {})).ok()
+    if seen is .Some(own) { "${copy.kind} ${own.w}x${own.h}" } else { "broken" }
+}
+
+test "the strip's copy covers its place, whatever the shape, and keeps what is clear" {
+    assert copied(image.png.encode(striped(1600, 1000))?) == "image/jpeg 384x240"
+    assert copied(image.png.encode(striped(600, 1500))?) == "image/jpeg 320x800"
+    assert copied(image.png.encode(striped(2000, 200))?) == "none"
+    assert copied(image.png.encode(striped(300, 200))?) == "none"
+    let clear = striped(800, 600)
+    clear.pixels[3] = 0
+    for at in 0..4000 { clear.pixels[at * 4 + 3] = 0 }
+    assert copied(image.png.encode(clear)?) == "image/png 320x240"
+    assert copied(std.slice.to_vec(b"plain text")) == "none"
+}

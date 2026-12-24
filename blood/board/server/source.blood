@@ -140,11 +140,19 @@ pub enum GitAnswer {
     TaskBranch(Option<nf.contracts.TaskBranch>),
 }
 
+/// A small copy of an image, with its media type.
+pub struct Thumbnail {
+    pub bytes: Vec<u8>,
+    pub kind: str,
+}
+
 /// Everything the server asks of the board's data. Several requests call it at once.
 pub shareable service BoardSource {
     fn projects() -> Vec<ProjectRef> fails { SourceError }
     fn board(query: BoardQuery) -> BoardAnswer fails { SourceError }
     fn attachment(id: str) -> Option<AttachmentRef> fails { SourceError }
+    /// The strip's copy of an image file; none when it is no image, or small already.
+    fn thumbnail(file: [u8]) -> Option<Thumbnail>
     fn task(key: str) -> Option<TaskRef> fails { SourceError }
     /// Records the user's decision and its notice, not yet sent.
     fn decide(task: TaskRef, decision: Decision, shown: Shown) -> Decided fails { SourceError }

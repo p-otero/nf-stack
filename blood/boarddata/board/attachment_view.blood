@@ -64,6 +64,37 @@ fn small_jpeg(bytes: [u8]) -> Vec<u8> fails { image.Error } {
     image.jpeg_encode_420(image.flatten_rgba(small, 0)?, THUMBNAIL_QUALITY)?
 }
 
+/// The strip of a live board fills 107 by 80 pixels, on screens that have up to three for each.
+priv const STRIP_WIDTH: u32 = 320
+priv const STRIP_HEIGHT: u32 = 240
+
+priv fn is_opaque(pixels: [u8]) -> bool {
+    let at: u64 = 3
+    while at < pixels.len {
+        if pixels[at] != 255 { return false }
+        at += 4
+    }
+    true
+}
+
+priv fn strip_image(bytes: [u8]) -> Option<nf.board.Thumbnail> fails { image.Error } {
+    let whole = image.decode(bytes[0..image_end(bytes)], image.Caps { max_pixels: image.MAX_RASTER_PIXELS })?
+    let orientation = jpeg_orientation(bytes)
+    let seen = if orientation == 1 { move whole } else { upright(whole, orientation) }
+    let wide = std.num.max<u64>(STRIP_WIDTH.to_u64(), (STRIP_HEIGHT.to_u64() * seen.w.to_u64() + seen.h.to_u64() - 1) / seen.h.to_u64())
+    if wide >= seen.w.to_u64() { return .None }
+    let tall = std.num.max<u64>((seen.h.to_u64() * wide * 2 + seen.w.to_u64()) / (seen.w.to_u64() * 2), 1)
+    let small = image.resample(seen, wide.to_u32(), tall.to_u32(), .Lanczos)?
+    if is_opaque(small.pixels.view_of()) { return .Some(nf.board.Thumbnail { bytes: image.jpeg_encode_420(small, THUMBNAIL_QUALITY)?, kind: "image/jpeg" }) }
+    .Some(nf.board.Thumbnail { bytes: image.png.encode(small)?, kind: "image/png" })
+}
+
+/// The copy of an image that covers a place of the strip. None when the file is small already or no image.
+fn strip_copy(bytes: [u8]) -> Option<nf.board.Thumbnail> {
+    let made: Result<Option<nf.board.Thumbnail>, image.Error> = try strip_image(bytes)
+    match move made { .Ok(copy) => move copy, .Err(_) => .None }
+}
+
 /// None when the file is not an image, cannot be decoded or no longer fits what is left.
 priv fn thumbnail(attachment: nf.contracts.AttemptAttachment, mut remaining: u64) -> Option<str> needs { std.sys.Fs } {
     if !nf.domain.is_screenshot_file(attachment.path) { return .None }

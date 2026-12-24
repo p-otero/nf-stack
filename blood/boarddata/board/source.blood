@@ -253,6 +253,7 @@ pub layer BoardSource.Live(board: LiveBoard, locations: LocationCache): nf.board
     fn projects() -> Vec<nf.board.ProjectRef> fails { nf.board.SourceError } { answered(try read_projects(board))? }
     fn board(query: nf.board.BoardQuery) -> nf.board.BoardAnswer fails { nf.board.SourceError } { answered(try read_board(board, query))? }
     fn attachment(id: str) -> Option<nf.board.AttachmentRef> fails { nf.board.SourceError } { answered(try read_attachment(board, id))? }
+    fn thumbnail(file: [u8]) -> Option<nf.board.Thumbnail> { strip_copy(file) }
     fn task(key: str) -> Option<nf.board.TaskRef> fails { nf.board.SourceError } { answered(try read_task(board, key))? }
     fn decide(task: nf.board.TaskRef, decision: nf.board.Decision, shown: nf.board.Shown) -> nf.board.Decided fails { nf.board.SourceError } { answered(try record_decision(board, task, decision, shown))? }
     fn notice(id: str) -> Option<nf.contracts.CoordinatorNotice> fails { nf.board.SourceError } { answered(try read_notice(board, id))? }

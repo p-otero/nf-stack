@@ -7,6 +7,8 @@ priv const ANSWERS_PATH: str = "/api/answers"
 priv const QUESTIONS_PATH: str = "/api/questions"
 priv const GIT_API: str = "/api/git/"
 priv const ARTIFACT_BASE: str = "/artifacts"
+/// With `?thumb=1` an image comes as small as the strip shows it.
+priv const THUMBNAIL: str = "thumb"
 priv const MAX_ACTION_BODY_BYTES: u64 = 16 * 1024
 /// A send carries several answers, each possibly a paragraph.
 pub const MAX_ANSWERS_BODY_BYTES: u64 = 64 * 1024
@@ -412,7 +414,7 @@ priv fn read_reply(ask: Ask, site: Site, target: Target) -> Reply needs { BoardS
     if page_file_reply(ask, site, target.path) is .Some(reply) { return move reply }
     if target.path.starts_with("$ARTIFACT_BASE/") {
         let id = "${target.path[ARTIFACT_BASE.len() + 1..]}"
-        if is_word(id) { return artifact_reply(ask, site.home, id)? }
+        if is_word(id) { return artifact_reply(ask, site.home, id, is_on(target, THUMBNAIL))? }
     }
     reply_error(ask, 404, "'${target.path}' is not an nf serve route")
 }
@@ -581,19 +583,32 @@ priv fn is_inside(path: str, folder: str) -> bool {
     path.starts_with(child_path(folder, "x")[0..folder.len() + 1])
 }
 
-priv fn artifact_reply(ask: Ask, home: str, id: str) -> Reply needs { BoardSource, std.sys.Fs } fails { SourceError } {
+priv fn file_reply(kind: str, etag: str, move body: Vec<u8>) -> Reply {
+    Reply { status: 200, headers: [header("Content-Type", kind), header("Cache-Control", "private, max-age=3600"), header("ETag", etag)], body }
+}
+
+/// A file never changes under its hash, so one the page has is neither read nor made small again.
+priv fn artifact_reply(ask: Ask, home: str, id: str, small: bool) -> Reply needs { BoardSource, std.sys.Fs } fails { SourceError } {
     let .Some(attachment) = BoardSource.attachment(id)? else { return reply_error(ask, 404, "attachment '$id' is not recorded") }
     let path = normal_path(attachment.path)
     if !is_inside(path, normal_path(child_path(home, "artifacts"))) {
         return reply_error(ask, 404, "attachment '$id' is outside the artifact tree")
     }
+    let etag = "\"${attachment.sha256}\""
+    let small_etag = "\"${attachment.sha256}-$THUMBNAIL\""
+    if exists(path) {
+        if small && matches_etag(ask, small_etag) { return not_modified(small_etag) }
+        if matches_etag(ask, etag) { return not_modified(etag) }
+    }
     let bytes: Option<Vec<u8>> = try std.sys.Fs.read(path)
     let .Some(found) = move bytes else { return reply_error(ask, 404, "attachment '$id' cannot be read") }
-    let etag = "\"${attachment.sha256}\""
-    if matches_etag(ask, etag) { return not_modified(etag) }
-    Reply {
-        status: 200,
-        headers: [header("Content-Type", media_type(path)), header("Cache-Control", "private, max-age=3600"), header("ETag", etag)],
-        body: found,
+    let kind = media_type(path)
+    if small && kind.starts_with("image/") {
+        let made = BoardSource.thumbnail(found.view_of())
+        if move made is .Some(own) {
+            let Thumbnail { bytes: body, kind: type_ } = move own
+            return file_reply(type_, small_etag, move body)
+        }
     }
+    file_reply(kind, etag, move found)
 }

@@ -1,10 +1,18 @@
-/// The files behind `nf.page.drawing.picture`: loaded once, the first time each is drawn, from the
-/// board's server when they are its own and from a folder otherwise.
+/// The files behind `nf.page.drawing.picture`: loaded the first time each is drawn, from the board's
+/// server when they are its own and from a folder otherwise, and kept while their task is in view.
 namespace nf.desktop
 
 priv const NAMED: u32 = 0x40000000u32
 
-priv struct Picture { named: u32, source: str, image: Option<ui.ImageId>, asked: bool = false }
+priv struct Picture {
+    named: u32
+    source: str
+    image: Option<ui.ImageId> = .None
+    asked: bool = false
+    /// The task that was in view when it was drawn last, and whether the last frame has it.
+    task: str
+    drawn: bool = true
+}
 
 struct Pictures {
     known: Vec<Picture> = []
@@ -14,7 +22,8 @@ struct Pictures {
 }
 
 /// Puts the window's own image in place of each name, and notes the ones to load.
-fn Pictures.resolve<Msg>(mut p: Pictures, mut v: ui.View<Msg>) {
+fn Pictures.resolve<Msg>(mut p: Pictures, mut v: ui.View<Msg>, task: str) {
+    for own in mut p.known { own.drawn = false }
     for i in 0u64..v.decl.images.len() {
         let shown = v.decl.images[i]
         if (shown.image.raw & NAMED) == 0u32 { continue }
@@ -22,12 +31,32 @@ fn Pictures.resolve<Msg>(mut p: Pictures, mut v: ui.View<Msg>) {
         for at in 0u64..p.known.len() { if p.known[at].named == shown.image.raw { found = .Some(at) } }
         if found is .Some(at) {
             v.decl.images[i].image = p.known[at].image ?? ui.ImageId.none()
+            p.known[at].drawn = true
+            p.known[at].task = "$task"
+            if !p.known[at].asked { p.waiting = true }
             continue
         }
         let source = source_of(v.decl, shown.node.to_u64())
         v.decl.images[i].image = ui.ImageId.none()
-        p.known.push(Picture { named: shown.image.raw, source, image: .None })
+        p.known.push(Picture { named: shown.image.raw, source, task: "$task" })
         p.waiting = true
+    }
+}
+
+/// Whether [[Pictures.release]] has something to do.
+fn Pictures.left(p: Pictures, task: str) -> bool {
+    for own in p.known { if own.image is .Some(_) && !own.drawn && own.task != task { return true } }
+    false
+}
+
+/// Lets go of the images of a task that is no longer in view. Their numbers stay: an answer may be on its way.
+fn Pictures.release(mut p: Pictures, task: str, mut own: ui.Window) needs { ui.WindowHost } {
+    for at in 0u64..p.known.len() {
+        if p.known[at].drawn || p.known[at].task == task { continue }
+        let .Some(image) = p.known[at].image else { continue }
+        own.release_image(image)
+        p.known[at].image = .None
+        p.known[at].asked = false
     }
 }
 
@@ -56,7 +85,7 @@ fn png_end(file: [u8]) -> u64 {
 }
 
 /// `image.decode` knows every format and makes the program 0.4 MB larger.
-priv fn decoded(file: [u8]) -> Option<image.Image> {
+fn decoded(file: [u8]) -> Option<image.Image> {
     if file.len > 1u64 && file[0] == 0xFFu8 && file[1] == 0xD8u8 {
         (try image.jpeg_decode_with(file, image.Caps.default(), image.JpegOptions {})).ok()
     } else {
@@ -78,22 +107,22 @@ fn Pictures.load(mut p: Pictures, folder: str, online: bool, mut own: ui.Window)
         }
         let bytes: Option<Vec<u8>> = (try std.sys.Fs.read("$folder/$source")).ok()
         let .Some(file) = move bytes else { continue }
-        if p.put(at, file, mut own) is .Some(size) { sizes.push(size.clone()) }
+        if p.put(at, decoded(file), mut own) is .Some(size) { sizes.push(size.clone()) }
     }
     move sizes
 }
 
 /// Paints a picture from now on. A file that is no picture stays unpainted.
-priv fn Pictures.put(mut p: Pictures, at: u64, file: [u8], mut own: ui.Window) -> Option<nf.page.detail_files.Size> needs { ui.WindowHost } {
-    let ready = decoded(file)
-    let .Some(it) = move ready else { return .None }
+priv fn Pictures.put(mut p: Pictures, at: u64, ready: Option<image.Image>, mut own: ui.Window) -> Option<nf.page.detail_files.Size> needs { ui.WindowHost } {
+    let .Some(it) = ready else { return .None }
+    if p.known[at].image is .Some(old) { own.release_image(old) }
     p.known[at].image = .Some(own.upload_image(it.pixels.view_of(), it.w.to_u64(), it.h.to_u64()))
     .Some(nf.page.detail_files.Size { source: "${p.known[at].source}", w: it.w.to_f32(), h: it.h.to_f32() })
 }
 
 /// The server's answer to one of `wanted`.
-fn Pictures.hear(mut p: Pictures, id: i64, file: [u8], mut own: ui.Window) -> Option<nf.page.detail_files.Size> needs { ui.WindowHost } {
+fn Pictures.hear(mut p: Pictures, id: i64, ready: Option<image.Image>, mut own: ui.Window) -> Option<nf.page.detail_files.Size> needs { ui.WindowHost } {
     let at = (-1 - id).to_u64()
     if at >= p.known.len() { return .None }
-    p.put(at, file, mut own)
+    p.put(at, ready, mut own)
 }
