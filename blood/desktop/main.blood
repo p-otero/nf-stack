@@ -73,28 +73,6 @@ priv fn copy(mut r: ui.app.Runner<Win, nf.page.Msg>, text: str) needs { ui.Windo
     }
 }
 
-/// Ctrl+C belongs to a field while it has the keyboard, and a copy is shown for a moment.
-priv fn follow_copying(mut r: ui.app.Runner<Win, nf.page.Msg>, s: nf.page.State, mut c: Copying) needs { ui.WindowHost } {
-    let .Some(at) = r.find_slot(Win {}) else { return }
-    let slot = r.take_slot(at)
-    let .Some(own) = move slot else { return }
-    let focused = own.session.scene.focused()
-    let typing = false
-    for i in 0u64..own.session.scene.slab.v.fields.len() {
-        let node = own.session.scene.slab.v.fields[i].node.to_u64()
-        if own.session.scene.slab.v.decl.id[node] == focused { typing = true }
-    }
-    r.restore_slot(at, move own)
-    let over = c.marks.len() > 0u64 && r.now_ns() > c.until_ns
-    if over { c.marks.clear() }
-    let area = area_of(s)
-    if over || typing != c.typing || area != c.area {
-        c.typing = typing
-        c.area = move area
-        r.invalidate(Win {})
-    }
-}
-
 /// The text area with the keyboard, by the name of its draft.
 priv fn area_of(s: nf.page.State) -> str {
     for (name, draft) in s.pieces.drafts { if draft.focused { return "$name" } }
@@ -150,9 +128,8 @@ priv fn hear(mut r: ui.app.Runner<Win, nf.page.Msg>, mut s: nf.page.State, mut f
 }
 
 /// How long the window sleeps when nobody touches it: an answer has no way to wake it.
-priv fn idle_ms(feed: nf.words.feed.Feed, choices: Choices, now_ms: i64) -> u64 {
+priv fn idle_ms(feed: nf.words.feed.Feed, choices: Choices, now_ms: i64, most: i64) -> u64 {
     if feed.waits() { return ANSWER_WAIT_MS }
-    let most = THEME_WAIT_MS.to_i64()
     let rest = std.num.min<i64>(feed.rest_ms(now_ms) ?? most, choices.rest_ms(now_ms) ?? most)
     std.num.max<i64>(std.num.min<i64>(rest, most), 1).to_u64()
 }
@@ -198,6 +175,7 @@ priv fn show(live: bool, project: Option<str>, line: Line) needs { Screen, std.s
     state.zone = machine_zone(wall_ms())
     let feed = nf.words.feed.Feed.open(live)
     let look_at: u64 = 0u64
+    let look_ms = LOOK_UNTOLD_MS
     let own_handle: u64 = 0u64
     let ready = false
     let pictures_out: u64 = 0u64
@@ -215,13 +193,18 @@ priv fn show(live: bool, project: Option<str>, line: Line) needs { Screen, std.s
         if !ready {
             ready = true
             own_handle = own_window(process)
-            if f.bar.take(own_handle) { state.window_buttons = BUTTONS }
+            if f.bar.take(own_handle) {
+                state.window_buttons = BUTTONS
+                look_ms = LOOK_MS
+            }
             r.invalidate(Win {})
         }
-        if r.window(Win {}) is .Some(own) { state.fit(own.w) }
-        follow_window(mut r, mut f, state.theme().space.topbar() - 1.0)
-        if r.now_ns() >= look_at {
-            look_at = r.now_ns() + THEME_WAIT_MS * 1_000_000u64
+        if r.window(Win {}) is .Some(info) {
+            state.fit(info.w)
+            follow(mut r, state, mut f, info)
+        }
+        if f.bar.heard() || r.now_ns() >= look_at {
+            look_at = r.now_ns() + look_ms * 1_000_000u64
             let dark = windows_dark(theme_key)
             if dark != state.system_dark { let _ = r.send(mut state, Win {}, .SystemDark(dark), nf.page.on) }
             let calm = windows_calm()
@@ -234,8 +217,6 @@ priv fn show(live: bool, project: Option<str>, line: Line) needs { Screen, std.s
             pictures_out += 1u64
         }
         f.pictures.wanted.clear()
-        follow_focus(mut r, mut f)
-        follow_copying(mut r, state, mut f.copying)
         let now_ms = wall_ms()
         while line.told.try_recv() is .Ok(own) {
             if own.id < 0 {
@@ -256,7 +237,7 @@ priv fn show(live: bool, project: Option<str>, line: Line) needs { Screen, std.s
         hear(mut r, mut state, mut feed)
         if feed.stirs() { r.invalidate(Win {}) }
         if choices.rest_ms(now_ms) is .Some(0) { let _ = choices.write() }
-        r.set_idle_wait_ms(if pictures_out > 0u64 { ANSWER_WAIT_MS } else { idle_ms(feed, choices, now_ms) })
+        r.set_idle_wait_ms(if pictures_out > 0u64 { ANSWER_WAIT_MS } else { idle_ms(feed, choices, now_ms, look_ms.to_i64()) })
     }
     let _ = choices.write()
     let until = std.sys.Clock.now() + LAST_WAIT_NS
@@ -270,7 +251,7 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Proc
     let picture = option("--board") ?? "blood/page/fixtures/board.json"
     if option("--shots") is .Some(list) {
         let good = false
-        provide { ui.WindowHost } { good = shots(list, picture, fonts_folder()) }
+        provide { Chrome, ui.WindowHost } { good = shots(list, picture, fonts_folder()) }
         return if good { 0u8 } else { 1u8 }
     }
     provide { std.tasks.PoolTasks, Board.Picture(picture), ui.WindowHost, Chrome, Links, Registry, Windows, Zones } { open(false, option("--project")) }

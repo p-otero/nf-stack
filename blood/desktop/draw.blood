@@ -7,11 +7,14 @@ struct Frame {
     bar: Bar
     /// The control with the keyboard at the last frame.
     focus: ui.Id = ui.Id.none()
+    /// The page was drawn since the last [[follow]].
+    drawn: bool = true
 }
 
 fn Frame.open() -> Frame { Frame { pictures: Pictures {}, copying: Copying.empty(), bar: Bar {} } }
 
 fn Frame.draw(mut f: Frame, s: nf.page.State, mut v: ui.View<nf.page.Msg>) {
+    f.drawn = true
     nf.page.draw(s, mut v)
     nf.page.ring(mut v, f.focus)
     f.copying.keys(mut v)
@@ -20,25 +23,23 @@ fn Frame.draw(mut f: Frame, s: nf.page.State, mut v: ui.View<nf.page.Msg>) {
     f.pictures.resolve(mut v)
 }
 
-/// Draws again when the keyboard has gone to another control, for its ring.
-priv fn follow_focus(mut r: ui.app.Runner<Win, nf.page.Msg>, mut f: Frame) needs { ui.WindowHost } {
+/// What a turn finds in the window: the control with the keyboard, for its ring and because Ctrl+C belongs to a
+/// field; the end of a copy that was shown for a moment; and whether the window went to or from maximized.
+priv fn follow(mut r: ui.app.Runner<Win, nf.page.Msg>, s: nf.page.State, mut f: Frame, info: ui.WindowInfo) needs { Chrome, ui.WindowHost } {
     let .Some(at) = r.find_slot(Win {}) else { return }
     let slot = r.take_slot(at)
     let .Some(own) = move slot else { return }
+    let turned = f.bar.follow(own.session.scene, info, s.theme().space.topbar() - 1.0, f.drawn)
+    f.drawn = false
     let focus = own.session.scene.focused()
+    let typing = is_field(own.session.scene, focus)
     r.restore_slot(at, move own)
-    if focus == f.focus { return }
+    let moved = focus != f.focus
     f.focus = focus
-    r.invalidate(Win {})
+    if f.copying.follow(typing, area_of(s), r.now_ns()) || moved || turned { r.invalidate(Win {}) }
 }
 
-/// The window's buttons change once it is maximized, by them or by Windows.
-priv fn follow_window(mut r: ui.app.Runner<Win, nf.page.Msg>, mut f: Frame, tall: f32) needs { Chrome, ui.WindowHost } {
-    let .Some(info) = r.window(Win {}) else { return }
-    let .Some(at) = r.find_slot(Win {}) else { return }
-    let slot = r.take_slot(at)
-    let .Some(own) = move slot else { return }
-    let turned = f.bar.follow(own.session.scene, info, tall)
-    r.restore_slot(at, move own)
-    if turned { r.invalidate(Win {}) }
+priv fn is_field(scene: ui.Scene<nf.page.Msg>, id: ui.Id) -> bool {
+    for i in 0u64..scene.slab.v.fields.len() { if scene.slab.v.decl.id[scene.slab.v.fields[i].node.to_u64()] == id { return true } }
+    false
 }

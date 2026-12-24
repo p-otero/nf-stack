@@ -20,6 +20,8 @@ pub shareable extern service Chrome {
     priv fn write(to: u64, @ptr from: [i32], bytes: u64) -> u64 = "memcpy";
 }
 
+priv const SIZE: u32 = 0x05u32
+priv const SETTING_CHANGE: u32 = 0x1Au32
 priv const NCCALCSIZE: u32 = 0x83u32
 priv const NCHITTEST: u32 = 0x84u32
 priv const NCMOUSEMOVE: u32 = 0xA0u32
@@ -43,8 +45,10 @@ priv const CLOSE_IT: u64 = 0xF060u64
 priv const RESTORE_IT: u64 = 0xF120u64
 
 /// What the window keeps for the function Windows calls, in pixels: the height of the topbar, how many
-/// boxes follow, the maximize button's and those of the controls that take their own presses.
+/// boxes follow, the maximize button's and those of the controls that take their own presses. The last one
+/// is not zero once Windows said something that [[Bar.heard]] has not told.
 priv const WORDS: u64 = 134u64
+priv const NEWS: u64 = 133u64
 priv const MOST_BOXES: u64 = 32u64
 priv const HEAD: u64 = 2u64
 
@@ -106,9 +110,13 @@ priv fn command(window: u64, what: u64) needs { Chrome } { let _ = Chrome.post(w
 
 priv fn turn_maximized(window: u64) needs { Chrome } { command(window, if Chrome.zoomed(window) != 0 { RESTORE_IT } else { MAXIMIZE_IT }) }
 
+/// A setting of Windows changed, as its theme or its animations, or the window was minimized or came back.
+fn tells(message: u32) -> bool { message == SETTING_CHANGE || message == SIZE }
+
 /// Windows asks here before it asks `pkg/ui`.
 @c_fn("nf_frame")
 fn on_frame_message(window: u64, message: u32, w: u64, l: i64, _id: u64, kept: u64) -> i64 needs { Chrome } {
+    if tells(message) { let _ = Chrome.write(kept + NEWS * 4u64, [1i32], 4u64) }
     if !has_frame(window) { return Chrome.next(window, message, w, l) }
     if message == NCCALCSIZE && w != 0u64 { return on_size(window, w, l) }
     if message == NCHITTEST { return on_hit(window, w, l, kept) }
@@ -134,6 +142,9 @@ struct Bar {
     shown: bool = false
     maximized: bool = false
     boxes: Vec<i32> = []
+    /// The width and the scale the boxes were made for.
+    wide: f32 = 0.0
+    scale: f32 = 0.0
 }
 
 /// Takes the title bar of Windows away. False when it stays.
@@ -145,6 +156,16 @@ fn Bar.take(mut b: Bar, window: u64) -> bool needs { Chrome } {
     b.kept = kept
     b.shown = true
     let _ = Chrome.place(window, 0u64, 0, 0, 0, 0, 0x37u32)
+    true
+}
+
+/// Whether Windows said something since the last time.
+fn Bar.heard(b: Bar) -> bool needs { Chrome } {
+    if b.kept == 0u64 { return false }
+    let word: [i32; 1] = [0i32]
+    let _ = Chrome.read(mut word, b.kept + NEWS * 4u64, 4u64)
+    if word[0] == 0 { return false }
+    let _ = Chrome.write(b.kept + NEWS * 4u64, [0i32], 4u64)
     true
 }
 
@@ -195,13 +216,18 @@ priv fn button(mut v: ui.View<nf.page.Msg>, key: str, label: str, mark: str, hre
     }
 }
 
-/// Tells Windows where the page takes its own presses. True when the window went to or from maximized.
-fn Bar.follow(mut b: Bar, scene: ui.Scene<nf.page.Msg>, info: ui.WindowInfo, tall: f32) -> bool needs { Chrome } {
+/// Tells Windows where the page takes its own presses, after a frame that was `drawn`. True when the window
+/// went to or from maximized.
+fn Bar.follow(mut b: Bar, scene: ui.Scene<nf.page.Msg>, info: ui.WindowInfo, tall: f32, drawn: bool) -> bool needs { Chrome } {
     if b.window == 0u64 { return false }
-    let boxes = boxes_of(scene, info, tall)
-    if boxes != b.boxes {
-        b.boxes = move boxes
-        let _ = Chrome.write(b.kept, b.boxes.view_of(), b.boxes.len() * 4u64)
+    if drawn || b.wide != info.w || b.scale != info.scale || scene.slab.ran.len() > 0u64 {
+        b.wide = info.w
+        b.scale = info.scale
+        let boxes = boxes_of(scene, info, tall)
+        if boxes != b.boxes {
+            b.boxes = move boxes
+            let _ = Chrome.write(b.kept, b.boxes.view_of(), b.boxes.len() * 4u64)
+        }
     }
     let maximized = Chrome.zoomed(b.window) != 0
     if maximized == b.maximized { return false }

@@ -222,7 +222,7 @@ priv fn only_code(mut v: ui.View<nf.page.Msg>, text: str, w: f32, h: f32) {
     v.col("only", ui.Box { w: .Fixed(w), h: .Fixed(h), justify: .Center, align: .Center }) { mut v => nf.page.phone.code(mut v, "code", text, w.min(h)) }
 }
 
-priv fn shot(line: str, board: str, fonts: str) -> bool needs { ui.WindowHost, std.sys.Fs } {
+priv fn shot(line: str, board: str, fonts: str) -> bool needs { Chrome, ui.WindowHost, std.sys.Fs } {
     let words: Vec<str> = []
     for word in line.split(" ") { if word != "" { words.push("$word") } }
     if words.len() < 4u64 { return true }
@@ -261,7 +261,7 @@ priv fn shot(line: str, board: str, fonts: str) -> bool needs { ui.WindowHost, s
             for one in told { let _ = r.send(mut state, Win {}, one.clone(), nf.page.on) }
         }
         let _ = load_pictures(mut r, mut f, ".", false)
-        follow_focus(mut r, mut f)
+        if r.window(Win {}) is .Some(info) { follow(mut r, state, mut f, info) }
         turns += 1u64
     }
     let saved = false
@@ -269,7 +269,7 @@ priv fn shot(line: str, board: str, fonts: str) -> bool needs { ui.WindowHost, s
     saved
 }
 
-fn shots(list: str, board: str, fonts: str) -> bool needs { ui.WindowHost, std.sys.Fs } {
+fn shots(list: str, board: str, fonts: str) -> bool needs { Chrome, ui.WindowHost, std.sys.Fs } {
     let .Some(bytes) = (try std.sys.Fs.read(list)).ok() else { return false }
     let good = true
     for line in std.text.from_utf8_lossy(bytes).split("\n") {

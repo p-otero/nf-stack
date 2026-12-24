@@ -127,22 +127,23 @@ priv fn next_pass_ms(interval_ms: i64, ours: bool) -> i64 needs { SyncWork, std.
     std.num.min<i64>(std.num.max<i64>(left, std.num.min<i64>(BUSY_WAIT_MS, interval_ms)), interval_ms)
 }
 
-/// A pass now, and another `interval_ms` after each one ends, until `stopping` closes. The window and
-/// the server over one store share the turns: a pass of either counts for both.
-pub fn SyncScheduler.run_interval(scheduler: SyncScheduler, interval_ms: i64, stopping: std.sync.Channel<bool>) needs { SyncWork, std.sys.Clock } {
-    let fresh_ms = std.num.min<i64>(FRESH_START_MS, interval_ms)
-    loop {
-        let ours = scheduler.take_turn(.Some(wall_ms() - fresh_ms)) is .Some(_)
-        fresh_ms = interval_ms
-        if !waited(stopping, next_pass_ms(interval_ms, ours)) { return }
-    }
-}
+priv fn clock_ms() -> i64 needs { std.sys.Clock } { std.sys.Clock.now().to_i64() / 1_000_000 }
 
-/// A pass after each attempt that ends from now on, by whichever process takes the turn, until
-/// `stopping` closes.
-pub fn SyncScheduler.run_watcher(scheduler: SyncScheduler, watch_interval_ms: i64, stopping: std.sync.Channel<bool>) needs { SyncWork, std.sys.Clock } {
+/// Until `stopping` closes: a pass now and another `interval_ms` after each of those ends, when there is an
+/// interval, and one after each attempt that ends from now on, looked for every `watch_ms`. The window and
+/// the server over one store share the turns: a pass of either counts for both.
+pub fn SyncScheduler.run(scheduler: SyncScheduler, interval_ms: Option<i64>, watch_ms: i64, stopping: std.sync.Channel<bool>) needs { SyncWork, std.sys.Clock } {
     let seen = SyncWork.finished_attempt()
-    while waited(stopping, watch_interval_ms) {
+    let due: Option<i64> = if interval_ms is .Some(_) { .Some(clock_ms()) } else { .None }
+    let fresh_ms = std.num.min<i64>(FRESH_START_MS, interval_ms ?? FRESH_START_MS)
+    loop {
+        if interval_ms is .Some(every) && due is .Some(at) && clock_ms() >= at {
+            let ours = scheduler.take_turn(.Some(wall_ms() - fresh_ms)) is .Some(_)
+            fresh_ms = every
+            due = .Some(clock_ms() + next_pass_ms(every, ours))
+        }
+        let rest = if due is .Some(at) { std.num.min<i64>(watch_ms, std.num.max<i64>(at - clock_ms(), 0)) } else { watch_ms }
+        if !waited(stopping, rest) { return }
         let end = SyncWork.finished_attempt()
         let .Some(at) = end else { continue }
         if end == seen { continue }
@@ -154,7 +155,7 @@ pub fn SyncScheduler.run_watcher(scheduler: SyncScheduler, watch_interval_ms: i6
 }
 
 /// What a server syncs: every pass opens the store again and reprices what it holds, from the
-/// prices on disk.
+/// prices on disk. The attempts that end are looked for in the store that is already open.
 @derive(Eq, Show)
 pub struct SyncTarget {
     pub store: nf.store.Options,
@@ -164,7 +165,7 @@ pub struct SyncTarget {
     pub pi_sessions: str,
 }
 
-pub layer SyncWork.OfStore(target: SyncTarget): SyncWork needs { std.sys.Fs, std.sys.Clock, std.sys.Random, nf.sqlite.Sys } {
+pub layer SyncWork.OfStore(target: SyncTarget): SyncWork needs { std.sys.Fs, std.sys.Clock, std.sys.Random, nf.sqlite.Sys, nf.sqlite.SharedDb } {
     let memory: std.sync.Mutex<SyncMemory> = empty_memory(target)
     defer forget(move memory)
 
@@ -180,7 +181,7 @@ pub layer SyncWork.OfStore(target: SyncTarget): SyncWork needs { std.sys.Fs, std
     }
     fn sync_after(since_ms: i64) -> Option<nf.contracts.SyncResult> fails { nf.contracts.NfError } {
         let turn = in_turn(target, || -> Result<Option<nf.contracts.SyncResult>, nf.contracts.NfError> {
-            try { if (store_times(target)?.synced_ms ?? 0) > since_ms { .None } else { .Some(remembered(target, memory)?) } }
+            try { if (last_synced(target)? ?? 0) > since_ms { .None } else { .Some(remembered(target, memory)?) } }
         })
         match turn {
             .Some(.Ok(result)) => result.clone(),
@@ -189,12 +190,12 @@ pub layer SyncWork.OfStore(target: SyncTarget): SyncWork needs { std.sys.Fs, std
         }
     }
     fn last_pass_ms() -> Option<i64> {
-        let read: Result<StoreTimes, nf.contracts.NfError> = try store_times(target)
-        if read is .Ok(times) { times.synced_ms } else { .None }
+        let read: Result<Option<i64>, nf.contracts.NfError> = try last_synced(target)
+        read.ok() ?? .None
     }
     fn finished_attempt() -> Option<str> {
-        let read: Result<StoreTimes, nf.contracts.NfError> = try store_times(target)
-        if read is .Ok(times) { times.ended.clone() } else { .None }
+        let read: Result<Option<str>, nf.contracts.NfError> = provide { nf.sqlite.Through } { try nf.store.latest_attempt_end() }
+        read.ok() ?? .None
     }
 }
 
@@ -242,10 +243,8 @@ priv fn sync_target(target: SyncTarget, mut memory: SyncMemory) -> nf.contracts.
     }
 }
 
-@derive(Eq, Show)
-priv struct StoreTimes { priv ended: Option<str>, priv synced_ms: Option<i64> }
-
-priv fn store_times(target: SyncTarget) -> StoreTimes needs { std.sys.Fs, std.sys.Clock, nf.sqlite.Sys } fails { nf.contracts.NfError } {
+/// When the last recorded pass of any process began.
+priv fn last_synced(target: SyncTarget) -> Option<i64> needs { std.sys.Fs, std.sys.Clock, nf.sqlite.Sys } fails { nf.contracts.NfError } {
     let file = nf.store.database(target.store)?
     try {
         provide { nf.sqlite.Open(file, nf.store.connection()), nf.store.Notice.Silent, nf.store.Migrated(target.store) } {
@@ -254,7 +253,7 @@ priv fn store_times(target: SyncTarget) -> StoreTimes needs { std.sys.Fs, std.sy
                 let at = nf.domain.date_ms(row.last_run_at) ?? 0
                 if at > (synced ?? 0) { synced = .Some(at) }
             }
-            StoreTimes { ended: nf.store.latest_attempt_end()?, synced_ms: synced }
+            synced
         }
     } catch {
         nf.contracts.NfError { code, message } => fail nf.contracts.NfError { code, message },

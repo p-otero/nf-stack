@@ -241,9 +241,7 @@ priv fn LiveBoard.keep_current(board: LiveBoard, stopping: std.sync.Channel<bool
     let _ = try board.open()
     scope {
         let outbox = fork { board.run_outbox(stopping) }
-        let watcher = fork { board.scheduler.run_watcher(nf.usage.ATTEMPT_WATCH_INTERVAL_MS, stopping) }
-        if board.options.sync_interval_ms is .Some(ms) { board.scheduler.run_interval(ms, stopping) }
-        let _ = std.tasks.Task.join(move watcher)
+        board.scheduler.run(board.options.sync_interval_ms, nf.usage.ATTEMPT_WATCH_INTERVAL_MS, stopping)
         let _ = std.tasks.Task.join(move outbox)
     }
 }

@@ -20,3 +20,19 @@ test "a point left of or above the first screen is negative" {
     assert low(0xFFF6) == -10
     assert high((0xFFFF << 16) | 5) == -1
 }
+
+test "the window looks again when Windows changes a setting or its size, not when the pointer moves" {
+    assert tells(0x1Au32) && tells(0x05u32)
+    assert !tells(MOUSEMOVE) && !tells(NCHITTEST) && !tells(0x0Fu32)
+}
+
+test "what is copied is shown for a moment, and only a change is drawn" {
+    let c = Copying.empty()
+    assert !c.follow(false, "", 10u64)
+    assert c.follow(true, "", 10u64) && !c.follow(true, "", 11u64)
+    assert c.follow(true, "comment", 12u64)
+    c.marks.push(ui.Rect { x: 0.0, y: 0.0, w: 1.0, h: 1.0 })
+    c.until_ns = 20u64
+    assert !c.follow(true, "comment", 20u64) && c.follow(true, "comment", 21u64)
+    assert c.marks.is_empty() && !c.follow(true, "comment", 22u64)
+}

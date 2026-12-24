@@ -24,6 +24,16 @@ struct Copying {
 
 fn Copying.empty() -> Copying { Copying { text: nf.words.TextFrame.empty() } }
 
+/// A copy is shown for a moment. True when what [[Copying.keys]] and [[Copying.draw]] show changes.
+fn Copying.follow(mut c: Copying, typing: bool, area: str, now_ns: u64) -> bool {
+    let over = c.marks.len() > 0u64 && now_ns > c.until_ns
+    if !over && typing == c.typing && area == c.area { return false }
+    if over { c.marks.clear() }
+    c.typing = typing
+    c.area = "$area"
+    true
+}
+
 /// The keys hang from a layer of their own over the page: a dialog keeps those of what is under it.
 fn Copying.keys(c: Copying, mut v: ui.View<nf.page.Msg>) {
     v.stack("copying", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: false }) }) { mut v =>
