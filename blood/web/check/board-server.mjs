@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto"
+import { createHash, randomBytes } from "node:crypto"
 import { existsSync, readFileSync } from "node:fs"
 import { createServer } from "node:http"
 import { extname, join, normalize } from "node:path"
@@ -89,7 +89,8 @@ export const boardServer = async (folder, { port = 0, home = "invented" } = {}) 
     if (path !== "/api/board") return null
     const prefix = query.get("project")
     if (prefix && !board.projects.some((own) => own.prefix === prefix)) return [404, { error: `project '${prefix}' is not registered` }]
-    return [200, { ...board, tasks: board.tasks.filter((own) => !prefix || own.id.startsWith(`${prefix}-`)), generatedAt: new Date().toISOString() }]
+    const shown = { ...board, tasks: board.tasks.filter((own) => !prefix || own.id.startsWith(`${prefix}-`)), generatedAt: "" }
+    return [200, { ...shown, generatedAt: new Date().toISOString() }, `"${createHash("sha256").update(JSON.stringify(shown)).digest("hex")}"`]
   }
   const file = (path) => {
     const at = join(folder, normalize(path))
@@ -99,13 +100,16 @@ export const boardServer = async (folder, { port = 0, home = "invented" } = {}) 
     const url = new URL(request.url, "http://x"), path = decodeURIComponent(url.pathname)
     const call = { method: request.method, path: path + url.search, headers: request.headers, at: Date.now() }
     if (path.startsWith("/api/")) heard.push(call)
-    const say = (status, type, body) => {
-      response.writeHead(status, { "content-type": type, "content-length": Buffer.byteLength(body), "cache-control": "no-store" })
+    const say = (status, type, body, etag) => {
+      call.status = status
+      call.bytes = Buffer.byteLength(body)
+      response.writeHead(status, { "content-type": type, "content-length": call.bytes, "cache-control": "no-store", ...(etag && { etag }) })
       response.end(body)
     }
     const ruled = await rules[path]?.(request, url)
     const found = ruled ?? (request.method === "POST" ? await write(request, path, call) : read(path, url.searchParams))
-    if (found) return say(found[0], "application/json", typeof found[1] === "string" ? found[1] : JSON.stringify(found[1]))
+    if (found?.[2] && request.headers["if-none-match"] === found[2]) return say(304, "application/json", "", found[2])
+    if (found) return say(found[0], "application/json", typeof found[1] === "string" ? found[1] : JSON.stringify(found[1]), found[2])
     if (path === "/") {
       const source = JSON.stringify({ kind: "live", api: "/api/board", actions: "/api/tasks", token })
       return say(200, "text/html", (folder ? readFileSync(join(folder, "index.html"), "utf8") : MARKER).replace(MARKER, `<script type="application/json" id="board-source">${source}</script>`))

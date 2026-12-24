@@ -5,10 +5,29 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="google" content="notranslate">
 <meta name="color-scheme" content="light dark">
+<meta name="referrer" content="same-origin">
 <title>NF board</title>
-<link rel="icon" href="data:,">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0a0a0a" media="(prefers-color-scheme: dark)">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="NF">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<!-- served -->
+<link rel="icon" type="image/png" href="icons/nf-32.png">
+<link rel="apple-touch-icon" href="icons/nf-full-180.png">
+<link rel="manifest" href="manifest.json">
+<link rel="preload" href="surface.wasm" as="fetch" crossorigin media="(pointer: coarse)">
+<link rel="modulepreload" href="host.js">
+<link rel="preload" href="fonts/geist-400.ttf" as="font" crossorigin>
+<link rel="preload" href="fonts/geist-500.ttf" as="font" crossorigin>
+<link rel="preload" href="fonts/geist-600.ttf" as="font" crossorigin>
+<link rel="preload" href="fonts/geist-650.ttf" as="font" crossorigin>
+<link rel="preload" href="fonts/geist-mono-400.ttf" as="font" crossorigin>
+<link rel="preload" href="fonts/nf-icons.ttf" as="font" crossorigin>
+<!-- /served -->
 <!-- nf-board-data -->
-<script src="scheme.js"></script>
+<script src="early.js"></script>
 <style>
   @font-face { font-family: Geist; font-weight: 400; src: url(fonts/geist-400.ttf) }
   @font-face { font-family: Geist; font-weight: 500; src: url(fonts/geist-500.ttf) }
@@ -21,7 +40,7 @@
   @media (prefers-color-scheme: dark) { :root:not([data-scheme]) { background: #0a0a0a; color: #fafafa } }
   :root[data-scheme=light] { color-scheme: light }
   :root[data-scheme=dark] { background: #0a0a0a; color: #fafafa; color-scheme: dark }
-  #surface { position: fixed; inset: 0; user-select: none; -webkit-user-select: none; touch-action: manipulation; -webkit-tap-highlight-color: transparent; outline: none; cursor: default }
+  #surface { position: fixed; inset: env(safe-area-inset-top, 0) env(safe-area-inset-right, 0) env(safe-area-inset-bottom, 0) env(safe-area-inset-left, 0); user-select: none; -webkit-user-select: none; touch-action: manipulation; -webkit-tap-highlight-color: transparent; outline: none; cursor: default }
   canvas, #access, #access-overlay, :is(#access, #access-overlay) button { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none }
   :is(#access, #access-overlay) button { padding: 0; border: 0; background: none; color: transparent }
   :is(#access, #access-overlay) button:focus-visible { outline: none }

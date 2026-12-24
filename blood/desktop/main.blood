@@ -240,7 +240,7 @@ priv fn show(live: bool, project: Option<str>, line: Line) needs { Screen, std.s
             if own.id < 0 {
                 pictures_out -= 1u64
                 hear_picture(mut r, mut state, mut f, own.id, own.answer.file.view_of())
-            } else { feed.answer(own.id, own.answer.status, own.answer.body, now_ms) }
+            } else { feed.answer(own.id, own.answer.status, own.answer.body, now_ms, own.answer.etag) }
         }
         hear(mut r, mut state, mut feed)
         for errand in feed.turn(mut state, now_ms) {

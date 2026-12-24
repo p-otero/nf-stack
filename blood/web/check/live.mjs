@@ -219,6 +219,89 @@ const CASES = {
     await server.start()
     await shows(page, "Quay map")
   },
+  "an unchanged board travels once, and the page's own first read is the only one": async (open, server) => {
+    const page = await open()
+    await shows(page, "Harbour map")
+    await until("three reads", () => reads(server) >= 3, 13000)
+    const boards = server.heard.filter((own) => own.path.startsWith("/api/board"))
+    same(boards.slice(0, 3).map((own) => own.status), [200, 304, 304], "what the reads brought")
+    assert(boards[1].at - boards[0].at > 4500, "the time between the first two reads", boards[1].at - boards[0].at)
+    server.task("TDW-005").title = "Quay map"
+    await shows(page, "Quay map")
+    same(server.heard.filter((own) => own.path.startsWith("/api/board") && own.status === 200).length, 2, "whole boards")
+  },
+  "says that nobody answers, asks ever less often and is back at once when seen": async (open, server, shot) => {
+    const page = await open({ width: 390, height: 844, scale: 2, touch: true })
+    await shows(page, "Harbour map")
+    await server.stop()
+    const start = Date.now()
+    await page.evaluate("window.__tries = []; const real = window.fetch; window.fetch = (...given) => { window.__tries.push(Date.now()); return real(...given) }")
+    await shows(page, "The board's server does not answer. This is from", 12000)
+    assert(await seen(page, "Harbour map"), "the board stays")
+    await shot(page, "away")
+    await sleep(Math.max(0, 26000 - (Date.now() - start)))
+    const tries = await page.evaluate("window.__tries")
+    const waits = tries.slice(1).map((at, i) => at - tries[i])
+    assert(tries.length <= 5 && waits.every((wait, i) => i === 0 || wait > waits[i - 1]), "the waits between tries grow", waits)
+    await server.start()
+    await hide(page, true)
+    await hide(page, false)
+    await until("the note to go", async () => !(await seen(page, "The board's server does not answer")), 2000)
+  },
+  "copies without the clipboard of a secure page": async (open, server, shot) => {
+    const page = await open({ query: "?project=TDW&task=TDW-006", before: "Object.defineProperty(navigator, 'clipboard', { value: undefined })" })
+    await until("the task", async () => (await holder(page)).startsWith("Details of"), 3000)
+    const buttons = await page.evaluate("[...document.querySelectorAll('[aria-label*=\\'opy\\']')].map(node => { const { left, top, width, height } = node.getBoundingClientRect(); return { name: node.getAttribute('aria-label'), x: left + width / 2, y: top + height / 2 } })")
+    assert(buttons.length > 0, "a button that copies", buttons)
+    await page.click(buttons[0].x, buttons[0].y)
+    await page.settle(300)
+    await shot(page, "copied-without-clipboard")
+    assert((await holder(page)) !== "TEXTAREA", "the keyboard stays where it was")
+    const other = await open({ context: page.context })
+    same(await other.evaluate("navigator.clipboard.readText()"), buttons[0].name.split(" ").at(-1), "what was copied")
+  },
+  "a link opens beside the board, which stays": async (open, server) => {
+    server.task("TDW-006").attempts.at(-1).thread.href = `${server.url}api/health`
+    const page = await open({ query: "?project=TDW&task=TDW-006", before: "const real = window.open; window.open = (...given) => { const opened = real.apply(window, given); window.__opened = { href: given[0], own: opened }; return opened }" })
+    await shows(page, "Open in T3")
+    const { x, y } = await box(page, "Open in T3")
+    // The new window takes the screen, and a page out of sight draws nothing to wait for.
+    await page.click(x, y)
+    await until("the new window", () => page.evaluate("window.__opened?.own?.location.pathname === '/api/health'"), 3000)
+    same(await page.evaluate("[window.__opened.own.opener, location.pathname]"), [null, "/"], "it cannot reach the board, which is still here")
+    await page.evaluate("window.__opened.own.close()")
+  },
+  "a link opens in place of the board where there are no new windows": async (open, server) => {
+    server.task("TDW-006").attempts.at(-1).thread.href = `${server.url}api/health`
+    const page = await open({ query: "?project=TDW&task=TDW-006", before: "window.open = () => null" })
+    await page.call("Emulation.setFocusEmulationEnabled", { enabled: true })
+    await shows(page, "Open in T3")
+    await press(page, "Open in T3")
+    await until("the link in this window", () => page.evaluate("location.pathname === '/api/health'"), 4000)
+  },
+  "draws the board without WebGPU": async (open, server, shot) => {
+    const page = await open({ before: "Object.defineProperty(navigator, 'gpu', { value: undefined })" })
+    await shows(page, "Harbour map")
+    await shot(page, "no-webgpu")
+    same(await page.evaluate("document.getElementById('error')?.hidden !== false"), true, "no error")
+  },
+  "can be kept on a phone's home screen": async (open, server) => {
+    const page = await open({ media: { "prefers-color-scheme": "dark" } })
+    const found = await page.evaluate(`(async () => {
+      const of = (name) => document.querySelector('meta[name="' + name + '"]')?.content
+      const size = async (path) => { const picture = new Image(); picture.src = path; await picture.decode(); return picture.naturalWidth }
+      const manifest = await (await fetch(document.querySelector('link[rel="manifest"]').href)).json()
+      const icons = await Promise.all(manifest.icons.map(async own => own.sizes === (await size(own.src)) + 'x' + (await size(own.src))))
+      return {
+        capable: of('apple-mobile-web-app-capable'), title: of('apple-mobile-web-app-title'), fit: of('viewport').includes('viewport-fit=cover'),
+        touch: await size(document.querySelector('link[rel="apple-touch-icon"]').href), icons, display: manifest.display, short: manifest.short_name,
+        colour: [...document.querySelectorAll('meta[name="theme-color"]')].map(own => own.content),
+      }
+    })()`)
+    same([found.capable, found.title, found.fit, found.touch, found.display, found.short], ["yes", "NF", true, 180, "standalone", "NF"], "what the phone reads")
+    assert(found.icons.length > 2 && found.icons.every((good) => good), "icons of the size they say", found.icons)
+    assert(found.colour.length > 0, "the colour around the page", found.colour)
+  },
   "a server that starts again takes decisions": async (open, server) => {
     const page = await open()
     await shows(page, "Approve")

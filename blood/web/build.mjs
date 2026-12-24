@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process"
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs"
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs"
 import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 
@@ -13,6 +13,9 @@ const packageWith = (file) => {
   if (found.length !== 1) throw Error(`${file}: ${found.length} packages have it`)
   return join(packages, found[0])
 }
+
+/** The one script that runs by itself, before the page's modules. */
+const EARLY = "early.js"
 
 const replaceOnce = (name, source, from, to) => {
   if (source.split(from).length !== 2) throw Error(`${name}: expected this text exactly once: ${from}`)
@@ -85,7 +88,7 @@ const PATCHES = {
   ],
 }
 
-mkdirSync(join(out, "fonts"), { recursive: true })
+for (const folder of ["fonts", "icons"]) mkdirSync(join(out, folder), { recursive: true })
 if (!process.argv.includes("--keep-wasm")) {
   const blood = process.env.BLOOD ?? "blood"
   execFileSync(blood, ["build", "nf.web", "--cdylib", "--target", "wasm32-unknown-unknown", "-o", join(out, "surface.wasm")], {
@@ -94,15 +97,48 @@ if (!process.argv.includes("--keep-wasm")) {
   })
 }
 
-const host = join(packageWith("js/host.js"), "js")
-for (const file of ["abi.js", "trap.js", "editor.js"]) copyFileSync(join(host, file), join(out, file))
-for (const [file, patches] of Object.entries(PATCHES)) {
-  const patched = patches.reduce((source, [, from, to]) => replaceOnce(file, source, from, to), readFileSync(join(host, file), "utf8"))
-  writeFileSync(join(out, file === "window.js" ? "surface.js" : file), patched)
+/** The page's modules as one, with what it imports before it: a phone waits for each file that another one names. */
+const bundled = (modules, first) => {
+  const parts = [], done = new Set()
+  const nameOf = (file) => `from_${file.replace(".js", "")}`
+  const add = (file) => {
+    if (done.has(file)) return
+    done.add(file)
+    const names = []
+    const body = modules.get(file)
+      .replace(/^import \{([^}]*)\} from '\.\/(\w+\.js)'$/gm, (_, list, from) => {
+        add(from)
+        return `const {${list.replaceAll(" as ", ": ")}} = ${nameOf(from)}`
+      })
+      .replace(/^export \{([^}]*)\}$/gm, (_, list) => {
+        names.push(...list.split(",").map((name) => name.trim()))
+        return ""
+      })
+      .replace(/^export ((?:const|async function|function) (\w+))/gm, (_, kept, name) => {
+        names.push(name)
+        return kept
+      })
+    if (/^\s*(import|export)\b/m.test(body)) throw Error(`${file}: an import or an export of another form`)
+    parts.push(`const ${nameOf(file)} = (() => {\n${body}\nreturn { ${names.join(", ")} }\n})()\n`)
+  }
+  add(first)
+  return parts.join("")
 }
 
+const host = join(packageWith("js/host.js"), "js")
+const modules = new Map(["abi.js", "trap.js", "editor.js"].map((file) => [file, readFileSync(join(host, file), "utf8")]))
+for (const [file, patches] of Object.entries(PATCHES)) {
+  const patched = patches.reduce((source, [, from, to]) => replaceOnce(file, source, from, to), readFileSync(join(host, file), "utf8"))
+  modules.set(file === "window.js" ? "surface.js" : file, patched)
+}
+for (const file of readdirSync(out)) if (file.endsWith(".js")) rmSync(join(out, file))
+const own = readdirSync(join(here, "page"))
+for (const file of own) if (file.endsWith(".js") && file !== EARLY) modules.set(file, readFileSync(join(here, "page", file), "utf8"))
+writeFileSync(join(out, "host.js"), bundled(modules, "host.js"))
+
 copyFileSync(join(packageWith("linux/shaders.wgsl.inc"), "linux/shaders.wgsl.inc"), join(out, "ui.wgsl"))
-for (const file of readdirSync(join(here, "page"))) copyFileSync(join(here, "page", file), join(out, file))
+for (const file of own) if (!modules.has(file)) copyFileSync(join(here, "page", file), join(out, file))
+for (const file of readdirSync(join(here, "icons"))) copyFileSync(join(here, "icons", file), join(out, "icons", file))
 for (const file of readdirSync(join(root, "blood/assets/fonts"))) copyFileSync(join(root, "blood/assets/fonts", file), join(out, "fonts", file))
 copyFileSync(join(root, "blood/page/fixtures/board.json"), join(out, "board.json"))
 console.log(out)

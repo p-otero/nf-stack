@@ -6,9 +6,9 @@ namespace nf.board
 priv const PAGE_POLICY: str = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 
 priv fn page_file_type(name: str) -> Option<str> {
-    let types: [(str, str); 7] = [
+    let types: [(str, str); 8] = [
         (".js", "text/javascript; charset=utf-8"), (".wasm", "application/wasm"), (".wgsl", "text/plain; charset=utf-8"),
-        (".ttf", "font/ttf"), (".css", "text/css; charset=utf-8"), (".json", "application/json; charset=utf-8"), (".txt", "text/plain; charset=utf-8"),
+        (".ttf", "font/ttf"), (".png", "image/png"), (".css", "text/css; charset=utf-8"), (".json", "application/json; charset=utf-8"), (".txt", "text/plain; charset=utf-8"),
     ]
     for (end, kind) in types { if name.ends_with(end) { return .Some("$kind") } }
     .None

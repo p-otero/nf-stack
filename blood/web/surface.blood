@@ -150,12 +150,12 @@ pub fn hurry_page(handle: u64) -> bool {
     true
 }
 
-/// The server's answer to the request `id`; status 0 says that there was none.
+/// The server's answer to the request `id` and the name it gives to what it brings; status 0 says that there was none.
 @export("answer_page")
-pub fn answer_page(handle: u64, id: u32, status: u32, now_ms: f64, body: [u8]) -> bool {
+pub fn answer_page(handle: u64, id: u32, status: u32, now_ms: f64, etag: [u8], body: [u8]) -> bool {
     let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
     defer { std.hot.box_put<State>(handle, move s) }
-    s.feed.answer(id.to_i64(), status.to_i64(), std.text.from_utf8_lossy(body), now_ms.to_i64())
+    s.feed.answer(id.to_i64(), status.to_i64(), std.text.from_utf8_lossy(body), now_ms.to_i64(), std.text.from_utf8_lossy(etag))
     loop {
         let .Some(msg) = s.feed.next(mut s.model) else { return true }
         s.tell(move msg)

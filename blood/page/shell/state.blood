@@ -60,6 +60,8 @@ pub enum Msg {
     SystemDark(bool)
     /// The time now, every so often and with each board. Without it the clock stops when the board was made, as in a picture.
     Clock(i64)
+    /// Nobody answers since the time it gives, in milliseconds, or none once the server is back.
+    Away(Option<i64>)
     /// The zone of the person's clocks.
     Zone(nf.view.Zone)
     Pack(Density)
@@ -109,6 +111,8 @@ pub struct State {
     pub live: bool = true
     pub load: Load = .Waiting
     pub board: Option<model.BoardData> = .None
+    /// When the server last answered, while it does not: what is in view is from then.
+    pub away_since: Option<i64> = .None
     pub now_ms: i64 = 0
     pub ticks: bool = false
     pub zone: nf.view.Zone = nf.view.Zone.utc()
@@ -341,7 +345,7 @@ priv fn by_hand(msg: Msg) -> bool {
         for own in list { if by_hand(own) { return true } }
         return false
     }
-    !(msg is .Piece(_) || msg is .Load(_) || msg is .Fail(_) || msg is .SystemDark(_) || msg is .Clock(_) || msg is .Zone(_) || msg is .Seen(_) || msg is .Untyped(_) || msg is .Answered(_, _, _) || msg is .Choose(_, _))
+    !(msg is .Piece(_) || msg is .Load(_) || msg is .Fail(_) || msg is .SystemDark(_) || msg is .Clock(_) || msg is .Away(_) || msg is .Zone(_) || msg is .Seen(_) || msg is .Untyped(_) || msg is .Answered(_, _, _) || msg is .Choose(_, _))
 }
 
 pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
@@ -365,8 +369,9 @@ priv fn act_on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             }
         }
         .Fail(why) => s.load = .Failed(move why),
+        .Away(since) => s.away_since = since,
         .Retry => {
-            s.load = .Waiting
+            if s.away_since is .None { s.load = .Waiting }
             s.effects.push(.Reload)
         }
         .Go(screen) => {

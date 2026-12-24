@@ -231,3 +231,92 @@ test "the picture of a board is read once" {
     assert d.f.rest_ms(d.now) is .None
     assert d.s.now_ms == (nf.domain.date_ms("2026-12-22T20:42:29.000Z") ?? 0)
 }
+
+/// The one call of this turn, with the name of the board the page has.
+fn Desk.asked(mut d: Desk) -> str {
+    let out = "nothing"
+    for errand in d.f.turn(mut d.s, d.now) { if errand is .Send { request: r } { out = "${r.id} '${r.etag}'" } }
+    d.hear()
+    out
+}
+
+test "a board that did not change is not sent again, and one that could not be read is asked for whole" {
+    let d = Desk.open()
+    assert d.asked() == "1 ''"
+    d.f.answer(1, 200, "half a bo", d.now, "broken")
+    d.hear()
+    d.now += 5_000
+    assert d.asked() == "2 ''"
+    d.f.answer(2, 200, board("first"), d.now, "one")
+    d.hear()
+    d.now += 5_000
+    assert d.asked() == "3 'one'"
+    d.f.answer(3, 304, "", d.now, "one")
+    d.hear()
+    assert d.title() == "first" && d.s.now_ms == d.now
+    d.say(.Project(.None))
+    assert d.asked() == "4 ''"
+    d.f.answer(4, 200, board("all"), d.now, "every")
+    d.hear()
+    d.say(.Project(.Some("TDW")))
+    assert d.asked() == "5 'one'"
+    d.f.answer(5, 200, "{\"tasks\":7}", d.now, "odd")
+    d.hear()
+    d.now += 5_000
+    assert d.asked() == "6 'one'" && d.title() == "first"
+}
+
+test "while nobody answers the page keeps its board, says since when and asks ever less" {
+    let d = opened()
+    let waits: Vec<i64> = []
+    let id: i64 = 1
+    d.now = 5_000
+    for _ in 0..8 {
+        id += 1
+        assert d.calls() == "$id GET /api/board?project=TDW"
+        d.answer(id, if id == 4 { 502 } else { 0 }, "")
+        assert d.title() == "first" && (d.s.away_since == (if id > 2 { .Some(0) } else { .None }))
+        let due = d.f.due_ms ?? 0
+        waits.push(due - d.now)
+        d.now = due
+    }
+    assert waits == [2_000, 5_000, 10_000, 20_000, 40_000, 60_000, 60_000, 60_000]
+    d.f.see(false)
+    assert d.f.rest_ms(d.now) is .None && d.calls() == ""
+    d.f.see(true)
+    assert d.calls() == "10 GET /api/board?project=TDW"
+    d.answer(10, 304, "")
+    assert d.s.away_since is .None && d.f.due_ms == .Some(d.now + 5_000)
+}
+
+test "one read that nobody answers is a blink, and one that waited long is not" {
+    let d = opened()
+    d.now = 5_000
+    let _ = d.calls()
+    d.answer(2, 0, "")
+    assert d.s.away_since is .None
+    d.now = 7_000
+    let _ = d.calls()
+    d.answer(3, 200, board("second"))
+    d.now = 12_000
+    let _ = d.calls()
+    d.now = 27_000
+    d.answer(4, 0, "")
+    assert d.s.away_since == .Some(7_000)
+    d.say(.Retry)
+    assert d.calls() == "5 GET /api/board?project=TDW" && d.title() == "second"
+}
+
+test "a page seen again does not wait for the read that the phone's sleep took" {
+    let d = opened()
+    d.now = 5_000
+    assert d.calls() == "2 GET /api/board?project=TDW"
+    d.f.see(false)
+    d.now = 900_000
+    d.f.see(true)
+    assert d.calls() == "3 GET /api/board?project=TDW"
+    d.answer(2, 200, board("late"))
+    assert d.title() == "first"
+    d.answer(3, 200, board("now"))
+    assert d.title() == "now"
+}

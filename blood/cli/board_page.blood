@@ -37,14 +37,22 @@ priv fn put_once(page: str, from: str, to: str) -> str fails { nf.contracts.NfEr
     "${parts[0]}$to${parts[1]}"
 }
 
+/// The page without what lies between two marks, which it has once.
+priv fn without(page: str, from: str, to: str) -> str fails { nf.contracts.NfError } {
+    let parts: Vec<str> = [part.clone() for part in page.split(from)]
+    let rest: Vec<str> = if parts.len() == 2 { [part.clone() for part in parts[1].split(to)] } else { [] }
+    if rest.len() != 2 { fail nf.contracts.NfError { code: "board_not_built", message: "the board's page does not have this text once: $from" } }
+    "${parts[0]}${rest[1]}"
+}
+
 priv const FONTS: str = "fonts/"
 
 /// The whole page in one file that opens from the disk.
 priv fn snapshot_template(files: nf.board.PageFiles) -> str needs { std.sys.Fs } fails { nf.contracts.NfError } {
-    let page = board_template(files)?
+    let page = without(board_template(files)?, "<!-- served -->\n", "<!-- /served -->\n")?
     let modules: Vec<str> = []
     for name in files.names() {
-        if !name.ends_with(".js") || name == "scheme.js" { continue }
+        if !name.ends_with(".js") || name == "early.js" { continue }
         modules.push("\"nf/$name\":\"${data_url("text/javascript", mapped_module(page_text(files, name)?))}\"")
     }
     loop {
@@ -59,6 +67,6 @@ priv fn snapshot_template(files: nf.board.PageFiles) -> str needs { std.sys.Fs }
         let packed = std.compress.gzip.compress(page_part(files, name)?.view_of())
         inside.push("<script type=\"application/octet-stream\" id=\"$name\">${std.enc.base64_str(packed.view_of(), .Standard)}</script>\n")
     }
-    page = put_once(page, "<script src=\"scheme.js\"></script>", "<script>${page_text(files, "scheme.js")?}</script>\n<script type=\"importmap\">{\"imports\":{${std.text.join(modules, ",")}}}</script>")?
+    page = put_once(page, "<script src=\"early.js\"></script>", "<script>${page_text(files, "early.js")?}</script>\n<script type=\"importmap\">{\"imports\":{${std.text.join(modules, ",")}}}</script>")?
     put_once(page, "<script type=\"module\" src=\"host.js\"></script>", "$inside<script type=\"module\">import 'nf/host.js'</script>")?
 }

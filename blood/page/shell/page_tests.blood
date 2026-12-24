@@ -227,6 +227,25 @@ test "a board that cannot be read says so and Retry asks for it again" {
     assert d.s.take_effects() == [nf.page.Effect.Reload]
 }
 
+test "a board stays in view while its server is away, with its age, and Retry does not take it" {
+    for width in [1440.0f32, 390.0f32] {
+        let d = Desk.open(width, 844.0)
+        d.send(.Clock(1_000_000))
+        assert !d.words().contains("does not answer")
+        d.send(.Away(.Some(990_000)))
+        assert d.words().contains("This is from a moment ago.")
+        d.send(.Away(.Some(880_000)))
+        assert d.words().contains("The board's server does not answer. This is from 2 minutes ago.")
+        assert d.s.load is .Ready
+        d.send(.Clock(1_180_000))
+        assert d.words().contains("This is from 5 minutes ago.")
+        d.send(.Retry)
+        assert d.s.load is .Ready && d.s.take_effects() == [nf.page.Effect.Reload]
+        d.send(.Away(.None))
+        assert !d.words().contains("does not answer")
+    }
+}
+
 test "a click outside an open select only closes it" {
     let d = Desk.open(1440.0, 900.0)
     assert d.click(select("Profile").child("trigger").child("hit"))

@@ -1,19 +1,30 @@
 const SILENT = 'The board\'s server does not answer.'
 const STILL = 'This page is a picture of the board: it has no server.'
 const BOARD = '/api/board'
+/** A PC that sleeps does not refuse a call: it leaves it without an answer for minutes. */
+const BOARD_WAIT_MS = 15_000
 
 const embedded = (id, from = document) => {
   const text = from.getElementById(id)?.textContent
   return text ? JSON.parse(text) : null
 }
 
-const call = async (href, init) => {
+const read = async sent => {
   try {
-    const response = await fetch(href, init)
-    return { status: response.status, text: await response.text() }
+    const response = await sent
+    return { status: response.status, text: await response.text(), etag: response.headers.get('ETag') ?? '' }
   } catch {
     return { status: 0, text: SILENT }
   }
+}
+const call = (href, init) => read(fetch(href, init))
+
+/** The read of the board that `early.js` began, for whoever asks for it first. */
+const takeEarly = href => {
+  const early = window.earlyBoard
+  if (early?.href !== href) return null
+  window.earlyBoard = null
+  return early.answer
 }
 
 /** The board's server as the page was served by it, or the picture of a board that a saved page carries. */
@@ -44,10 +55,19 @@ export const boardServer = () => {
     headers: { Accept: 'application/json', 'X-NF-Board-Token': token, ...(body && { 'Content-Type': 'application/json' }) },
     ...(body && { body }),
   })
+  const get = (path, etag) => {
+    const href = base + path, early = takeEarly(href)
+    if (early) return read(early)
+    const isBoard = path.split('?')[0] === BOARD
+    return call(href, {
+      headers: { Accept: 'application/json', ...(etag && { 'If-None-Match': etag }) }, cache: 'no-store',
+      ...(isBoard && { signal: AbortSignal.timeout?.(BOARD_WAIT_MS) }),
+    })
+  }
   return {
     live: true,
-    ask: async (method, path, body) => {
-      if (method === 'GET') return call(base + path, { headers: { Accept: 'application/json' }, cache: 'no-store' })
+    ask: async (method, path, body, etag) => {
+      if (method === 'GET') return get(path, etag)
       const first = await write(method, path, body)
       return first.status === 403 && await renew() ? write(method, path, body) : first
     },

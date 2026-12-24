@@ -310,6 +310,35 @@ priv fn content(mut v: ui.View<Msg>, s: State, t: theme.Theme, w: f32) {
     }
 }
 
+/// What the page says while nobody answers it: the board in view stays, with its age.
+pub fn State.away_words(s: State) -> Option<str> {
+    let .Some(since) = s.away_since else { return .None }
+    if !(s.load is .Ready) { return .None }
+    let ago = nf.view.format_relative_ms(since, std.num.max<i64>(s.now_ms, since))
+    .Some("The board's server does not answer. This is from ${if ago == "now" { "a moment ago" } else { ago }}.")
+}
+
+priv const AWAY_ROOM: f32 = 440.0
+
+priv fn away_note(mut v: ui.View<Msg>, s: State, t: theme.Theme, w: f32) {
+    let .Some(words) = s.away_words() else { return }
+    let sp = t.space
+    let kind = theme.SMALL
+    let around = 2.0 * sp.group
+    let room = metrics.width(words, kind.size, MEDIUM).ceil().min(AWAY_ROOM).min(w - around - 2.0 * sp.group)
+    let tall = prose.height(words, kind, MEDIUM, room) + 2.0 * sp.inline
+    let y = band(mut v, sp).bottom - tall - sp.group
+    v.col("away", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: false }) }) { mut v =>
+        controls.gap_h(mut v, "y", y.round())
+        v.row("line", ui.Box { w: .Fill, h: .Fixed(tall), justify: .Center }) { mut v =>
+            let style = v.style(ui.Style { bg: .Some(t.primary), radius: t.shape.control_at(tall), pad: ui.Insets { left: sp.group, right: sp.group, top: sp.inline, bottom: sp.inline } })
+            v.col("note", ui.Box { w: .Fixed(room + around), h: .Fill, style }) { mut v =>
+                prose.draw(mut v, "text", words, kind, MEDIUM, t.primary_ink, room)
+            }
+        }
+    }
+}
+
 /// Draws the page for the window it gets; everything it shows comes from `s`.
 pub fn draw(s: State, mut v: ui.View<Msg>) {
     let t = s.theme()
@@ -336,6 +365,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                 if !wide { bottom_bar(mut v, s, t, w) }
             }
         }
+        away_note(mut v, s, t, w)
         overlays(mut v, s, t, w, wide)
         tips.draw(mut v, s.pieces.tip, t, w)
     }

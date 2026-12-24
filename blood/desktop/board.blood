@@ -3,39 +3,24 @@ namespace nf.desktop
 
 priv const STILL: str = "This window shows the picture of a board: it has no store."
 
-pub struct Answer { pub status: i64, pub body: str = "", pub file: Vec<u8> = [] }
+pub struct Answer { pub status: i64, pub body: str = "", pub etag: str = "", pub file: Vec<u8> = [] }
 
 pub shareable service Board {
     fn ask(request: nf.words.feed.Request) -> Answer
 }
 
-/// The last board that was read, to say only that it did not change.
-priv struct Seen { path: str = "", etag: str = "" }
-
-priv fn nothing_seen() -> std.sync.Mutex<Seen> { std.sync.Mutex.new(Seen {}) }
-
-priv fn forget_seen(move seen: std.sync.Mutex<Seen>) { let _ = std.sync.Mutex.into_inner(move seen) }
-
 /// The same answers as `nf serve`, in this process.
 pub layer Board.Inside(site: nf.board.Site): Board needs { nf.board.BoardSource, nf.board.Errands, nf.board.PrivateAccess, std.sys.Fs } {
-    let seen: std.sync.Mutex<Seen> = nothing_seen()
-    defer forget_seen(move seen)
-
     fn ask(request: nf.words.feed.Request) -> Answer {
         let host = "localhost:${site.port}"
         let headers: Vec<nf.board.Header> = [
             nf.board.header("host", host), nf.board.header("origin", "http://$host"), nf.board.header("accept", "application/json")
             nf.board.header("content-type", "application/json"), nf.board.header("x-nf-board-token", site.token),
         ]
-        let reads_board = request.method == "GET" && request.path.starts_with(nf.board.BOARD_API)
-        if reads_board {
-            let etag = seen.with { mut last => if last.path == request.path { last.etag.clone() } else { "" } }
-            if etag != "" { headers.push(nf.board.header("if-none-match", etag)) }
-        }
+        if request.etag != "" { headers.push(nf.board.header("if-none-match", request.etag)) }
         let reply = nf.board.respond(nf.board.Ask { method: request.method.clone(), target: request.path.clone(), headers, body: std.slice.to_vec(std.bytes.of_str(request.body)) }, site)
-        if reads_board && reply.header("ETag") is .Some(etag) { seen.with { mut last => last = Seen { path: request.path.clone(), etag: etag.clone() } } }
         let status = reply.status.to_i64()
-        if request.id < 0 { Answer { status, file: reply.body.clone() } } else { Answer { status, body: std.text.from_utf8_lossy(reply.body.view_of()) } }
+        if request.id < 0 { Answer { status, file: reply.body.clone() } } else { Answer { status, body: std.text.from_utf8_lossy(reply.body.view_of()), etag: reply.header("ETag") ?? "" } }
     }
 }
 

@@ -2,6 +2,7 @@ import { openWindow as openSurface } from './surface.js'
 import { EV } from './abi.js'
 import { contrasted, onContrast } from './contrast.js'
 import { boardServer } from './server.js'
+import { copy, openLink } from './outside.js'
 import { address } from './address.js'
 import { onPaper } from './print.js'
 import { shapes } from './shapes.js'
@@ -92,9 +93,15 @@ const selectByPointer = (surface, ownsDrag) => {
   surface.addEventListener('touchmove', e => { if (e.cancelable && ownsDrag()) e.preventDefault() }, { passive: false })
 }
 
+/** The page's colour, for what the browser and the system draw around it. */
+const paintAround = scheme => {
+  document.documentElement.dataset.scheme = scheme
+  const { backgroundColor } = getComputedStyle(document.documentElement)
+  for (const meta of document.querySelectorAll('meta[name=theme-color]')) meta.content = backgroundColor
+}
+
 export async function openWindow(bytes, width, height, reduced) {
-  await Promise.all([...document.fonts].map(face => face.load()))
-  const ui = await openSurface(bytes, width, height, reduced)
+  const [ui] = await Promise.all([openSurface(bytes, width, height, reduced), ...[...document.fonts].map(face => face.load())])
   const { exports: blood, handle } = ui
   const surface = document.getElementById('surface')
   const pending = []
@@ -144,18 +151,18 @@ export async function openWindow(bytes, width, height, reduced) {
     new Uint8Array(blood.memory.buffer, ptr, data.length).set(data)
     try { return call(ptr, data.length) } finally { blood.blood_free(ptr, size) }
   }
-  const answer = (id, status, text) => {
+  const answer = (id, { status, text, etag = '' }) => {
     if (ui.dead) return
-    withText(text, (ptr, len) => blood.answer_page(handle, id, status, Date.now(), ptr, len))
+    withText(etag, (tag, size) => withText(text, (ptr, len) => blood.answer_page(handle, id, status, Date.now(), tag, size, ptr, len)))
     relay()
   }
   const choose = choices => withText(JSON.stringify(choices), (ptr, len) => blood.choose_page(handle, ptr, len))
   const place = address(named => withText(named, (ptr, len) => blood.visit_page(handle, ptr, len)))
   const errands = {
-    Send: ({ request: { id, method, path, body } }) => server.ask(method, path, body).then(({ status, text }) => answer(id, status, text)),
-    Copy: ({ text }) => navigator.clipboard?.writeText(text).catch(() => {}),
+    Send: ({ request: { id, method, path, body, etag } }) => server.ask(method, path, body, etag).then(reply => answer(id, reply)),
+    Copy: ({ text }) => copy(text),
     Keep: ({ key, value }) => keep(key, value),
-    Link: ({ href }) => { if (/^https?:/.test(href)) window.open(href, '_blank', 'noopener,noreferrer') },
+    Link: ({ href }) => { if (/^https?:/.test(href)) openLink(href) },
   }
   /** Carries out what the page asks for, now and when it says that it has more. */
   const settle = () => {
@@ -171,7 +178,7 @@ export async function openWindow(bytes, width, height, reduced) {
     const [scheme, title, rest, named, ...asked] = decoder.decode(new Uint8Array(blood.memory.buffer, page.ptr, length)).split('\n')
     if (rest === '0') relay()
     else if (rest) alarm = setTimeout(settle, Number(rest))
-    if (document.documentElement.dataset.scheme !== scheme) document.documentElement.dataset.scheme = scheme
+    if (document.documentElement.dataset.scheme !== scheme) paintAround(scheme)
     if (document.title !== title) document.title = title
     place.follow(named)
     for (const line of asked) {
