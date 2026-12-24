@@ -1,0 +1,103 @@
+/// The way in from the phone, as the page turns it on and off: the background server and nf's private
+/// Tailscale entry together.
+namespace nf.board
+
+pub const PHONE_API: str = "/api/phone"
+priv const PHONE_ON_PATH: str = "/api/phone/on"
+priv const PHONE_OFF_PATH: str = "/api/phone/off"
+
+pub shareable service PhoneAccess {
+    fn look() -> nf.contracts.PhoneReport
+    fn turn_on() -> nf.contracts.PhoneReport
+    fn turn_off() -> nf.contracts.PhoneReport
+}
+
+/// For a server nobody can reach from outside, as those of the tests.
+pub layer PhoneAccess.Never: PhoneAccess {
+    fn look() -> nf.contracts.PhoneReport { never_open() }
+    fn turn_on() -> nf.contracts.PhoneReport { never_open() }
+    fn turn_off() -> nf.contracts.PhoneReport { never_open() }
+}
+
+priv fn never_open() -> nf.contracts.PhoneReport { nf.contracts.PhoneReport { state: .Off, trouble: .Some(nf.contracts.PhoneTrouble { code: "not_here", message: "this server has no way in from a phone" }) } }
+
+/// Two presses at once are carried out one after the other.
+pub layer PhoneAccess.Here(caller: Caller): PhoneAccess needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio, Launcher } {
+    let turn: std.sync.Shared<std.sync.Mutex<bool>> = std.sync.Shared.new_mutex(true)
+    fn look() -> nf.contracts.PhoneReport { look_at_phone(caller) }
+    fn turn_on() -> nf.contracts.PhoneReport { std.sync.Shared.with_mutex(turn, |mut _held: bool| -> nf.contracts.PhoneReport { open_to_phone(caller) }) }
+    fn turn_off() -> nf.contracts.PhoneReport { std.sync.Shared.with_mutex(turn, |mut _held: bool| -> nf.contracts.PhoneReport { close_to_phone(caller) }) }
+}
+
+priv fn Unavailable.trouble(e: Unavailable) -> nf.contracts.PhoneTrouble { nf.contracts.PhoneTrouble { code: e.cause.code(), message: e.message.clone() } }
+
+priv fn trouble_of(e: nf.contracts.NfError) -> nf.contracts.PhoneTrouble { nf.contracts.PhoneTrouble { code: e.code.clone(), message: e.message.clone() } }
+
+/// Whether turning it on would work, as far as Tailscale can say without a change.
+priv fn check_ahead(cli: TailscaleCli, port: i64) needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Unavailable } {
+    let host = tailnet_identity(cli)?.host
+    let _ = check_port(cli, host, port)?
+}
+
+priv fn look_at_phone(caller: Caller) -> nf.contracts.PhoneReport needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    let home = caller.home.clone()
+    let cli = TailscaleCli { env: caller.env.clone() }
+    let .Some(record) = read_private(home) else {
+        let port = recorded_port(home)
+        let checked: Result<(), Unavailable> = try check_ahead(cli, port)
+        return nf.contracts.PhoneReport { state: .Off, port, trouble: if checked is .Err(e) { .Some(e.trouble()) } else { .None } }
+    }
+    let url: Option<str> = .Some(private_url(record.host, record.port))
+    let running = board_answers(home, record.port)
+    if running && read_private_retry(home) is .Some(retry) && retry.port == record.port {
+        return nf.contracts.PhoneReport { state: .Retrying, url, port: record.port, trouble: .Some(nf.contracts.PhoneTrouble { code: Cause.NoAnswer.code(), message: retry.reason.clone() }) }
+    }
+    let trouble = trouble_with(cli, record, running)
+    nf.contracts.PhoneReport { state: if trouble is .None { .On } else { .Stopped }, url, port: record.port, trouble }
+}
+
+/// Why the phone cannot open the address of `record`, none when it can.
+priv fn trouble_with(cli: TailscaleCli, record: PrivateRecord, running: bool) -> Option<nf.contracts.PhoneTrouble> needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    let host = ""
+    let entry: ServeEntry = .Free
+    try {
+        host = tailnet_identity(cli)?.host
+        entry = check_port(cli, host, record.port)?
+    } catch { e => return .Some(e.trouble()) }
+    if host != record.host { return .Some(nf.contracts.PhoneTrouble { code: "renamed", message: "this machine has another tailnet name now: $host" }) }
+    if !running { return .Some(nf.contracts.PhoneTrouble { code: "server_stopped", message: BOARD_DOWN }) }
+    if !(entry is .Ours) { return .Some(nf.contracts.PhoneTrouble { code: "not_published", message: "Tailscale has no entry for the board on port ${record.port}" }) }
+    .None
+}
+
+/// Tailscale is asked first, so nothing starts on a machine that cannot open the way in.
+priv fn open_to_phone(caller: Caller) -> nf.contracts.PhoneReport needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio, Launcher } {
+    let trouble = try {
+        check_ahead(TailscaleCli { env: caller.env.clone() }, recorded_port(caller.home))?
+        let _ = start_in_background(caller, .None, false)?
+        let opened = open_access(caller)?
+        return nf.contracts.PhoneReport { state: .On, url: .Some(opened.url.clone()), port: opened.port }
+    } catch {
+        Unavailable { message, timed_out, cause } => (Unavailable { message, timed_out, cause }).trouble(),
+        nf.contracts.NfError { code, message, .. } => nf.contracts.PhoneTrouble { code, message },
+    }
+    nf.contracts.PhoneReport { trouble: .Some(trouble), ..look_at_phone(caller) }
+}
+
+/// The server goes on: it also serves the browsers of this machine.
+priv fn close_to_phone(caller: Caller) -> nf.contracts.PhoneReport needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    let closed: Result<ClosedAccess, nf.contracts.NfError> = try close_access(caller)
+    match closed {
+        .Ok(own) => nf.contracts.PhoneReport {
+            state: .Off, port: recorded_port(caller.home),
+            trouble: if own.failed { .Some(nf.contracts.PhoneTrouble { code: "entry_left", message: own.note ?? "" }) } else { .None },
+        },
+        .Err(e) => nf.contracts.PhoneReport { trouble: .Some(trouble_of(e)), ..look_at_phone(caller) },
+    }
+}
+
+/// The phone reads and decides as the owner, but who may come in is chosen at the computer.
+priv fn phone_refusal(ask: Ask, site: Site) -> Option<Reply> needs { PrivateAccess } {
+    if judge_head(ask, site.port) is .Admitted { return .None }
+    .Some(reply_coded(ask, 403, "access from the phone is turned on and off only on the computer itself", "only_here"))
+}

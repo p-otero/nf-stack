@@ -58,7 +58,7 @@ priv fn attempt_claim(home: str, cli: TailscaleCli, port: i64, background: bool)
     let .Some(before) = read_private(home) else { return ClaimOutcome {} }
     if !background && before.port != port { return ClaimOutcome {} }
     try { ClaimOutcome { line: claim_entry(home, cli, port, before.port)? } } catch {
-        Unavailable { message, timed_out } => ClaimOutcome { line: .Some("private access is not available: $message"), retry: timed_out },
+        Unavailable { message, timed_out, .. } => ClaimOutcome { line: .Some("private access is not available: $message"), retry: timed_out },
         nf.contracts.NfError { message, .. } => ClaimOutcome { line: .Some("private access is not available: $message") },
     }
 }

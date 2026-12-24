@@ -1,6 +1,6 @@
 /// Offscreen pictures of the page through the native renderer. Each line of the file `--shots` names says
 /// `out.png width height scheme` and then what to do: `rail`, `compact`, `corners:none`, `projects`, `query:text`…
-/// A file named in a step is relative to the folder the program runs in, as a colon ends its name.
+/// `code:TEXT` draws the QR code of a text and nothing else. A file named in a step is relative to the folder the program runs in, as a colon ends its name.
 namespace nf.desktop
 
 priv fn after(word: str, prefix: str) -> Option<str> {
@@ -218,6 +218,10 @@ priv fn answer(mut s: nf.page.State, known: Vec<Reply>, words: Vec<str>) -> Vec<
     move out
 }
 
+priv fn only_code(mut v: ui.View<nf.page.Msg>, text: str, w: f32, h: f32) {
+    v.col("only", ui.Box { w: .Fixed(w), h: .Fixed(h), justify: .Center, align: .Center }) { mut v => nf.page.phone.code(mut v, "code", text, w.min(h)) }
+}
+
 priv fn shot(line: str, board: str, fonts: str) -> bool needs { ui.WindowHost, std.sys.Fs } {
     let words: Vec<str> = []
     for word in line.split(" ") { if word != "" { words.push("$word") } }
@@ -241,11 +245,13 @@ priv fn shot(line: str, board: str, fonts: str) -> bool needs { ui.WindowHost, s
     let f = Frame.open()
     f.bar.shown = words.contains("window")
     let known = replies(words)
+    let code = ""
+    for word in words { if after(word, "code:") is .Some(text) { code = move text } }
     let turns: u64 = 0u64
     while turns < steps.len() + 4u64 {
         let going = r.next(mut state,
             |s, mut sh| window(s.title(), w, h, s.dark(), true, mut sh),
-            |_id, s, mut v| f.draw(s, mut v),
+            |_id, s, mut v| if code == "" { f.draw(s, mut v) } else { only_code(mut v, code, w, h) },
             nf.page.on)
         if !going { break }
         if turns < steps.len() { let _ = r.send(mut state, Win {}, steps[turns].clone(), nf.page.on) }

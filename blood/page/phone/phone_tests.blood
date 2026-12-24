@@ -1,0 +1,58 @@
+namespace nf.page.phone
+
+priv const URL: str = "http://board-pc.demo-net.ts.net:4646/"
+
+priv fn told(mut s: nf.page.State, status: i64, body: str) -> Stage {
+    on(mut s, .Answered(status, "$body"))
+    stage(s)
+}
+
+priv fn call(mut s: nf.page.State) -> str {
+    for own in s.take_asks() {
+        if own is .Call { key, method, path, .. } { return "$key $method $path" }
+        if own is .Copy(text) { return "copy $text" }
+    }
+    ""
+}
+
+test "the page turns the phone's way in on and off, one thing at a time" {
+    let s = nf.page.State.open(.None)
+    assert stage(s) == .Reading
+    on(mut s, .Look)
+    on(mut s, .TurnOn)
+    assert call(mut s) == "phone:access GET /api/phone"
+    assert told(mut s, 200, "{\"state\":\"off\",\"url\":null,\"port\":4646,\"trouble\":null}") == .Off(.None)
+    on(mut s, .TurnOn)
+    assert stage(s) == .TurningOn && call(mut s) == "phone:access POST /api/phone/on"
+    assert told(mut s, 200, "{\"state\":\"on\",\"url\":\"$URL\",\"port\":4646,\"trouble\":null}") == .On("$URL")
+    on(mut s, .CopyAddress)
+    assert call(mut s) == "copy $URL"
+    on(mut s, .Look)
+    assert stage(s) == .On("$URL") && call(mut s) == "phone:access GET /api/phone"
+    let trouble = nf.contracts.PhoneTrouble { code: "tailscale_signed_out", message: "sign in" }
+    let said = "\"url\":\"$URL\",\"port\":4646,\"trouble\":{\"code\":\"tailscale_signed_out\",\"message\":\"sign in\"}}"
+    assert told(mut s, 200, "{\"state\":\"stopped\",$said") == .Stopped("$URL", trouble.clone())
+    assert told(mut s, 200, "{\"state\":\"retrying\",$said") == .Retrying("$URL", trouble)
+    on(mut s, .TurnOff)
+    assert stage(s) == .TurningOff && call(mut s) == "phone:access POST /api/phone/off"
+    assert told(mut s, 500, "{\"error\":\"the disk is full\"}") == .Unread("the disk is full")
+}
+
+test "the phone itself, and the picture of a board, decide nothing" {
+    let s = nf.page.State.open(.None)
+    assert told(mut s, 403, "{\"error\":\"only there\",\"code\":\"only_here\"}") == .Elsewhere
+    let still = nf.page.State.open(.None)
+    still.freeze()
+    on(mut still, .TurnOn)
+    assert stage(still) == .Still && call(mut still) == ""
+}
+
+test "the drawing has every dark square of the code, whole pixels and room around" {
+    let own = nf.view.qr_code(URL) ?? nf.view.QrCode { side: 0u64, dark: [] }
+    let dark: Vec<bool> = [false for _ in 0u64..own.side * own.side]
+    for (row, from, count) in runs(own) { for i in from..from + count { dark[row * own.side + i] = true } }
+    assert own.side > 0u64 && dark == own.dark
+    let whole = (own.side + 8u64).to_f32()
+    assert code_side(URL, 200.0) == whole * (200.0 / whole).floor()
+    assert code_side("x".repeat(400u64), 200.0) == 0.0
+}

@@ -10,7 +10,7 @@ pub shareable service Board {
 }
 
 /// The same answers as `nf serve`, in this process.
-pub layer Board.Inside(site: nf.board.Site): Board needs { nf.board.BoardSource, nf.board.Errands, nf.board.PrivateAccess, std.sys.Fs } {
+pub layer Board.Inside(site: nf.board.Site): Board needs { nf.board.BoardSource, nf.board.Errands, nf.board.PhoneAccess, nf.board.PrivateAccess, std.sys.Fs } {
     fn ask(request: nf.words.feed.Request) -> Answer {
         let host = "localhost:${site.port}"
         let headers: Vec<nf.board.Header> = [

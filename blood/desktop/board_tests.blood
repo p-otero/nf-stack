@@ -3,7 +3,7 @@ namespace nf.desktop
 priv fn asked(id: i64, method: str, path: str, etag: str = "") -> nf.words.feed.Request { nf.words.feed.Request { id, method: method.clone(), path: path.clone(), body: "", etag: etag.clone() } }
 
 test "the window's own answers are those of the server, and a board that did not change is not sent again" {
-    provide { std.sys.SystemFs, std.sys.Clock.Live, nf.board.BoardSource.Memory(nf.board.MemoryBoard { board: "{\"tasks\":1}" }), nf.board.Errands.Direct, nf.board.PrivateAccess.Off } {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, nf.board.BoardSource.Memory(nf.board.MemoryBoard { board: "{\"tasks\":1}" }), nf.board.Errands.Direct, nf.board.PhoneAccess.Never, nf.board.PrivateAccess.Off } {
         let site = nf.board.Site { home: "/h", port: 0, token: "t", page: "", health: nf.board.Health { app: "nf", version: "1.0.0", nfHome: "/h", background: .None, pid: .None } }
         provide { Board.Inside(site) } {
             let first = Board.ask(asked(1, "GET", "/api/board"))

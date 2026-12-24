@@ -107,20 +107,20 @@ priv fn response_of(move reply: Reply) -> http.Response {
     out
 }
 
-priv fn answer_request(req: http.Request, site: Site) -> http.Outcome needs { BoardSource, Errands, PrivateAccess, std.sys.Fs } {
+priv fn answer_request(req: http.Request, site: Site) -> http.Outcome needs { BoardSource, Errands, PhoneAccess, PrivateAccess, std.sys.Fs } {
     let reply = respond(ask_of(req, req.body_bytes()), site)
     Errands.refresh()
     .Reply(response_of(move reply))
 }
 
 /// Routes run on the worker pool, which may wait for the store or for t3.
-pub layer BoardWorker(site: Site): http.WorkerHandler needs { BoardSource, Errands, PrivateAccess, std.sys.Fs } {
+pub layer BoardWorker(site: Site): http.WorkerHandler needs { BoardSource, Errands, PhoneAccess, PrivateAccess, std.sys.Fs } {
     fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome { answer_request(req, site) }
 }
 
 /// Every path goes to one route per method, so the board's own routes read the target as a URL. What
 /// the head alone settles, `/api/health` included, is answered before the body and off the workers.
-pub layer BoardExchange(site: Site): http.Exchange needs { BoardSource, Errands, PrivateAccess, std.sys.Fs } {
+pub layer BoardExchange(site: Site): http.Exchange needs { BoardSource, Errands, PhoneAccess, PrivateAccess, std.sys.Fs } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         let id: u32 = 1
         for method in [http.Method.Get, .Head, .Post, .Put, .Delete, .Patch, .Options, .Query] {
@@ -211,7 +211,7 @@ pub fn serve_board(caller: Caller, request: ServeRequest) needs {
 }
 
 priv fn run_site(caller: Caller, site: Site, loaded: Option<str>, move listener: std.os.Fd) -> BackgroundEnd needs {
-    Announcer, BoardSource, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks
+    Announcer, BoardSource, Launcher, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks
 } {
     let port = site.port.to_i64()
     let config = http.ServerConfig { port: site.port, drain_ms: DRAIN_MS, config: http.Config { max_body: MAX_WIRE_BODY_BYTES } }
@@ -233,7 +233,7 @@ priv fn run_site(caller: Caller, site: Site, loaded: Option<str>, move listener:
         text: "nf serve: $url (live board with review actions and telemetry sync, $HOST only)",
     })
     let end = BackgroundEnd.Signal
-    provide { PrivateAccess.Tailnet(caller.home, caller.env), Errands.Queued(queue) } {
+    provide { PrivateAccess.Tailnet(caller.home, caller.env), PhoneAccess.Here(caller), Errands.Queued(queue) } {
         scope {
             let work = fork { provide { BoardWorker(site), http.SseHub.None } { pool.run() } }
             let first = fork { queue.run_sends() }

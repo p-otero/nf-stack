@@ -32,7 +32,7 @@ priv fn memory(home: str) -> MemoryBoard {
 
 /// One line per answer: status, then the body.
 priv fn answer_to(ask: Ask, home: str) -> str needs { std.sys.Fs, std.sys.Clock } {
-    provide { BoardSource.Memory(memory(home)), Errands.Direct, PrivateAccess.Off } {
+    provide { BoardSource.Memory(memory(home)), Errands.Direct, PhoneAccess.Never, PrivateAccess.Off } {
         let reply = respond(ask, site(home))
         "${reply.status} ${std.text.from_utf8_lossy(reply.body.view_of())}"
     }
@@ -190,7 +190,7 @@ test "attachments come from the artifact tree and nowhere else" {
         assert answer_to(get("/artifacts/A9"), home) == r##"404 {"error":"attachment 'A9' is not recorded"}"##
         assert answer_to(get("/artifacts/../secret.txt"), home) == r##"404 {"error":"'/secret.txt' is not an nf serve route"}"##
         assert answer_to(get("/artifacts/..%2fsecret.txt"), home) == r##"404 {"error":"'/artifacts/..%2fsecret.txt' is not an nf serve route"}"##
-        provide { BoardSource.Memory(memory(home)), Errands.Direct, PrivateAccess.Off } {
+        provide { BoardSource.Memory(memory(home)), Errands.Direct, PhoneAccess.Never, PrivateAccess.Off } {
             let reply = respond(get("/artifacts/A1"), site(home))
             assert reply.header("content-type") == .Some("image/png")
             assert reply.header("cache-control") == .Some("private, max-age=3600")
@@ -202,7 +202,7 @@ test "attachments come from the artifact tree and nowhere else" {
 }
 
 test "the board's ETag covers its data and not the moment it was read" {
-    provide { std.sys.SystemFs, std.sys.Clock.Live, BoardSource.Memory(memory("/h")), Errands.Direct, PrivateAccess.Off } {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, BoardSource.Memory(memory("/h")), Errands.Direct, PhoneAccess.Never, PrivateAccess.Off } {
         let first = respond(get("/api/board"), site("/h"))
         assert first.status == 200
         assert first.header("cache-control") == .Some("no-store")
@@ -272,7 +272,7 @@ test "the page's own files are served, and nothing else of the disk" {
         for path in ["/gone.js", "/", "/index.html", "/api/health", "/../host.js"] { assert page_file_reply(get(path), here, path) is .None }
         assert answer_to(get("/"), "/h") == "200 <html>board</html>"
         assert answer_to(get("/host.js"), "/h").starts_with("404 ")
-        for name in ["host.js", "surface.wasm", "fonts/geist-400.ttf", "ui.wgsl"] { assert is_page_file(name) && page_file_type(name) is .Some(_) }
+        for name in ["host.js", "surface.wasm", "fonts/geist-400.ttf", "ui.wgsl", "icons/nf-192.png", "manifest.json"] { assert is_page_file(name) && page_file_type(name) is .Some(_) }
         for name in ["", "/", "../host.js", "a/../b.js", "a/b/c.js", "..", ".js", "a..js", "fonts/", "c:x.js", "a%2e.js", r"a\b.js"] { assert !is_page_file(name) }
         for name in ["index.html", "x.exe", "js"] { assert page_file_type(name) is .None }
     }

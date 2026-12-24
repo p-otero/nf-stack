@@ -98,6 +98,7 @@ pub enum Msg {
     Git(git.Msg)
     Telemetry(telemetry.Msg)
     Detail(detail.Msg)
+    Phone(phone.Msg)
 }
 
 pub struct State {
@@ -148,6 +149,7 @@ pub struct State {
     pub git: git.State = git.State {}
     pub telemetry: telemetry.State = telemetry.State {}
     pub detail: detail.State = detail.State {}
+    pub phone: phone.State = phone.State {}
 }
 
 pub fn State.open(project: Option<str>) -> State { State { project: project.clone() } }
@@ -271,6 +273,7 @@ priv fn answered(mut s: State, key: str, status: i64, said: str, mut cmds: ui.Cm
         "git" => git.on(mut s, .Answered("$rest", status, "$body"), mut cmds),
         "telemetry" => telemetry.on(mut s, .Answered("$rest", status, "$body"), mut cmds),
         "task" => detail.on(mut s, .Answered("$rest", status, "$body"), mut cmds),
+        "phone" => phone.on(mut s, .Answered(status, "$body")),
         _ => {},
     }
 }
@@ -473,6 +476,7 @@ priv fn act_on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Inbox(own) => inbox.on(mut s, move own, mut cmds),
         .Git(own) => git.on(mut s, move own, mut cmds),
         .Telemetry(own) => telemetry.on(mut s, move own, mut cmds),
+        .Phone(own) => phone.on(mut s, move own),
         .Detail(own) => detail.on(mut s, move own, mut cmds),
     }
 }

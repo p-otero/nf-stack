@@ -1,0 +1,140 @@
+/// The way in from the person's phone: what the page knows of it, what it asks the server for, and the
+/// code that the phone's camera reads. A screen draws from [[stage]] and sends [[Msg]].
+namespace nf.page.phone
+
+pub const API: str = "/api/phone"
+
+@derive(Eq, Show)
+pub enum Stage {
+    /// The page is the picture of a board: there is nobody to ask.
+    Still
+    /// Nothing is known yet.
+    Reading
+    /// `trouble` is what would stop it from turning on, if something would.
+    Off(Option<nf.contracts.PhoneTrouble>)
+    TurningOn
+    TurningOff
+    /// The phone can open this address.
+    On(str)
+    /// The address, and why it does not open yet: the server tries again by itself.
+    Retrying(str, nf.contracts.PhoneTrouble)
+    /// The address, and what the person has to put right; turning it on again repairs the rest.
+    Stopped(str, nf.contracts.PhoneTrouble)
+    /// The page is open on the phone, where this is not decided.
+    Elsewhere
+    /// The server could not say.
+    Unread(str)
+}
+
+@derive(Copy, Eq, Show)
+priv enum Doing { Nothing, Reading, TurningOn, TurningOff }
+
+pub struct State {
+    doing: Doing = .Nothing
+    report: Option<nf.contracts.PhoneReport> = .None
+    elsewhere: bool = false
+    failure: Option<str> = .None
+}
+
+@derive(Eq, Show)
+pub enum Msg {
+    /// Reads how it is now. For when its screen opens or comes into view again: each read runs Tailscale.
+    Look
+    TurnOn
+    TurnOff
+    CopyAddress
+    /// The server's answer to an `Ask.Call` whose key began with `phone:`.
+    Answered(i64, str)
+}
+
+pub fn on(mut s: nf.page.State, move msg: Msg) {
+    match move msg {
+        .Look => ask(mut s, .Reading, "GET", API),
+        .TurnOn => ask(mut s, .TurningOn, "POST", "$API/on"),
+        .TurnOff => ask(mut s, .TurningOff, "POST", "$API/off"),
+        .CopyAddress => if s.phone.address() is .Some(url) { s.asks.push(.Copy(move url)) },
+        .Answered(status, body) => hear(mut s.phone, status, body),
+    }
+}
+
+priv fn ask(mut s: nf.page.State, doing: Doing, method: str, path: str) {
+    if !s.live || !(s.phone.doing is .Nothing) { return }
+    s.phone.doing = doing
+    s.phone.failure = .None
+    s.asks.push(.Call { key: "phone:access", method: "$method", path: "$path", body: "" })
+}
+
+@derive(std.Json)
+priv struct Refusal { @std.Json(omit_empty: true) code: Option<str> = .None, @std.Json(omit_empty: true) error: Option<str> = .None }
+
+priv fn hear(mut p: State, status: i64, body: str) {
+    p.doing = .Nothing
+    let read: Option<Refusal> = try std.json.decode<Refusal>(body)
+    let refusal = read ?? Refusal {}
+    p.elsewhere = status == 403 && refusal.code == .Some("only_here")
+    if p.elsewhere { return }
+    let report: Option<nf.contracts.PhoneReport> = try std.json.decode<nf.contracts.PhoneReport>(body)
+    if status == 200 && report is .Some(own) { p.report = .Some(own.clone()) } else { p.failure = .Some(refusal.error ?? "the server answered $status") }
+}
+
+pub fn State.address(p: State) -> Option<str> { if p.report is .Some(own) { own.url.clone() } else { .None } }
+
+/// What a screen shows now.
+pub fn stage(s: nf.page.State) -> Stage {
+    let p = s.phone
+    if !s.live { return .Still }
+    if p.elsewhere { return .Elsewhere }
+    if p.doing is .TurningOn { return .TurningOn }
+    if p.doing is .TurningOff { return .TurningOff }
+    if p.failure is .Some(why) { return .Unread(why.clone()) }
+    let .Some(own) = p.report else { return .Reading }
+    let url = "${own.url ?? ""}"
+    let trouble = own.trouble.clone() ?? nf.contracts.PhoneTrouble { code: "", message: "" }
+    match own.state {
+        .Off => .Off(own.trouble.clone()),
+        .On => .On(url),
+        .Retrying => .Retrying(url, trouble),
+        .Stopped => .Stopped(url, trouble),
+    }
+}
+
+/// How many pixels a square of the code takes in `room`: whole ones, as a camera wants them even.
+priv fn square(side: u64, room: f32) -> f32 { (room / (side + 2u64 * nf.view.QR_MARGIN).to_f32()).floor() }
+
+/// How wide [[code]] is when it has `room`; 0 when the text does not fit in it.
+pub fn code_side(text: str, room: f32) -> f32 {
+    let .Some(own) = nf.view.qr_code(text) else { return 0.0 }
+    square(own.side, room) * (own.side + 2u64 * nf.view.QR_MARGIN).to_f32()
+}
+
+/// The dark squares that touch in one row: its row, its first column and how many they are.
+priv fn runs(code: nf.view.QrCode) -> Vec<(u64, u64, u64)> {
+    let out: Vec<(u64, u64, u64)> = []
+    for row in 0u64..code.side {
+        let from = 0u64
+        for column in 0u64..code.side + 1u64 {
+            if column < code.side && code.at(row, column) { continue }
+            if column > from { out.push((row, from, column - from)) }
+            from = column + 1u64
+        }
+    }
+    move out
+}
+
+/// The QR code of `text` with its white edge, black on white in both schemes: many cameras do not read
+/// the opposite.
+pub fn code(mut v: ui.View<nf.page.Msg>, key: str, text: str, room: f32) {
+    let .Some(own) = nf.view.qr_code(text) else { return }
+    let size = square(own.side, room)
+    if size < 1.0 { return }
+    let side = code_side(text, room)
+    let white = v.style(ui.Style { bg: .Some(ui.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }) })
+    v.stack(key, ui.Box { w: .Fixed(side), h: .Fixed(side), style: white }) { mut v =>
+        let edge = nf.view.QR_MARGIN
+        for (row, from, count) in runs(own) {
+            let at = ui.Rect.new((from + edge).to_f32() * size, (row + edge).to_f32() * size, count.to_f32() * size, size)
+            let _ = v.paint_rect(ui.PaintRect { at, fill: ui.Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 } })
+        }
+        nf.page.controls.hidden(mut v, "name", "QR code of $text")
+    }
+}

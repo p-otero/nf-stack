@@ -6,12 +6,12 @@ namespace nf.desktop
 pub bundle Screen = { Chrome, Links, Registry, Windows, Zones, ui.WindowHost }
 
 pub fn open_store(caller: nf.board.Caller, project: Option<str>) needs {
-    Screen, nf.board.BoardSource, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.tasks.Tasks
+    Screen, nf.board.BoardSource, nf.board.Launcher, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks
 } fails { nf.contracts.NfError } {
     let site = nf.board.Site { home: caller.home.clone(), port: 0, token: nf.board.new_token()?, page: "", health: nf.board.own_health(caller.version, caller.home, false) }
     let queue = nf.board.ErrandQueue.new()
     let stopping: std.sync.Channel<bool> = std.sync.Channel.new(1)
-    provide { nf.board.PrivateAccess.Off, nf.board.Errands.Queued(queue) } {
+    provide { nf.board.PrivateAccess.Off, nf.board.PhoneAccess.Here(caller), nf.board.Errands.Queued(queue) } {
         provide { Board.Inside(site) } {
             scope {
                 let first = fork { queue.run_sends() }

@@ -1,8 +1,11 @@
 namespace nf.board
 
 priv struct FakeState {
-    /// Whether Tailscale serves nf's entry on port 5151, and under which name.
+    /// Whether Tailscale serves nf's entry on `port`, and under which name.
     entry: Option<str> = .None,
+    port: str = "5151",
+    /// What `serve status` answers instead.
+    serving: Option<str> = .None,
     /// How many `serve --bg` calls get no answer.
     unanswered: u64 = 0,
     refusal: str = "",
@@ -16,9 +19,10 @@ priv fn entry_left(state: std.sync.Shared<std.sync.Mutex<FakeState>>) -> Option<
 
 priv fn calls_of(state: std.sync.Shared<std.sync.Mutex<FakeState>>) -> Vec<str> { std.sync.Shared.with_mutex(state, |mut s: FakeState| -> Vec<str> { s.calls.clone() }) }
 
-priv fn serve_json(entry: Option<str>) -> str {
-    match entry {
-        .Some(host) => "{\"TCP\":{\"5151\":{\"HTTP\":true}},\"Web\":{\"$host:5151\":$PROXY}}",
+priv fn serve_json(s: FakeState) -> str {
+    if s.serving is .Some(text) { return text.clone() }
+    match s.entry {
+        .Some(host) => "{\"TCP\":{\"${s.port}\":{\"HTTP\":true}},\"Web\":{\"$host:${s.port}\":${PROXY.replace("5151", s.port)}}}",
         .None => "{}",
     }
 }
@@ -35,9 +39,10 @@ priv layer StatefulTailscale(state: std.sync.Shared<std.sync.Mutex<FakeState>>):
         if late { fail std.sys.io(.TimedOut, cmd.program) }
         std.sync.Shared.with_mutex(state, |mut s: FakeState| -> std.sys.Output {
             if args == "status --json" { return scripted(0, status_json(if s.signed_out { "NeedsLogin" } else { "Running" }, "null"), "") }
-            if args == "serve status --json" { return scripted(0, serve_json(s.entry), "") }
+            if args == "serve status --json" { return scripted(0, serve_json(s), "") }
             if !s.refusal.is_empty() { return scripted(1, "", s.refusal) }
             s.entry = if args.starts_with("serve --bg") { .Some("$BOX") } else { .None }
+            if args.starts_with("serve --bg --http=") { s.port = cmd.args[2].replace("--http=", "") }
             if args.starts_with("serve --bg") && !s.turned_off.is_empty() { let _ = try clear_private(s.turned_off) }
             scripted(0, "", "")
         })

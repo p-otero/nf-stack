@@ -37,8 +37,12 @@ priv enum Write {
 priv enum Route {
     Sync,
     Write(Write),
+    Phone(PhoneCall),
     Read,
 }
+
+@derive(Copy, Eq, Show)
+priv enum PhoneCall { Look, On, Off }
 
 priv fn is_word(text: str) -> bool {
     let raw: [u8] = text
@@ -61,6 +65,9 @@ priv fn is_task_key(text: str) -> bool {
 priv fn route_of(path: str) -> Route {
     if path == SYNC_PATH { return .Sync }
     if path == ANSWERS_PATH { return .Write(.Answer) }
+    if path == PHONE_API { return .Phone(.Look) }
+    if path == PHONE_ON_PATH { return .Phone(.On) }
+    if path == PHONE_OFF_PATH { return .Phone(.Off) }
     let parts = path.split("/")
     if parts.len() == 5 && path.starts_with("/api/tasks/") && is_task_key(parts[3]) {
         if parts[4] == "accept" || parts[4] == "reject" {
@@ -105,6 +112,13 @@ priv fn takes_json(ask: Ask) -> bool {
 priv fn refuse_early(ask: Ask, site: Site, route: Route) -> Option<Reply> needs { PrivateAccess } {
     match route {
         .Read => if ask.method == "GET" { .None } else { .Some(wrong_method(ask, "GET", "nf serve answers GET only")) },
+        .Phone(call) => {
+            if phone_refusal(ask, site) is .Some(refusal) { return .Some(move refusal) }
+            if call is .Look { return if ask.method == "GET" { .None } else { .Some(wrong_method(ask, "GET", "the phone's access is read with GET")) } }
+            if ask.method != "POST" { return .Some(wrong_method(ask, "POST", "the phone's access changes with POST only")) }
+            if page_may_write(ask, site.token, site.port) { return .None }
+            .Some(reply_error(ask, 403, "the phone's access changes from this board's own page"))
+        }
         .Sync => {
             if ask.method != "POST" { return .Some(wrong_method(ask, "POST", "the telemetry sync answers POST only")) }
             if page_may_write(ask, site.token, site.port) { return .None }
@@ -149,7 +163,7 @@ pub fn respond_to_head(ask: Ask, site: Site, length: Option<u64>) -> Option<Repl
     .None
 }
 
-pub fn respond(ask: Ask, site: Site) -> Reply needs { BoardSource, Errands, PrivateAccess, std.sys.Fs } {
+pub fn respond(ask: Ask, site: Site) -> Reply needs { BoardSource, Errands, PhoneAccess, PrivateAccess, std.sys.Fs } {
     if refusal_of(ask, site.port) is .Some(refusal) { return reply_error(ask, refusal.status, refusal.error) }
     let .Some(target) = read_target(ask.target) else { return invalid_target(ask) }
     let route = route_of(target.path)
@@ -157,6 +171,7 @@ pub fn respond(ask: Ask, site: Site) -> Reply needs { BoardSource, Errands, Priv
     try {
         match route {
             .Sync => sync_reply(ask),
+            .Phone(call) => reply_json(ask, 200, match call { .Look => PhoneAccess.look(), .On => PhoneAccess.turn_on(), .Off => PhoneAccess.turn_off() }),
             .Write(write) => if ask.body.len() > body_limit(write) { too_large(ask, body_limit(write)) } else { write_reply(ask, write)? },
             .Read => read_reply(ask, site, target)?,
         }

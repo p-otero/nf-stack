@@ -1,0 +1,187 @@
+namespace nf.board
+
+priv fn code_of(report: nf.contracts.PhoneReport) -> str { if report.trouble is .Some(own) { own.code.clone() } else { "" } }
+
+/// What a home with this Tailscale says of the phone, and what it was asked to start.
+priv fn troubles_of(fake: FakeState, installed: bool) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { nf.contracts.NfError, std.sys.IoError } {
+    let dir = std.r#test.TempDir.with_prefix("nf-phone-")?
+    defer std.r#test.TempDir.close_quiet(move dir)
+    let bench = bench_in(dir.path(), "")?
+    if !installed { remove_file(child_path(bench.home, "tailscale"))? }
+    write_record(bench.home, ServerRecord { port: 5151, pid: 0, version: "0.9.0" })?
+    let state: std.sync.Shared<std.sync.Mutex<FakeState>> = std.sync.Shared.new_mutex(fake.clone())
+    defer std.sync.Shared.release_mutex(move state)
+    let asked: std.sync.Shared<std.sync.Mutex<Vec<str>>> = std.sync.Shared.new_mutex([])
+    defer std.sync.Shared.release_mutex(move asked)
+    let caller = caller_of(bench)
+    provide { StatefulTailscale(state), CountingLauncher(asked) } {
+        let seen = look_at_phone(caller)
+        let on = open_to_phone(caller)
+        let untouched = seen.state is .Off && on.state is .Off && on.url is .None && read_private(bench.home) is .None && changes_of(state) == ""
+        "${if untouched { "" } else { "touched, " }}${code_of(seen)}, ${code_of(on)}, started: ${asked_text(asked)}"
+    }
+}
+
+test "what keeps the phone out has a name, and then nothing starts" {
+    provide { Tailnet } {
+        assert troubles_of(FakeState {}, false)? == "tailscale_not_installed, tailscale_not_installed, started: "
+        assert troubles_of(FakeState { signed_out: true }, true)? == "tailscale_signed_out, tailscale_signed_out, started: "
+        assert troubles_of(FakeState { serving: .Some("{\"AllowFunnel\":{\"$BOX:5151\":true}}") }, true)? == "port_on_funnel, port_on_funnel, started: "
+        assert troubles_of(FakeState { serving: .Some(r##"{"TCP":{"5151":{"HTTP":true}}}"##) }, true)? == "port_served_by_tailscale, port_served_by_tailscale, started: "
+    }
+    assert [backend_cause(state).code() for state in ["Stopped", "NeedsLogin", "NeedsMachineAuth", "Starting"]] == ["tailscale_turned_off", "tailscale_signed_out", "tailscale_needs_approval", "tailscale_not_ready"]
+}
+
+test "a server that does not start leaves the phone out, and says why" {
+    provide { Tailnet } { assert troubles_of(FakeState {}, true)? == ", serve_failed, started: server 5151" }
+}
+
+test "the phone comes in while the server runs, and turning it off leaves the server on" {
+    provide { Tailnet } {
+        let dir = std.r#test.TempDir.with_prefix("nf-phone-on-")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let bench = bench_in(dir.path(), "")?
+        let state: std.sync.Shared<std.sync.Mutex<FakeState>> = std.sync.Shared.new_mutex(FakeState {})
+        defer std.sync.Shared.release_mutex(move state)
+        let asked: std.sync.Shared<std.sync.Mutex<Vec<str>>> = std.sync.Shared.new_mutex([])
+        defer std.sync.Shared.release_mutex(move asked)
+        let stopping: std.sync.Channel<bool> = std.sync.Channel.new(1)
+        defer std.sync.Channel.release(move stopping)
+        let held: std.sync.Channel<i64> = std.sync.Channel.new(1)
+        defer std.sync.Channel.release(move held)
+        let health = Health { app: "nf", version: "0.9.0", nfHome: bench.home.clone(), background: .Some(true), pid: .Some(7) }
+        let caller = caller_of(bench)
+        let seen: Vec<nf.contracts.PhoneReport> = []
+        let port: i64 = 0
+        provide { StatefulTailscale(state), CountingLauncher(asked) } {
+            provide { PhoneAccess.Here(caller) } {
+                scope {
+                    let served = fork { provide { std.sys.Net.Live, std.sys.Clock.Live } { hold_port(health, held, stopping) } }
+                    let given: Option<i64> = try held.recv()
+                    port = given ?? 0
+                    let _ = try write_record(bench.home, ServerRecord { port, pid: 7, version: "0.9.0" })
+                    for step in ["look", "on", "look", "off", "look", "on"] { seen.push(match step { "on" => PhoneAccess.turn_on(), "off" => PhoneAccess.turn_off(), _ => PhoneAccess.look() }) }
+                    let _ = try write_private_retry(bench.home, PrivateRetryRecord { port, reason: RETRY_REASON })
+                    seen.push(PhoneAccess.look())
+                    stopping.close()
+                    let _ = std.tasks.Task.join(move served)
+                }
+                seen.push(PhoneAccess.look())
+            }
+        }
+        let url: Option<str> = .Some("http://$BOX:$port/")
+        let off = nf.contracts.PhoneReport { state: .Off, port }
+        let on = nf.contracts.PhoneReport { state: .On, url: url.clone(), port }
+        assert seen[0..6] == [off.clone(), on.clone(), on.clone(), off.clone(), off.clone(), on.clone()]
+        assert seen[6].state is .Retrying && seen[6].url == url && code_of(seen[6]) == "tailscale_no_answer"
+        assert seen[7].state is .Stopped && seen[7].url == url && code_of(seen[7]) == "server_stopped"
+        assert asked_text(asked) == ""
+        assert changes_of(state) == "serve --bg --http=$port http://127.0.0.1:$port, serve --http=$port off, serve --bg --http=$port http://127.0.0.1:$port"
+    }
+}
+
+/// Lets the server of the test begin when it is asked for one.
+priv layer LettingIn(go: std.sync.Channel<bool>): Launcher {
+    fn server(_home: str, _port: i64) -> Option<i64> {
+        let _ = go.try_send(true)
+        .Some(7)
+    }
+    fn start_command(_home: str, _port: i64) {}
+}
+
+test "with no server it starts one in the background and then lets the phone in" {
+    provide { Tailnet } {
+        let dir = std.r#test.TempDir.with_prefix("nf-phone-start-")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let bench = bench_in(dir.path(), "")?
+        write_record(bench.home, ServerRecord { port: free_port()?, pid: 0, version: "0.9.0" })?
+        set_stopped(bench.home, true)?
+        let state: std.sync.Shared<std.sync.Mutex<FakeState>> = std.sync.Shared.new_mutex(FakeState {})
+        defer std.sync.Shared.release_mutex(move state)
+        let go: std.sync.Channel<bool> = std.sync.Channel.new(1)
+        defer std.sync.Channel.release(move go)
+        let stopping: std.sync.Channel<bool> = std.sync.Channel.new(1)
+        defer std.sync.Channel.release(move stopping)
+        let held: std.sync.Channel<i64> = std.sync.Channel.new(1)
+        defer std.sync.Channel.release(move held)
+        let health = Health { app: "nf", version: "0.9.0", nfHome: bench.home.clone(), background: .Some(true), pid: .Some(7) }
+        let caller = caller_of(bench)
+        let seen: Vec<nf.contracts.PhoneReport> = []
+        let port: i64 = 0
+        provide { StatefulTailscale(state), LettingIn(go) } {
+            provide { PhoneAccess.Here(caller) } {
+                scope {
+                    let served = fork {
+                        let _ = try go.recv()
+                        provide { std.sys.Net.Live, std.sys.Clock.Live } { hold_port(health, held, stopping) }
+                    }
+                    let recorded = fork {
+                        let given: Option<i64> = try held.recv()
+                        let _ = try write_record(bench.home, ServerRecord { port: given ?? 0, pid: 7, version: "0.9.0" })
+                        given ?? 0
+                    }
+                    seen.push(PhoneAccess.turn_on())
+                    if std.tasks.Task.join(move recorded) is .Ok(given) { port = given }
+                    stopping.close()
+                    let _ = std.tasks.Task.join(move served)
+                }
+            }
+        }
+        assert seen[0] == nf.contracts.PhoneReport { state: .On, url: .Some("http://$BOX:$port/"), port }
+        assert changes_of(state) == "serve --bg --http=$port http://127.0.0.1:$port"
+        assert !is_stopped(bench.home)
+    }
+}
+
+test "an entry that is gone and a machine with another name are told apart" {
+    provide { Tailnet } {
+        let dir = std.r#test.TempDir.with_prefix("nf-phone-retry-")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let bench = bench_in(dir.path(), "")?
+        let state: std.sync.Shared<std.sync.Mutex<FakeState>> = std.sync.Shared.new_mutex(FakeState {})
+        defer std.sync.Shared.release_mutex(move state)
+        provide { StatefulTailscale(state) } {
+            let cli = TailscaleCli { env: bench.env.clone() }
+            let record = PrivateRecord { host: "$BOX", port: 5151 }
+            assert (trouble_with(cli, record, true) ?? trouble_of(serve_failed(""))).code == "not_published"
+            assert (trouble_with(cli, PrivateRecord { host: "old.example-tailnet.ts.net", port: 5151 }, true) ?? trouble_of(serve_failed(""))).code == "renamed"
+        }
+    }
+}
+
+/// The tailnet address of this server, open to its owner.
+priv layer OpenToOwner: PrivateAccess {
+    fn origin(port: u16) -> Option<str> { .Some("http://$BOX:$port") }
+    fn owner() -> Option<str> { .Some("owner@example.test") }
+}
+
+priv layer Remembering(calls: std.sync.Shared<std.sync.Mutex<Vec<str>>>): PhoneAccess {
+    fn look() -> nf.contracts.PhoneReport { recorded(calls, "look") }
+    fn turn_on() -> nf.contracts.PhoneReport { recorded(calls, "on") }
+    fn turn_off() -> nf.contracts.PhoneReport { recorded(calls, "off") }
+}
+
+priv fn recorded(calls: std.sync.Shared<std.sync.Mutex<Vec<str>>>, name: str) -> nf.contracts.PhoneReport {
+    std.sync.Shared.with_mutex(calls, |mut list: Vec<str>| { list.push(name.clone()) })
+    nf.contracts.PhoneReport { state: .On, url: .Some("http://$BOX:5151/"), port: 5151 }
+}
+
+test "the page at the computer turns it on and off, and the phone cannot even ask" {
+    let calls: std.sync.Shared<std.sync.Mutex<Vec<str>>> = std.sync.Shared.new_mutex([])
+    defer std.sync.Shared.release_mutex(move calls)
+    provide { std.sys.SystemFs, std.sys.Clock.Live, BoardSource.Memory(memory("/h")), Errands.Direct, OpenToOwner, Remembering(calls) } {
+        let seen = respond(get("/api/phone"), site("/h"))
+        assert (seen.status, std.text.from_utf8_lossy(seen.body.view_of())) == (200, "{\"state\":\"on\",\"url\":\"http://$BOX:5151/\",\"port\":5151,\"trouble\":null}")
+        assert respond(post("/api/phone/on", ""), site("/h")).status == 200
+        assert respond(post("/api/phone/off", ""), site("/h")).status == 200
+        assert respond(without(post("/api/phone/on", ""), "x-nf-board-token"), site("/h")).status == 403
+        assert respond(get("/api/phone/on"), site("/h")).status == 405
+        assert respond(post("/api/phone", ""), site("/h")).status == 405
+        for ask in [get("/api/phone"), post("/api/phone/on", ""), post("/api/phone/off", "")] {
+            let far = with(with(with(ask, "host", "$BOX:5151"), "origin", "http://$BOX:5151"), "tailscale-user-login", "owner@example.test")
+            let reply = respond(far, site("/h"))
+            assert reply.status == 403 && std.text.from_utf8_lossy(reply.body.view_of()).contains("\"code\":\"only_here\"")
+        }
+        assert asked_text(calls) == "look, on, off"
+    }
+}

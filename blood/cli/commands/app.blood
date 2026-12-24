@@ -51,7 +51,7 @@ priv fn show_store(cli: Cli, caller: nf.board.Caller, sync_interval_ms: Option<i
     } {
         try {
             provide { nf.boarddata.Located.Cached(locations), nf.store.Connection.Live } {
-                provide { nf.boarddata.BoardSource.Live(live, locations) } { nf.desktop.open_store(caller, cli.project)? }
+                provide { nf.boarddata.BoardSource.Live(live, locations), nf.board.Launcher.Processes(caller) } { nf.desktop.open_store(caller, cli.project)? }
             }
         } catch {
             nf.contracts.NfError { code, message } => fail nf.contracts.NfError { code, message },

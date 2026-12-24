@@ -136,7 +136,6 @@ priv fn time_graph(text: str) -> str needs { std.sys.Clock } {
     "graph ${best_ms(graphs)} lanes ${best_ms(lanes)} rows $rows"
 }
 
-/// `patches|patch|texts|syntax|time-patch|time-graph <file of paths>`: one answer for each line of the list.
 /// A `#` for each dark square of the code of `text`, one line for each row, and `==` after them.
 priv fn qr_drawing(text: str) -> str {
     let out = ""
@@ -149,6 +148,7 @@ priv fn qr_drawing(text: str) -> str {
     "$out=="
 }
 
+/// `patches|patch|texts|syntax|time-patch|time-graph <file of paths>`, or `qr <file of texts>`: one answer for each line of the list.
 pub fn main() -> u8 {
     provide { std.sys.Host } {
         let mode = std.sys.Env.arg(0) ?? ""

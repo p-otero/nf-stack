@@ -1,0 +1,32 @@
+/// The way in from the phone, as the server tells it to the page.
+namespace nf.contracts
+
+@derive(std.Json, Eq, Copy, Show)
+pub enum PhoneState {
+    /// Nobody turned it on.
+    @std.Json(rename: "off") Off,
+    /// The phone can open `url`.
+    @std.Json(rename: "on") On,
+    /// Turned on, and the server tries again by itself because Tailscale did not answer.
+    @std.Json(rename: "retrying") Retrying,
+    /// Turned on, but the phone cannot come in until the person does something; turning it on again
+    /// repairs what nf can.
+    @std.Json(rename: "stopped") Stopped,
+}
+
+/// What keeps the phone out. A screen picks its words by `code`; `message` says it for a terminal.
+@derive(std.Json, Eq, Show)
+pub struct PhoneTrouble {
+    pub code: str,
+    pub message: str,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct PhoneReport {
+    pub state: PhoneState,
+    /// The address for the phone, none while it is off.
+    pub url: Option<str> = .None,
+    pub port: i64 = 0,
+    /// While it is off, what would stop it from turning on.
+    pub trouble: Option<PhoneTrouble> = .None,
+}

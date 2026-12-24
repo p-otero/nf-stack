@@ -2,9 +2,7 @@ namespace nf.board
 
 priv const BOARD_DOWN: str = "the board is not running, so nothing is published yet; the address works once it starts ('nf serve --background')"
 
-priv fn as_nf_error(e: Unavailable) -> nf.contracts.NfError {
-    nf.contracts.NfError { code: "tailscale_unavailable", message: e.message.clone() }
-}
+priv fn as_nf_error(message: str) -> nf.contracts.NfError { nf.contracts.NfError { code: "tailscale_unavailable", message: message.clone() } }
 
 /// Whether this home's board holds the port, so the address opens something.
 priv fn board_answers(home: str, port: i64) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Process } {
@@ -17,7 +15,7 @@ priv fn withdraw_now(home: str, cli: TailscaleCli, port: i64) -> ServeEntry need
         let host = tailnet_identity(cli)?.host
         withdraw_board(home, cli, host, port)?
     } catch {
-        Unavailable { message, .. } => fail as_nf_error(unavailable(message)),
+        Unavailable { message, .. } => fail as_nf_error(message),
         nf.contracts.NfError { code, message, .. } => fail nf.contracts.NfError { code, message },
     }
 }
@@ -28,21 +26,6 @@ priv fn clean_up(home: str, cli: TailscaleCli, port: i64) needs { std.sys.Clock,
     if done is .Err(e) { note(removal_failed(port, e.message)) }
 }
 
-priv fn publish_now(home: str, cli: TailscaleCli, host: str, port: i64) needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { nf.contracts.NfError } {
-    try { publish_board(home, cli, host, port)? } catch {
-        Unavailable { message, .. } => fail as_nf_error(unavailable(message)),
-        nf.contracts.NfError { code, message, .. } => fail nf.contracts.NfError { code, message },
-    }
-}
-
-priv fn checked_host(cli: TailscaleCli, port: i64) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { nf.contracts.NfError } {
-    try {
-        let host = tailnet_identity(cli)?.host
-        let _ = check_port(cli, host, port)?
-        host
-    } catch { e => fail as_nf_error(e) }
-}
-
 @derive(std.Json)
 priv struct PrivateOnJson {
     private: bool,
@@ -51,30 +34,54 @@ priv struct PrivateOnJson {
     running: bool,
 }
 
+priv struct OpenedAccess {
+    url: str,
+    port: i64,
+    /// Without a board nothing is published yet.
+    running: bool,
+}
+
 /// Records the wish and makes Tailscale match the board: published while it runs, nothing while it
 /// is down, since another program could take the port then.
-priv fn turn_on(caller: Caller) -> Printed needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { nf.contracts.NfError } {
+priv fn open_access(caller: Caller) -> OpenedAccess needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Unavailable, nf.contracts.NfError } {
     let home = caller.home.clone()
     let cli = TailscaleCli { env: caller.env.clone() }
     let port = recorded_port(home)
     let previous = read_private(home)
-    let host = checked_host(cli, port)?
+    let host = tailnet_identity(cli)?.host
+    let _ = check_port(cli, host, port)?
     prepare_state(home)?
     write_private(home, PrivateRecord { host: host.clone(), port })?
     if previous is .Some(before) && before.port != port { clean_up(home, cli, before.port) }
     let running = board_answers(home, port)
     if running {
-        let published: Result<(), nf.contracts.NfError> = try publish_now(home, cli, host, port)
-        if published is .Err(e) {
-            if previous is .Some(before) { write_private(home, before)? } else { clear_private(home)? }
-            fail e
+        try { publish_board(home, cli, host, port)? } catch {
+            Unavailable { message, timed_out, cause } => {
+                put_back(home, previous)?
+                fail Unavailable { message, timed_out, cause }
+            }
+            nf.contracts.NfError { code, message, .. } => {
+                put_back(home, previous)?
+                fail nf.contracts.NfError { code, message }
+            }
         }
         clear_own_retry(home, port)
     } else {
         clear_own_retry(home, port)
         clean_up(home, cli, port)
     }
-    let url = private_url(host, port)
+    OpenedAccess { url: private_url(host, port), port, running }
+}
+
+priv fn put_back(home: str, previous: Option<PrivateRecord>) needs { std.sys.Fs } fails { nf.contracts.NfError } {
+    if previous is .Some(before) { write_private(home, before)? } else { clear_private(home)? }
+}
+
+priv fn turn_on(caller: Caller) -> Printed needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { nf.contracts.NfError } {
+    let OpenedAccess { url, port, running } = try { open_access(caller)? } catch {
+        Unavailable { message, .. } => fail as_nf_error(message),
+        nf.contracts.NfError { code, message, .. } => fail nf.contracts.NfError { code, message },
+    }
     let lines: Vec<str> = [
         "nf serve: private access on at $url",
         "  Open it on a phone or computer signed in to Tailscale with the account that owns this machine;",
@@ -91,25 +98,37 @@ priv struct PrivateOffJson {
     note: Option<str>,
 }
 
-priv fn turn_off(caller: Caller) -> Printed needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { nf.contracts.NfError } {
+priv struct ClosedAccess {
+    /// Whether it was on.
+    was_on: bool = true,
+    removed: bool = false,
+    note: Option<str> = .None,
+    /// The entry of nf's is still in Tailscale.
+    failed: bool = false,
+}
+
+priv fn close_access(caller: Caller) -> ClosedAccess needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { nf.contracts.NfError } {
     let home = caller.home.clone()
     let record = read_private(home)
     clear_private(home)?
-    let .Some(found) = record else {
-        return Printed { json: r##"{"private":false,"removed":false}"##, text: "nf serve: private access off" }
-    }
+    let .Some(found) = record else { return ClosedAccess { was_on: false } }
     let port = found.port
     clear_own_retry(home, port)
     let withdrawn: Result<ServeEntry, nf.contracts.NfError> = try withdraw_now(home, TailscaleCli { env: caller.env.clone() }, port)
-    let removed = withdrawn is .Ok(.Ours) || withdrawn is .Ok(.Renamed)
     let why: Option<str> = match withdrawn {
         .Err(e) => .Some("the board refuses its tailnet address already, but nf could not remove the Tailscale entry (${e.message}); remove it later with 'tailscale serve --http=$port off'"),
         .Ok(.Foreign) | .Ok(.Funnel) => .Some("the Tailscale entry on port $port is not the board's, so nf left it"),
         .Ok(_) => .None,
     }
+    ClosedAccess { removed: withdrawn is .Ok(.Ours) || withdrawn is .Ok(.Renamed), note: why, failed: withdrawn is .Err(_) }
+}
+
+priv fn turn_off(caller: Caller) -> Printed needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { nf.contracts.NfError } {
+    let closed = close_access(caller)?
     let text = "nf serve: private access off"
-    if why is .Some(reason) { text.push("; $reason") }
-    Printed { json: nf.contracts.encode(PrivateOffJson { private: false, removed, note: why }), text }
+    if !closed.was_on { return Printed { json: r##"{"private":false,"removed":false}"##, text } }
+    if closed.note is .Some(reason) { text.push("; $reason") }
+    Printed { json: nf.contracts.encode(PrivateOffJson { private: false, removed: closed.removed, note: closed.note.clone() }), text }
 }
 
 priv fn entry_words(entry: ServeEntry, running: bool, retrying: Option<str>) -> str {

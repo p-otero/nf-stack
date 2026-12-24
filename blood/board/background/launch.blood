@@ -5,7 +5,7 @@ pub const BACKGROUND_SERVER_FLAG: str = "background-server"
 priv const OUTSIDE_JOB_NS: u64 = 15_000_000_000
 
 /// Starts processes that outlive this one.
-pub service Launcher {
+pub shareable service Launcher {
     /// Starts the server and answers its pid, none when it cannot be created.
     fn server(home: str, port: i64) -> Option<i64>
     /// Leaves `nf serve --background` to a process of its own, for callers that do not wait: a
