@@ -253,8 +253,8 @@ fuentes, las skills, los precios por modelo y los avisos, cada uno con gzip. `nf
   cuando la página vuelve a verse. Nunca con la página oculta.
 - La página del móvil no es un contexto seguro: ni `navigator.clipboard`, ni service worker, ni WebGPU. Copiar usa
   `execCommand` y el dibujo, Canvas 2D.
-- Los iconos salen de `node blood/web/icons.mjs`. En iOS mandan las etiquetas `meta` y `apple-touch-icon`; el
-  manifiesto lo bloquea la política de contenido mientras no lleve `manifest-src 'self'`.
+- Los iconos salen de `node blood/web/icons.mjs`. En iOS mandan las etiquetas `meta` y `apple-touch-icon`; los demás
+  leen el manifiesto, que la política de contenido permite solo de la propia página.
 - `nf.page.phone` tiene los estados y mensajes para encender y apagar la entrada del móvil, y `code` dibuja su QR. Cada
   `Look` ejecuta Tailscale: se pide al abrir la pantalla, no en cada sondeo.
 

@@ -3,7 +3,7 @@
 namespace nf.board
 
 /// The page draws in a canvas from WebAssembly, and its controls are placed with inline styles.
-priv const PAGE_POLICY: str = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+priv const PAGE_POLICY: str = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob:; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 
 priv fn page_file_type(name: str) -> Option<str> {
     let types: [(str, str); 8] = [
