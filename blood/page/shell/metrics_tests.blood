@@ -38,3 +38,44 @@ test "a word breaks after its hyphens, and not inside an identifier or an option
     assert said("see TDW-005", 60.0) == ["see", "TDW-005"]
     assert said("run --quiet", 40.0) == ["run", "--quiet"]
 }
+
+priv const SAID: [str; 6] = [
+    "AVATAR Type To. LT; WAVE yo-yo «Ángulo» 东 of a harbour with  two   spaces and a trailing one ", "", " ", "a"
+    "supercalifragilisticoespialidoso-and-more-words-with-hyphens --quiet", "T T T T T T T T T T T T T T T T T T T T"
+]
+
+/// The longest start of `text` that fits with an ellipsis, measured whole each time.
+priv fn slowly(text: str, size: f32, face: u8, room: f32) -> str {
+    if width(text, size, face) <= room + 0.01 { return "$text" }
+    let keep: u64 = 0u64
+    while keep < text.len {
+        let next = keep + std.text.decode_char(text, keep).len
+        if width("${text[0u64..next]}…", size, face) > room { break }
+        keep = next
+    }
+    "${text[0u64..keep].trim_end()}…"
+}
+
+test "a line measured as it grows ends where the same line measured whole does" {
+    for face in [REGULAR, SEMIBOLD, MONO] {
+        for text in SAID {
+            for step in 1..30 {
+                let room = step.to_f32() * 11.3
+                assert fit(text, 14.0, face, room) == slowly(text, 14.0, face, room)
+                let wrapped = wrap(text, 14.0, face, room, 99u64)
+                for i in 0..wrapped.len() {
+                    if i + 1u64 == wrapped.len() || wrapped[i].ends_with("…") { continue }
+                    let next = wrapped[i + 1u64].split(" ")[0u64]
+                    assert width("${wrapped[i]} $next", 14.0, face) > room + 0.01 || next.ends_with("…")
+                }
+                let from: u64 = 0u64
+                for own in lines(text, 14.0, face, room) {
+                    let said = text[own.from..own.to]
+                    assert own.from >= from
+                    assert width(said, 14.0, face) <= room + 0.01 || std.text.decode_char(said, 0u64).len == said.len
+                    from = own.to
+                }
+            }
+        }
+    }
+}

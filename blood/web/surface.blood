@@ -48,6 +48,7 @@ priv fn State.theme(s: State) -> ui.tokens.Theme { if s.model.dark() { .Dark } e
 
 priv fn State.frame(mut s: State, now_ns: u64, kind: u32, mods: u32, a: i32, b: i32) -> ui.web.FrameHeader {
     s.surface.shell.core.theme = s.theme()
+    s.model.fit(s.surface.win.slab.v.vp().w)
     let ring = s.ring
     s.surface.step_with(mut s.model, now_ns, kind, mods, a, b, |m, mut v| { nf.page.draw(m, mut v); nf.page.ring(mut v, ring) }, on)
 }
@@ -293,6 +294,20 @@ pub fn follow_text(handle: u64, mut out: [f32]) -> u32 {
     s.text.follow(s.surface.win, mut out)
 }
 
+/// With this many words, those out of view are only in the frames that are drawn to gather them.
+priv const MANY: u64 = 600u64
+
+/// Asks for the words out of view, and says whether they come with the next frame rather than being in this one.
+@export("want_text")
+pub fn want_text(handle: u64) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    if s.model.findable { return false }
+    s.model.findable = true
+    s.surface.win.invalidate()
+    true
+}
+
 /// Gathers the frame's words and says how many groups and items there are; the hash stays the same
 /// while only scroll positions change.
 @export("gather_text")
@@ -302,6 +317,7 @@ pub fn gather_text(handle: u64, mut out: [u32]) -> bool {
     if out.len() < 4u64 { return false }
     let size = s.surface.win.slab.v.vp()
     s.text.gather(s.surface.win, size.w, size.h)
+    s.model.findable = s.text.items.len() < MANY
     out[0u64] = s.text.groups.len().to_u32()
     out[1u64] = s.text.items.len().to_u32()
     out[2u64] = (s.text.hash & 0xFFFFFFFFu64).to_u32()

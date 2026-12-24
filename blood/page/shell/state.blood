@@ -150,6 +150,10 @@ pub struct State {
     pub telemetry: telemetry.State = telemetry.State {}
     pub detail: detail.State = detail.State {}
     pub phone: phone.State = phone.State {}
+    /// The board measured, for as long as nothing it depends on changes.
+    sized: Option<Sized> = .None
+    /// How wide the window is, by the host. Without it the board is measured in every frame.
+    width: f32 = 0.0
 }
 
 pub fn State.open(project: Option<str>) -> State { State { project: project.clone() } }
@@ -351,7 +355,16 @@ priv fn by_hand(msg: Msg) -> bool {
     !(msg is .Piece(_) || msg is .Load(_) || msg is .Fail(_) || msg is .SystemDark(_) || msg is .Clock(_) || msg is .Away(_) || msg is .Zone(_) || msg is .Seen(_) || msg is .Untyped(_) || msg is .Answered(_, _, _) || msg is .Choose(_, _))
 }
 
+/// Whether a message only moves things, takes the keyboard to one of them or writes in a field, which the measures of the board survive.
+priv fn moves(msg: Msg) -> bool { msg is .Piece(_) || msg is .Focus(_) || msg is .Pan(_) }
+
 pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    if !moves(msg) { s.sized = .None }
+    take(mut s, move msg, mut cmds)
+    s.measure()
+}
+
+priv fn take(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     act_on(mut s, move msg, mut cmds)
     s.pieces.colour_later(mut cmds)
 }
@@ -461,7 +474,7 @@ priv fn act_on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Run(at) => {
             let list = commands(s)
-            if at < list.len() { on(mut s, list[at].msg.clone(), mut cmds) }
+            if at < list.len() { take(mut s, list[at].msg.clone(), mut cmds) }
         }
         .Pan(to) => s.pan_to(to.max(0.0)),
         .Piece(act) => {
@@ -470,7 +483,7 @@ priv fn act_on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if written is .Some(name) { inbox.wrote(mut s, name) }
             reject.written(mut s)
         }
-        .All(list) => for own in list { on(mut s, own.clone(), mut cmds) },
+        .All(list) => for own in list { take(mut s, own.clone(), mut cmds) },
         .Choose(key, value) => choose(mut s, key, value),
         .Answered(key, status, body) => answered(mut s, key, status, body, mut cmds),
         .Inbox(own) => inbox.on(mut s, move own, mut cmds),

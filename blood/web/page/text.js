@@ -99,7 +99,7 @@ export const selectedText = (selection, itemOf) => {
  * so selecting, finding, touch scrolling and reading aloud are the browser's own. They have to be `overflow: auto`:
  * the find bar does not scroll hidden ones.
  */
-export const textLayer = (surface, blood, handle, scrollBy, needPicture) => {
+export const textLayer = (surface, blood, handle, scrollBy, needPicture, redraw) => {
   const head = blood.blood_alloc(16, 16) >>> 0
   const planes = { groups: { at: 0, room: 0, bytes: GROUP_BYTES }, items: { at: 0, room: 0, bytes: ITEM_BYTES }, offsets: { at: 0, room: 0, bytes: 4 } }
   const base = layer('words'), over = layer('words-overlay')
@@ -295,11 +295,12 @@ export const textLayer = (surface, blood, handle, scrollBy, needPicture) => {
 
   /** Puts every button and field where it belongs between the texts, for a screen reader. */
   const own = () => {
+    const drawn = new Map(Array.from(surface.querySelectorAll('[data-id]'), control => [control.dataset.id, control]))
     for (const item of items) {
       if (item.kind !== KIND.control) continue
       const node = nodes.get(keyOf(item))
       const name = item.id.toString(16).padStart(16, '0')
-      const control = surface.querySelector(`[data-id="${name}"]`)
+      const control = drawn.get(name)
       if (control) {
         if (control.id !== `c${name}`) control.id = `c${name}`
         if (node.getAttribute('aria-owns') === control.id) continue
@@ -347,10 +348,12 @@ export const textLayer = (surface, blood, handle, scrollBy, needPicture) => {
     ownSoon()
   }
 
-  let waiting = 0, since = 0, latest = null
+  let waiting = 0, since = 0, latest = null, wanted = false
   const readNow = () => {
     clearTimeout(waiting)
     waiting = 0
+    wanted = blood.want_text(handle) !== 0
+    if (wanted) return redraw()
     read(latest)
     since = performance.now()
   }
@@ -370,7 +373,7 @@ export const textLayer = (surface, blood, handle, scrollBy, needPicture) => {
     if (!(news & STALE)) return
     changes++
     if (news & MOVING) return
-    if (items.length < MANY || performance.now() - since > PATIENCE) readNow()
+    if (wanted || items.length < MANY || performance.now() - since > PATIENCE) readNow()
     else {
       clearTimeout(waiting)
       waiting = setTimeout(readNow, QUIET)

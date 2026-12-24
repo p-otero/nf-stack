@@ -143,7 +143,7 @@ export async function openWindow(bytes, width, height, reduced) {
       console.warn(`Picture ${source}:`, error)
     }
   }
-  const words = textLayer(surface, blood, handle, scrollBy, (id, source) => { if (!pictures.has(id)) loadPicture(id, source) })
+  const words = textLayer(surface, blood, handle, scrollBy, (id, source) => { if (!pictures.has(id)) loadPicture(id, source) }, () => relay())
   const withText = (text, call) => {
     const data = encoder.encode(text)
     const size = Math.max(data.length, 1)

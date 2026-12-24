@@ -16,6 +16,9 @@ priv const GROUPS: [(str, [Screen; 2], u64); 3] = [
 
 pub fn sidebar_width(s: State, sp: theme.Space) -> f32 { if s.rail { sp.rail() } else { sp.sidebar } }
 
+/// What a window `w` wide leaves to the screen in view.
+fn page_width(s: State, w: f32, sp: theme.Space) -> f32 { if w >= WIDE { w - sidebar_width(s, sp) } else { w } }
+
 priv fn waiting_words(count: u64) -> str { "$count waiting" }
 
 priv fn brand_mark(mut v: ui.View<Msg>, t: theme.Theme) {
@@ -358,7 +361,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         select_backdrop(mut v, s)
         v.row("shell", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             if wide { sidebar(mut v, s, t) }
-            let room = if wide { w - sidebar_width(s, t.space) } else { w }
+            let room = page_width(s, w, t.space)
             v.col("column", ui.Box { w: .Fixed(room), h: .Fill }) { mut v =>
                 topbar(mut v, s, t, room, wide)
                 v.col("content", ui.Box { w: .Fill, h: .Fill }) { mut v => content(mut v, s, t, room) }

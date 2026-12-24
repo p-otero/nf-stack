@@ -36,6 +36,35 @@ test "a board draws what a screenful costs, however many cards it has" {
     }
 }
 
+/// What a frame of the page declares and where it leaves each card.
+priv fn Desk.laid(d: Desk) -> str {
+    let decl = d.w.slab.v.decl
+    let shown = d.w.slab.shown.presented
+    let nodes = ["${decl.id[i].bits} ${shown[i].x} ${shown[i].y} ${shown[i].w} ${shown[i].h}" for i in 0u64..decl.id.len()]
+    "${std.text.join(nodes, "\n")}\n${std.text.from_utf8_lossy(decl.bytes.view_of())}"
+}
+
+test "a board measured once is drawn as one measured in every frame" {
+    let count: u64 = 60u64
+    let kept = Desk.crowd(1440.0, 900.0, count)
+    let fresh = Desk.crowd(1440.0, 900.0, count)
+    let steps: Vec<nf.page.Msg> = [
+        .Query("Berth"), .Piece(.Scroll(nf.page.lane_name("done"), nf.page.scroller.Offset { y: 700.0 })), .ClearFilters
+        .Fold("todo"), .Fold("todo"), .Pan(300.0), .Pack(.Compact), .Rail, .Project(.None), .Clock(1_790_000_000_000), .Approve("TDW-1005")
+        .Load(many(40u64)), .Tasks(.Table), .Tasks(.Backlog), .Tasks(.Board), .Go(.Inbox), .Load(many(30u64)), .Go(.Tasks), .Pack(.Comfortable)
+    ]
+    for msg in steps {
+        kept.send(msg.clone())
+        fresh.send(msg.clone())
+        fresh.s.width = 0.0
+        fresh.s.sized = .None
+        fresh.w.invalidate()
+        let _ = fresh.w.step_with(fresh.s, mut fresh.sh, ui.OutlineText {}, nf.page.draw)
+        assert kept.laid() == fresh.laid()
+    }
+    assert kept.s.sized is .Some(_)
+}
+
 test "the cards out of view leave their words to the browser, unless there are too many" {
     for (count, left) in [(400u64, true), (1200u64, false)] {
         let d = Desk.crowd(1440.0, 900.0, count)

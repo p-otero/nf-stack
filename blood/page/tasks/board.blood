@@ -210,8 +210,7 @@ priv fn in_one_line(count: f32, clear: f32, sp: theme.Space, room: f32) -> bool 
     224.0 + count * (160.0 + sp.items) + (if clear > 0.0 { clear + sp.items } else { 0.0 }) <= room
 }
 
-priv fn filters_row(mut v: ui.View<Msg>, s: State, board: model.BoardData, t: theme.Theme, sp: theme.Space, room: f32, size: f32) {
-    let choices = choices_of(s, board)
+priv fn filters_row(mut v: ui.View<Msg>, s: State, choices: Vec<Choice>, t: theme.Theme, sp: theme.Space, room: f32, size: f32) {
     let count = choices.len().to_f32()
     let clear = clear_width(s, sp)
     let extra = if clear > 0.0 { clear + sp.items } else { 0.0 }
@@ -316,6 +315,7 @@ priv const MOST_CARDS: f32 = 640.0
 priv struct Lane {
     column: model.Column
     items: Vec<Item>
+    cards: Vec<grid.Card>
     inner: f32
     room: f32
     left: f32
@@ -339,11 +339,12 @@ priv fn lanes_of(s: State, board: model.BoardData, columns: Vec<model.Column>, s
     let left: f32 = 0.0
     for column in columns {
         if s.is_folded(column.id) {
-            out.push(Lane { column: column.clone(), items: [], inner: 0.0, room: 0.0, left, w: FOLDED_WIDTH, h: folded_height(column, sp), folded: true })
+            out.push(Lane { column: column.clone(), items: [], cards: [], inner: 0.0, room: 0.0, left, w: FOLDED_WIDTH, h: folded_height(column, sp), folded: true })
             left += FOLDED_WIDTH + sp.section
             continue
         }
         let items: Vec<Item> = []
+        let cards: Vec<grid.Card> = []
         let top: f32 = 0.0
         for i in 0..column.groups.len() {
             if column.groups[i].title != "" {
@@ -353,12 +354,13 @@ priv fn lanes_of(s: State, board: model.BoardData, columns: Vec<model.Column>, s
             for at in column.groups[i].tasks {
                 let h = card.plan(s, board, at, w - 2.0 - 2.0 * sp.items, sp).h
                 items.push(Item { group: i, task: .Some(at), top, h })
+                cards.push(grid.Card { task: at, top, h })
                 top += h + sp.items
             }
         }
         if column.count == 0u64 { top += empty_column(sp) + sp.items }
         let room = top.min(MOST_CARDS)
-        out.push(Lane { column: column.clone(), items: move items, inner: top, room, left, w, h: head_height(sp) + room + 1.0, folded: false })
+        out.push(Lane { column: column.clone(), items: move items, cards: move cards, inner: top, room, left, w, h: head_height(sp) + room + 1.0, folded: false })
         left += w + sp.section
     }
     move out
@@ -690,9 +692,7 @@ priv fn columns(mut v: ui.View<Msg>, s: State, board: model.BoardData, track: Tr
                 let lanes: Vec<grid.Lane> = []
                 for i in 0..track.lanes.len() {
                     let lane = track.lanes[i]
-                    let cards: Vec<grid.Card> = []
-                    for item in lane.items { if item.task is .Some(task) { cards.push(grid.Card { task, top: item.top, h: item.h }) } }
-                    lanes.push(grid.Lane { id: lane.column.id.clone(), left: lane.left, w: lane.w, cards: move cards, near: near[i] })
+                    lanes.push(grid.Lane { id: lane.column.id.clone(), left: lane.left, w: lane.w, cards: lane.cards.clone(), near: near[i] })
                 }
                 let grid = grid.Grid { scope: v.scope_id(), x: x - pan, y, head: head_height(sp), side: sp.items + 1.0, lanes: move lanes, place: t.place }
                 let sight = Sight { left: pan - SPARE, right: pan + room + SPARE, top: 0.0 - y - head_height(sp) - SPARE, bottom: v.height() - y - head_height(sp) + SPARE }
@@ -728,14 +728,14 @@ priv fn nothing(mut v: ui.View<Msg>, page: theme.Theme, sp: theme.Space, filtere
 priv fn nothing_height(sp: theme.Space, filtered: bool) -> f32 { 2.0 * (sp.surface_pad + 1.0) + 20.0 + (if filtered { sp.group + sp.control } else { 0.0 }) }
 
 /// How far under the page's top a view of Tasks starts.
-priv fn above(s: State, board: model.BoardData, stages: Vec<model.StageChoice>, inset: f32, sp: theme.Space, room: f32) -> f32 {
-    let count = choices_of(s, board).len()
+priv fn above(s: State, board: model.BoardData, own: Sized, inset: f32, sp: theme.Space, room: f32) -> f32 {
+    let count = own.choices.len()
     let clear = clear_width(s, sp)
     let select = if count > 0u64 { LABEL + sp.inline + sp.control } else { 0.0 }
     let filters = if in_one_line(count.to_f32(), clear, sp, room) { select.max(sp.control) } else {
         sp.control + sp.items + select + (if clear > 0.0 { sp.items + sp.control } else { 0.0 })
     }
-    let (_, lines) = stage_lines(stages, sp, room)
+    let (_, lines) = stage_lines(own.stages, sp, room)
     let figures = (4u64 / stats_across(room, sp)).to_f32()
     inset + heading_height(s, board, sp, room) + 2.0 * sp.items + filters + lines.len().to_f32() * (sp.control_small + sp.inline) - sp.inline
         + sp.section + figures * (stat_height(sp) + sp.section)
@@ -747,9 +747,54 @@ pub fn last_of_bar() -> ui.Id { ui.key("nf").child("shell").child("column").chil
 /// The node that holds the page of Tasks.
 pub fn tasks_id() -> ui.Id { ui.key("nf").child("shell").child("column").child("content").child("main").child("down").child("tasks") }
 
+/// What the screen measures of the whole board. Scrolling changes none of it, so `State` keeps it from one frame to the next.
+pub struct Sized {
+    room: f32
+    sp: theme.Space
+    view: TasksView
+    live: bool
+    now_ms: i64
+    shown: Vec<u64>
+    stages: Vec<model.StageChoice>
+    choices: Vec<Choice>
+    sum: model.Summary
+    track: Option<Track>
+}
+
+priv fn Sized.of(s: State, board: model.BoardData, sp: theme.Space, room: f32) -> Sized {
+    let project = model.name_of(board, s.project)
+    let shown = model.shown(board, project, s.filters)
+    let track: Option<Track> = if s.tasks_view is .Board && !shown.is_empty() { .Some(track_of(s, board, shown, sp, room)) } else { .None }
+    Sized {
+        room, sp, view: s.tasks_view, live: s.live, now_ms: s.now_ms, sum: model.summarize(board, shown), choices: choices_of(s, board)
+        stages: model.stage_choices(board, project, s.filters), shown: move shown, track: move track
+    }
+}
+
+priv fn Sized.fits(own: Sized, s: State, sp: theme.Space, room: f32) -> bool {
+    own.room == room && own.view == s.tasks_view && own.live == s.live && own.now_ms == s.now_ms && own.sp == sp
+}
+
+/// Says how wide the window is, for the board to be measured once and not in every frame.
+pub fn State.fit(mut s: State, width: f32) {
+    s.width = width
+    s.measure()
+}
+
+/// Measures the board, unless what is kept still holds.
+fn State.measure(mut s: State) {
+    if !(s.screen is .Tasks) || s.width <= 0.0 { return }
+    let space = s.theme().space
+    let room = page_width(s, s.width, space) - 2.0 * space.section
+    let sp = space.in_board(room)
+    if s.sized is .Some(own) && own.fits(s, sp, room) { return }
+    let fresh: Option<Sized> = match s.board { .Some(board) => .Some(Sized.of(s, board, sp, room)), .None => .None }
+    s.sized = move fresh
+}
+
 /// What is under the summary, measured.
 priv enum Under {
-    Board(Track)
+    Board
     Table(tasks_table.Ready)
     Backlog(tasks_backlog.Ready)
     Nothing
@@ -757,72 +802,76 @@ priv enum Under {
 
 /// Draws the screen in the box `at` of the window.
 pub fn tasks_page(mut v: ui.View<Msg>, s: State, board: model.BoardData, t: theme.Theme, at: ui.Rect) {
-    let inset = t.space.section
-    let room = at.w - 2.0 * inset
+    let room = at.w - 2.0 * t.space.section
     let sp = t.space.in_board(room)
-    let project = model.name_of(board, s.project)
-    let shown = model.shown(board, project, s.filters)
-    let stages = model.stage_choices(board, project, s.filters)
-    let start = above(s, board, stages, inset, sp, room)
+    if s.sized is .Some(own) && own.fits(s, sp, room) {
+        sized_page(mut v, s, board, own, t, sp, at)
+    } else {
+        sized_page(mut v, s, board, Sized.of(s, board, sp, room), t, sp, at)
+    }
+}
+
+priv fn sized_page(mut v: ui.View<Msg>, s: State, board: model.BoardData, own: Sized, t: theme.Theme, sp: theme.Space, at: ui.Rect) {
+    let inset = t.space.section
+    let room = own.room
+    let start = above(s, board, own, inset, sp, room)
     let filtered = s.filters.active()
-    let (under, h): (Under, f32) = if shown.is_empty() {
+    let (under, h): (Under, f32) = if own.track is .Some(track) {
+        (.Board, track.tall())
+    } else if own.shown.is_empty() {
         (.Nothing, nothing_height(sp, filtered))
     } else if s.tasks_view is .Backlog {
-        let own = tasks_backlog.ready(s, board, shown, sp, room)
-        let h = own.h
-        (.Backlog(move own), h)
-    } else if s.tasks_view is .Table {
-        let own = tasks_table.ready(s, board, shown, sp, at.x + inset, at.h - start - inset)
-        let h = own.table.height(sp, room)
-        (.Table(move own), h)
+        let ready = tasks_backlog.ready(s, board, own.shown, sp, room)
+        let h = ready.h
+        (.Backlog(move ready), h)
     } else {
-        let own = track_of(s, board, shown, sp, room)
-        let h = own.tall()
-        (.Board(move own), h)
+        let ready = tasks_table.ready(s, board, own.shown, sp, at.x + inset, at.h - start - inset)
+        let h = ready.table.height(sp, room)
+        (.Table(move ready), h)
     }
     let ends = place.Ends {
         before: last_of_bar()
         first: views_id(s).child("line").index(0u64).child("Board").child("hit")
     }
     let whole = place.on_page(v, s, "main", TASKS, at, start + h + inset)
-    let y = at.y + start - (match whole.page { .Some(own) => own.from, .None => 0.0 })
+    let y = at.y + start - (match whole.page { .Some(page) => page.from, .None => 0.0 })
     let inside = match under {
-        .Board(own) => track_place(s, own, at.x + inset, y, room, whole),
-        .Table(own) => own.table.place(s, whole, sp, room, y),
+        .Board => if own.track is .Some(track) { track_place(s, track, at.x + inset, y, room, whole) } else { whole },
+        .Table(ready) => ready.table.place(s, whole, sp, room, y),
         .Backlog(_) | .Nothing => whole,
     }
     let moving: Vec<place.Axis> = []
-    if under is .Board(own) { for near in areas(s, own, at.x + inset, y, sp, room) { if near is .Some(area) { moving.push(area) } } }
-    place.page_with(mut v, "main", inside, moving, ends) { mut v => tasks(mut v, s, board, shown, stages, under, t, sp, at, y, whole, inside) }
+    if own.track is .Some(track) { for near in areas(s, track, at.x + inset, y, sp, room) { if near is .Some(area) { moving.push(area) } } }
+    place.page_with(mut v, "main", inside, moving, ends) { mut v => tasks(mut v, s, board, own, under, t, sp, at, y, whole, inside) }
 }
 
 priv fn tasks(
-    mut v: ui.View<Msg>, s: State, board: model.BoardData, shown: Vec<u64>, stages: Vec<model.StageChoice>, under: Under
+    mut v: ui.View<Msg>, s: State, board: model.BoardData, own: Sized, under: Under
     t: theme.Theme, sp: theme.Space, at: ui.Rect, y: f32, whole: place.Place, inside: place.Place,
 ) {
     let inset = t.space.section
     let room = at.w - 2.0 * inset
     v.col("tasks", ui.Box { w: .Fixed(at.w), h: .Hug, gap: sp.section, style: v.style(ui.Style { pad: ui.Insets.all(inset) }) }) { mut v =>
         v.col("toolbar", ui.Box { w: .Fill, h: .Hug, gap: sp.items }) { mut v =>
-            toolbar(mut v, s, board, stages, t.scrolling(whole.looking(place.FAR, place.AHEAD)), t.scrolling(whole.looking(place.AHEAD, place.FAR)), sp, room, sp.entry().size)
+            toolbar(mut v, s, board, own, t.scrolling(whole.looking(place.FAR, place.AHEAD)), t.scrolling(whole.looking(place.AHEAD, place.FAR)), sp, room, sp.entry().size)
         }
-        summary(mut v, model.summarize(board, shown), t, sp, room)
-        view(mut v, s, board, under, t.scrolling(inside), sp, at.x + inset, y, room)
+        summary(mut v, own.sum, t, sp, room)
+        view(mut v, s, board, own, under, t.scrolling(inside), sp, at.x + inset, y, room)
     }
 }
 
 /// `first` is for the controls at the page's top and `last` for the ones just over the view.
-priv fn toolbar(mut v: ui.View<Msg>, s: State, board: model.BoardData, stages: Vec<model.StageChoice>, first: theme.Theme, last: theme.Theme, sp: theme.Space, room: f32, size: f32) {
+priv fn toolbar(mut v: ui.View<Msg>, s: State, board: model.BoardData, own: Sized, first: theme.Theme, last: theme.Theme, sp: theme.Space, room: f32, size: f32) {
     title_row(mut v, s, board, first, sp, room)
-    filters_row(mut v, s, board, if stages.is_empty() { last } else { first }, sp, room, size)
-    stages_row(mut v, s, stages, last, sp, room)
+    filters_row(mut v, s, own.choices, if own.stages.is_empty() { last } else { first }, sp, room, size)
+    stages_row(mut v, s, own.stages, last, sp, room)
 }
 
-priv fn view(mut v: ui.View<Msg>, s: State, board: model.BoardData, under: Under, t: theme.Theme, sp: theme.Space, x: f32, y: f32, room: f32) {
+priv fn view(mut v: ui.View<Msg>, s: State, board: model.BoardData, own: Sized, under: Under, t: theme.Theme, sp: theme.Space, x: f32, y: f32, room: f32) {
     match under {
-        .Board(own) => columns(mut v, s, board, own, t, sp, x, y, room),
-        .Table(own) => tasks_table.draw(mut v, s, board, own, t, sp, room),
-        .Backlog(own) => tasks_backlog.draw(mut v, s, board, own, t, sp, room, 0.0 - y - SPARE, v.height() - y + SPARE),
+        .Board => if own.track is .Some(track) { columns(mut v, s, board, track, t, sp, x, y, room) },
+        .Table(ready) => tasks_table.draw(mut v, s, board, ready, t, sp, room),
+        .Backlog(ready) => tasks_backlog.draw(mut v, s, board, ready, t, sp, room, 0.0 - y - SPARE, v.height() - y + SPARE),
         .Nothing => nothing(mut v, t, sp, s.filters.active(), room),
     }
 }

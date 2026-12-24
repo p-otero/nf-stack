@@ -42,6 +42,7 @@ fn Desk.open(width: f32, height: f32) -> Desk {
 }
 
 fn Desk.show(mut d: Desk) {
+    d.s.fit(d.w.slab.v.vp().w)
     let _ = d.w.step_with(d.s, mut d.sh, ui.OutlineText {}, nf.page.draw)
 }
 

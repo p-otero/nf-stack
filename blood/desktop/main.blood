@@ -218,6 +218,7 @@ priv fn show(live: bool, project: Option<str>, line: Line) needs { Screen, std.s
             if f.bar.take(own_handle) { state.window_buttons = BUTTONS }
             r.invalidate(Win {})
         }
+        if r.window(Win {}) is .Some(own) { state.fit(own.w) }
         follow_window(mut r, mut f, state.theme().space.topbar() - 1.0)
         if r.now_ns() >= look_at {
             look_at = r.now_ns() + THEME_WAIT_MS * 1_000_000u64

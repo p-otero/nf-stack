@@ -25,16 +25,23 @@ priv fn glyph_of(ch: u32) -> Option<u64> {
     .None
 }
 
-/// Width of one line, in points, with the kerning of the shipped Geist files.
-pub fn width(text: str, size: f32, face: u8) -> f32 {
-    if face == MONO || face == ICONS {
-        let count: f32 = 0.0
-        for _ in text.chars() { count += 1.0 }
-        return count * size * (if face == MONO { MONO_ADVANCE } else { 1.0 })
+/// A line measured as it grows: adding to it costs what is added, not the whole line again.
+@derive(Copy)
+priv struct Run {
+    face: u8
+    /// In thousandths of the size, or characters when all are as wide.
+    total: i64 = 0
+    before: Option<u64> = .None
+}
+
+priv fn Run.add(mut r: Run, text: str) {
+    if r.face == MONO || r.face == ICONS {
+        for _ in text.chars() { r.total += 1 }
+        return
     }
-    let weight = if face >= REGULAR && face <= DISPLAY { (face - REGULAR).to_u64() } else { 0u64 }
-    let total: i64 = 0
-    let before: Option<u64> = .None
+    let weight = if r.face >= REGULAR && r.face <= DISPLAY { (r.face - REGULAR).to_u64() } else { 0u64 }
+    let total = r.total
+    let before = r.before
     for ch in text.chars() {
         match glyph_of(ch) {
             .Some(glyph) => {
@@ -52,20 +59,36 @@ pub fn width(text: str, size: f32, face: u8) -> f32 {
             }
         }
     }
-    total.to_f32() * size / UNITS
+    r.total = total
+    r.before = before
 }
+
+/// The line with `text` after it, which leaves this one as it is.
+priv fn Run.and(r: Run, text: str) -> Run {
+    let longer = r
+    longer.add(text)
+    longer
+}
+
+priv fn Run.width(r: Run, size: f32) -> f32 {
+    if r.face == MONO { return r.total.to_f32() * size * MONO_ADVANCE }
+    if r.face == ICONS { return r.total.to_f32() * size * 1.0 }
+    r.total.to_f32() * size / UNITS
+}
+
+/// Width of one line, in points, with the kerning of the shipped Geist files.
+pub fn width(text: str, size: f32, face: u8) -> f32 { Run { face }.and(text).width(size) }
 
 /// The text itself when it fits, or its longest start that fits followed by an ellipsis.
 pub fn fit(text: str, size: f32, face: u8, room: f32) -> str {
     if width(text, size, face) <= room + 0.01 { return "$text" }
     let keep: u64 = 0u64
-    let at: u64 = 0u64
-    while at < text.len {
-        let next = at + std.text.decode_char(text, at).len
-        let start = text[0u64..next]
-        if width("${start}$ELLIPSIS", size, face) > room { break }
+    let run = Run { face }
+    while keep < text.len {
+        let next = keep + std.text.decode_char(text, keep).len
+        run.add(text[keep..next])
+        if run.and(ELLIPSIS).width(size) > room { break }
         keep = next
-        at = next
     }
     let kept = text[0u64..keep].trim_end()
     "${kept}$ELLIPSIS"
@@ -75,6 +98,7 @@ pub fn fit(text: str, size: f32, face: u8, room: f32) -> str {
 pub fn wrap(text: str, size: f32, face: u8, room: f32, most: u64) -> Vec<str> {
     let lines: Vec<str> = []
     let line: str = ""
+    let run = Run { face }
     let rest: u64 = 0u64
     let at: u64 = 0u64
     while at < text.len {
@@ -83,9 +107,11 @@ pub fn wrap(text: str, size: f32, face: u8, room: f32, most: u64) -> Vec<str> {
         let start = at
         while at < text.len && text.byte(at) != 32u8 { at += 1u64 }
         let word = text[start..at]
-        let longer = if line == "" { "$word" } else { "$line $word" }
-        if line == "" || width(longer, size, face) <= room + 0.01 {
-            line = move longer
+        let longer = if line == "" { run.and(word) } else { run.and(" ").and(word) }
+        if line == "" || longer.width(size) <= room + 0.01 {
+            if line != "" { line.push(" ") }
+            line.push(word)
+            run = longer
             continue
         }
         if lines.len() + 1u64 >= most {
@@ -96,6 +122,7 @@ pub fn wrap(text: str, size: f32, face: u8, room: f32, most: u64) -> Vec<str> {
         lines.push(move line)
         rest = start
         line = "$word"
+        run = Run { face }.and(word)
     }
     if line != "" { lines.push(fit(line, size, face, room)) }
     move lines
@@ -148,6 +175,7 @@ priv fn paragraph(mut out: Vec<Span>, text: str, start: u64, end: u64, size: f32
     let from = start
     let kept = start
     let at = start
+    let run = Run { face }
     while at < end {
         let word = at
         while word < end && text.byte(word) == 32u8 { word += 1u64 }
@@ -157,9 +185,11 @@ priv fn paragraph(mut out: Vec<Span>, text: str, start: u64, end: u64, size: f32
             if parts_after(text, stop, word, end) { break }
         }
         let last = if word == stop { at } else { stop }
-        if width(text[from..last], size, face) <= room + 0.01 {
+        let longer = run.and(text[at..last])
+        if longer.width(size) <= room + 0.01 {
             kept = last
             at = stop
+            run = longer
             continue
         }
         if kept > from {
@@ -172,6 +202,7 @@ priv fn paragraph(mut out: Vec<Span>, text: str, start: u64, end: u64, size: f32
         }
         kept = from
         at = from
+        run = Run { face }
     }
     out.push(Span { from, to: if kept > from { kept } else { end } })
 }
@@ -179,9 +210,11 @@ priv fn paragraph(mut out: Vec<Span>, text: str, start: u64, end: u64, size: f32
 /// The end of the longest start of `[from, to)` that fits: one character at least.
 priv fn longest(text: str, from: u64, to: u64, size: f32, face: u8, room: f32) -> u64 {
     let at = from + std.text.decode_char(text, from).len
+    let run = Run { face }.and(text[from..at])
     while at < to {
         let next = at + std.text.decode_char(text, at).len
-        if width(text[from..next], size, face) > room { break }
+        run.add(text[at..next])
+        if run.width(size) > room { break }
         at = next
     }
     at
