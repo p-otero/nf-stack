@@ -56,8 +56,8 @@ de escritorio, va en la configuración del proyecto en NF.
 ## La tarea
 
 Pulsar una tarjeta del tablero abre la tarea a pantalla completa, con la barra lateral a la vista; el diálogo desaparece
-(P). Volver deja el tablero donde estaba. Se aprueba y se rechaza dentro de la tarea, no desde la tarjeta. El cambio de
-tarea enseña solo las del proyecto abierto (P).
+(P). Volver deja el tablero donde estaba. Las tarjetas en revisión conservan `Approve` y `Reject`, para aprobar rápido
+sin abrir la tarea (P). El cambio de tarea enseña solo las del proyecto abierto (P).
 
 ## Los componentes
 
