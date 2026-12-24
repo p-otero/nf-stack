@@ -42,6 +42,13 @@ LUCIDE = {
     "FILE_PLUS": "file-plus", "FILE_SYMLINK": "file-symlink", "FILE_TEXT": "file-text",
 }
 
+# After the logos, so that every icon before keeps its code.
+LUCIDE_LATER = {
+    "PLAY": "play", "STOP": "square", "PHONE": "smartphone", "SHARE": "share", "ADD_BOX": "square-plus",
+    "UNPLUG": "unplug", "SCROLL_TEXT": "scroll-text", "VIDEO": "video", "MORE": "ellipsis-vertical",
+    "LOG_IN": "log-in", "FILTER": "list-filter", "CIRCLE_X": "circle-x", "POWER": "power", "DOWNLOAD": "download",
+}
+
 RING = ("circle", 8, 8, 6)
 DISC = ("circle", 8, 8, 6.5)
 STATUS = {
@@ -155,13 +162,16 @@ def glyph(path, box, even=False):
     return pen.glyph()
 
 
+def lucide(name):
+    path = pathops.Path()
+    for d in lucide_shapes(name):
+        path = pathops.op(path, stroked(d, 2), pathops.PathOp.UNION)
+    return glyph(path, (0, 0, 24, 24))
+
+
 def build_icons():
     glyphs = {}
-    for const, name in LUCIDE.items():
-        path = pathops.Path()
-        for d in lucide_shapes(name):
-            path = pathops.op(path, stroked(d, 2), pathops.PathOp.UNION)
-        glyphs[const] = glyph(path, (0, 0, 24, 24))
+    glyphs |= {const: lucide(name) for const, name in LUCIDE.items()}
     for const, steps in STATUS.items():
         glyphs[const] = glyph(drawn(steps, 1.5), (0, 0, 16, 16))
     glyphs["UNASSIGNED"] = glyph(drawn(UNASSIGNED, 1.25), (0, 0, 20, 20))
@@ -170,6 +180,7 @@ def build_icons():
         for d in paths:
             parse_path(d, path.getPen())
         glyphs[const] = glyph(path, box, even)
+    glyphs |= {const: lucide(name) for const, name in LUCIDE_LATER.items()}
 
     vertical = TTFont(FONTS / "geist-600.ttf")
     cmap, source = vertical.getBestCmap(), vertical.getGlyphSet()
