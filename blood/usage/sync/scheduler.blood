@@ -3,6 +3,11 @@ namespace nf.usage
 /// How often the watcher compares the newest attempt end with the one it last synced at.
 pub const ATTEMPT_WATCH_INTERVAL_MS: i64 = 10_000
 
+/// A server or a window that starts reads the sources again unless some pass began this recently.
+pub const FRESH_START_MS: i64 = 60_000
+/// How soon the schedule looks again when another process of this PC runs the pass.
+priv const BUSY_WAIT_MS: i64 = 10_000
+
 priv const NO_SOURCE: str = "no T3 or Pi usage source is readable"
 
 /// What the schedule runs and watches.
@@ -11,6 +16,10 @@ pub shareable service SyncWork {
     fn source_available() -> bool
     /// One full `nf sync --source all` pass.
     fn sync() -> nf.contracts.SyncResult fails { nf.contracts.NfError }
+    /// The same pass, unless a process of this PC runs one now or began one after `since`: then none.
+    fn sync_after(since_ms: i64) -> Option<nf.contracts.SyncResult> fails { nf.contracts.NfError }
+    /// When the last recorded pass of any process began; none before the first.
+    fn last_pass_ms() -> Option<i64>
     /// When the newest finished attempt ended; none when nothing has, or it cannot be read.
     fn finished_attempt() -> Option<str>
 }
@@ -51,21 +60,28 @@ pub fn SyncScheduler.last(scheduler: SyncScheduler) -> Option<SyncOutcome> {
 
 pub fn SyncScheduler.report(scheduler: SyncScheduler) -> SyncReport { sync_report_of(scheduler.running(), scheduler.last()) }
 
-/// One pass, never failing: a failed sync is an outcome the caller shows.
-priv fn run_pass() -> SyncOutcome needs { SyncWork, std.sys.Clock } {
-    let done: Result<nf.contracts.SyncResult, nf.contracts.NfError> = try SyncWork.sync()
+/// One pass, never failing: a failed sync is an outcome the caller shows. None is another process's turn.
+priv fn run_pass(after_ms: Option<i64>) -> Option<SyncOutcome> needs { SyncWork, std.sys.Clock } {
+    let done: Result<Option<nf.contracts.SyncResult>, nf.contracts.NfError> = try { if after_ms is .Some(since) { SyncWork.sync_after(since)? } else { .Some(SyncWork.sync()?) } }
     match done {
-        .Ok(result) => .Ok { at: now_iso(), result },
-        .Err(e) => .Failed { at: now_iso(), message: e.message.clone() },
+        .Ok(.Some(result)) => .Some(.Ok { at: now_iso(), result: result.clone() }),
+        .Ok(.None) => .None,
+        .Err(e) => .Some(.Failed { at: now_iso(), message: e.message.clone() }),
     }
 }
 
 /// Runs a pass now; a request while one runs joins it instead of starting a second.
 pub fn SyncScheduler.request(scheduler: SyncScheduler) -> SyncOutcome needs { SyncWork, std.sys.Clock } {
+    loop { if scheduler.take_turn(.None) is .Some(outcome) { return outcome.clone() } }
+}
+
+/// A pass of this process, or the one it runs already. None when another process took the turn, which
+/// only a pass with `after_ms` leaves to it.
+pub fn SyncScheduler.take_turn(scheduler: SyncScheduler, after_ms: Option<i64>) -> Option<SyncOutcome> needs { SyncWork, std.sys.Clock } {
     if !SyncWork.source_available() {
         let outcome = SyncOutcome.Skipped { at: now_iso(), reason: NO_SOURCE }
         scheduler.state.with_mutex(|mut state: SchedulerState| -> () { state.last = .Some(outcome.clone()) })
-        return outcome
+        return .Some(outcome)
     }
     let answer: std.sync.Channel<SyncOutcome> = std.sync.Channel.new(1)
     let joins = scheduler.state.with_mutex(|mut state: SchedulerState| -> bool {
@@ -82,21 +98,21 @@ pub fn SyncScheduler.request(scheduler: SyncScheduler) -> SyncOutcome needs { Sy
     if joins {
         let joined: Option<SyncOutcome> = try answer.recv()
         std.sync.Channel.release(move answer)
-        return joined ?? scheduler.last() ?? SyncOutcome.Skipped { at: now_iso(), reason: NO_SOURCE }
+        return joined
     }
     std.sync.Channel.release(move answer)
-    let outcome = run_pass()
+    let ran = run_pass(after_ms)
     let waiting: Vec<std.sync.Sink<SyncOutcome>> = []
     scheduler.state.with_mutex(|mut state: SchedulerState| -> () {
         state.running = false
-        state.last = .Some(outcome.clone())
+        state.last = ran.clone()
         let _ = scheduler.joined.drain(mut waiting)
     })
     for sink in move waiting {
-        let _ = sink.try_send(outcome.clone())
+        if ran is .Some(outcome) { let _ = sink.try_send(outcome.clone()) }
         std.sync.Sink.release(move sink)
     }
-    outcome
+    ran
 }
 
 /// Waits `ms`; false when `stopping` closed.
@@ -104,22 +120,36 @@ priv fn waited(stopping: std.sync.Channel<bool>, ms: i64) -> bool {
     stopping.recv_timeout(ms.to_u64() * 1_000_000) is .Err(.Timeout)
 }
 
-/// A pass now, and another `interval_ms` after each one ends, until `stopping` closes.
+/// How long until the schedule's next pass: after one of another process, what is left of its interval.
+priv fn next_pass_ms(interval_ms: i64, ours: bool) -> i64 needs { SyncWork, std.sys.Clock } {
+    if ours { return interval_ms }
+    let left = (SyncWork.last_pass_ms() ?? 0) + interval_ms - wall_ms()
+    std.num.min<i64>(std.num.max<i64>(left, std.num.min<i64>(BUSY_WAIT_MS, interval_ms)), interval_ms)
+}
+
+/// A pass now, and another `interval_ms` after each one ends, until `stopping` closes. The window and
+/// the server over one store share the turns: a pass of either counts for both.
 pub fn SyncScheduler.run_interval(scheduler: SyncScheduler, interval_ms: i64, stopping: std.sync.Channel<bool>) needs { SyncWork, std.sys.Clock } {
+    let fresh_ms = std.num.min<i64>(FRESH_START_MS, interval_ms)
     loop {
-        let _ = scheduler.request()
-        if !waited(stopping, interval_ms) { return }
+        let ours = scheduler.take_turn(.Some(wall_ms() - fresh_ms)) is .Some(_)
+        fresh_ms = interval_ms
+        if !waited(stopping, next_pass_ms(interval_ms, ours)) { return }
     }
 }
 
-/// A pass after each attempt that ends from now on, until `stopping` closes.
+/// A pass after each attempt that ends from now on, by whichever process takes the turn, until
+/// `stopping` closes.
 pub fn SyncScheduler.run_watcher(scheduler: SyncScheduler, watch_interval_ms: i64, stopping: std.sync.Channel<bool>) needs { SyncWork, std.sys.Clock } {
     let seen = SyncWork.finished_attempt()
     while waited(stopping, watch_interval_ms) {
         let end = SyncWork.finished_attempt()
-        if end is .None || end == seen { continue }
-        seen = end
-        let _ = scheduler.request()
+        let .Some(at) = end else { continue }
+        if end == seen { continue }
+        let ended_ms = nf.domain.date_ms(at) ?? 0
+        let ran = scheduler.take_turn(.Some(ended_ms)) is .Some(_)
+        // A pass that another process began before the end may have missed it.
+        if ran || (SyncWork.last_pass_ms() ?? 0) > ended_ms { seen = end }
     }
 }
 
@@ -140,15 +170,52 @@ pub layer SyncWork.OfStore(target: SyncTarget): SyncWork needs { std.sys.Fs, std
 
     fn source_available() -> bool { nf.sources.path_exists(target.t3_state) || nf.sources.path_exists(target.pi_sessions) }
     fn sync() -> nf.contracts.SyncResult fails { nf.contracts.NfError } {
-        let own = memory.with { mut kept => kept.clone() }
-        let result = sync_target(target, mut own)?
-        memory.with { mut kept => kept = own.clone() }
-        result
+        // What a person asks for runs even beside the pass of another process.
+        let turn = in_turn(target, || -> Result<nf.contracts.SyncResult, nf.contracts.NfError> { try remembered(target, memory) })
+        match turn {
+            .Some(.Ok(result)) => result.clone(),
+            .Some(.Err(e)) => fail e.clone(),
+            .None => remembered(target, memory)?,
+        }
+    }
+    fn sync_after(since_ms: i64) -> Option<nf.contracts.SyncResult> fails { nf.contracts.NfError } {
+        let turn = in_turn(target, || -> Result<Option<nf.contracts.SyncResult>, nf.contracts.NfError> {
+            try { if (store_times(target)?.synced_ms ?? 0) > since_ms { .None } else { .Some(remembered(target, memory)?) } }
+        })
+        match turn {
+            .Some(.Ok(result)) => result.clone(),
+            .Some(.Err(e)) => fail e.clone(),
+            .None => .None,
+        }
+    }
+    fn last_pass_ms() -> Option<i64> {
+        let read: Result<StoreTimes, nf.contracts.NfError> = try store_times(target)
+        if read is .Ok(times) { times.synced_ms } else { .None }
     }
     fn finished_attempt() -> Option<str> {
-        let read: Result<Option<str>, nf.contracts.NfError> = try newest_end(target)
-        read.ok() ?? .None
+        let read: Result<StoreTimes, nf.contracts.NfError> = try store_times(target)
+        if read is .Ok(times) { times.ended.clone() } else { .None }
     }
+}
+
+/// The file whose lock is the turn to sync; it leaves with the process that holds it.
+priv const TURN_FILE: str = "sync.lock"
+
+/// Runs `pass` while no other process of this PC holds the turn; none when one does. A home where
+/// nothing can be locked runs it all the same.
+priv fn in_turn<R>(target: SyncTarget, pass: || -> R) -> Option<R> needs { std.sys.Fs } {
+    let taken: Result<R, std.sys.IoError> = try std.sys.Fs.with_lock(std.path.join(target.store.home, TURN_FILE), .ExclusiveNonBlocking, pass)
+    match move taken {
+        .Ok(result) => .Some(move result),
+        .Err(e) => if e.kind is .WouldBlock { .None } else { .Some(pass()) },
+    }
+}
+
+priv fn remembered(target: SyncTarget, memory: std.sync.Mutex<SyncMemory>) -> nf.contracts.SyncResult needs { std.sys.Fs, std.sys.Clock, std.sys.Random, nf.sqlite.Sys } fails { nf.contracts.NfError } {
+    let own = memory.with { mut kept => kept.clone() }
+    let result = sync_target(target, mut own)?
+    memory.with { mut kept => kept = own.clone() }
+    result
 }
 
 priv fn empty_memory(target: SyncTarget) -> std.sync.Mutex<SyncMemory> { std.sync.Mutex.new(SyncMemory.new(price_paths(target.prices))) }
@@ -175,10 +242,20 @@ priv fn sync_target(target: SyncTarget, mut memory: SyncMemory) -> nf.contracts.
     }
 }
 
-priv fn newest_end(target: SyncTarget) -> Option<str> needs { std.sys.Fs, std.sys.Clock, nf.sqlite.Sys } fails { nf.contracts.NfError } {
+@derive(Eq, Show)
+priv struct StoreTimes { priv ended: Option<str>, priv synced_ms: Option<i64> }
+
+priv fn store_times(target: SyncTarget) -> StoreTimes needs { std.sys.Fs, std.sys.Clock, nf.sqlite.Sys } fails { nf.contracts.NfError } {
     let file = nf.store.database(target.store)?
     try {
-        provide { nf.sqlite.Open(file, nf.store.connection()), nf.store.Notice.Silent, nf.store.Migrated(target.store) } { nf.store.latest_attempt_end()? }
+        provide { nf.sqlite.Open(file, nf.store.connection()), nf.store.Notice.Silent, nf.store.Migrated(target.store) } {
+            let synced: Option<i64> = .None
+            for row in nf.store.read_sync_state()? {
+                let at = nf.domain.date_ms(row.last_run_at) ?? 0
+                if at > (synced ?? 0) { synced = .Some(at) }
+            }
+            StoreTimes { ended: nf.store.latest_attempt_end()?, synced_ms: synced }
+        }
     } catch {
         nf.contracts.NfError { code, message } => fail nf.contracts.NfError { code, message },
         e => fail store_failure(e),

@@ -57,11 +57,12 @@ test "a message is sent once and only by the machine that holds it" {
         assert refused(try requeue_message("none", "m")) == "not_found: message none not found"
         let message = insert_message(input)?
         assert message.text == "go" && list_undelivered_messages("2000", "m")? == [message.clone()] && list_undelivered_messages("9999", "other")?.len() == 0
-        assert claim_message(message.id)? && !claim_message(message.id)?
+        assert claim_message(message)? && !claim_message(message)?
         assert list_undelivered_messages("2000", "m")?.len() == 0 && list_undelivered_messages("9999", "m")?.len() == 1
         assert reclaim_stale_message(message.id, "9999")? is .Some(back) && back.state is .Failed && back.reason == .Some("the sender stopped before recording a result")
         assert refused(try mark_message_result(message.id, .Failed { error_kind: "odd", reason: .None })).starts_with("invalid_value: invalid message error kind 'odd' (one of ")
         assert mark_message_result(message.id, .Failed { error_kind: "rejected", reason: .None })?.tries == 1
+        assert !claim_message(message)?
         assert refused(try requeue_message(message.id, "other")) == "conflict: message ${message.id} belongs to machine m; only that machine sends it"
         assert requeue_message(message.id, "m")?.state is .Pending
         assert mark_message_result(message.id, .Sent { delivery: "started", message_id: "x", run_id: .Some("r") })?.tries == 2

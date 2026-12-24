@@ -162,7 +162,7 @@ pub fn deliver_notice(t3_state: str, notice: nf.contracts.CoordinatorNotice) -> 
     if notice.thread_id is .Some(_) && landed(t3_state, nf.sources.LandedQuery { thread_id: thread.clone(), text: notice.text.clone(), since: notice.created_at.clone() })? is .Some(result) {
         return .Some(nf.store.mark_notice_result(notice.id, result)?)
     }
-    if !nf.store.claim_notice(notice.id)? { return .None }
+    if !nf.store.claim_notice(notice)? { return .None }
     let registered = nf.domain.is_t3_thread_id(thread) && nf.store.list_coordinator_threads(notice.project_id)?.contains(thread)
     let result = if registered { T3Sender.send(thread, notice.text) } else { failed(.ThreadNotFound, "'$thread' is not a coordinator thread of the project") }
     .Some(nf.store.mark_notice_result(notice.id, result)?)
@@ -175,7 +175,7 @@ pub fn deliver_message(t3_state: str, message: nf.contracts.CoordinatorMessage) 
     if landed(t3_state, nf.sources.LandedQuery { thread_id: message.thread_id.clone(), text: message.text.clone(), since: message.created_at.clone() })? is .Some(result) {
         return .Some(nf.store.mark_message_result(message.id, result)?)
     }
-    if !nf.store.claim_message(message.id)? { return .None }
+    if !nf.store.claim_message(message)? { return .None }
     let result = if nf.domain.is_t3_thread_id(message.thread_id) { T3Sender.send(message.thread_id, message.text) } else { failed(.ThreadNotFound, "'${message.thread_id}' is not a T3 thread id") }
     .Some(nf.store.mark_message_result(message.id, result)?)
 }

@@ -334,10 +334,11 @@ pub fn insert_message(input: InsertMessageInput) -> nf.contracts.CoordinatorMess
     load_message(id)?
 }
 
-/// Take one message for sending; false when another sender has it or it is no longer due.
-pub fn claim_message(id: str) -> bool needs { sql.Db, nf.sqlite.Info, std.sys.Clock } fails { nf.contracts.NfError } {
+/// Take one message for sending as it was read; false when another sender got it, even one that
+/// already failed, or when it is no longer due.
+pub fn claim_message(seen: nf.contracts.CoordinatorMessage) -> bool needs { sql.Db, nf.sqlite.Info, std.sys.Clock } fails { nf.contracts.NfError } {
     changed(sql"UPDATE coordinator_messages SET state = 'sending', updated_at = ${now_text()}
-        WHERE id = $id AND state IN ('pending','failed') RETURNING 1 AS found")?
+        WHERE id = ${seen.id} AND state IN ('pending','failed') AND updated_at = ${seen.updated_at} AND tries = ${seen.tries} RETURNING 1 AS found")?
 }
 
 pub fn mark_message_result(id: str, result: NoticeResult) -> nf.contracts.CoordinatorMessage needs { sql.Db, nf.sqlite.Info, std.sys.Clock } fails { nf.contracts.NfError } {

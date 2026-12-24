@@ -9,6 +9,8 @@ priv struct Passes {
     priv active: i64 = 0,
     priv peak: i64 = 0,
     priv ended: Option<str> = .None,
+    /// When the last pass of any process began.
+    priv synced_ms: Option<i64> = .None,
 }
 
 priv fn empty_result() -> nf.contracts.SyncResult {
@@ -18,17 +20,25 @@ priv fn empty_result() -> nf.contracts.SyncResult {
 /// A pass that takes `ms` and reads nothing.
 priv layer SyncWork.Slow(passes: std.sync.Shared<std.sync.Mutex<Passes>>, ms: i64): SyncWork needs { std.sys.Clock } {
     fn source_available() -> bool { true }
-    fn sync() -> nf.contracts.SyncResult fails { nf.contracts.NfError } {
-        passes.with_mutex(|mut it: Passes| -> () {
-            it.runs += 1
-            it.active += 1
-            if it.active > it.peak { it.peak = it.active }
-        })
-        rest(ms)
-        passes.with_mutex(|mut it: Passes| -> () { it.active -= 1 })
-        empty_result()
+    fn sync() -> nf.contracts.SyncResult fails { nf.contracts.NfError } { slow_pass(passes, ms) }
+    fn sync_after(since_ms: i64) -> Option<nf.contracts.SyncResult> fails { nf.contracts.NfError } {
+        if (counted(passes).synced_ms ?? 0) > since_ms { .None } else { .Some(slow_pass(passes, ms)) }
     }
+    fn last_pass_ms() -> Option<i64> { counted(passes).synced_ms }
     fn finished_attempt() -> Option<str> { passes.with_mutex(|mut it: Passes| -> Option<str> { it.ended.clone() }) }
+}
+
+priv fn slow_pass(passes: std.sync.Shared<std.sync.Mutex<Passes>>, ms: i64) -> nf.contracts.SyncResult needs { std.sys.Clock } {
+    let at = wall_ms()
+    passes.with_mutex(|mut it: Passes| -> () {
+        it.synced_ms = .Some(at)
+        it.runs += 1
+        it.active += 1
+        if it.active > it.peak { it.peak = it.active }
+    })
+    rest(ms)
+    passes.with_mutex(|mut it: Passes| -> () { it.active -= 1 })
+    empty_result()
 }
 
 priv fn rest(ms: i64) needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.millis(ms)) }
@@ -111,6 +121,94 @@ test "an attempt that ends starts one pass, and an unchanged store none" {
             }
         }
         assert runs == [0, 1, 1]
+    }
+}
+
+test "the schedule leaves out a pass that another process ran just before" {
+    provide { Machine } {
+        let passes: std.sync.Shared<std.sync.Mutex<Passes>> = std.sync.Shared.new_mutex(Passes { synced_ms: .Some(wall_ms() - 5_000) })
+        defer std.sync.Shared.release_mutex(move passes)
+        let scheduler = SyncScheduler.new()
+        defer SyncScheduler.release(move scheduler)
+        let stopping: std.sync.Channel<bool> = std.sync.Channel.new(1)
+        defer std.sync.Channel.release(move stopping)
+        stopping.close()
+        provide { SyncWork.Slow(passes, 0) } {
+            scheduler.run_interval(600_000, stopping)
+            assert counted(passes).runs == 0 && scheduler.last() is .None && !scheduler.running()
+            let left = next_pass_ms(600_000, false)
+            assert left > 590_000 && left <= 595_000 && next_pass_ms(600_000, true) == 600_000
+            passes.with_mutex(|mut it: Passes| -> () { it.synced_ms = .Some(wall_ms() - 120_000) })
+            scheduler.run_interval(600_000, stopping)
+            assert counted(passes).runs == 1
+            assert is_ok(scheduler.request()) && counted(passes).runs == 2
+        }
+    }
+}
+
+test "an attempt that ends during another process's pass is still read after it" {
+    provide { Machine } {
+        let passes: std.sync.Shared<std.sync.Mutex<Passes>> = std.sync.Shared.new_mutex(Passes {})
+        defer std.sync.Shared.release_mutex(move passes)
+        let scheduler = SyncScheduler.new()
+        defer SyncScheduler.release(move scheduler)
+        let stopping: std.sync.Channel<bool> = std.sync.Channel.new(1)
+        defer std.sync.Channel.release(move stopping)
+        provide { SyncWork.Taken(passes) } {
+            scope {
+                let watching = fork { scheduler.run_watcher(5, stopping) }
+                passes.with_mutex(|mut it: Passes| -> () { it.synced_ms = .Some(nf.domain.date_ms("2026-01-02T10:59:00Z") ?? 0) })
+                rest(60)
+                passes.with_mutex(|mut it: Passes| -> () { it.ended = .Some("2026-01-02T11:00:00Z") })
+                for _ in 0..1000 { if counted(passes).runs > 2 { break }; rest(5) }
+                assert counted(passes).runs > 2
+                passes.with_mutex(|mut it: Passes| -> () { it.synced_ms = .Some(nf.domain.date_ms("2026-01-02T11:01:00Z") ?? 0) })
+                rest(60)
+                let asked = counted(passes).runs
+                rest(80)
+                assert counted(passes).runs == asked
+                stopping.close()
+                let _ = std.tasks.Task.join(move watching)
+            }
+        }
+    }
+}
+
+/// Another process holds the turn always; `runs` counts how often it was asked for.
+priv layer SyncWork.Taken(passes: std.sync.Shared<std.sync.Mutex<Passes>>): SyncWork {
+    fn source_available() -> bool { true }
+    fn sync() -> nf.contracts.SyncResult fails { nf.contracts.NfError } { empty_result() }
+    fn sync_after(since_ms: i64) -> Option<nf.contracts.SyncResult> fails { nf.contracts.NfError } {
+        passes.with_mutex(|mut it: Passes| -> () { it.runs += 1 })
+        .None
+    }
+    fn last_pass_ms() -> Option<i64> { counted(passes).synced_ms }
+    fn finished_attempt() -> Option<str> { counted(passes).ended.clone() }
+}
+
+test "two processes over one store share the turn to sync" {
+    provide { Machine } {
+        let dir = std.r#test.TempDir.with_prefix("nf-schedule")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let target = target_in(dir.path())
+        std.sys.Fs.make_dir_all(target.store.home)?
+        std.sys.Fs.make_dir_all(target.pi_sessions)?
+        put(target.prices.traits_file, "version: 1\nprofiles: [bounded]\nlimit: 1\nmodels: []\n")?
+        let first = SyncScheduler.new()
+        defer SyncScheduler.release(move first)
+        let second = SyncScheduler.new()
+        defer SyncScheduler.release(move second)
+        provide { SyncWork.OfStore(target.clone()) } {
+            assert SyncWork.last_pass_ms() is .None
+            let since = wall_ms() - FRESH_START_MS
+            assert first.take_turn(.Some(since)) is .Some(outcome) && is_ok(outcome)
+            provide { SyncWork.OfStore(target.clone()) } { assert second.take_turn(.Some(since)) is .None }
+            let after = SyncWork.last_pass_ms() ?? 0
+            assert after > since
+            let held = in_turn(target, || -> bool { first.take_turn(.Some(after)) is .None && is_ok(first.request()) })
+            assert held == .Some(true)
+            assert first.take_turn(.Some(SyncWork.last_pass_ms() ?? 0)) is .Some(_)
+        }
     }
 }
 

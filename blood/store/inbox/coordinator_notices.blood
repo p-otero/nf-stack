@@ -114,10 +114,11 @@ priv fn changed(q: sql.Query) -> bool needs { sql.Db, nf.sqlite.Info } fails { n
     match found { .Ok(v) => v.len() > 0, .Err(e) => fail statement_error(e) }
 }
 
-/// Take one row for sending; false means another sender got it or it is no longer drainable.
-pub fn claim_notice(id: str) -> bool needs { sql.Db, nf.sqlite.Info, std.sys.Clock } fails { nf.contracts.NfError } {
+/// Take one row for sending as it was read; false means that another sender got it, even one that
+/// already failed, or that it is no longer drainable.
+pub fn claim_notice(seen: nf.contracts.CoordinatorNotice) -> bool needs { sql.Db, nf.sqlite.Info, std.sys.Clock } fails { nf.contracts.NfError } {
     changed(sql"UPDATE coordinator_notices SET state = 'sending', updated_at = ${now_text()}
-        WHERE id = $id AND state IN ('pending','failed') RETURNING 1 AS found")?
+        WHERE id = ${seen.id} AND state IN ('pending','failed') AND updated_at = ${seen.updated_at} AND tries = ${seen.tries} RETURNING 1 AS found")?
 }
 
 pub fn mark_notice_result(id: str, result: NoticeResult) -> nf.contracts.CoordinatorNotice needs { sql.Db, nf.sqlite.Info, std.sys.Clock } fails { nf.contracts.NfError } {
